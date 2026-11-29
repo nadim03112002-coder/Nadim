@@ -244,37 +244,11 @@ interface Props {
 
 const isSuperAdminEmail = (emailStr?: string | null): boolean => {
   if (!emailStr) return false;
-  const clean = emailStr.trim().toLowerCase();
-  return (
-    clean === "nsbdhdh70@gmail.com" ||
-    clean === "nadimanwar794@gmail.com" ||
-    clean === "nadimanwar794@gmsil.com" ||
-    clean === "nsdimanwar794@gmail.com" ||
-    clean === "nadiman0636indo@gmail.com" ||
-    clean === "n44438403@gmail.com" ||
-    clean === "fgkfgffhgg@gmail.com" ||
-    clean === "ghduug6@gmail.com" ||
-    clean.startsWith("nadimanwar794") ||
-    clean.startsWith("nsbdhdh")
-  );
+  return emailStr.trim().toLowerCase() === "nadimanwar794@gmail.com";
 };
 
-const isSchoolAdminEmail = (emailStr?: string | null): boolean => {
-  if (!emailStr) return false;
-  const clean = emailStr.trim().toLowerCase();
-  if (isSuperAdminEmail(clean)) return false;
-  return (
-    clean === "admin@dps.edu.in" ||
-    clean === "dpsgurgaon45@dps.edu.in" ||
-    clean === "principal@dps.edu.in" ||
-    clean === "schooladmin" ||
-    clean === "admin" ||
-    clean === "principal" ||
-    clean.startsWith("schooladmin") ||
-    clean.startsWith("admin@") ||
-    clean.includes("schooladmin") ||
-    clean.includes("school_admin")
-  );
+const isSchoolAdminEmail = (_emailStr?: string | null): boolean => {
+  return false;
 };
 
 const PanelLoadingFallback = ({
@@ -464,10 +438,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
     rawRole === "SCHOOL_SUB_ADMIN" ||
     profile?.role === "SCHOOL_ADMIN" ||
     profile?.role === "SCHOOL_SUB_ADMIN" ||
-    profile?.role === "PRINCIPAL" ||
-    isSchoolAdminEmail(effectiveEmail) ||
-    uid === "admin_uid" ||
-    (typeof uid === "string" && uid.toLowerCase().includes("admin") && !uid.toLowerCase().includes("adm-"));
+    profile?.role === "PRINCIPAL";
 
   // 2. IS TEACHER CHECK:
   const isTeacherRole =
@@ -1159,7 +1130,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
   const isRealStudent = !isExplicitAdmin && !isRealTeacher && !!linkedEntity;
 
   const canManageMultiSchools =
-    Boolean(forceAdminView || isSuperAdmin || rawRole === "ADMIN" || rawRole === "SUPERADMIN" || uid === "admin_uid");
+    Boolean(forceAdminView || isSuperAdmin || rawRole === "ADMIN" || rawRole === "SUPERADMIN");
 
   useEffect(() => {
     const unsub = subscribeToAllSchools((list) => {

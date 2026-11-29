@@ -6557,30 +6557,6 @@ export const getSchoolUserProfile = async (uid: string, userEmail?: string): Pro
     }
   }
 
-  // 4. Fallback for global default demo school admin emails
-  const isAdminEmailMatch =
-    normEmail === "nadimanwar794@gmail.com" ||
-    normEmail === "nadiman0636indo@gmail.com" ||
-    normEmail === "admin@dps.edu.in" ||
-    normEmail === "dpsgurgaon45@dps.edu.in" ||
-    normEmail.startsWith("admin@") ||
-    normEmail.includes("schooladmin") ||
-    normEmail.includes("principal") ||
-    uid === "admin_uid" ||
-    uid.toLowerCase().includes("admin");
-
-  if (isAdminEmailMatch) {
-    const autoProfile: SchoolUserProfile = {
-      uid,
-      schoolId: DEFAULT_SCHOOL_ID,
-      role: "SCHOOL_ADMIN",
-      name: "SHAHID KHAN SIR (Principal & School Admin)",
-      email: normEmail || "n@gmail.com",
-    };
-    saveSchoolUserProfile(autoProfile).catch(() => {});
-    return autoProfile;
-  }
-
   return null;
 };
 

@@ -1,0 +1,431 @@
+import crypto from "crypto";
+import { getKvDocFromSupabase } from "./_supabaseServer.js";
+
+const FIREBASE_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || "nst2512-6a2e4").trim();
+const RTDB_BASE_URL = (
+  process.env.FIREBASE_DATABASE_URL ||
+  "https://nst2512-6a2e4-default-rtdb.asia-southeast1.firebasedatabase.app"
+)
+  .trim()
+  .replace(/\/+$/, "");
+
+export const SUPERADMIN_EMAIL = "nadimanwar794@gmail.com";
+
+export interface AuthenticatedCaller {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+  isAnonymous: boolean;
+  signInProvider: string;
+  claims: Record<string, any>;
+  role: string;
+  schoolId: string;
+  studentId: string;
+  isSuperAdmin: boolean;
+}
+
+interface CertCache {
+  certs: Record<string, string>;
+  expiresAt: number;
+}
+
+let certCache: CertCache | null = null;
+let cachedRtdbAccessToken: { token: string; expiresAt: number } | null = null;
+
+function b64urlDecode(str: string): Buffer {
+  const padded = str.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((str.length + 3) % 4);
+  return Buffer.from(padded, "base64");
+}
+
+function b64urlEncode(input: string | Buffer): string {
+  return Buffer.from(input)
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+export function normalizeFirebaseServiceAccount(): { clientEmail: string; privateKey: string } | null {
+  const rawEmail = (process.env.FIREBASE_CLIENT_EMAIL || "").trim();
+  const rawKey = (process.env.FIREBASE_PRIVATE_KEY || "").trim();
+  if (!rawEmail || !rawKey) return null;
+
+  const match = rawEmail.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  const clientEmail = match ? match[0] : rawEmail.replace(/^["']+|["',\s]+$/g, "");
+
+  let key = rawKey.replace(/\\n/g, "\n").trim();
+  if (key.startsWith("nMI")) {
+    key = key.slice(1);
+  }
+  if (!key.includes("-----BEGIN PRIVATE KEY-----")) {
+    key = `-----BEGIN PRIVATE KEY-----\n${key}\n-----END PRIVATE KEY-----`;
+  }
+  return { clientEmail, privateKey: key };
+}
+
+export async function getFirebaseAdminRtdbToken(): Promise<string | null> {
+  if (cachedRtdbAccessToken && Date.now() < cachedRtdbAccessToken.expiresAt - 60_000) {
+    return cachedRtdbAccessToken.token;
+  }
+
+  const sa = normalizeFirebaseServiceAccount();
+  if (!sa) return null;
+
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const header = b64urlEncode(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+    const claim = b64urlEncode(
+      JSON.stringify({
+        iss: sa.clientEmail,
+        scope:
+          "https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/firebase.database",
+        aud: "https://oauth2.googleapis.com/token",
+        iat: nowSec,
+        exp: nowSec + 3600,
+      })
+    );
+    const unsignedJwt = `${header}.${claim}`;
+    const signer = crypto.createSign("RSA-SHA256");
+    signer.update(unsignedJwt);
+    signer.end();
+    const signature = b64urlEncode(signer.sign(sa.privateKey));
+    const assertion = `${unsignedJwt}.${signature}`;
+
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion,
+      }).toString(),
+    });
+    if (!tokenRes.ok) return null;
+    const tokenJson = (await tokenRes.json()) as { access_token?: string; expires_in?: number };
+    if (!tokenJson.access_token) return null;
+
+    cachedRtdbAccessToken = {
+      token: tokenJson.access_token,
+      expiresAt: Date.now() + Number(tokenJson.expires_in || 3600) * 1000,
+    };
+    return tokenJson.access_token;
+  } catch {
+    return null;
+  }
+}
+
+export async function rtdbAdminFetch<T = any>(rtdbPath: string): Promise<T | null> {
+  const cleanPath = String(rtdbPath || "").replace(/^\/+/, "");
+  if (!cleanPath) return null;
+  const token = await getFirebaseAdminRtdbToken();
+  const authSuffix = token ? `?access_token=${encodeURIComponent(token)}` : "";
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch(`${RTDB_BASE_URL}/${cleanPath}.json${authSuffix}`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+export async function rtdbAdminPut(rtdbPath: string, payload: unknown): Promise<boolean> {
+  const cleanPath = String(rtdbPath || "").replace(/^\/+/, "");
+  if (!cleanPath) return false;
+  const token = await getFirebaseAdminRtdbToken();
+  const authSuffix = token ? `?access_token=${encodeURIComponent(token)}` : "";
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch(`${RTDB_BASE_URL}/${cleanPath}.json${authSuffix}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function rtdbAdminPatch(rtdbPath: string, payload: unknown): Promise<boolean> {
+  const cleanPath = String(rtdbPath || "").replace(/^\/+/, "");
+  if (!cleanPath) return false;
+  const token = await getFirebaseAdminRtdbToken();
+  const authSuffix = token ? `?access_token=${encodeURIComponent(token)}` : "";
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch(`${RTDB_BASE_URL}/${cleanPath}.json${authSuffix}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function rtdbAdminDelete(rtdbPath: string): Promise<boolean> {
+  const cleanPath = String(rtdbPath || "").replace(/^\/+/, "");
+  if (!cleanPath) return false;
+  const token = await getFirebaseAdminRtdbToken();
+  const authSuffix = token ? `?access_token=${encodeURIComponent(token)}` : "";
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch(`${RTDB_BASE_URL}/${cleanPath}.json${authSuffix}`, {
+      method: "DELETE",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export function mintFirebaseCustomToken(
+  uid: string,
+  claims: Record<string, any> = {}
+): string | null {
+  const cleanUid = String(uid || "").trim();
+  if (!cleanUid || cleanUid.length > 128) return null;
+  const sa = normalizeFirebaseServiceAccount();
+  if (!sa) return null;
+
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const filteredClaims: Record<string, any> = {};
+    const reserved = new Set([
+      "acr",
+      "amr",
+      "at_hash",
+      "aud",
+      "auth_time",
+      "azp",
+      "cnf",
+      "c_hash",
+      "exp",
+      "iat",
+      "iss",
+      "jti",
+      "nbf",
+      "nonce",
+      "sub",
+      "firebase",
+    ]);
+    for (const [k, v] of Object.entries(claims)) {
+      if (!reserved.has(k) && v !== undefined && v !== null) {
+        filteredClaims[k] = v;
+      }
+    }
+
+    const header = b64urlEncode(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+    const payload = b64urlEncode(
+      JSON.stringify({
+        iss: sa.clientEmail,
+        sub: sa.clientEmail,
+        aud: "https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit",
+        iat: nowSec,
+        exp: nowSec + 3600,
+        uid: cleanUid,
+        ...(Object.keys(filteredClaims).length > 0 ? { claims: filteredClaims } : {}),
+      })
+    );
+    const unsigned = `${header}.${payload}`;
+    const signer = crypto.createSign("RSA-SHA256");
+    signer.update(unsigned);
+    signer.end();
+    const sig = b64urlEncode(signer.sign(sa.privateKey));
+    return `${unsigned}.${sig}`;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchFirebasePublicCerts(): Promise<Record<string, string>> {
+  if (certCache && Date.now() < certCache.expiresAt) {
+    return certCache.certs;
+  }
+  const res = await fetch(
+    "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
+  );
+  if (!res.ok) {
+    if (certCache) return certCache.certs;
+    throw new Error("Failed to fetch Firebase public keys");
+  }
+  const certs = (await res.json()) as Record<string, string>;
+  const cc = String(res.headers.get("cache-control") || "");
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const ttlMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1000 : 3600 * 1000;
+  certCache = { certs, expiresAt: Date.now() + ttlMs };
+  return certs;
+}
+
+export function extractBearerToken(req: any): string {
+  const raw = String(req?.headers?.authorization || req?.headers?.Authorization || "").trim();
+  if (!raw.toLowerCase().startsWith("bearer ")) return "";
+  return raw.slice(7).trim();
+}
+
+export async function verifyFirebaseIdTokenString(
+  idToken: string
+): Promise<AuthenticatedCaller | null> {
+  if (!idToken || idToken.split(".").length !== 3) return null;
+
+  try {
+    const [rawHeader, rawPayload, rawSig] = idToken.split(".");
+    const header = JSON.parse(b64urlDecode(rawHeader).toString("utf8"));
+    const payload = JSON.parse(b64urlDecode(rawPayload).toString("utf8"));
+
+    if (header?.alg !== "RS256" || !header?.kid) return null;
+
+    const certs = await fetchFirebasePublicCerts();
+    const certPem = certs[String(header.kid)];
+    if (!certPem) return null;
+
+    const verifier = crypto.createVerify("RSA-SHA256");
+    verifier.update(`${rawHeader}.${rawPayload}`);
+    verifier.end();
+    const sigOk = verifier.verify(certPem, b64urlDecode(rawSig));
+    if (!sigOk) return null;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expectedIss = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+    if (payload?.aud !== FIREBASE_PROJECT_ID) return null;
+    if (payload?.iss !== expectedIss) return null;
+    if (!payload?.sub || typeof payload.sub !== "string") return null;
+    if (typeof payload.exp !== "number" || payload.exp <= nowSec - 30) return null;
+    if (typeof payload.iat !== "number" || payload.iat > nowSec + 300) return null;
+
+    const uid = String(payload.sub).trim();
+    const email = String(payload.email || "").trim().toLowerCase();
+    const emailVerified = Boolean(payload.email_verified);
+    const signInProvider = String(payload.firebase?.sign_in_provider || "").trim().toLowerCase();
+    const isAnonymous = signInProvider === "anonymous";
+    const claimRole = String(payload.role || "").trim().toUpperCase();
+    const claimSchoolId = String(payload.schoolId || "").trim();
+    const claimStudentId = String(payload.studentId || "").trim();
+
+    let resolvedRole = claimRole;
+    let resolvedSchoolId = claimSchoolId;
+    let resolvedStudentId = claimStudentId;
+    const isSuperAdmin = Boolean(
+      !isAnonymous && emailVerified && email === SUPERADMIN_EMAIL
+    );
+
+    if (isSuperAdmin) {
+      resolvedRole = "SUPERADMIN";
+    } else if (!isAnonymous && (!resolvedRole || !resolvedSchoolId)) {
+      const userRecord =
+        (await getKvDocFromSupabase<any>(`users/${uid}`)) ||
+        (await rtdbAdminFetch<any>(`users/${uid}`));
+      if (userRecord && typeof userRecord === "object") {
+        if (!resolvedRole && userRecord.role) {
+          resolvedRole = String(userRecord.role).trim().toUpperCase();
+        }
+        if (!resolvedSchoolId && userRecord.schoolId) {
+          resolvedSchoolId = String(userRecord.schoolId).trim();
+        }
+        if (!resolvedStudentId && userRecord.studentId) {
+          resolvedStudentId = String(userRecord.studentId).trim();
+        }
+      }
+    }
+
+    return {
+      uid,
+      email,
+      emailVerified,
+      isAnonymous,
+      signInProvider,
+      claims: payload,
+      role: resolvedRole || (isAnonymous ? "ANONYMOUS" : "STUDENT"),
+      schoolId: resolvedSchoolId,
+      studentId: resolvedStudentId,
+      isSuperAdmin,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function authenticateRequest(req: any): Promise<AuthenticatedCaller | null> {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  return verifyFirebaseIdTokenString(token);
+}
+
+export function isSchoolAdminRoleValue(role?: string): boolean {
+  const r = String(role || "").trim().toUpperCase();
+  return (
+    r === "SCHOOL_ADMIN" ||
+    r === "SCHOOLADMIN" ||
+    r === "PRINCIPAL" ||
+    r === "SCHOOL_SUB_ADMIN" ||
+    r === "ADMIN" ||
+    r === "SUPERADMIN"
+  );
+}
+
+export function isSchoolStaffRoleValue(role?: string): boolean {
+  if (isSchoolAdminRoleValue(role)) return true;
+  const r = String(role || "").trim().toUpperCase();
+  return r === "TEACHER" || r === "ACCOUNTANT" || r === "STAFF";
+}
+
+export async function isAuthorizedSchoolAdmin(
+  caller: AuthenticatedCaller | null,
+  targetSchoolId: string
+): Promise<boolean> {
+  if (!caller || caller.isAnonymous) return false;
+  if (caller.isSuperAdmin) return true;
+
+  const cleanSchoolId = String(targetSchoolId || "").trim();
+  if (!cleanSchoolId) return false;
+
+  if (isSchoolAdminRoleValue(caller.role) && caller.schoolId === cleanSchoolId) {
+    return true;
+  }
+
+  // Fallback: verify against school's registered adminEmail / adminUid in DB
+  if (caller.email && caller.emailVerified) {
+    const schoolDoc =
+      (await getKvDocFromSupabase<any>(`schools/${cleanSchoolId}`)) ||
+      (await rtdbAdminFetch<any>(`schools/${cleanSchoolId}/info`)) ||
+      (await rtdbAdminFetch<any>(`schools_profiles/${cleanSchoolId}`));
+    if (schoolDoc && typeof schoolDoc === "object") {
+      const adminEmail = String(schoolDoc.adminEmail || schoolDoc.email || "")
+        .trim()
+        .toLowerCase();
+      const adminUid = String(schoolDoc.adminUid || "").trim();
+      if ((adminEmail && adminEmail === caller.email) || (adminUid && adminUid === caller.uid)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+export async function isAuthorizedSchoolStaff(
+  caller: AuthenticatedCaller | null,
+  targetSchoolId: string
+): Promise<boolean> {
+  if (!caller || caller.isAnonymous) return false;
+  if (caller.isSuperAdmin) return true;
+  if (await isAuthorizedSchoolAdmin(caller, targetSchoolId)) return true;
+
+  const cleanSchoolId = String(targetSchoolId || "").trim();
+  if (!cleanSchoolId) return false;
+  return isSchoolStaffRoleValue(caller.role) && caller.schoolId === cleanSchoolId;
+}

@@ -1,10 +1,11 @@
 import crypto from "crypto";
 import dns from "dns";
 import net from "net";
-
-const RTDB_BASE_URL =
-  process.env.FIREBASE_DATABASE_URL ||
-  "https://nst2512-6a2e4-default-rtdb.asia-southeast1.firebasedatabase.app";
+import {
+  mintFirebaseCustomToken,
+  rtdbAdminFetch,
+  rtdbAdminPut,
+} from "./_firebaseAdminAuth.js";
 
 const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32).toString("hex");
 
@@ -12,12 +13,12 @@ function getSigningSecret(): string {
   return (
     process.env.QR_TOKEN_SECRET ||
     process.env.SESSION_SECRET ||
-    process.env.ADMIN_PASSCODE ||
     EPHEMERAL_FALLBACK_KEY
   );
 }
 
 const usedLoginNonces = new Map<string, number>();
+const secondFactorFailures = new Map<string, { count: number; blockedUntil: number }>();
 
 function pruneNonceCache(now = Date.now()) {
   if (usedLoginNonces.size < 500) return;
@@ -63,6 +64,32 @@ export function buildDeterministicVerificationToken(input: {
     expiresAt.slice(0, 10),
   ].join("|");
 
+  const hmacHex = crypto
+    .createHmac("sha256", getSigningSecret())
+    .update(rawSeed)
+    .digest("hex")
+    .slice(0, 14)
+    .toUpperCase();
+  return { token: `VT3-${hmacHex}`, issuedAt, expiresAt };
+}
+
+function buildLegacyClientToken(input: {
+  schoolId?: string;
+  studentId?: string;
+  admissionNo?: string;
+  issuedAt?: string;
+  expiresAt?: string;
+}): string {
+  const issuedAt = cleanPart(input.issuedAt) || new Date().toISOString();
+  const defaultExpMs = (Date.parse(issuedAt) || Date.now()) + 365 * 24 * 60 * 60 * 1000;
+  const expiresAt = cleanPart(input.expiresAt) || new Date(defaultExpMs).toISOString();
+  const rawSeed = [
+    cleanPart(input.schoolId || "school"),
+    cleanPart(input.studentId || "std"),
+    cleanPart(input.admissionNo || ""),
+    issuedAt.slice(0, 10),
+    expiresAt.slice(0, 10),
+  ].join("|");
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
   for (let i = 0; i < rawSeed.length; i++) {
@@ -72,11 +99,10 @@ export function buildDeterministicVerificationToken(input: {
     h2 ^= ch + i;
     h2 = Math.imul(h2, 0x85ebca6b);
   }
-  const token = `VT2-${(h1 >>> 0).toString(36).toUpperCase().padStart(6, "0")}${(h2 >>> 0)
+  return `VT2-${(h1 >>> 0).toString(36).toUpperCase().padStart(6, "0")}${(h2 >>> 0)
     .toString(36)
     .toUpperCase()
     .padStart(6, "0")}`;
-  return { token, issuedAt, expiresAt };
 }
 
 export function createServerSignedProof(payload: string): string {
@@ -88,30 +114,11 @@ export function createServerSignedProof(payload: string): string {
 }
 
 async function rtdbFetchJson<T = any>(rtdbPath: string): Promise<T | null> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    const res = await fetch(`${RTDB_BASE_URL}/${rtdbPath}.json`, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  }
+  return rtdbAdminFetch<T>(rtdbPath);
 }
 
 async function rtdbPutJson(rtdbPath: string, payload: unknown): Promise<void> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    await fetch(`${RTDB_BASE_URL}/${rtdbPath}.json`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-  } catch {}
+  await rtdbAdminPut(rtdbPath, payload);
 }
 
 function isStudentActiveRecord(rec: any): boolean {
@@ -263,8 +270,11 @@ export async function verifyStudentIdServer(body: any): Promise<{
       };
     }
 
+    const storedExpectedToken = cleanPart(
+      effectiveRec.verificationToken || qrRegistry?.verificationToken || tokenRec?.token
+    );
     const expectedToken =
-      cleanPart(effectiveRec.verificationToken || qrRegistry?.verificationToken || tokenRec?.token) ||
+      storedExpectedToken ||
       buildDeterministicVerificationToken({
         schoolId,
         studentId,
@@ -288,14 +298,25 @@ export async function verifyStudentIdServer(body: any): Promise<{
           },
         };
       }
-      const recomputed = buildDeterministicVerificationToken({
+      const recomputedHmac = buildDeterministicVerificationToken({
         schoolId,
         studentId,
         admissionNo: effectiveRec.admissionNo || admissionNo,
         issuedAt: effectiveRec.qrIssuedAt || effectiveRec.createdAt,
         expiresAt: providedExp || dbExp || undefined,
       }).token;
-      if (providedToken !== recomputed) {
+      // Allow legacy VT2 only if DB record has no explicit verificationToken yet
+      const legacyMatch =
+        !storedExpectedToken &&
+        providedToken ===
+          buildLegacyClientToken({
+            schoolId,
+            studentId,
+            admissionNo: effectiveRec.admissionNo || admissionNo,
+            issuedAt: effectiveRec.qrIssuedAt || effectiveRec.createdAt,
+            expiresAt: providedExp || dbExp || undefined,
+          });
+      if (providedToken !== recomputedHmac && !legacyMatch) {
         return {
           status: 200,
           body: {
@@ -341,25 +362,6 @@ export async function verifyStudentIdServer(body: any): Promise<{
     };
   }
 
-  // Fallback when student record is local/offline only: validate VT2/VTR format & expiry
-  if (providedToken && /^(VT2-[A-Z0-9]{10,14}|VTR-[A-Z0-9]{8,16})$/.test(providedToken)) {
-    return {
-      status: 200,
-      body: {
-        ok: true,
-        verified: true,
-        status: "ACTIVE",
-        source: "token_format_verified",
-        schoolId,
-        studentId,
-        maskedAdmissionNo: maskAdmissionNumber(admissionNo),
-        verificationToken: providedToken,
-        qrExpiresAt: providedExp,
-        requiresSecondFactorForLogin: true,
-      },
-    };
-  }
-
   return {
     status: 200,
     body: {
@@ -382,10 +384,10 @@ export async function validateLoginQrServer(body: any): Promise<{
   const nonce = cleanPart(body?.nonce);
   const now = Date.now();
 
-  if (!uid || !exp || !Number.isFinite(exp)) {
+  if (!uid || !exp || !Number.isFinite(exp) || !nonce || nonce.length < 6) {
     return {
       status: 400,
-      body: { ok: false, valid: false, reason: "Missing uid or expiration timestamp in login QR." },
+      body: { ok: false, valid: false, status: "INVALID_NONCE", reason: "Missing uid, nonce, or expiration timestamp in login QR." },
     };
   }
 
@@ -405,29 +407,35 @@ export async function validateLoginQrServer(body: any): Promise<{
     };
   }
 
-  if (nonce) {
-    pruneNonceCache(now);
-    const replayKey = `${uid}_${nonce}`;
-    if (usedLoginNonces.has(replayKey)) {
-      return {
-        status: 200,
-        body: { ok: true, valid: false, status: "REPLAYED", reason: "This one-time login QR was already used. Generate a new QR." },
-      };
-    }
-    const remoteUsed = await rtdbFetchJson<any>(`qr_login_nonces/${replayKey.replace(/[.#$[\]/]/g, "_")}`);
-    if (remoteUsed && remoteUsed.usedAt) {
-      return {
-        status: 200,
-        body: { ok: true, valid: false, status: "REPLAYED", reason: "This one-time login QR was already used. Generate a new QR." },
-      };
-    }
-    usedLoginNonces.set(replayKey, exp + 60_000);
-    void rtdbPutJson(`qr_login_nonces/${replayKey.replace(/[.#$[\]/]/g, "_")}`, {
-      uid,
-      usedAt: new Date().toISOString(),
-      exp,
-    });
+  pruneNonceCache(now);
+  const replayKey = `${uid}_${nonce}`;
+  if (usedLoginNonces.has(replayKey)) {
+    return {
+      status: 200,
+      body: { ok: true, valid: false, status: "REPLAYED", reason: "This one-time login QR was already used. Generate a new QR." },
+    };
   }
+  const safeNonceKey = replayKey.replace(/[.#$[\]/]/g, "_");
+  const remoteUsed = await rtdbFetchJson<any>(`qr_login_nonces/${safeNonceKey}`);
+  if (remoteUsed && remoteUsed.usedAt) {
+    return {
+      status: 200,
+      body: { ok: true, valid: false, status: "REPLAYED", reason: "This one-time login QR was already used. Generate a new QR." },
+    };
+  }
+  usedLoginNonces.set(replayKey, exp + 60_000);
+  await rtdbPutJson(`qr_login_nonces/${safeNonceKey}`, {
+    uid,
+    usedAt: new Date().toISOString(),
+    exp,
+  });
+
+  const userRec = await rtdbFetchJson<any>(`users/${uid.replace(/[.#$[\]/]/g, "_")}`);
+  const customClaims: Record<string, any> = {};
+  if (userRec?.role) customClaims.role = String(userRec.role).toUpperCase();
+  if (userRec?.schoolId) customClaims.schoolId = String(userRec.schoolId);
+  if (userRec?.studentId) customClaims.studentId = String(userRec.studentId);
+  const firebaseCustomToken = userRec ? mintFirebaseCustomToken(uid, customClaims) : null;
 
   const sessionProof = createServerSignedProof(`${uid}:${ts}:${exp}:${nonce}`);
   return {
@@ -438,12 +446,16 @@ export async function validateLoginQrServer(body: any): Promise<{
       status: "VALID",
       uid,
       sessionProof,
+      ...(firebaseCustomToken ? { firebaseCustomToken } : {}),
       expiresAt: new Date(exp).toISOString(),
     },
   };
 }
 
-export async function verifyStudentSecondFactorServer(body: any): Promise<{
+export async function verifyStudentSecondFactorServer(
+  body: any,
+  clientIp = "unknown"
+): Promise<{
   status: number;
   body: Record<string, any>;
 }> {
@@ -455,22 +467,37 @@ export async function verifyStudentSecondFactorServer(body: any): Promise<{
   if (!factorValue) {
     return {
       status: 400,
-      body: { ok: false, verified: false, reason: "Verification code (Mobile or DOB) is required." },
+      body: { ok: false, verified: false, reason: "Verification code (Full 10-digit Mobile or DOB) is required." },
     };
   }
 
   if (!schoolId || !studentId) {
     return {
-      status: 200,
-      body: { ok: true, verified: false, requireClientMatch: true },
+      status: 400,
+      body: { ok: false, verified: false, reason: "Missing schoolId or studentId." },
+    };
+  }
+
+  const rateKey = `${schoolId}:${studentId}:${String(clientIp || "unknown")}`;
+  const now = Date.now();
+  const failState = secondFactorFailures.get(rateKey);
+  if (failState && failState.blockedUntil > now) {
+    const retrySec = Math.ceil((failState.blockedUntil - now) / 1000);
+    return {
+      status: 429,
+      body: {
+        ok: false,
+        verified: false,
+        reason: `Bahut baar galat jankari daali gayi. Kripya ${Math.ceil(retrySec / 60)} minute baad koshish karein.`,
+      },
     };
   }
 
   const studentRec = await rtdbFetchJson<any>(`schools/${schoolId}/students/${studentId}`);
   if (!studentRec) {
     return {
-      status: 200,
-      body: { ok: true, verified: false, requireClientMatch: true },
+      status: 404,
+      body: { ok: false, verified: false, reason: "Student record central registry me nahi mila." },
     };
   }
 
@@ -495,29 +522,38 @@ export async function verifyStudentSecondFactorServer(body: any): Promise<{
     studentRec.emergencyPhone,
   ]
     .map((p) => String(p || "").replace(/\D/g, ""))
-    .filter((p) => p.length >= 4);
+    .filter((p) => p.length >= 10);
 
   const phoneMatched =
-    factorDigits.length >= 4 &&
-    candidatePhones.some((p) =>
-      factorDigits.length >= 10 ? p.slice(-10) === factorDigits.slice(-10) : p.slice(-4) === factorDigits.slice(-4)
-    );
+    factorDigits.length >= 10 &&
+    candidatePhones.some((p) => p.slice(-10) === factorDigits.slice(-10));
 
   const normalizedFactorDob = normalizeDobDigits(factorValue);
   const studentDob = normalizeDobDigits(studentRec.dateOfBirth || studentRec.dob);
   const dobMatched = Boolean(normalizedFactorDob && studentDob && normalizedFactorDob === studentDob);
 
   if (!phoneMatched && !dobMatched) {
+    const nextCount = (failState?.count || 0) + 1;
+    secondFactorFailures.set(rateKey, {
+      count: nextCount,
+      blockedUntil: nextCount >= 5 ? now + 15 * 60 * 1000 : 0,
+    });
     return {
       status: 200,
       body: {
         ok: true,
         verified: false,
-        reason: "मोबाइल नंबर (या अंतिम 4 अंक) या जन्मतिथि रिकॉर्ड से मेल नहीं खाती।",
+        reason: "Poora 10-digit mobile number ya janmtithi (DOB) record se match nahi hui.",
       },
     };
   }
 
+  secondFactorFailures.delete(rateKey);
+  const firebaseCustomToken = mintFirebaseCustomToken(`qr_student_${studentId}`, {
+    role: "STUDENT",
+    schoolId,
+    studentId,
+  });
   const deviceChallengeToken = createServerSignedProof(`${schoolId}:${studentId}:${deviceId || "web"}:${Date.now()}`);
   return {
     status: 200,
@@ -526,6 +562,7 @@ export async function verifyStudentSecondFactorServer(body: any): Promise<{
       verified: true,
       method: phoneMatched ? "mobile" : "dob",
       deviceChallengeToken,
+      ...(firebaseCustomToken ? { firebaseCustomToken } : {}),
     },
   };
 }

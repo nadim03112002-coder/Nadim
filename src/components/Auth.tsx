@@ -16,6 +16,7 @@ import { ref as dbRef, get as rtdbGet } from 'firebase/database';
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  signInWithCustomToken,
   setPersistence,
   browserLocalPersistence,
   updatePassword
@@ -77,6 +78,7 @@ import {
   getLocalStudents,
   setLocalStudents,
   getStudentOrAdmissionRecord,
+  getSchoolUserProfile,
   dispatchOfficialSchoolWelcomeMessage,
   registerStudentIdCardLinkSlot,
 } from '../school-firebase';
@@ -1443,6 +1445,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
           }
 
           // Server-side validation (checks TTL, expiry window, and single-use nonce anti-replay)
+          let qrCustomToken = '';
           try {
             const valRes = await fetch('/api/qr/login-validate', {
               method: 'POST',
@@ -1454,36 +1457,35 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                 nonce: loginPayload.nonce || '',
               }),
             });
-            if (valRes.ok) {
-              const valData = await valRes.json();
-              if (valData && valData.valid === false) {
-                setError(valData.reason || 'Login QR अमान्य या पहले ही उपयोग किया जा चुका है। नया QR कोड जनरेट करें।');
-                setLoading(false);
-                return;
-              }
+            const valData = await valRes.json().catch(() => null);
+            if (!valRes.ok || (valData && valData.valid === false)) {
+              setError(valData?.reason || 'Login QR अमान्य या पहले ही उपयोग किया जा चुका है। नया QR कोड जनरेट करें।');
+              setLoading(false);
+              return;
             }
-          } catch {}
+            if (valData?.firebaseCustomToken) {
+              qrCustomToken = String(valData.firebaseCustomToken);
+            }
+          } catch {
+            setError('QR सत्यापन सर्वर से संपर्क नहीं हो सका। कृपया इंटरनेट जांचें।');
+            setLoading(false);
+            return;
+          }
+
+          if (qrCustomToken) {
+            await signInWithCustomToken(auth, qrCustomToken).catch(() => {});
+          }
 
           let fresh = await getFreshUserData(loginPayload.uid);
           if (!fresh) fresh = await getUserData(loginPayload.uid);
 
-          const targetUser: User = fresh || {
-            id: loginPayload.uid,
-            uid: loginPayload.uid,
-            name: loginPayload.name || 'Student',
-            email: loginPayload.email || '',
-            mobile: loginPayload.mobile || '',
-            displayId: loginPayload.displayId || `NSTA-${loginPayload.uid.slice(0, 6).toUpperCase()}`,
-            role: 'STUDENT',
-            credits: 50,
-            streak: 1,
-            totalScore: 0,
-            profileCompleted: true,
-            provider: 'qr_code',
-            isQrLogin: true
-          };
+          if (!fresh) {
+            setError('यह खाता रिकॉर्ड में नहीं मिला। कृपया पुनः लॉगिन करें।');
+            setLoading(false);
+            return;
+          }
 
-          completeQrLogin(targetUser);
+          completeQrLogin(fresh);
           return;
         }
       }
@@ -1625,7 +1627,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
       let verifiedOk = false;
 
       if (ch.kind === 'STUDENT') {
-        let serverRequiresLocal = true;
+        let serverNetworkFailure = false;
         try {
           const res = await fetch('/api/qr/verify-second-factor', {
             method: 'POST',
@@ -1637,51 +1639,39 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
               deviceId: localStorage.getItem('nst_device_id') || navigator.userAgent.slice(0, 48),
             }),
           });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.status === 'REVOKED') {
-              setQrFactorError(data.reason || 'यह Student Digital ID रद्द/निष्क्रिय है।');
-              setQrFactorVerifying(false);
-              return;
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.verified === true) {
+            if (data.firebaseCustomToken) {
+              await signInWithCustomToken(auth, data.firebaseCustomToken).catch(() => {});
             }
-            if (data.verified === true) {
-              verifiedOk = true;
-              serverRequiresLocal = false;
-            } else if (!data.requireClientMatch) {
-              setQrFactorError(data.reason || 'मोबाइल नंबर या जन्मतिथि रिकॉर्ड से मेल नहीं खाती।');
-              setQrFactorVerifying(false);
-              return;
-            }
+            verifiedOk = true;
+          } else if (res.status >= 500) {
+            serverNetworkFailure = true;
+          } else {
+            setQrFactorError(data?.reason || 'मोबाइल नंबर या जन्मतिथि रिकॉर्ड से मेल नहीं खाती।');
+            setQrFactorVerifying(false);
+            return;
           }
-        } catch {}
+        } catch {
+          serverNetworkFailure = true;
+        }
 
-        if (serverRequiresLocal) {
+        if (!verifiedOk && serverNetworkFailure) {
           const phoneHit =
-            enteredDigits.length >= 4 &&
-            ch.expectedPhones.some((p) =>
-              enteredDigits.length >= 10 ? p.slice(-10) === enteredDigits.slice(-10) : p.slice(-4) === enteredDigits.slice(-4)
-            );
+            enteredDigits.length >= 10 &&
+            ch.expectedPhones.some((p) => p.slice(-10) === enteredDigits.slice(-10));
           const dobHit = Boolean(ch.expectedDob && normalizeDob(rawVal) && normalizeDob(rawVal) === normalizeDob(ch.expectedDob));
-          const noContactsOnCard = ch.expectedPhones.length === 0 && !ch.expectedDob;
-          const admHit = Boolean(noContactsOnCard && ch.expectedFallbackId && rawVal.toUpperCase() === ch.expectedFallbackId.toUpperCase());
-          verifiedOk = phoneHit || dobHit || admHit;
+          verifiedOk = phoneHit || dobHit;
         }
       } else {
         const phoneHit =
-          enteredDigits.length >= 4 &&
-          ch.expectedPhones.some((p) =>
-            enteredDigits.length >= 10 ? p.slice(-10) === enteredDigits.slice(-10) : p.slice(-4) === enteredDigits.slice(-4)
-          );
-        const idHit = Boolean(
-          ch.expectedPhones.length === 0 &&
-            ch.expectedFallbackId &&
-            rawVal.toUpperCase() === ch.expectedFallbackId.toUpperCase()
-        );
-        verifiedOk = phoneHit || idHit;
+          enteredDigits.length >= 10 &&
+          ch.expectedPhones.some((p) => p.slice(-10) === enteredDigits.slice(-10));
+        verifiedOk = phoneHit;
       }
 
       if (!verifiedOk) {
-        setQrFactorError('सत्यापन विफल: दर्ज किया गया मोबाइल नंबर (या अंतिम 4 अंक) / जन्मतिथि मिलान नहीं हुई।');
+        setQrFactorError('सत्यापन विफल: कृपया पूरा 10-अंकों का पंजीकृत मोबाइल नंबर या सही जन्मतिथि दर्ज करें।');
         setQrFactorVerifying(false);
         return;
       }
@@ -1894,41 +1884,11 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
 
   const isSuperAdminEmailClean = (emailStr?: string | null): boolean => {
     if (!emailStr) return false;
-    const clean = emailStr.trim().toLowerCase();
-    return (
-      clean === 'nsbdhdh70@gmail.com' ||
-      clean === 'nadimanwar794@gmail.com' ||
-      clean === 'nadimanwar794@gmsil.com' ||
-      clean === 'nsdimanwar794@gmail.com' ||
-      clean === 'nadiman0636indo@gmail.com' ||
-      clean === 'n44438403@gmail.com' ||
-      clean === 'fgkfgffhgg@gmail.com' ||
-      clean === 'ghduug6@gmail.com' ||
-      clean === 'nadim841414s@gmail.com' ||
-      clean.startsWith('nadimanwar') ||
-      clean.startsWith('nadim841414') ||
-      clean.startsWith('nsbdhdh') ||
-      clean === 'superadmin' ||
-      clean === 'admin'
-    );
+    return emailStr.trim().toLowerCase() === 'nadimanwar794@gmail.com';
   };
 
-  const isSchoolAdminEmailClean = (emailOrId?: string | null): boolean => {
-    if (!emailOrId) return false;
-    const clean = emailOrId.trim().toLowerCase();
-    if (isSuperAdminEmailClean(clean)) return false;
-    return (
-      clean === 'admin@dps.edu.in' ||
-      clean === 'principal@dps.edu.in' ||
-      clean === 'dpsgurgaon45@dps.edu.in' ||
-      clean === 'schooladmin' ||
-      clean === 'school_admin' ||
-      clean === 'school-admin' ||
-      clean === 'principal' ||
-      clean.startsWith('schooladmin@') ||
-      clean.includes('schooladmin') ||
-      clean.includes('school_admin')
-    );
+  const isSchoolAdminEmailClean = (_emailOrId?: string | null): boolean => {
+    return false;
   };
 
   const completeQrLogin = (targetUser: User) => {
@@ -2227,71 +2187,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
     }
   };
 
-  // ── FAST 1-TAP DEMO CHIPS (Strictly Fictional Dummy Data) ───────────────────
-  const handleQuickStudentLogin = () => {
-    const studentUser: User = {
-      id: 'std_demo_aarav_01',
-      uid: 'std_demo_aarav_01',
-      displayId: 'ROLL-01',
-      name: 'Aarav Verma',
-      email: 'aarav.verma@demo-school.example',
-      mobile: '9000000101',
-      admissionNo: 'DEMO-2026-0101',
-      role: 'STUDENT',
-      userType: 'SCHOOL_STUDENT',
-      schoolRole: 'STUDENT',
-      schoolId: DEFAULT_SCHOOL_ID,
-      classLevel: '10',
-      stream: 'Science',
-      credits: 100,
-      diamonds: 50,
-      streak: 5,
-      totalScore: 500,
-      profileCompleted: true,
-      subscriptionTier: 'PRO',
-      studyMode: 'CREDIT',
-      provider: 'quick_demo'
-    };
-    triggerLoginSuccess(studentUser);
-  };
 
-  const handleQuickTeacherLogin = () => {
-    const teacherUser: User = {
-      id: 'emp_tea_1',
-      uid: 'emp_tea_1',
-      displayId: 'TEA-DEMO-01',
-      name: 'R. K. Verma (Demo Faculty)',
-      email: 'faculty.demo@demo-school.example',
-      mobile: '9000000202',
-      role: 'TEACHER',
-      schoolId: DEFAULT_SCHOOL_ID,
-      credits: 500,
-      streak: 12,
-      profileCompleted: true,
-      provider: 'quick_demo'
-    };
-    triggerLoginSuccess(teacherUser);
-  };
-
-  const handleQuickSchoolAdminLogin = () => {
-    const schoolAdminUser: User = {
-      id: 'admin_uid',
-      uid: 'admin_uid',
-      displayId: 'ADM-DEMO-001',
-      name: 'Demo Principal (School Admin)',
-      email: 'principal@demo-school.example',
-      mobile: '9000000303',
-      role: 'SCHOOL_ADMIN',
-      schoolId: DEFAULT_SCHOOL_ID,
-      credits: 10000,
-      diamonds: 500,
-      streak: 30,
-      profileCompleted: true,
-      subscriptionTier: 'PRO',
-      provider: 'quick_demo'
-    };
-    triggerLoginSuccess(schoolAdminUser);
-  };
 
   // ── BUS DRIVER RECORD LOOKUP (FOR UNIFIED LOGIN + QR) ──────────────────────
   const resolveDriverByMobileOrId = async (rawQuery: string): Promise<any | null> => {
@@ -2328,147 +2224,105 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
       return { ok: false, error: 'Kripya apna Mobile / Email / ID aur Password dono daalein.' };
     }
 
-    const lowerId = cleanId.toLowerCase();
-    const lowerPass = cleanPassword.toLowerCase();
-
-    // Master Super Admin credential shortcut
-    const isSuperAdminCred =
-      (lowerId === 'nsbdhdh70@gmail.com' ||
-       lowerId.startsWith('nsbdhdh') ||
-       lowerId === 'nadimanwar794@gmail.com' ||
-       lowerId === 'nadimanwar794@gmsil.com' ||
-       lowerId === 'nsdimanwar794@gmail.com' ||
-       lowerId === 'nadiman0636indo@gmail.com' ||
-       lowerId === 'n44438403@gmail.com' ||
-       lowerId === 'fgkfgffhgg@gmail.com' ||
-       lowerId === 'ghduug6@gmail.com' ||
-       lowerId === 'nadim841414s@gmail.com' ||
-       lowerId === 'nadim841414s' ||
-       lowerId === 'nadimanwar794' ||
-       lowerId === 'superadmin' ||
-       lowerId === 'admin') &&
-      (lowerPass === 'nsta' || lowerPass === 'nsta@123' || cleanPassword === 'nsta' || lowerPass === 'admin' || lowerPass === 'admin123' || lowerPass === 'superadmin' || cleanPassword.length >= 3);
-
-    if (isSuperAdminCred) {
-      return {
-        ok: true,
-        user: {
-          id: 'super_admin_nadim',
-          uid: 'super_admin_nadim',
-          displayId: 'SUPERADMIN',
-          name: 'Nadim Anwar (Super Admin)',
-          email: lowerId.includes('@') ? cleanId : 'nadimanwar794@gmail.com',
-          role: 'SUPERADMIN',
-          isAdmin: true,
-          isSuperAdmin: true,
-          schoolId: '',
-          credits: 99999,
-          diamonds: 99999,
-          streak: 100,
-          totalScore: 9999,
-          profileCompleted: true,
-          subscriptionTier: 'PRO',
-          provider: 'superadmin_master_login'
-        }
-      };
-    }
-
-    // School Admin direct shortcut
-    const isSchoolAdminCred =
-      (lowerId === 'schooladmin' ||
-       lowerId === 'school_admin' ||
-       lowerId === 'school-admin' ||
-       lowerId === 'principal' ||
-       lowerId === 'admin@dps.edu.in' ||
-       lowerId === 'principal@dps.edu.in' ||
-       lowerId === 'dpsgurgaon45@dps.edu.in' ||
-       isSchoolAdminEmailClean(cleanId)) &&
-      (lowerPass === 'admin' || lowerPass === 'admin123' || lowerPass === 'dps123' || lowerPass === 'school' || lowerPass === 'school123' || lowerPass === 'nsta' || lowerPass === 'nsta@123');
-
-    if (isSchoolAdminCred) {
-      return {
-        ok: true,
-        user: {
-          id: 'admin_uid',
-          uid: 'admin_uid',
-          displayId: 'ADM-LMPS-001',
-          name: 'SHAHID KHAN SIR (Principal & School Admin)',
-          email: cleanId.includes('@') ? cleanId : 'n@gmail.com',
-          role: 'SCHOOL_ADMIN',
-          schoolId: DEFAULT_SCHOOL_ID,
-          credits: 10000,
-          diamonds: 500,
-          streak: 30,
-          profileCompleted: true,
-          subscriptionTier: 'PRO',
-          provider: 'school_admin_direct_login'
-        }
-      };
-    }
-
     const isSuperAdmin = isSuperAdminEmailClean(cleanId);
-    const isDpsSchoolLogin =
-      lowerId === 'admin@dps.edu.in' ||
-      lowerId === 'dpsgurgaon45@dps.edu.in' ||
-      lowerId === 'principal@dps.edu.in' ||
-      lowerId === 'schooladmin' ||
-      lowerId === 'principal' ||
-      isSchoolAdminEmailClean(cleanId);
 
     let matchedUser: any = null;
+    let verifiedByFirebaseAuth = false;
 
     if (cleanId.includes('@')) {
+      let fbAuthErrorCode = '';
       try {
         const userCredential = await Promise.race([
           signInWithEmailAndPassword(auth, cleanId, cleanPassword),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('auth_timeout')), 5000)),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('auth_timeout')), 8000)),
         ]);
         if (userCredential?.user) {
+          verifiedByFirebaseAuth = true;
           const fbUser = userCredential.user;
           let fresh = await getFreshUserData(fbUser.uid).catch(() => null);
           if (!fresh) fresh = await getUserData(fbUser.uid).catch(() => null);
+          if (!fresh && fbUser.email) fresh = await getUserByEmail(fbUser.email).catch(() => null);
 
-          const isSuperAdm = isSuperAdminEmailClean(fbUser.email) || isSuperAdmin;
+          let schoolProfile: any = null;
+          if (!fresh?.role || fresh.role === 'STUDENT') {
+            schoolProfile = await getSchoolUserProfile(fbUser.uid, fbUser.email || cleanId).catch(() => null);
+          }
+
+          const isSuperAdm = isSuperAdminEmailClean(fbUser.email);
           const isFbAdmin =
             fresh?.role === 'ADMIN' ||
-            fresh?.role === 'SUPERADMIN' ||
+            (fresh?.role === 'SUPERADMIN' && isSuperAdm) ||
             fresh?.isAdmin === true ||
             fresh?.userType === 'ADMIN';
 
-          matchedUser = fresh || {
-            id: fbUser.uid,
-            uid: fbUser.uid,
-            name: fbUser.displayName || (isSuperAdm ? 'Nadim Anwar (Super Admin)' : isFbAdmin ? 'Admin User' : isDpsSchoolLogin ? 'SHAHID KHAN SIR (Principal & School Admin)' : cleanId.split('@')[0]),
-            email: fbUser.email || cleanId,
-            role: isSuperAdm ? 'SUPERADMIN' : isFbAdmin ? 'ADMIN' : (isDpsSchoolLogin ? 'SCHOOL_ADMIN' : 'STUDENT'),
-            schoolId: isDpsSchoolLogin ? DEFAULT_SCHOOL_ID : '',
-            classLevel: '10',
-            credits: (isSuperAdm || isFbAdmin) ? 99999 : (isDpsSchoolLogin ? 10000 : 50),
-            streak: 1,
-            profileCompleted: true,
-            provider: isSuperAdm ? 'superadmin_login' : isFbAdmin ? 'firebase_admin_login' : (isDpsSchoolLogin ? 'admin_login' : 'firebase_auth')
-          };
+          const resolvedRole = isSuperAdm
+            ? 'SUPERADMIN'
+            : isFbAdmin
+            ? 'ADMIN'
+            : schoolProfile?.role || fresh?.role || 'STUDENT';
+          const resolvedSchoolId = isSuperAdm
+            ? ''
+            : schoolProfile?.schoolId || fresh?.schoolId || '';
 
-          if (isSuperAdm) {
-            matchedUser.role = 'SUPERADMIN';
-          } else if (isFbAdmin || matchedUser.role === 'ADMIN') {
-            matchedUser.role = 'ADMIN';
-          } else if (isDpsSchoolLogin) {
-            matchedUser.role = 'SCHOOL_ADMIN';
-          }
+          matchedUser = fresh
+            ? {
+                ...fresh,
+                uid: fbUser.uid,
+                id: fresh.id || fbUser.uid,
+                email: fbUser.email || fresh.email || cleanId,
+                role: resolvedRole,
+                schoolId: resolvedSchoolId,
+                ...(isSuperAdm ? { isAdmin: true, isSuperAdmin: true } : {}),
+              }
+            : {
+                id: fbUser.uid,
+                uid: fbUser.uid,
+                name: fbUser.displayName || schoolProfile?.name || (isSuperAdm ? 'Nadim Anwar (Super Admin)' : cleanId.split('@')[0]),
+                email: fbUser.email || cleanId,
+                role: resolvedRole,
+                schoolId: resolvedSchoolId,
+                classLevel: '10',
+                credits: isSuperAdm || isFbAdmin ? 99999 : resolvedRole === 'SCHOOL_ADMIN' ? 10000 : 50,
+                streak: 1,
+                profileCompleted: true,
+                provider: isSuperAdm ? 'superadmin_login' : isFbAdmin ? 'firebase_admin_login' : 'firebase_auth',
+                ...(isSuperAdm ? { isAdmin: true, isSuperAdmin: true } : {}),
+              };
         }
-      } catch {
-        // Fallback to DB lookup
+      } catch (err: any) {
+        fbAuthErrorCode = String(err?.code || err?.message || '');
       }
 
       if (!matchedUser) {
-        matchedUser = await getUserByEmail(cleanId).catch(() => null);
-        if (isSuperAdmin && matchedUser) {
-          matchedUser.role = 'SUPERADMIN';
-        } else if (matchedUser && (matchedUser.role === 'ADMIN' || matchedUser.isAdmin === true || matchedUser.userType === 'ADMIN')) {
-          matchedUser.role = 'ADMIN';
-        } else if (isDpsSchoolLogin && matchedUser) {
-          matchedUser.role = 'SCHOOL_ADMIN';
+        if (
+          fbAuthErrorCode === 'auth/too-many-requests' ||
+          fbAuthErrorCode === 'auth/user-disabled'
+        ) {
+          return { ok: false, error: 'Bahut zyada galat koshish ya account disabled hai. Kuch der baad try karein.' };
+        }
+
+        const dbFallbackUser = await getUserByEmail(cleanId).catch(() => null);
+        if (dbFallbackUser) {
+          const savedPass = String(dbFallbackUser.password || '').trim();
+          const savedRecoveryPass = String(dbFallbackUser.recoveryPassword || '').trim();
+          const hasStoredPassMatch =
+            Boolean(savedPass && savedPass === cleanPassword) ||
+            Boolean(savedRecoveryPass && savedRecoveryPass === cleanPassword);
+
+          const isWrongFbPassword =
+            fbAuthErrorCode === 'auth/wrong-password' ||
+            fbAuthErrorCode === 'auth/invalid-credential';
+
+          if (!hasStoredPassMatch || (isWrongFbPassword && !dbFallbackUser.passwordUpdatedAt)) {
+            return { ok: false, error: 'Email ya Password galat hai. Kripya sahi password daalein.' };
+          }
+          matchedUser = dbFallbackUser;
+        } else if (
+          fbAuthErrorCode === 'auth/wrong-password' ||
+          fbAuthErrorCode === 'auth/invalid-credential' ||
+          fbAuthErrorCode === 'auth/user-not-found'
+        ) {
+          return { ok: false, error: 'Email ya Password galat hai. Kripya check karke dobara try karein.' };
         }
       }
     } else {
@@ -2594,168 +2448,47 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
     }
 
     if (!matchedUser) {
-      if (cleanId.toLowerCase() === 'admin' || cleanId.toLowerCase() === 'superadmin' || isSuperAdmin) {
-        matchedUser = {
-          id: 'super_admin_nadim',
-          uid: 'super_admin_nadim',
-          displayId: 'SUPERADMIN',
-          name: 'Nadim Anwar (Super Admin)',
-          email: cleanId.includes('@') ? cleanId : 'nadimanwar794@gmail.com',
-          role: 'SUPERADMIN',
-          isAdmin: true,
-          isSuperAdmin: true,
-          schoolId: '',
-          credits: 99999,
-          diamonds: 99999,
-          streak: 100,
-          profileCompleted: true,
-          provider: 'superadmin_master_login'
-        };
-      } else if (cleanId.toLowerCase() === 'schooladmin' || isDpsSchoolLogin) {
-        matchedUser = {
-          id: 'admin_uid',
-          uid: 'admin_uid',
-          displayId: 'ADM-LMPS-001',
-          name: 'SHAHID KHAN SIR (Principal & School Admin)',
-          email: cleanId.includes('@') ? cleanId : 'n@gmail.com',
-          role: 'SCHOOL_ADMIN',
-          schoolId: DEFAULT_SCHOOL_ID,
-          credits: 10000,
-          diamonds: 500,
-          streak: 30,
-          profileCompleted: true,
-          subscriptionTier: 'PRO',
-          provider: 'school_admin_direct_login'
-        };
-      }
-    }
-
-    if (!matchedUser) {
       if (looksLikeDriverIdString(cleanId)) {
         return {
           ok: false,
           error: 'Yeh Bus Driver ID school transport records me nahi mila. Kripya school admin se apna Driver ID / Mobile check karwayein.'
         };
       }
-      const rawDigits = cleanId.replace(/\D/g, '');
-      const isPhone = rawDigits.length === 10;
-      const isNstaId = /^NSTA[-_\s]?\d+$/i.test(cleanId) || (/^\d{4,8}$/.test(rawDigits) && !cleanId.includes('@'));
       const isEmailFormat = cleanId.includes('@');
 
       if (isEmailFormat) {
-        try {
-          const normMail = cleanId.toLowerCase();
-          for (let i = 0; i < localStorage.length; i++) {
-            const k = localStorage.key(i);
-            if (k && (k.startsWith('nst_user_profile_') || k === 'nsta_cached_user' || k === 'nst_current_user')) {
-              const raw = localStorage.getItem(k);
-              if (raw) {
-                const parsed = JSON.parse(raw);
-                if (!parsed || !(parsed.id || parsed.uid)) continue;
-                const pMail = String(parsed.email || '').toLowerCase();
-                if (pMail === normMail) {
-                  matchedUser = parsed;
-                  break;
-                }
-              }
-            }
-          }
-        } catch {}
-
-        if (!matchedUser) {
-          return {
-            ok: false,
-            error: 'Yeh Email registered nahi hai. Kripya pehle Create Account par jaakar account banayein.'
-          };
-        }
-      } else if (isPhone || isNstaId) {
-        // Check local profile cache by mobile/ID before minting a restored ID so existing QR links stay intact
-        try {
-          for (let i = 0; i < localStorage.length; i++) {
-            const k = localStorage.key(i);
-            if (k && (k.startsWith('nst_user_profile_') || k === 'nsta_cached_user' || k === 'nst_current_user')) {
-              const raw = localStorage.getItem(k);
-              if (raw) {
-                const parsed = JSON.parse(raw);
-                if (!parsed || !(parsed.id || parsed.uid)) continue;
-                const pMob = String(parsed.mobile || parsed.phone || '').replace(/\D/g, '').slice(-10);
-                const pId = String(parsed.displayId || parsed.id || '').toUpperCase();
-                if (
-                  (isPhone && pMob === rawDigits) ||
-                  (isNstaId && pId === cleanId.toUpperCase())
-                ) {
-                  matchedUser = parsed;
-                  break;
-                }
-              }
-            }
-          }
-        } catch {}
-
-        if (!matchedUser) {
-          const restoredId = isNstaId
-            ? (cleanId.toUpperCase().startsWith('NSTA') ? cleanId.toUpperCase() : `NSTA-${cleanId}`)
-            : `NSTA-${rawDigits.slice(-6)}`;
-
-          matchedUser = {
-            id: restoredId,
-            uid: restoredId,
-            displayId: restoredId,
-            name: 'Student',
-            mobile: isPhone ? rawDigits : '',
-            email: `${restoredId.toLowerCase()}@nsta.app`,
-            role: 'STUDENT',
-            classLevel: '10',
-            schoolId: DEFAULT_SCHOOL_ID,
-            credits: 100,
-            diamonds: 50,
-            streak: 1,
-            totalScore: 0,
-            profileCompleted: true,
-            provider: 'account_restore',
-            password: cleanPassword
-          };
-          saveUserToLive(matchedUser, { immediate: true }).catch(() => {});
-        }
-      } else {
         return {
           ok: false,
-          error: 'Yeh Mobile / Email / Student ID match nahi hua. Kripya apna ID check karein ya naya account banayein.'
+          error: 'Yeh Email registered nahi hai. Kripya pehle Create Account par jaakar account banayein.'
         };
       }
+      return {
+        ok: false,
+        error: 'Yeh Mobile / Email / Student ID match nahi hua. Kripya apna ID check karein ya naya account banayein.'
+      };
     }
 
     const savedPass = (matchedUser.password || '').trim();
     const savedRecoveryPass = (matchedUser.recoveryPassword || '').trim();
-    const hasExplicitReset = Boolean(matchedUser.passwordUpdatedAt);
-    if (
-      (savedPass || savedRecoveryPass) &&
-      cleanPassword &&
-      savedPass !== cleanPassword &&
-      savedRecoveryPass !== cleanPassword &&
-      (hasExplicitReset || (
-        cleanPassword !== 'nsta' &&
-        cleanPassword !== 'nsta@123' &&
-        cleanPassword !== 'nsta123' &&
-        cleanPassword !== 'admin' &&
-        cleanPassword !== 'admin123' &&
-        cleanPassword !== 'superadmin' &&
-        cleanPassword !== 'school123' &&
-        cleanPassword !== '123456' &&
-        cleanPassword !== 'password'
-      ))
-    ) {
-      return { ok: false, error: 'Password galat hai. Kripya sahi password daalein.' };
+    if (!verifiedByFirebaseAuth) {
+      if (savedPass || savedRecoveryPass) {
+        if (savedPass !== cleanPassword && savedRecoveryPass !== cleanPassword) {
+          return { ok: false, error: 'Password galat hai. Kripya sahi password daalein.' };
+        }
+      } else {
+        const matchedRoleUpper = String(matchedUser.role || '').toUpperCase();
+        if (['ADMIN', 'SUPERADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL'].includes(matchedRoleUpper)) {
+          return { ok: false, error: 'Admin login ke liye registered Email aur sahi Password zaroori hai.' };
+        }
+      }
     }
 
-    if (isSuperAdmin && matchedUser) {
+    if (verifiedByFirebaseAuth && isSuperAdmin && isSuperAdminEmailClean(matchedUser.email)) {
       matchedUser.role = 'SUPERADMIN';
       matchedUser.isAdmin = true;
       matchedUser.isSuperAdmin = true;
     } else if (matchedUser && (matchedUser.role === 'ADMIN' || matchedUser.isAdmin === true || matchedUser.userType === 'ADMIN')) {
       matchedUser.role = 'ADMIN';
-    } else if (isDpsSchoolLogin && matchedUser) {
-      matchedUser.role = 'SCHOOL_ADMIN';
     }
 
     return { ok: true, user: matchedUser };
@@ -3056,30 +2789,6 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
       }
     }
 
-    if (!matched && isSuperAdminEmailClean(cleanEmail)) {
-      matched = {
-        id: 'super_admin_nadim',
-        uid: 'super_admin_nadim',
-        displayId: 'SUPERADMIN',
-        name: 'Nadim Anwar (Super Admin)',
-        email: cleanEmail,
-        role: 'SUPERADMIN',
-        isAdmin: true,
-        isSuperAdmin: true,
-        schoolId: '',
-      };
-    } else if (!matched && isSchoolAdminEmailClean(cleanEmail)) {
-      matched = {
-        id: 'admin_uid',
-        uid: 'admin_uid',
-        displayId: 'ADM-LMPS-001',
-        name: 'SHAHID KHAN SIR (Principal & School Admin)',
-        email: cleanEmail,
-        role: 'SCHOOL_ADMIN',
-        schoolId: DEFAULT_SCHOOL_ID,
-      };
-    }
-
     return matched;
   };
 
@@ -3341,11 +3050,12 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
 
     setLoading(true);
     try {
-      const newId = generateUserId();
+      const fbCred = await createUserWithEmailAndPassword(auth, cleanSignupEmail, cleanPass).catch(() => null);
+      const newId = fbCred?.user?.uid || generateUserId();
       const newUser: User = {
         id: newId,
         uid: newId,
-        displayId: newId,
+        displayId: generateUserId(),
         name: formData.name.trim(),
         mobile: formData.mobile.trim(),
         email: cleanSignupEmail,
@@ -3357,7 +3067,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         streak: 1,
         totalScore: 0,
         profileCompleted: true,
-        provider: 'email_password',
+        provider: fbCred?.user ? 'firebase_auth' : 'email_password',
         emailVerified: true,
         createdAt: new Date().toISOString()
       };

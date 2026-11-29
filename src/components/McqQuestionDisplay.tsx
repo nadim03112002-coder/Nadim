@@ -27,7 +27,7 @@ import {
 import { MCQItem, MCQQuestionType } from '../types';
 import { inlineMd, parseMcqQuestion, shouldShowMcqOptions } from '../utils/mcqRender';
 import { getMcqOptions } from '../utils/mcqStructure';
-import { renderMathInHtml } from '../utils/mathUtils';
+import { renderMathInHtml, sanitizeHtmlForRender } from '../utils/mathUtils';
 import { resolveTelegramUrl } from '../services/telegramStorageService';
 import {
   detectQuestionType,
@@ -221,7 +221,7 @@ const McqQuestionDisplay: React.FC<Props> = ({
       {processedQuestionHtml && (
         <div
           className={`${questionClassName} leading-relaxed`}
-          dangerouslySetInnerHTML={{ __html: processedQuestionHtml }}
+          dangerouslySetInnerHTML={{ __html: sanitizeHtmlForRender(processedQuestionHtml) }}
         />
       )}
 
@@ -393,7 +393,7 @@ const McqQuestionDisplay: React.FC<Props> = ({
                 <span className="w-5 h-5 rounded-md bg-teal-600 text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">
                   {i + 1}
                 </span>
-                <div className="flex-1" dangerouslySetInnerHTML={{ __html: cleanText }} />
+                <div className="flex-1" dangerouslySetInnerHTML={{ __html: sanitizeHtmlForRender(cleanText) }} />
               </div>
             );
           })}
@@ -421,7 +421,7 @@ const McqQuestionDisplay: React.FC<Props> = ({
                 <span className="font-black text-cyan-700 dark:text-cyan-300 mr-2">
                   कथन {i === 0 ? 'I' : i === 1 ? 'II' : i + 1}:
                 </span>
-                <span dangerouslySetInnerHTML={{ __html: cleanText }} />
+                <span dangerouslySetInnerHTML={{ __html: sanitizeHtmlForRender(cleanText) }} />
               </div>
             );
           })}
@@ -435,7 +435,7 @@ const McqQuestionDisplay: React.FC<Props> = ({
             <div
               key={i}
               className={statementClassName}
-              dangerouslySetInnerHTML={{ __html: s }}
+              dangerouslySetInnerHTML={{ __html: sanitizeHtmlForRender(s) }}
             />
           ))}
         </div>
@@ -447,7 +447,7 @@ const McqQuestionDisplay: React.FC<Props> = ({
           className={`${questionClassName} mt-2.5 font-bold ${
             isDark ? 'text-indigo-200' : 'text-slate-900'
           }`}
-          dangerouslySetInnerHTML={{ __html: isNegative ? highlightNegativeInText(suffixHtml) : suffixHtml }}
+          dangerouslySetInnerHTML={{ __html: sanitizeHtmlForRender(isNegative ? highlightNegativeInText(suffixHtml) : suffixHtml) }}
         />
       )}
 

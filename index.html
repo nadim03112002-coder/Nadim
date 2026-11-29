@@ -35,11 +35,6 @@
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
     <noscript><link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
     <script>
-      // Start the app splash clock before the React bundle begins loading.
-      // The HTML fallback below covers the gap between the native PWA splash
-      // and React mounting without introducing a blank frame.
-      window.__nstaBootStartedAt = Date.now();
-
       // Suppress cross-origin opaque script errors and Vite dev-server HMR / WebSocket connection errors
       function isIgnoredError(msg) {
         if (!msg) return true;
@@ -79,114 +74,10 @@
         }
       });
     </script>
-    <style>
-      #pre-react-splash {
-        position: fixed;
-        inset: 0;
-        z-index: 9999999;
-        width: 100%;
-        height: 100%;
-        min-height: 100dvh;
-        box-sizing: border-box;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        overflow: hidden;
-        color: #e2e8f0;
-        font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
-        user-select: none;
-        background: #070B14;
-        background-color: #070B14;
-      }
-      .pre-aurora-stage {
-        position: relative;
-        width: 18rem;
-        height: 18rem;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        pointer-events: none;
-      }
-      .pre-aurora-orb {
-        position: absolute;
-        width: 11rem;
-        height: 11rem;
-        border-radius: 9999px;
-        filter: blur(54px);
-        opacity: 0;
-      }
-      .pre-orb-indigo {
-        background: radial-gradient(circle, rgba(99, 102, 241, 0.72), transparent 70%);
-        animation: preOrbInTL 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-      }
-      .pre-orb-cyan {
-        background: radial-gradient(circle, rgba(6, 182, 212, 0.68), transparent 70%);
-        animation: preOrbInTR 0.85s cubic-bezier(0.16, 1, 0.3, 1) 0.05s forwards;
-      }
-      .pre-orb-amber {
-        background: radial-gradient(circle, rgba(245, 158, 11, 0.7), transparent 70%);
-        animation: preOrbInBL 0.85s cubic-bezier(0.16, 1, 0.3, 1) 0.08s forwards;
-      }
-      .pre-orb-rose {
-        background: radial-gradient(circle, rgba(244, 63, 94, 0.56), transparent 70%);
-        animation: preOrbInBR 0.85s cubic-bezier(0.16, 1, 0.3, 1) 0.12s forwards;
-      }
-      @keyframes preOrbInTL {
-        0% { opacity: 0; transform: translate3d(-45vw, -30vh, 0) scale(0.6); }
-        100% { opacity: 0.75; transform: translate3d(-2rem, -1.5rem, 0) scale(1); }
-      }
-      @keyframes preOrbInTR {
-        0% { opacity: 0; transform: translate3d(45vw, -30vh, 0) scale(0.6); }
-        100% { opacity: 0.7; transform: translate3d(2rem, -1.2rem, 0) scale(1); }
-      }
-      @keyframes preOrbInBL {
-        0% { opacity: 0; transform: translate3d(-45vw, 30vh, 0) scale(0.6); }
-        100% { opacity: 0.72; transform: translate3d(-1.5rem, 1.8rem, 0) scale(1); }
-      }
-      @keyframes preOrbInBR {
-        0% { opacity: 0; transform: translate3d(45vw, 30vh, 0) scale(0.6); }
-        100% { opacity: 0.6; transform: translate3d(1.8rem, 1.5rem, 0) scale(1); }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        .pre-aurora-orb {
-          animation: none !important;
-          opacity: 0.45 !important;
-          transform: none !important;
-        }
-      }
-    </style>
   </head>
   <body style="margin:0;background-color:#070B14;">
     <div id="root">
     </div>
-    <div id="pre-react-splash" aria-hidden="true">
-      <div class="pre-aurora-stage">
-        <div class="pre-aurora-orb pre-orb-indigo"></div>
-        <div class="pre-aurora-orb pre-orb-cyan"></div>
-        <div class="pre-aurora-orb pre-orb-amber"></div>
-        <div class="pre-aurora-orb pre-orb-rose"></div>
-      </div>
-    </div>
-    <script>
-      window.__nstaReactMounted = false;
-      window.hidePreReactSplash = function() {
-        if (window.__nstaReactMounted) return;
-        window.__nstaReactMounted = true;
-        var splash = document.getElementById('pre-react-splash');
-        if (splash) {
-          splash.style.transition = 'opacity 0.22s ease';
-          splash.style.opacity = '0';
-          setTimeout(function() {
-            try { splash.remove(); } catch(e) {}
-          }, 220);
-        }
-      };
-
-      // Safety fallback timeout in case React takes too long on ultra-slow 2G
-      setTimeout(function() {
-        if (window.hidePreReactSplash) window.hidePreReactSplash();
-      }, 2500);
-    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

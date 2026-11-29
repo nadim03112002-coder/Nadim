@@ -1,5 +1,6 @@
 import { rtdb } from "../firebase";
 import { ref, set } from "firebase/database";
+import { authFetch } from "./authFetch";
 
 export interface LinkedStudentPushPayload {
   id: string;
@@ -173,19 +174,23 @@ export async function enableSchoolPushForUser(params: {
       (typeof localStorage !== "undefined" ? localStorage.getItem("nst_active_school_id") || "" : "");
 
     const deviceId = getOrCreatePushDeviceId();
-    const saveRes = await fetch("/api/school-push/subscribe", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        userId: params.userId || "guest",
-        schoolId: resolvedSchoolId || undefined,
-        deviceId: deviceId || undefined,
-        subscription: sub.toJSON(),
-        students: params.students,
-        autoMonthlyEnabled: true,
-        replaceStudents: Boolean(params.replaceStudents),
-      }),
-    });
+    const saveRes = await authFetch(
+      "/api/school-push/subscribe",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId: params.userId || "guest",
+          schoolId: resolvedSchoolId || undefined,
+          deviceId: deviceId || undefined,
+          subscription: sub.toJSON(),
+          students: params.students,
+          autoMonthlyEnabled: true,
+          replaceStudents: Boolean(params.replaceStudents),
+        }),
+      },
+      { allowAnonymous: true }
+    );
 
     if (!saveRes.ok) {
       return { ok: false, error: "Push subscription save karne me samasya aayi." };
@@ -254,11 +259,15 @@ export async function disableSchoolPushForUser(userId: string): Promise<void> {
     const swReg = await navigator.serviceWorker.getRegistration("/");
     const sub = await swReg?.pushManager.getSubscription();
     if (sub) {
-      await fetch("/api/school-push/unsubscribe", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ endpoint: sub.endpoint }),
-      }).catch(() => {});
+      await authFetch(
+        "/api/school-push/unsubscribe",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ endpoint: sub.endpoint }),
+        },
+        { allowAnonymous: true }
+      ).catch(() => {});
     }
   } catch {}
 }
@@ -289,7 +298,7 @@ export async function syncStudentFeeDueForPush(item: {
   monthlyFee?: number;
 }): Promise<void> {
   try {
-    await fetch("/api/school-push/sync-dues", {
+    await authFetch("/api/school-push/sync-dues", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(item),
@@ -491,7 +500,7 @@ export async function sendSchoolPushNotification(payload: {
 
   // 2. Dispatch server WebPush + Firebase Cloud Messaging (FCM v1)
   try {
-    const res = await fetch("/api/school-push/send", {
+    const res = await authFetch("/api/school-push/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -536,7 +545,7 @@ export async function triggerMonthlySchoolFeePush(payload: {
   }>;
 }): Promise<{ delivered: number; matchedStudents: number }> {
   try {
-    const res = await fetch("/api/school-push/trigger-monthly", {
+    const res = await authFetch("/api/school-push/trigger-monthly", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),

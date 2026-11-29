@@ -1,13 +1,16 @@
 import crypto from "crypto";
 import {
   getKvDocFromSupabase,
+  getServerSecretDoc,
   patchKvDocInSupabase,
   upsertKvDocInSupabase,
+  upsertServerSecretDoc,
 } from "./_supabaseServer.js";
-
-const RTDB_BASE_URL =
-  process.env.FIREBASE_DATABASE_URL ||
-  "https://nst2512-6a2e4-default-rtdb.asia-southeast1.firebasedatabase.app";
+import {
+  rtdbAdminFetch,
+  rtdbAdminPatch,
+  rtdbAdminPut,
+} from "./_firebaseAdminAuth.js";
 
 export interface RazorpaySchoolConfig {
   schoolId: string;
@@ -69,70 +72,87 @@ function cleanRtdbKey(raw: string): string {
   return String(raw || "").trim().replace(/[.#$[\]/]/g, "_");
 }
 
+function isSensitiveSecretPath(rtdbPath: string): boolean {
+  return (
+    rtdbPath.startsWith("school_payment_configs/") ||
+    rtdbPath.startsWith("school_payment_orders/")
+  );
+}
+
 async function rtdbGet<T = any>(rtdbPath: string): Promise<T | null> {
+  if (rtdbPath.startsWith("school_payment_configs/")) {
+    const secretVal = await getServerSecretDoc<T>(rtdbPath);
+    if (secretVal !== null) return secretVal;
+    const adminRtdbVal = await rtdbAdminFetch<T>(rtdbPath);
+    if (adminRtdbVal && typeof adminRtdbVal === "object") {
+      void upsertServerSecretDoc(rtdbPath, adminRtdbVal as Record<string, any>);
+      return adminRtdbVal;
+    }
+    return null;
+  }
+
+  if (rtdbPath.startsWith("school_payment_orders/")) {
+    const secretVal = await getServerSecretDoc<T>(rtdbPath);
+    if (secretVal !== null) return secretVal;
+    const adminRtdbVal = await rtdbAdminFetch<T>(rtdbPath);
+    if (adminRtdbVal && typeof adminRtdbVal === "object") {
+      void upsertServerSecretDoc(rtdbPath, adminRtdbVal as Record<string, any>);
+      return adminRtdbVal;
+    }
+    const legacyKvVal = await getKvDocFromSupabase<T>(rtdbPath);
+    if (legacyKvVal !== null) return legacyKvVal;
+    return null;
+  }
+
   const sbVal = await getKvDocFromSupabase<T>(rtdbPath);
   if (sbVal !== null) return sbVal;
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(`${RTDB_BASE_URL}/${rtdbPath}.json`, {
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const val = (await res.json()) as T;
-    if (val && typeof val === "object") {
-      void upsertKvDocInSupabase(rtdbPath, val as Record<string, any>);
-    }
-    return val;
-  } catch {
-    return null;
+  const val = await rtdbAdminFetch<T>(rtdbPath);
+  if (val && typeof val === "object") {
+    void upsertKvDocInSupabase(rtdbPath, val as Record<string, any>);
   }
+  return val;
 }
 
 async function rtdbPut(rtdbPath: string, payload: unknown): Promise<boolean> {
+  if (isSensitiveSecretPath(rtdbPath)) {
+    const secretOk =
+      payload && typeof payload === "object"
+        ? await upsertServerSecretDoc(rtdbPath, payload as Record<string, any>)
+        : false;
+    const rtdbOk = await rtdbAdminPut(rtdbPath, payload);
+    return secretOk || rtdbOk;
+  }
+
   const sbOk =
     payload && typeof payload === "object"
       ? await upsertKvDocInSupabase(rtdbPath, payload as Record<string, any>)
       : false;
-
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(`${RTDB_BASE_URL}/${rtdbPath}.json`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    return sbOk || res.ok;
-  } catch {
-    return sbOk;
-  }
+  const rtdbOk = await rtdbAdminPut(rtdbPath, payload);
+  return sbOk || rtdbOk;
 }
 
 async function rtdbPatch(rtdbPath: string, payload: unknown): Promise<boolean> {
+  if (isSensitiveSecretPath(rtdbPath)) {
+    const existing =
+      (await getServerSecretDoc<Record<string, any>>(rtdbPath)) ||
+      (await rtdbAdminFetch<Record<string, any>>(rtdbPath)) ||
+      {};
+    const merged =
+      payload && typeof payload === "object"
+        ? { ...existing, ...(payload as Record<string, any>) }
+        : existing;
+    const secretOk = await upsertServerSecretDoc(rtdbPath, merged);
+    const rtdbOk = await rtdbAdminPatch(rtdbPath, payload);
+    return secretOk || rtdbOk;
+  }
+
   const sbOk =
     payload && typeof payload === "object"
       ? await patchKvDocInSupabase(rtdbPath, payload as Record<string, any>)
       : false;
-
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(`${RTDB_BASE_URL}/${rtdbPath}.json`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-    return sbOk || res.ok;
-  } catch {
-    return sbOk;
-  }
+  const rtdbOk = await rtdbAdminPatch(rtdbPath, payload);
+  return sbOk || rtdbOk;
 }
 
 function timingSafeHexEqual(a: string, b: string): boolean {
@@ -431,6 +451,73 @@ export async function createSchoolRazorpayOrder(input: {
       if (serverDue > 0) {
         baseAmount = Math.max(serverDue, requestedBaseAmount);
       }
+    }
+  } else if (purpose === "store_order") {
+    let computedStoreTotal = 0;
+    const verifiedItems: any[] = [];
+    for (const rawItem of input.storeItems || []) {
+      const itemId = String(rawItem?.itemId || "").trim();
+      const qty = Math.floor(Number(rawItem?.quantity || 0));
+      if (!itemId || !Number.isFinite(qty) || qty <= 0) {
+        return {
+          status: 400,
+          body: { ok: false, error: "Invalid store item or quantity" },
+        };
+      }
+      const catalogItem = await rtdbGet<any>(
+        `schools/${cleanRtdbKey(schoolId)}/store_items/${cleanRtdbKey(itemId)}`
+      );
+      if (catalogItem && typeof catalogItem === "object") {
+        const unitPrice = Math.round(Number(catalogItem.salePrice ?? catalogItem.price ?? 0));
+        if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
+          return {
+            status: 400,
+            body: { ok: false, error: `Invalid catalog price for item ${catalogItem.name || itemId}` },
+          };
+        }
+        const subtotal = unitPrice * qty;
+        computedStoreTotal += subtotal;
+        verifiedItems.push({
+          ...rawItem,
+          itemId,
+          itemName: String(catalogItem.name || rawItem.itemName || "Store Item"),
+          quantity: qty,
+          unitPrice,
+          subtotal,
+        });
+      } else {
+        const fallbackUnit = Math.round(Number(rawItem?.unitPrice || 0));
+        if (!Number.isFinite(fallbackUnit) || fallbackUnit <= 0) {
+          return {
+            status: 400,
+            body: { ok: false, error: "Store item price invalid" },
+          };
+        }
+        computedStoreTotal += fallbackUnit * qty;
+        verifiedItems.push({ ...rawItem, quantity: qty, unitPrice: fallbackUnit, subtotal: fallbackUnit * qty });
+      }
+    }
+    if (computedStoreTotal <= 0) {
+      return {
+        status: 400,
+        body: { ok: false, error: "Store order total must be positive" },
+      };
+    }
+    input.storeItems = verifiedItems;
+    baseAmount = Math.max(computedStoreTotal, requestedBaseAmount);
+  } else if (purpose === "admission_fee" && input.classId) {
+    const classDoc = await rtdbGet<any>(
+      `schools/${cleanRtdbKey(schoolId)}/classes/${cleanRtdbKey(input.classId)}`
+    );
+    const configuredAdmFee = Math.round(Number(classDoc?.feeStructure?.admissionFee || 0));
+    if (configuredAdmFee > 0 && requestedBaseAmount < configuredAdmFee) {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: `Admission fee (₹${configuredAdmFee.toLocaleString("en-IN")}) se kam payment nahi ki ja sakti.`,
+        },
+      };
     }
   }
 
@@ -1066,12 +1153,12 @@ export async function handleSchoolRazorpayWebhook(params: {
 
   const targetSchoolId = order.schoolId || String(querySchoolId || "").trim();
   const cfg = await getSchoolRazorpayConfigRaw(targetSchoolId);
-  const secretToVerify = cfg?.webhookSecret || cfg?.keySecret || "";
+  const secretToVerify = String(cfg?.webhookSecret || "").trim();
 
   if (!secretToVerify) {
     return {
       status: 400,
-      body: { ok: false, error: "Webhook secret not configured for school" },
+      body: { ok: false, error: "Dedicated Webhook Secret is not configured for this school" },
     };
   }
 

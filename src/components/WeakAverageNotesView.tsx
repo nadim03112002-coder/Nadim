@@ -8,7 +8,7 @@ import { SpeakButton } from './SpeakButton';
 import { DEFAULT_SUBJECTS } from '../constants';
 import { formatMcqNotes, findRelevantNote } from '../utils/noteFormatter';
 import { ChunkedNotesReader } from './ChunkedNotesReader';
-import { renderMathInHtml } from '../utils/mathUtils';
+import { renderMathInHtml, sanitizeHtmlForRender } from '../utils/mathUtils';
 
 interface Props {
     user: User;
@@ -130,9 +130,9 @@ export const WeakAverageNotesView: React.FC<Props> = ({ user, topics, onClose, o
                         content = "<p>Content not available.</p>";
                     }
 
-                    const tempDiv = document.createElement("div");
-                    tempDiv.innerHTML = content;
-                    plainText = tempDiv.textContent || tempDiv.innerText || "";
+                    const sanitizedContent = sanitizeHtmlForRender(content);
+                    const parsedDoc = new DOMParser().parseFromString(sanitizedContent, "text/html");
+                    plainText = parsedDoc.body?.textContent || "";
 
                     loaded.push({ ...topic, content, plainText });
 

@@ -1,4 +1,15 @@
 import katex from 'katex';
+import DOMPurify from 'dompurify';
+
+export const sanitizeHtmlForRender = (html: string): string => {
+  if (!html) return '';
+  if (typeof window === 'undefined') return html;
+  return DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true, mathMl: true, svg: true },
+    ADD_ATTR: ['aria-hidden', 'encoding', 'xmlns', 'style'],
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'textarea', 'select'],
+  });
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Plain-text node processor
@@ -203,7 +214,7 @@ export const renderMathInHtml = (html: string): string => {
     return text;
   });
 
-  return out;
+  return sanitizeHtmlForRender(out);
 };
 
 /**
@@ -222,9 +233,11 @@ export const formatExplanationHtml = (raw: string): string => {
     // No bullet structure — just render as-is
     return renderMathInHtml(cleaned);
   }
-  return parts
-    .map(p => `<p style="margin:0 0 0.5em 0;">${renderMathInHtml(p.trim())}</p>`)
-    .join('');
+  return sanitizeHtmlForRender(
+    parts
+      .map(p => `<p style="margin:0 0 0.5em 0;">${renderMathInHtml(p.trim())}</p>`)
+      .join('')
+  );
 };
 
 /**

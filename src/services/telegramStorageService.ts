@@ -9,6 +9,7 @@
  */
 
 import { sbSetDocument } from './supabaseDbAdapter';
+import { authFetch, getFirebaseAuthHeaders } from '../utils/authFetch';
 
 const _env = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
 
@@ -270,6 +271,7 @@ async function uploadViaServerProxyOnce(
 ): Promise<TelegramUploadResult> {
   const mimeType = blob.type || 'application/octet-stream';
   const fallbacksHeader = fallbackChatIds.join(',');
+  const authHeaders = await getFirebaseAuthHeaders({}, { allowAnonymous: true });
 
   if (typeof XMLHttpRequest !== 'undefined') {
     return new Promise<TelegramUploadResult>((resolve, reject) => {
@@ -333,6 +335,9 @@ async function uploadViaServerProxyOnce(
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
       xhr.setRequestHeader('X-File-Name', encodeURIComponent(fileName));
       xhr.setRequestHeader('X-Mime-Type', mimeType);
+      if (authHeaders.Authorization) {
+        xhr.setRequestHeader('Authorization', authHeaders.Authorization);
+      }
       if (targetChatId) {
         xhr.setRequestHeader('X-Chat-Id', targetChatId);
       }
@@ -351,6 +356,7 @@ async function uploadViaServerProxyOnce(
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const headers: Record<string, string> = {
+      ...authHeaders,
       'Content-Type': 'application/octet-stream',
       'X-File-Name': encodeURIComponent(fileName),
       'X-Mime-Type': mimeType,
@@ -545,16 +551,20 @@ async function uploadViaChunkedTelegramStaging(
         const start = idx * TELEGRAM_STAGE_CHUNK_BYTES;
         const end = Math.min(blob.size, start + TELEGRAM_STAGE_CHUNK_BYTES);
         const slice = blob.slice(start, end);
-        const res = await fetch('/api/telegram/stage-chunk', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'X-Upload-Id': uploadId,
-            'X-Chunk-Index': String(idx),
-            'X-Total-Chunks': String(chunkCount),
+        const res = await authFetch(
+          '/api/telegram/stage-chunk',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'X-Upload-Id': uploadId,
+              'X-Chunk-Index': String(idx),
+              'X-Total-Chunks': String(chunkCount),
+            },
+            body: slice,
           },
-          body: slice,
-        });
+          { allowAnonymous: true }
+        );
         if (!res.ok) {
           const errData = await res.json().catch(() => null);
           const err: any = new Error(errData?.error || `Chunk ${idx + 1} upload fail (${res.status})`);
@@ -572,20 +582,24 @@ async function uploadViaChunkedTelegramStaging(
 
   if (opts.onProgress) opts.onProgress(88);
 
-  const commitRes = await fetch('/api/telegram/stage-commit', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      uploadId,
-      chunkCount,
-      fileName,
-      mimeType,
-      caption: opts.caption,
-      chatId: targetChatId || undefined,
-      fallbackChatIds,
-      allowVaultFallback: true,
-    }),
-  });
+  const commitRes = await authFetch(
+    '/api/telegram/stage-commit',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uploadId,
+        chunkCount,
+        fileName,
+        mimeType,
+        caption: opts.caption,
+        chatId: targetChatId || undefined,
+        fallbackChatIds,
+        allowVaultFallback: true,
+      }),
+    },
+    { allowAnonymous: true }
+  );
 
   const data = await commitRes.json().catch(() => null);
   if (!commitRes.ok || !data?.ok || !data?.fileId) {
@@ -834,7 +848,7 @@ export async function sendTelegramChatMessage(
   options?: { chatId?: string; replyToMessageId?: number; parseMode?: string }
 ): Promise<{ ok: boolean; result?: any; error?: string }> {
   try {
-    const res = await fetch('/api/telegram/sendMessage', {
+    const res = await authFetch('/api/telegram/sendMessage', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

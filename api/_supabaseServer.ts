@@ -65,6 +65,64 @@ async function sbRestFetch(
   }
 }
 
+export function isSupabaseServiceRoleConfigured(): boolean {
+  return getServerSupabaseConfig().isServiceRole;
+}
+
+export async function getServerSecretDoc<T = any>(
+  secretKey: string,
+  timeoutMs = 4500
+): Promise<T | null> {
+  const { isServiceRole } = getServerSupabaseConfig();
+  if (!isServiceRole) return null;
+  const cleanKey = String(secretKey || "").trim();
+  if (!cleanKey) return null;
+  const res = await sbRestFetch(
+    `server_secrets?key=eq.${encodeURIComponent(cleanKey)}&select=data&limit=1`,
+    { method: "GET" },
+    timeoutMs
+  );
+  if (!res?.ok) return null;
+  const rows = (await res.json().catch(() => null)) as any[];
+  return Array.isArray(rows) && rows[0]?.data !== undefined ? (rows[0].data as T) : null;
+}
+
+export async function upsertServerSecretDoc(
+  secretKey: string,
+  payload: Record<string, any>,
+  timeoutMs = 4500
+): Promise<boolean> {
+  const { isServiceRole } = getServerSupabaseConfig();
+  if (!isServiceRole) return false;
+  const cleanKey = String(secretKey || "").trim();
+  if (!cleanKey) return false;
+  const res = await sbRestFetch(
+    "server_secrets?on_conflict=key",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Prefer: "resolution=merge-duplicates,return=minimal",
+      },
+      body: JSON.stringify({
+        key: cleanKey,
+        data: payload || {},
+        updated_at: new Date().toISOString(),
+      }),
+    },
+    timeoutMs
+  );
+  return Boolean(res?.ok);
+}
+
+export async function patchServerSecretDoc(
+  secretKey: string,
+  patch: Record<string, any>
+): Promise<boolean> {
+  const existing = (await getServerSecretDoc<Record<string, any>>(secretKey)) || {};
+  return upsertServerSecretDoc(secretKey, { ...existing, ...patch });
+}
+
 export async function supabaseServerKeepalive(): Promise<{ ok: boolean; status: number; usingServiceRole: boolean }> {
   const { isServiceRole } = getServerSupabaseConfig();
   const res = await sbRestFetch("kv_documents?select=path&limit=1", { method: "GET" });

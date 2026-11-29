@@ -44,6 +44,7 @@ import {
   fetchFcmTokensFromSupabase,
   fetchWebpushDuesFromSupabase,
   fetchWebpushSubsFromSupabase,
+  getServerSecretDoc,
   getWebpushSubFromSupabase,
   isValidTelegramStageId,
   purgeTelegramStaging,
@@ -52,9 +53,20 @@ import {
   saveTelegramStagingChunk,
   supabaseServerKeepalive,
   upsertFcmTokenInSupabase,
+  upsertServerSecretDoc,
   upsertWebpushDueInSupabase,
   upsertWebpushSubInSupabase,
 } from "./_supabaseServer.js";
+import {
+  authenticateRequest,
+  isAuthorizedSchoolAdmin,
+  isAuthorizedSchoolStaff,
+  isSchoolStaffRoleValue,
+  normalizeFirebaseServiceAccount,
+  rtdbAdminDelete,
+  rtdbAdminFetch,
+  rtdbAdminPut,
+} from "./_firebaseAdminAuth.js";
 import {
   buildCleanStandalonePrintDocument,
   getStoredPrintDocument,
@@ -72,6 +84,21 @@ import {
   sendEmailOtpHandler,
   verifyEmailOtpHandler,
 } from "./_emailOtp.js";
+
+function sanitizePushUrl(raw?: unknown): string {
+  const s = String(raw || "/").trim();
+  if (!s || s.startsWith("//") || /^(javascript|data|vbscript|file):/i.test(s)) {
+    return "/";
+  }
+  if (s.startsWith("/")) return s;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {}
+  return "/";
+}
 
 let cachedBuiltHtmlTemplate: string | null = null;
 
@@ -199,6 +226,15 @@ function getCurrentMonthCode(): string {
 }
 
 async function rtdbGet<T = any>(rtdbPath: string): Promise<T | null> {
+  if (rtdbPath.startsWith("system_config/")) {
+    const secretVal = await getServerSecretDoc<T>(rtdbPath);
+    if (secretVal !== null) return secretVal;
+    const adminVal = await rtdbAdminFetch<T>(rtdbPath);
+    if (adminVal && typeof adminVal === "object") {
+      void upsertServerSecretDoc(rtdbPath, adminVal as Record<string, any>);
+    }
+    return adminVal;
+  }
   if (rtdbPath === "school_webpush_subs") {
     const sbSubs = await fetchWebpushSubsFromSupabase();
     if (sbSubs && Object.keys(sbSubs).length > 0) return sbSubs as T;
@@ -210,49 +246,33 @@ async function rtdbGet<T = any>(rtdbPath: string): Promise<T | null> {
     const sbDues = await fetchWebpushDuesFromSupabase();
     if (sbDues && Object.keys(sbDues).length > 0) return sbDues as T;
   }
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    const res = await fetch(`${RTDB_BASE_URL}/${rtdbPath}.json`, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const val = (await res.json()) as T;
-    if (val && typeof val === "object") {
-      if (rtdbPath === "school_webpush_subs") {
-        Object.entries(val as Record<string, any>).forEach(([k, rec]) => {
-          if (rec?.subscription?.endpoint) void upsertWebpushSubInSupabase({ ...rec, id: k });
-        });
-      } else if (rtdbPath === "school_webpush_dues") {
-        Object.entries(val as Record<string, any>).forEach(([k, due]) => {
-          if (due?.studentId) void upsertWebpushDueInSupabase(k, due);
-        });
-      }
+
+  const val = await rtdbAdminFetch<T>(rtdbPath);
+  if (val && typeof val === "object") {
+    if (rtdbPath === "school_webpush_subs") {
+      Object.entries(val as Record<string, any>).forEach(([k, rec]) => {
+        if (rec?.subscription?.endpoint) void upsertWebpushSubInSupabase({ ...rec, id: k });
+      });
+    } else if (rtdbPath === "school_webpush_dues") {
+      Object.entries(val as Record<string, any>).forEach(([k, due]) => {
+        if (due?.studentId) void upsertWebpushDueInSupabase(k, due);
+      });
     }
-    return val;
-  } catch {
-    return null;
   }
+  return val;
 }
 
 async function rtdbPut(rtdbPath: string, payload: unknown): Promise<void> {
-  if (rtdbPath.startsWith("school_webpush_subs/") && payload && typeof payload === "object") {
+  if (rtdbPath.startsWith("system_config/") && payload && typeof payload === "object") {
+    await upsertServerSecretDoc(rtdbPath, payload as Record<string, any>).catch(() => {});
+  } else if (rtdbPath.startsWith("school_webpush_subs/") && payload && typeof payload === "object") {
     const subId = rtdbPath.slice("school_webpush_subs/".length);
     await upsertWebpushSubInSupabase({ ...(payload as Record<string, any>), id: subId }).catch(() => {});
   } else if (rtdbPath.startsWith("school_webpush_dues/") && payload && typeof payload === "object") {
     const dKey = rtdbPath.slice("school_webpush_dues/".length);
     await upsertWebpushDueInSupabase(dKey, payload).catch(() => {});
   }
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    await fetch(`${RTDB_BASE_URL}/${rtdbPath}.json`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-  } catch {}
+  await rtdbAdminPut(rtdbPath, payload);
 }
 
 async function rtdbDelete(rtdbPath: string): Promise<void> {
@@ -260,15 +280,7 @@ async function rtdbDelete(rtdbPath: string): Promise<void> {
     const subId = rtdbPath.slice("school_webpush_subs/".length);
     await deleteWebpushSubFromSupabase(subId).catch(() => {});
   }
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    await fetch(`${RTDB_BASE_URL}/${rtdbPath}.json`, {
-      method: "DELETE",
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-  } catch {}
+  await rtdbAdminDelete(rtdbPath);
 }
 
 async function ensureVapidConfigured(): Promise<{ publicKey: string; privateKey: string }> {
@@ -405,20 +417,7 @@ function normalizeServiceAccount(
 }
 
 async function getFcmAccessToken(): Promise<string | null> {
-  let clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || "").trim();
-  let rawPrivateKey = (process.env.FIREBASE_PRIVATE_KEY || "").trim();
-
-  if (!clientEmail || !rawPrivateKey) {
-    const rtdbCreds = await rtdbGet<{ clientEmail?: string; privateKey?: string }>(
-      "system_config/firebase_service_account"
-    );
-    if (rtdbCreds?.clientEmail && rtdbCreds?.privateKey) {
-      clientEmail = rtdbCreds.clientEmail;
-      rawPrivateKey = rtdbCreds.privateKey;
-    }
-  }
-
-  const normalized = normalizeServiceAccount(clientEmail, rawPrivateKey);
+  const normalized = normalizeFirebaseServiceAccount();
   if (!normalized) return null;
 
   if (cachedFcmAccessToken && Date.now() < cachedFcmAccessToken.expiresAt - 60_000) {
@@ -762,11 +761,29 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === "POST" && rawPath === "fcm/register-token") {
-      const { userId, token, platform = "pwa", studentId, studentIds, schoolId, classId, className, role, deviceId } = req.body || {};
+      const caller = await authenticateRequest(req);
+      if (!caller) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
+      const { userId, token, platform = "pwa", studentId, studentIds, schoolId, classId, className, deviceId } = req.body || {};
       if (!userId || !token) {
         return res.status(400).json({ error: "userId and token are required" });
       }
-      const safeId = String(userId).replace(/[.#$[\]/]/g, "_");
+      const reqUserId = String(userId).trim();
+      const ownsTarget =
+        reqUserId === caller.uid ||
+        reqUserId === "guest" ||
+        (caller.studentId && reqUserId === caller.studentId);
+      if (!ownsTarget) {
+        const staffOk =
+          !caller.isAnonymous &&
+          (caller.isSuperAdmin || (schoolId ? await isAuthorizedSchoolStaff(caller, String(schoolId)) : false));
+        if (!staffOk) {
+          return res.status(403).json({ error: "Not authorized to register token for this userId" });
+        }
+      }
+      const safeRole = caller.isAnonymous ? "GUEST" : caller.role;
+      const safeId = reqUserId.replace(/[.#$[\]/]/g, "_");
       const suffix = platform === "android_native" ? "__android" : "";
       const tokenKey = `${safeId}${suffix}`;
       const aliasStudentIds = Array.from(
@@ -788,7 +805,7 @@ export default async function handler(req: any, res: any) {
       for (const [k, resolvedSid] of targets.entries()) {
         const recordObj = {
           token: String(token),
-          userId: String(userId),
+          userId: reqUserId,
           platform: String(platform),
           ...(resolvedSid ? { studentId: resolvedSid } : {}),
           ...(aliasStudentIds.length > 0 ? { studentIds: aliasStudentIds } : {}),
@@ -801,12 +818,12 @@ export default async function handler(req: any, res: any) {
         writes.push(
           upsertFcmTokenInSupabase({
             tokenKey: k,
-            userId: String(userId),
+            userId: reqUserId,
             studentId: resolvedSid,
             schoolId: schoolId ? String(schoolId) : "",
             classId: classId ? String(classId) : "",
             className: className ? String(className) : "",
-            role: role ? String(role) : "",
+            role: safeRole,
             platform: String(platform),
             token: String(token),
             deviceId: deviceId ? String(deviceId) : "",
@@ -864,10 +881,23 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === "POST" && rawPath === "school-push/subscribe") {
+      const caller = await authenticateRequest(req);
+      if (!caller) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
       const { userId, schoolId, subscription, students, autoMonthlyEnabled = true, replaceStudents } = req.body || {};
       if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
         return res.status(400).json({ error: "Invalid Web Push subscription payload" });
       }
+      const requestedUid = String(userId || caller.uid || "guest").trim();
+      const validUid =
+        requestedUid === caller.uid ||
+        requestedUid === "guest" ||
+        (caller.studentId && requestedUid === caller.studentId) ||
+        caller.isSuperAdmin
+          ? requestedUid
+          : caller.uid;
+
       const subId = hashEndpoint(subscription.endpoint);
       const existing = await rtdbGet<StoredPushSubscription>(`school_webpush_subs/${subId}`);
       const incomingStudents: LinkedStudentPushMeta[] = Array.isArray(students) ? students : [];
@@ -880,21 +910,6 @@ export default async function handler(req: any, res: any) {
         if (next?.id) {
           const prev = mergedMap.get(next.id);
           mergedMap.set(next.id, { ...(prev || {}), ...next });
-          if (typeof next.pendingDues === "number") {
-            const dKey = `${next.schoolId}__${next.id}`;
-            await rtdbPut(`school_webpush_dues/${dKey}`, {
-              studentId: next.id,
-              schoolId: next.schoolId,
-              schoolName: next.schoolName,
-              studentName: next.name,
-              classId: next.classId,
-              className: next.className,
-              rollNo: next.rollNo,
-              pendingDues: next.pendingDues,
-              monthlyFee: next.monthlyFee,
-              updatedAt: new Date().toISOString(),
-            });
-          }
         }
       }
 
@@ -905,7 +920,7 @@ export default async function handler(req: any, res: any) {
 
       const record: StoredPushSubscription = {
         id: subId,
-        userId: String(userId || existing?.userId || "guest"),
+        userId: validUid || existing?.userId || "guest",
         ...(resolvedSchoolId ? { schoolId: resolvedSchoolId } : {}),
         subscription,
         students: finalStudents,
@@ -918,21 +933,47 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === "POST" && rawPath === "school-push/unsubscribe") {
+      const caller = await authenticateRequest(req);
+      if (!caller) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
       const endpoint = req.body?.endpoint;
       if (endpoint) {
-        await rtdbDelete(`school_webpush_subs/${hashEndpoint(String(endpoint))}`);
+        const subId = hashEndpoint(String(endpoint));
+        const existing = await rtdbGet<StoredPushSubscription>(`school_webpush_subs/${subId}`);
+        if (
+          existing &&
+          existing.userId &&
+          existing.userId !== "guest" &&
+          existing.userId !== caller.uid &&
+          existing.userId !== caller.studentId &&
+          !caller.isSuperAdmin
+        ) {
+          return res.status(403).json({ error: "Forbidden subscription modification" });
+        }
+        await rtdbDelete(`school_webpush_subs/${subId}`);
       }
       return res.status(200).json({ ok: true });
     }
 
     if (method === "POST" && rawPath === "school-push/sync-dues") {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ error: "Authenticated school staff session required" });
+      }
       const items = Array.isArray(req.body?.items) ? req.body.items : req.body?.studentId ? [req.body] : [];
+      const firstSchoolId = String(req.body?.schoolId || items[0]?.schoolId || "").trim();
+      if (!(await isAuthorizedSchoolStaff(caller, firstSchoolId))) {
+        return res.status(403).json({ error: "Only authorized school staff can sync dues" });
+      }
       for (const item of items) {
         if (!item?.studentId || !item?.schoolId) continue;
-        const dKey = `${item.schoolId}__${item.studentId}`;
+        const itemSchool = String(item.schoolId).trim();
+        if (itemSchool !== firstSchoolId && !caller.isSuperAdmin) continue;
+        const dKey = `${itemSchool}__${item.studentId}`;
         await rtdbPut(`school_webpush_dues/${dKey}`, {
           studentId: String(item.studentId),
-          schoolId: String(item.schoolId),
+          schoolId: itemSchool,
           schoolName: item.schoolName || "",
           studentName: item.studentName || "",
           classId: item.classId || "",
@@ -947,6 +988,10 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === "POST" && rawPath === "school-push/send") {
+      const caller = await authenticateRequest(req);
+      if (!caller) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
       const {
         notifId,
         schoolId,
@@ -968,7 +1013,7 @@ export default async function handler(req: any, res: any) {
         type = "SCHOOL_NOTICE",
         threadType = "",
         voiceSpeak,
-        url = "/?schoolPortal=1",
+        url: rawUrl = "/?schoolPortal=1",
         urgent = true,
         icon,
         senderPhoto,
@@ -979,6 +1024,34 @@ export default async function handler(req: any, res: any) {
 
       if (!title || !body) {
         return res.status(400).json({ error: "title and body are required" });
+      }
+      const url = sanitizePushUrl(rawUrl);
+      const upperType = String(type || "SCHOOL_NOTICE").trim().toUpperCase();
+      const hasExplicitRecipient =
+        (Array.isArray(targetUserIds) && targetUserIds.length > 0) ||
+        (Array.isArray(studentIds) && studentIds.length > 0 && !studentIds.includes("all")) ||
+        Boolean(userId);
+      const isBroadcastRequest = Boolean(schoolBroadcast) || Boolean(classBroadcast) || !hasExplicitRecipient;
+      const isStaffBroadcastType =
+        upperType === "MONTHLY_FEE" ||
+        upperType === "FEE_RECEIPT" ||
+        upperType === "STORE_RECEIPT" ||
+        upperType === "SCHOOL_NOTICE" ||
+        upperType === "SCHOOL_HOLIDAY" ||
+        upperType === "HOMEWORK";
+
+      if (isBroadcastRequest || isStaffBroadcastType) {
+        const cleanSid = String(schoolId || "").trim();
+        const isDriverOrStaff =
+          !caller.isAnonymous &&
+          (caller.isSuperAdmin ||
+            (cleanSid ? await isAuthorizedSchoolStaff(caller, cleanSid) : isSchoolStaffRoleValue(caller.role)) ||
+            (caller.role === "DRIVER" && (!cleanSid || caller.schoolId === cleanSid)));
+        if (!isDriverOrStaff) {
+          return res.status(403).json({ error: "Only authorized school staff can dispatch broadcast or notice pushes" });
+        }
+      } else if (caller.isAnonymous && !caller.studentId) {
+        return res.status(403).json({ error: "Authenticated account required to send direct alerts" });
       }
 
       const isSelfAllowed = Boolean(allowSelf);
@@ -1139,7 +1212,15 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === "POST" && rawPath === "school-push/trigger-monthly") {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ error: "Authenticated school admin/staff session required" });
+      }
       const { schoolId, schoolName, monthLabel, duesList } = req.body || {};
+      const cleanSid = String(schoolId || "").trim();
+      if (cleanSid ? !(await isAuthorizedSchoolStaff(caller, cleanSid)) : !caller.isSuperAdmin) {
+        return res.status(403).json({ error: "Not authorized to trigger monthly fee reminders" });
+      }
       const subsObj = (await rtdbGet<Record<string, StoredPushSubscription>>("school_webpush_subs")) || {};
       const mCode = getCurrentMonthCode();
       let delivered = 0;
@@ -1255,7 +1336,12 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === "POST" && rawPath === "notifications/push") {
-      const { recipientIds = [], broadcast = false, title, body, url, type, threadType, voiceSpeak, icon } = req.body || {};
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous || (!caller.isSuperAdmin && !isSchoolStaffRoleValue(caller.role))) {
+        return res.status(403).json({ error: "Only authenticated school staff or admin can send bulk notifications" });
+      }
+      const { recipientIds = [], broadcast = false, title, body, url: rawUrl, type, threadType, voiceSpeak, icon } = req.body || {};
+      const url = sanitizePushUrl(rawUrl);
       let delivered = 0;
       if (title && body) {
         const subsObj = (await rtdbGet<Record<string, StoredPushSubscription>>("school_webpush_subs")) || {};
@@ -1303,6 +1389,10 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === "POST" && rawPath === "telegram/upload") {
+      const caller = await authenticateRequest(req);
+      if (!caller) {
+        return res.status(401).json({ ok: false, error: "Authentication required for upload" });
+      }
       const parsed = await readUploadPayloadFromRequest(req);
       if ("error" in parsed) {
         return res.status(parsed.status).json({ ok: false, error: parsed.error });
@@ -1312,6 +1402,10 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === "POST" && rawPath === "telegram/stage-chunk") {
+      const caller = await authenticateRequest(req);
+      if (!caller) {
+        return res.status(401).json({ ok: false, error: "Authentication required for chunked upload" });
+      }
       const uploadId = String(req.headers?.["x-upload-id"] || req.query?.uploadId || "").trim();
       const chunkIndex = Number(req.headers?.["x-chunk-index"] ?? req.query?.chunkIndex);
       if (!isValidTelegramStageId(uploadId)) {
@@ -1339,6 +1433,10 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === "POST" && rawPath === "telegram/stage-commit") {
+      const caller = await authenticateRequest(req);
+      if (!caller) {
+        return res.status(401).json({ ok: false, error: "Authentication required for upload commit" });
+      }
       const body = req.body && typeof req.body === "object" ? req.body : {};
       const uploadId = String(body.uploadId || "").trim();
       const chunkCount = Number(body.chunkCount || 0);
@@ -1373,11 +1471,19 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === "POST" && rawPath === "telegram/sendMessage") {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous || (!caller.isSuperAdmin && !isSchoolStaffRoleValue(caller.role))) {
+        return res.status(403).json({ ok: false, error: "Authorized staff or admin session required" });
+      }
       const token = resolveTelegramBotToken();
       if (!token) {
         return res.status(503).json({ ok: false, error: "TELEGRAM_BOT_TOKEN not configured on server" });
       }
       const { text, chat_id, reply_to_message_id, parse_mode = "HTML" } = req.body || {};
+      const safeText =
+        parse_mode === "HTML"
+          ? String(text || "").replace(/<(?!\/?(?:b|i|u|s|code|pre|a)\b)[^>]*>/gi, "")
+          : String(text || "");
       const targetChatId = await resolveTelegramStorageChatId(token, chat_id);
       if (!targetChatId) {
         return res.status(400).json({ ok: false, error: "TELEGRAM_STORAGE_CHAT_ID / TELEGRAM_CHAT_CHANNEL_ID not configured" });
@@ -1390,7 +1496,7 @@ export default async function handler(req: any, res: any) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             chat_id: targetChatId,
-            text,
+            text: safeText,
             reply_to_message_id,
             parse_mode,
           }),
@@ -1643,22 +1749,52 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === "POST" && rawPath === "razorpay/config") {
-      const result = await saveSchoolRazorpayConfig(req.body || {});
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "School Admin authentication required" });
+      }
+      const schoolId = String(req.body?.schoolId || "").trim();
+      if (!(await isAuthorizedSchoolAdmin(caller, schoolId))) {
+        return res.status(403).json({ ok: false, error: "Only authorized School Admin can modify Razorpay credentials" });
+      }
+      const result = await saveSchoolRazorpayConfig({
+        ...(req.body || {}),
+        updatedBy: caller.email || caller.uid,
+      });
       return res.status(result.status).json(result.body);
     }
 
     if (method === "POST" && rawPath === "razorpay/test") {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "School Admin authentication required" });
+      }
       const schoolId = String(req.body?.schoolId || req.query?.schoolId || "").trim();
+      if (!(await isAuthorizedSchoolAdmin(caller, schoolId))) {
+        return res.status(403).json({ ok: false, error: "Only authorized School Admin can test Razorpay credentials" });
+      }
       const result = await testSchoolRazorpayConnection(schoolId);
       return res.status(result.status).json(result.body);
     }
 
     if (method === "POST" && rawPath === "razorpay/create-order") {
+      const caller = await authenticateRequest(req);
+      if (!caller) {
+        return res.status(401).json({ ok: false, error: "Authentication session required" });
+      }
+      const purpose = String(req.body?.purpose || "fee_payment");
+      if (purpose !== "admission_fee" && caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "Authenticated parent/student/staff session required for payment" });
+      }
       const result = await createSchoolRazorpayOrder(req.body || {});
       return res.status(result.status).json(result.body);
     }
 
     if (method === "POST" && rawPath === "razorpay/verify-payment") {
+      const caller = await authenticateRequest(req);
+      if (!caller) {
+        return res.status(401).json({ ok: false, error: "Authentication session required" });
+      }
       const result = await verifySchoolRazorpayCheckout(req.body || {}, notifyRazorpayReceipt);
       return res.status(result.status).json(result.body);
     }
@@ -1749,7 +1885,8 @@ export default async function handler(req: any, res: any) {
 
     if (method === "POST" && rawPath === "qr/verify-second-factor") {
       res.setHeader("Cache-Control", "no-store");
-      const result = await verifyStudentSecondFactorServer(req.body || {});
+      const clientIp = String(req.headers?.["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
+      const result = await verifyStudentSecondFactorServer(req.body || {}, clientIp);
       return res.status(result.status).json(result.body);
     }
 

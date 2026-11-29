@@ -64,7 +64,7 @@ import { applyDeduction, getTotalCredits } from "../utils/creditSystem";
 import { CustomConfirm } from "./CustomDialogs"; // Import CustomConfirm
 import { SpeakButton } from "./SpeakButton";
 import { MarksheetPieChart, MarksheetTopicBarChart } from "./MarksheetCharts";
-import { renderMathInHtml, formatExplanationHtml } from "../utils/mathUtils";
+import { renderMathInHtml, formatExplanationHtml, sanitizeHtmlForRender } from "../utils/mathUtils";
 import { downloadAsPDF } from "../utils/downloadUtils";
 import { saveOfflineItem } from "../utils/offlineStorage";
 import { storage } from "../utils/storage";
@@ -2302,10 +2302,11 @@ export const MarksheetCard: React.FC<Props> = ({
             <div className="p-6 overflow-y-auto prose prose-sm max-w-none">
               <div
                 dangerouslySetInnerHTML={{
-                  __html:
+                  __html: sanitizeHtmlForRender(
                     viewingNote.content ||
                     viewingNote.html ||
-                    "<p>No content available.</p>",
+                    "<p>No content available.</p>"
+                  ),
                 }}
               />
             </div>

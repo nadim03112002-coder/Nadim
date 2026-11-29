@@ -1,3 +1,4 @@
+import DOMPurify from "dompurify";
 import { safeOpenExternalUrl } from "./safeBrowserActions";
 
 /**
@@ -342,7 +343,11 @@ export function mountA4PrintPortal(
   portalEl.dataset.prevTitle = previousTitle;
   portalEl.dataset.managedByOverlay = options?.managedByOverlay ? "1" : "0";
   portalEl.dataset.signature = signature;
-  portalEl.innerHTML = pagesHtml.join("\n");
+  portalEl.innerHTML = DOMPurify.sanitize(pagesHtml.join("\n"), {
+    USE_PROFILES: { html: true, svg: true },
+    ADD_ATTR: ["style", "class"],
+    FORBID_TAGS: ["script", "iframe", "object", "embed"],
+  });
 
   document.head.appendChild(styleEl);
   document.body.appendChild(portalEl);
@@ -369,6 +374,13 @@ function buildIsolatedIframeHtml(
     : `@page { size: A4 portrait; margin: 5mm; }`;
   const orientationRules = getOrientationPrintRules(orientation, "");
 
+  const safeCss = String(rawCss || "").replace(/<\/style/gi, "/* style-end */");
+  const safeBodyHtml = DOMPurify.sanitize(pagesHtml.join("\n"), {
+    USE_PROFILES: { html: true, svg: true },
+    ADD_ATTR: ["style", "class"],
+    FORBID_TAGS: ["script", "iframe", "object", "embed"],
+  });
+
   return `<!DOCTYPE html>
 <html lang="en">
   <head>
@@ -381,7 +393,7 @@ function buildIsolatedIframeHtml(
         -webkit-print-color-adjust: exact !important;
         print-color-adjust: exact !important;
       }
-      ${rawCss}
+      ${safeCss}
       html, body {
         margin: 0 !important;
         padding: 0 !important;
@@ -403,7 +415,7 @@ function buildIsolatedIframeHtml(
     </style>
   </head>
   <body>
-    ${pagesHtml.join("\n")}
+    ${safeBodyHtml}
   </body>
 </html>`;
 }

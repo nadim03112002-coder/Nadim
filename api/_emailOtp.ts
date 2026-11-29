@@ -3,10 +3,8 @@ import fs from "fs";
 import path from "path";
 import nodemailer from "nodemailer";
 import { resolveSchoolAssetPayload, resolveSchoolBranding } from "./_schoolBranding.js";
-
-const RTDB_BASE_URL =
-  process.env.FIREBASE_DATABASE_URL ||
-  "https://nst2512-6a2e4-default-rtdb.asia-southeast1.firebasedatabase.app";
+import { rtdbAdminFetch, rtdbAdminPut } from "./_firebaseAdminAuth.js";
+import { getServerSecretDoc, upsertServerSecretDoc } from "./_supabaseServer.js";
 
 const EPHEMERAL_OTP_SECRET = crypto.randomBytes(32).toString("hex");
 const OTP_EXPIRY_MS = 10 * 60 * 1000;
@@ -207,30 +205,16 @@ function pruneExpiredMemoryState(now = Date.now()): void {
 }
 
 async function rtdbGetJson<T = any>(rtdbPath: string): Promise<T | null> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
-    const res = await fetch(`${RTDB_BASE_URL}/${rtdbPath}.json`, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  }
+  const sbSecret = await getServerSecretDoc<T>(rtdbPath);
+  if (sbSecret !== null) return sbSecret;
+  return rtdbAdminFetch<T>(rtdbPath);
 }
 
 async function rtdbPutJson(rtdbPath: string, payload: unknown): Promise<void> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
-    await fetch(`${RTDB_BASE_URL}/${rtdbPath}.json`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-  } catch {}
+  if (payload && typeof payload === "object") {
+    void upsertServerSecretDoc(rtdbPath, payload as Record<string, any>);
+  }
+  await rtdbAdminPut(rtdbPath, payload);
 }
 
 export function getEmailOtpStatus(): {

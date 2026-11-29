@@ -4,6 +4,7 @@ import { get, ref, set, onValue, remove, update, query as rtdbQuery, orderByChil
 import { playNotificationTone, speakNotification } from '../utils/voiceNotifyEngine';
 import { getOrCreatePushDeviceId } from '../utils/schoolPushClient';
 import { sbUpsertFcmToken } from '../services/supabaseDbAdapter';
+import { authFetch } from '../utils/authFetch';
 
 export const NOTIFICATION_CATEGORY_DEFINITIONS = [
   { key: 'DAILY_ROUTINE', label: 'Today’s routine', description: 'Subah ka daily study target' },
@@ -352,21 +353,25 @@ export const saveFcmToken = async (
 
     // Also mirror directly through backend API so Supabase/RTDB stays synced even if RTDB rules or cache lag
     if (typeof fetch === 'function') {
-      void fetch('/api/fcm/register-token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId,
-          studentId: studentId || Array.from(studentIdsToAlias)[0] || '',
-          studentIds: Array.from(studentIdsToAlias),
-          schoolId,
-          classId,
-          className,
-          platform,
-          token,
-          deviceId,
-        }),
-      }).catch(() => {});
+      void authFetch(
+        '/api/fcm/register-token',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId,
+            studentId: studentId || Array.from(studentIdsToAlias)[0] || '',
+            studentIds: Array.from(studentIdsToAlias),
+            schoolId,
+            classId,
+            className,
+            platform,
+            token,
+            deviceId,
+          }),
+        },
+        { allowAnonymous: true }
+      ).catch(() => {});
     }
 
     // Save in Firestore
@@ -949,7 +954,7 @@ export const testDelayedBackgroundNotification = async (delaySeconds = 5): Promi
   // Android OS / Chrome service worker and displays the heads-up pop-up banner on screen!
   try {
     const currentUid = auth?.currentUser?.uid || localStorage.getItem('nst_user_id') || '';
-    void fetch('/api/notifications/test-background', {
+    void authFetch('/api/notifications/test-background', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

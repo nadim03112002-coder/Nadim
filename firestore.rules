@@ -3,7 +3,6 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ── GLOBAL DEFAULT-DENY SAFETY NET ─────────────────────────────────────
-    // Every path not explicitly matched below is strictly denied.
     match /{document=**} {
       allow read, write: if false;
     }
@@ -11,6 +10,10 @@ service cloud.firestore {
     // ── HARDENED PRIMITIVE HELPERS ─────────────────────────────────────────
     function isSignedIn() {
       return request.auth != null;
+    }
+
+    function isNonAnonymous() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
     function isValidId(id) {
@@ -25,19 +28,12 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // Verified SuperAdmin check: requires email_verified == true to block email spoofing
+    // Verified SuperAdmin check: strictly nadimanwar794@gmail.com (email_verified) or /admins/{uid}
     function isSuperAdmin() {
       return isSignedIn() && (
         (
           request.auth.token.email_verified == true &&
-          request.auth.token.email in [
-            'nsbdhdh70@gmail.com',
-            'nadimanwar794@gmail.com',
-            'nsdimanwar794@gmail.com',
-            'nadiman0636indo@gmail.com',
-            'n44438403@gmail.com',
-            'ghduug6@gmail.com'
-          ]
+          request.auth.token.email == 'nadimanwar794@gmail.com'
         ) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
@@ -45,6 +41,70 @@ service cloud.firestore {
 
     function isUserSelf(userId) {
       return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Tenant & Role Membership Helpers
+    function belongsToSchool(schoolId) {
+      return isSignedIn() && (
+        isSuperAdmin() ||
+        request.auth.token.schoolId == schoolId ||
+        (
+          exists(/databases/$(database)/documents/school_users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/school_users/$(request.auth.uid)).data.schoolId == schoolId
+        ) ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId == schoolId
+        ) ||
+        (
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          get(/databases/$(database)/documents/schools/$(schoolId)).data.adminUid == request.auth.uid
+        )
+      );
+    }
+
+    function isSchoolAdmin(schoolId) {
+      return isNonAnonymous() && (
+        isSuperAdmin() ||
+        (
+          request.auth.token.schoolId == schoolId &&
+          request.auth.token.role in ['SCHOOL_ADMIN', 'SCHOOLADMIN', 'PRINCIPAL', 'SCHOOL_SUB_ADMIN']
+        ) ||
+        (
+          exists(/databases/$(database)/documents/school_users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/school_users/$(request.auth.uid)).data.schoolId == schoolId &&
+          get(/databases/$(database)/documents/school_users/$(request.auth.uid)).data.role in ['SCHOOL_ADMIN', 'SCHOOLADMIN', 'PRINCIPAL', 'SCHOOL_SUB_ADMIN']
+        ) ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId == schoolId &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['SCHOOL_ADMIN', 'SCHOOLADMIN', 'PRINCIPAL', 'SCHOOL_SUB_ADMIN']
+        ) ||
+        (
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          get(/databases/$(database)/documents/schools/$(schoolId)).data.adminUid == request.auth.uid
+        )
+      );
+    }
+
+    function isSchoolStaff(schoolId) {
+      return isNonAnonymous() && (
+        isSchoolAdmin(schoolId) ||
+        (
+          request.auth.token.schoolId == schoolId &&
+          request.auth.token.role in ['TEACHER', 'STAFF', 'ACCOUNTANT', 'CASHIER', 'DRIVER']
+        ) ||
+        (
+          exists(/databases/$(database)/documents/school_users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/school_users/$(request.auth.uid)).data.schoolId == schoolId &&
+          get(/databases/$(database)/documents/school_users/$(request.auth.uid)).data.role in ['TEACHER', 'STAFF', 'ACCOUNTANT', 'CASHIER', 'DRIVER']
+        ) ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.schoolId == schoolId &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['TEACHER', 'STAFF', 'ACCOUNTANT', 'CASHIER', 'DRIVER']
+        )
+      );
     }
 
     function isReasonableDoc(data) {
@@ -55,11 +115,15 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
     }
 
-    // Prevent privilege escalation: non-superadmins can NEVER assign admin/superadmin roles
-    function hasNoAdminEscalation(data) {
+    // Prevent privilege escalation: non-superadmins can NEVER self-assign elevated roles
+    function hasNoRoleEscalation(data) {
       return (!( 'isSuperAdmin' in data ) || data.isSuperAdmin == false)
         && (!( 'isAdmin' in data ) || data.isAdmin == false)
-        && (!( 'role' in data ) || !(data.role in ['SUPERADMIN', 'ADMIN', 'SUPER_ADMIN']));
+        && (!( 'role' in data ) || !(data.role in [
+          'SUPERADMIN', 'ADMIN', 'SUPER_ADMIN',
+          'SCHOOL_ADMIN', 'SCHOOLADMIN', 'PRINCIPAL', 'SCHOOL_SUB_ADMIN',
+          'TEACHER', 'ACCOUNTANT', 'STAFF', 'CASHIER'
+        ]));
     }
 
     function isValidUserCreate(data) {
@@ -68,7 +132,7 @@ service cloud.firestore {
         && isSafeOptionalString(data, 'email', 160)
         && isSafeOptionalString(data, 'mobile', 32)
         && isSafeOptionalString(data, 'schoolId', 128)
-        && (isSuperAdmin() || hasNoAdminEscalation(data));
+        && (isSuperAdmin() || hasNoRoleEscalation(data));
     }
 
     function isValidUserUpdate(data, prev) {
@@ -78,8 +142,10 @@ service cloud.firestore {
         && isSafeOptionalString(data, 'mobile', 32)
         && (
           isSuperAdmin() || (
-            hasNoAdminEscalation(data)
-            && !data.diff(prev).affectedKeys().hasAny(['role', 'isAdmin', 'isSuperAdmin', 'subscriptionTier', 'credits'])
+            hasNoRoleEscalation(data)
+            && !data.diff(prev).affectedKeys().hasAny([
+              'role', 'schoolRole', 'schoolId', 'isAdmin', 'isSuperAdmin', 'subscriptionTier', 'credits'
+            ])
           )
         );
     }
@@ -138,7 +204,7 @@ service cloud.firestore {
     }
 
     match /admin_settings/{docId} {
-      allow read: if isSignedIn();
+      allow read: if isSuperAdmin();
       allow write: if isSuperAdmin();
     }
 
@@ -170,14 +236,13 @@ service cloud.firestore {
     }
 
     match /redeem_codes/{codeId} {
-      allow read: if isSignedIn();
-      allow write: if isSuperAdmin();
+      allow read, write: if isSuperAdmin();
     }
 
     // ── 2. USERS COLLECTION (Anti-Escalation & Owner-Scoped) ───────────────
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isSuperAdmin() || isSignedIn());
-      allow list: if isSuperAdmin() || isSignedIn();
+      allow get: if isValidId(userId) && (isSuperAdmin() || isUserSelf(userId) || isSchoolStaff(existing().data.schoolId));
+      allow list: if isSuperAdmin();
       allow create: if isValidId(userId) && isSignedIn() && isValidUserCreate(incoming())
         && (isSuperAdmin() || isUserSelf(userId));
       allow update: if isValidId(userId) && isSignedIn() && isValidUserUpdate(incoming(), existing())
@@ -195,7 +260,7 @@ service cloud.firestore {
 
     match /user_coins/{userId} {
       allow read: if isValidId(userId) && (isSuperAdmin() || isUserSelf(userId));
-      allow write: if isValidId(userId) && (isSuperAdmin() || isUserSelf(userId));
+      allow write: if isValidId(userId) && isSuperAdmin();
     }
 
     match /user_themes/{userId} {
@@ -276,192 +341,176 @@ service cloud.firestore {
       allow write: if isValidId(animId) && isSuperAdmin();
     }
 
-    // ── 4. SCHOOL ERP ECOSYSTEM ────────────────────────────────────────────
+    // ── 4. SCHOOL ERP ECOSYSTEM (Tenant-Isolated) ──────────────────────────
     match /schools/{schoolId} {
       // School profile & website metadata is public so the public school website loads immediately
       allow read: if true;
-      allow create, update: if isValidId(schoolId) && isSignedIn() && isReasonableDoc(incoming());
+      allow create: if isValidId(schoolId) && isSuperAdmin() && isReasonableDoc(incoming());
+      allow update: if isValidId(schoolId) && isReasonableDoc(incoming()) && (isSuperAdmin() || isSchoolAdmin(schoolId));
       allow delete: if isValidId(schoolId) && isSuperAdmin();
 
       // Public-Website Readable Collections (Classes, Fee Chart, Sessions, Notices, Holidays, Events, Seats, Bus Routes)
       match /classes/{classId} {
         allow read: if true;
-        allow create, update: if isValidId(classId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(classId) && isSignedIn();
+        allow create, update, delete: if isValidId(classId) && isSchoolStaff(schoolId);
       }
 
       match /sessions/{sessionId} {
         allow read: if true;
-        allow create, update: if isValidId(sessionId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(sessionId) && isSignedIn();
+        allow create, update, delete: if isValidId(sessionId) && isSchoolStaff(schoolId);
       }
 
       match /notices/{noticeId} {
         allow read: if true;
-        allow create, update: if isValidId(noticeId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(noticeId) && isSignedIn();
+        allow create, update, delete: if isValidId(noticeId) && isSchoolStaff(schoolId);
       }
 
       match /holidays/{holidayId} {
         allow read: if true;
-        allow create, update: if isValidId(holidayId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(holidayId) && isSignedIn();
+        allow create, update, delete: if isValidId(holidayId) && isSchoolStaff(schoolId);
       }
 
       match /events/{eventId} {
         allow read: if true;
-        allow create, update: if isValidId(eventId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(eventId) && isSignedIn();
+        allow create, update, delete: if isValidId(eventId) && isSchoolStaff(schoolId);
       }
 
       match /class_seat_configs/{seatId} {
         allow read: if true;
-        allow create, update: if isValidId(seatId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(seatId) && isSignedIn();
+        allow create, update, delete: if isValidId(seatId) && isSchoolStaff(schoolId);
       }
 
       match /bus_routes/{routeId} {
         allow read: if true;
-        allow create, update: if isValidId(routeId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(routeId) && isSignedIn();
+        allow create, update, delete: if isValidId(routeId) && isSchoolStaff(schoolId);
       }
 
-      // Public Website Submission Forms: Create-only for visitors, Read/Manage for signed-in staff/admin
+      // Public Website Submission Forms: Create-only for visitors, Read/Manage strictly for school staff/admin
       match /admissions/{admId} {
-        allow get: if isValidId(admId) && (isSignedIn() || true);
-        allow list: if isSignedIn();
+        allow get, list: if isValidId(admId) && isSchoolStaff(schoolId);
         allow create: if isValidId(admId) && isValidAdmissionCreate(incoming());
-        allow update: if isValidId(admId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(admId) && isSignedIn();
+        allow update, delete: if isValidId(admId) && isSchoolStaff(schoolId);
       }
 
       match /inquiries/{inqId} {
-        allow read: if isSignedIn();
+        allow read, update, delete: if isValidId(inqId) && isSchoolStaff(schoolId);
         allow create: if isValidId(inqId) && isValidInquiryCreate(incoming());
-        allow update, delete: if isValidId(inqId) && isSignedIn();
       }
 
       match /public_test_attempts/{attemptId} {
-        allow get: if isValidId(attemptId);
-        allow list: if isSignedIn();
+        allow read, update, delete: if isValidId(attemptId) && isSchoolStaff(schoolId);
         allow create: if isValidId(attemptId) && isValidTestAttemptCreate(incoming());
-        allow update, delete: if isValidId(attemptId) && isSignedIn();
       }
 
-      // Live Bus GPS Telemetry (Validated coordinates, requires active session)
+      // Live Bus GPS Telemetry (Tenant-isolated)
       match /bus_live_locations/{busId} {
-        allow read: if isSignedIn();
-        allow create, update: if isValidId(busId) && isSignedIn() && isValidBusLocation(incoming());
-        allow delete: if isValidId(busId) && isSignedIn();
+        allow read: if belongsToSchool(schoolId);
+        allow create, update: if isValidId(busId) && isSchoolStaff(schoolId) && isValidBusLocation(incoming());
+        allow delete: if isValidId(busId) && isSchoolAdmin(schoolId);
       }
 
-      // Authenticated School ERP Operational Subcollections (Students, Teachers, Staff, Fees, Attendance, Exams, Certificates, etc.)
+      // Authenticated School ERP Operational Subcollections (Strict Tenant Isolation)
       match /students/{studentId} {
-        allow read: if isSignedIn();
-        allow create, update: if isValidId(studentId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(studentId) && isSignedIn();
+        allow read: if belongsToSchool(schoolId);
+        allow create, update, delete: if isValidId(studentId) && isSchoolStaff(schoolId);
       }
 
       match /teachers/{teacherId} {
-        allow read: if isSignedIn();
-        allow create, update: if isValidId(teacherId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(teacherId) && isSignedIn();
+        allow read: if belongsToSchool(schoolId);
+        allow create, update, delete: if isValidId(teacherId) && isSchoolAdmin(schoolId);
       }
 
       match /staff/{staffId} {
-        allow read: if isSignedIn();
-        allow create, update: if isValidId(staffId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(staffId) && isSignedIn();
+        allow read: if belongsToSchool(schoolId);
+        allow create, update, delete: if isValidId(staffId) && isSchoolAdmin(schoolId);
       }
 
       match /accountants/{accId} {
-        allow read: if isSignedIn();
-        allow create, update: if isValidId(accId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(accId) && isSignedIn();
+        allow read: if belongsToSchool(schoolId);
+        allow create, update, delete: if isValidId(accId) && isSchoolAdmin(schoolId);
       }
 
       match /fees/{feeId} {
-        allow read: if isSignedIn();
-        allow create, update: if isValidId(feeId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(feeId) && isSignedIn();
+        allow read: if belongsToSchool(schoolId);
+        allow create, update, delete: if isValidId(feeId) && isSchoolStaff(schoolId);
       }
 
       match /attendance/{attendanceId} {
-        allow read: if isSignedIn();
-        allow create, update: if isValidId(attendanceId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(attendanceId) && isSignedIn();
+        allow read: if belongsToSchool(schoolId);
+        allow create, update, delete: if isValidId(attendanceId) && isSchoolStaff(schoolId);
       }
 
       match /homework/{hwId} {
-        allow read: if isSignedIn();
-        allow create, update: if isValidId(hwId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(hwId) && isSignedIn();
+        allow read: if belongsToSchool(schoolId);
+        allow create, update, delete: if isValidId(hwId) && isSchoolStaff(schoolId);
       }
 
       match /exams/{examId} {
-        allow read: if isSignedIn();
-        allow create, update: if isValidId(examId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(examId) && isSignedIn();
+        allow read: if belongsToSchool(schoolId);
+        allow create, update, delete: if isValidId(examId) && isSchoolStaff(schoolId);
       }
 
       match /certificates/{certId} {
-        allow get: if isValidId(certId); // Allows QR certificate verification
-        allow list: if isSignedIn();
-        allow create, update: if isValidId(certId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(certId) && isSignedIn();
+        allow get: if isValidId(certId);
+        allow list: if belongsToSchool(schoolId);
+        allow create, update, delete: if isValidId(certId) && isSchoolStaff(schoolId);
       }
 
       match /admit_cards/{cardId} {
-        allow get: if isValidId(cardId); // Allows QR admit-card verification
-        allow list: if isSignedIn();
-        allow create, update: if isValidId(cardId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(cardId) && isSignedIn();
+        allow get: if isValidId(cardId);
+        allow list: if belongsToSchool(schoolId);
+        allow create, update, delete: if isValidId(cardId) && isSchoolStaff(schoolId);
       }
 
       match /inventory/{itemId} {
-        allow read: if isSignedIn();
-        allow create, update: if isValidId(itemId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(itemId) && isSignedIn();
+        allow read: if belongsToSchool(schoolId);
+        allow create, update, delete: if isValidId(itemId) && isSchoolStaff(schoolId);
       }
 
       match /library/{bookId} {
-        allow read: if isSignedIn();
-        allow create, update: if isValidId(bookId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(bookId) && isSignedIn();
+        allow read: if belongsToSchool(schoolId);
+        allow create, update, delete: if isValidId(bookId) && isSchoolStaff(schoolId);
       }
 
       // Any other school ERP subcollection (subjects, lessons, expenses, parent_queries, timetables, etc.)
       match /{subCol}/{docId} {
-        allow read: if isSignedIn();
-        allow create, update: if isValidId(docId) && isSignedIn() && isReasonableDoc(incoming());
-        allow delete: if isValidId(docId) && isSignedIn();
+        allow read: if belongsToSchool(schoolId);
+        allow create, update, delete: if isValidId(docId) && isSchoolStaff(schoolId);
       }
     }
 
     match /school_users/{userId} {
-      allow read: if isValidId(userId) && isSignedIn();
-      allow create, update: if isValidId(userId) && isSignedIn() && isReasonableDoc(incoming());
+      allow read: if isValidId(userId) && (isSuperAdmin() || isUserSelf(userId) || isSchoolStaff(existing().data.schoolId));
+      allow create: if isValidId(userId) && isSignedIn() && isReasonableDoc(incoming()) && (
+        isSuperAdmin() ||
+        isSchoolAdmin(incoming().data.schoolId) ||
+        (isUserSelf(userId) && incoming().data.role in ['STUDENT', 'SCHOOL_STUDENT', 'PARENT'])
+      );
+      allow update: if isValidId(userId) && isSignedIn() && isReasonableDoc(incoming()) && (
+        isSuperAdmin() ||
+        isSchoolAdmin(existing().data.schoolId) ||
+        (isUserSelf(userId) && !incoming().diff(existing()).affectedKeys().hasAny(['role', 'schoolId']))
+      );
       allow delete: if isValidId(userId) && isSuperAdmin();
     }
 
     match /school_user_links/{userId} {
-      allow read: if isValidId(userId) && isSignedIn();
-      allow create, update: if isValidId(userId) && isSignedIn() && isReasonableDoc(incoming());
-      allow delete: if isValidId(userId) && isSignedIn();
+      allow read, write: if isValidId(userId) && (isSuperAdmin() || isUserSelf(userId));
     }
 
     match /schoolPlanRequests/{reqId} {
-      allow read: if isSuperAdmin() || isSignedIn();
+      allow read: if isSuperAdmin() || (isSignedIn() && existing().data.requesterUid == request.auth.uid);
       allow create: if isValidId(reqId) && isSignedIn() && isReasonableDoc(incoming());
       allow update, delete: if isValidId(reqId) && isSuperAdmin();
     }
 
-    // ── 5. COACHING ECOSYSTEM ──────────────────────────────────────────────
+    // ── 5. COACHING ECOSYSTEM (Owner / Tenant Scoped) ──────────────────────
     match /coaching/{coachingId} {
-      allow read: if isSignedIn();
-      allow write: if isValidId(coachingId) && isSignedIn();
+      allow read: if isSuperAdmin() || (isSignedIn() && (existing().data.ownerUid == request.auth.uid || belongsToSchool(existing().data.schoolId)));
+      allow create: if isValidId(coachingId) && isNonAnonymous() && isReasonableDoc(incoming());
+      allow update, delete: if isValidId(coachingId) && (isSuperAdmin() || (isNonAnonymous() && existing().data.ownerUid == request.auth.uid));
       match /{subCol=**} {
-        allow read, write: if isSignedIn();
+        allow read, write: if isSuperAdmin() || (isNonAnonymous() && get(/databases/$(database)/documents/coaching/$(coachingId)).data.ownerUid == request.auth.uid);
       }
     }
 
@@ -482,7 +531,8 @@ service cloud.firestore {
     }
 
     match /friend_requests/{reqId} {
-      allow read, write: if isValidId(reqId) && isSignedIn() && isReasonableDoc(incoming());
+      allow read: if isValidId(reqId) && isSignedIn() && (isSuperAdmin() || existing().data.fromId == request.auth.uid || existing().data.toId == request.auth.uid);
+      allow create, update, delete: if isValidId(reqId) && isSignedIn() && isReasonableDoc(incoming()) && (isSuperAdmin() || incoming().data.fromId == request.auth.uid || existing().data.toId == request.auth.uid);
     }
 
     match /app_feedback/{feedbackId} {
@@ -502,19 +552,20 @@ service cloud.firestore {
     }
 
     match /demand_requests/{reqId} {
-      allow read: if isSuperAdmin() || isSignedIn();
+      allow read: if isSuperAdmin() || (isSignedIn() && existing().data.userId == request.auth.uid);
       allow create: if isValidId(reqId) && isSignedIn() && isReasonableDoc(incoming());
       allow update, delete: if isValidId(reqId) && isSuperAdmin();
     }
 
     match /notifications/{notifId} {
-      allow read: if isSignedIn();
-      allow create, update: if isValidId(notifId) && isSignedIn() && isReasonableDoc(incoming());
+      allow read: if isSuperAdmin() || (isSignedIn() && (existing().data.userId == request.auth.uid || existing().data.recipientId == request.auth.uid || belongsToSchool(existing().data.schoolId)));
+      allow create: if isValidId(notifId) && isSignedIn() && isReasonableDoc(incoming());
+      allow update: if isValidId(notifId) && (isSuperAdmin() || (isSignedIn() && (existing().data.userId == request.auth.uid || existing().data.recipientId == request.auth.uid)));
       allow delete: if isValidId(notifId) && isSuperAdmin();
     }
 
     match /whatsapp_direct/{docId} {
-      allow read, write: if isValidId(docId) && isSignedIn() && isReasonableDoc(incoming());
+      allow read, write: if isValidId(docId) && (isSuperAdmin() || (isNonAnonymous() && (resource == null || existing().data.schoolId == request.auth.token.schoolId)));
     }
 
     match /public_activity/{docId} {

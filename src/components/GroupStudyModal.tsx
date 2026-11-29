@@ -412,12 +412,7 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
     user?.isSuperAdmin ||
     (user as any)?.role === 'SUPER_ADMIN' ||
     (user as any)?.schoolRole === 'SUPER_ADMIN' ||
-    userEmail === 'nadimanwar794@gmail.com' ||
-    userEmail === 'nsdimanwar794@gmail.com' ||
-    userEmail === 'nadiman0636indo@gmail.com' ||
-    userEmail === 'n44438403@gmail.com' ||
-    userEmail === ADMIN_EMAIL.toLowerCase() ||
-    userEmail.includes('admin')
+    userEmail === 'nadimanwar794@gmail.com'
   );
 
   const resolvedSchoolId = schoolId || (user as any)?.schoolId || (typeof localStorage !== 'undefined' ? localStorage.getItem('nst_active_school_id') : null);

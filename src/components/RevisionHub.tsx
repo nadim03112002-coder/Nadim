@@ -3,7 +3,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import type { User, StudentTab, SystemSettings, TopicItem, TopicStatus } from '../types';
 import { BrainCircuit, Clock, CheckCircle, TrendingUp, AlertTriangle, ArrowRight, BookOpen, AlertCircle, X, FileText, CheckSquare, Calendar, Zap, AlertCircle as AlertIcon, ChevronDown, ChevronUp, Loader2, Lock, Unlock, MessageSquare, Bot, PlayCircle, Star, Volume2, Mic, AlertOctagon, Crown, Layout, Trophy, Maximize, XCircle } from 'lucide-react';
 import jsPDF from 'jspdf';
-import { renderMathInHtml } from '../utils/mathUtils';
+import { renderMathInHtml, sanitizeHtmlForRender } from '../utils/mathUtils';
 import { generateCustomNotes } from '../services/groq';
 import { saveAiInteraction, getChapterData, saveUserToLive, saveDemand } from '../firebase';
 import { storage } from '../utils/storage';
@@ -1241,7 +1241,7 @@ const RevisionHubComponent: React.FC<Props> = ({ user, onTabChange, settings, on
                                                             ) : (
                                                                 <div
                                                                     className="prose prose-sm prose-slate max-w-none text-justify text-slate-700"
-                                                                    dangerouslySetInnerHTML={{ __html: noteHtml }}
+                                                                    dangerouslySetInnerHTML={{ __html: sanitizeHtmlForRender(noteHtml) }}
                                                                 />
                                                             )}
                                                         </div>
@@ -1667,7 +1667,7 @@ const RevisionHubComponent: React.FC<Props> = ({ user, onTabChange, settings, on
                                                                         <p className="text-[10px] font-bold text-slate-600 mb-0.5 flex items-center gap-1">
                                                                             <BookOpen size={10} /> Explanation
                                                                         </p>
-                                                                        <p className="text-[10px] text-slate-600 leading-relaxed" dangerouslySetInnerHTML={{ __html: q.explanation }} />
+                                                                        <p className="text-[10px] text-slate-600 leading-relaxed" dangerouslySetInnerHTML={{ __html: sanitizeHtmlForRender(q.explanation) }} />
                                                                     </div>
                                                                 )}
                                                             </div>

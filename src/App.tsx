@@ -201,38 +201,11 @@ const getSchoolParamFromUrl = (): string => {
 
 export const isSuperAdminEmail = (emailStr?: string | null): boolean => {
   if (!emailStr) return false;
-  const clean = emailStr.trim().toLowerCase();
-  return (
-    clean === 'nsbdhdh70@gmail.com' ||
-    clean === 'nadimanwar794@gmail.com' ||
-    clean === 'nadimanwar794@gmsil.com' ||
-    clean === 'nsdimanwar794@gmail.com' ||
-    clean === 'nadiman0636indo@gmail.com' ||
-    clean === 'n44438403@gmail.com' ||
-    clean === 'fgkfgffhgg@gmail.com' ||
-    clean === 'ghduug6@gmail.com' ||
-    clean === 'nadim841414s@gmail.com' ||
-    clean.startsWith('nadimanwar') ||
-    clean.startsWith('nadim841414') ||
-    clean.startsWith('nsbdhdh') ||
-    clean === 'superadmin' ||
-    clean === 'admin'
-  );
+  return emailStr.trim().toLowerCase() === 'nadimanwar794@gmail.com';
 };
 
-export const isSchoolAdminEmail = (emailStr?: string | null): boolean => {
-  if (!emailStr) return false;
-  const clean = emailStr.trim().toLowerCase();
-  if (isSuperAdminEmail(clean)) return false;
-  return (
-    clean === 'admin@dps.edu.in' ||
-    clean === 'dpsgurgaon45@dps.edu.in' ||
-    clean === 'principal@dps.edu.in' ||
-    clean.includes('schooladmin') ||
-    clean.includes('school_admin') ||
-    clean.startsWith('school.') ||
-    clean.startsWith('admin@')
-  );
+export const isSchoolAdminEmail = (_emailStr?: string | null): boolean => {
+  return false;
 };
 
 export const isSchoolAdminRole = (u?: any): boolean => {
@@ -248,13 +221,7 @@ export const isSchoolAdminRole = (u?: any): boolean => {
     r === 'SCHOOL_SUB_ADMIN' ||
     sr === 'ADMIN' ||
     sr === 'SCHOOL_ADMIN' ||
-    ut === 'SCHOOL_ADMIN' ||
-    isSchoolAdminEmail(u.email) ||
-    u.provider === 'admin_login' ||
-    u.provider === 'school_admin_quick_login' ||
-    u.provider === 'school_admin_direct_login' ||
-    u.id === 'admin_uid' ||
-    u.uid === 'admin_uid'
+    ut === 'SCHOOL_ADMIN'
   );
 };
 
@@ -265,25 +232,17 @@ export const isAdminUser = (u?: any): boolean => {
   if (r === 'SCHOOL_ADMIN' || r === 'SCHOOLADMIN' || r === 'PRINCIPAL' || r === 'TEACHER' || r === 'ACCOUNTANT') {
     return false;
   }
-  if (isSchoolAdminEmail(u.email)) return false;
   if (u.email && u.email.toLowerCase().endsWith('.edu.in')) return false;
 
   if (isSuperAdminEmail(u.email)) return true;
   if (r === 'SUPERADMIN' || r === 'SUPER_ADMIN' || r === 'ADMIN') return true;
   if (u.isAdmin === true || u.isSuperAdmin === true || u.userType === 'ADMIN') return true;
-  if (
-    u.provider === 'superadmin_master_login' ||
-    u.provider === 'superadmin_login' ||
-    u.provider === 'firebase_admin_login' ||
-    u.provider === 'admin_console_login'
-  ) return true;
-  if (u.id === 'super_admin_nadim' || u.uid === 'super_admin_nadim') return true;
   return false;
 };
 
 export const isSchoolPortalUser = (u?: any): boolean => {
   if (!u) return false;
-  if (isSuperAdminEmail(u.email) || u.id === 'super_admin_nadim' || u.uid === 'super_admin_nadim') return false;
+  if (isSuperAdminEmail(u.email)) return false;
   if (isSchoolAdminRole(u)) return true;
   const r = (u.role || '').toString().trim().toUpperCase();
   const sr = (u.schoolRole || '').toString().trim().toUpperCase();
@@ -316,24 +275,18 @@ export const isSchoolPortalUser = (u?: any): boolean => {
   );
 };
 
-export const DEFAULT_SUPERADMIN_USER = {
-  id: 'super_admin_nadim',
-  uid: 'super_admin_nadim',
-  displayId: 'SUPERADMIN',
-  name: 'Nadim Anwar (Super Admin)',
-  email: 'ghduug6@gmail.com',
-  mobile: '9525400122',
-  role: 'SUPERADMIN',
-  schoolId: '',
-  credits: 99999,
-  diamonds: 99999,
-  streak: 100,
-  totalScore: 9999,
-  profileCompleted: true,
-  subscriptionTier: 'PRO',
-  provider: 'superadmin_master_login',
-  isAdmin: true,
-  isSuperAdmin: true,
+const isLegacyBypassSession = (u?: any): boolean => {
+  if (!u) return false;
+  const id = String(u.id || u.uid || '');
+  const prov = String(u.provider || '').toLowerCase();
+  return (
+    id === 'admin_uid' ||
+    id === 'super_admin_nadim' ||
+    prov === 'superadmin_master_login' ||
+    prov === 'school_admin_direct_login' ||
+    prov === 'school_admin_quick_login' ||
+    prov === 'quick_demo'
+  );
 };
 
 const getInitialUser = () => {
@@ -345,7 +298,11 @@ const getInitialUser = () => {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && (parsed.id || parsed.uid)) {
-        if (isSuperAdminEmail(parsed.email) || parsed.id === 'super_admin_nadim' || parsed.uid === 'super_admin_nadim') {
+        if (isLegacyBypassSession(parsed)) {
+          localStorage.removeItem('nst_current_user');
+          return null;
+        }
+        if (isSuperAdminEmail(parsed.email)) {
           parsed.role = 'SUPERADMIN';
           parsed.isAdmin = true;
           parsed.isSuperAdmin = true;
@@ -364,7 +321,13 @@ const getInitialUser = () => {
                 : DEFAULT_SCHOOL_ID;
           }
         } else if (isAdminUser(parsed)) {
-          parsed.role = 'ADMIN';
+          if (parsed.role === 'SUPERADMIN' && !isSuperAdminEmail(parsed.email)) {
+            parsed.role = 'STUDENT';
+            parsed.isAdmin = false;
+            parsed.isSuperAdmin = false;
+          } else {
+            parsed.role = 'ADMIN';
+          }
         } else {
           const promotedDriver = promoteCorruptedUserToDriverIfApplicable(parsed);
           if (promotedDriver) {
@@ -932,17 +895,6 @@ export function App() {
     };
   }, []);
 
-  // Guarantee pre-react splash screen dismissal immediately
-  useEffect(() => {
-    const splash = document.getElementById('pre-react-splash');
-    if (splash) {
-      try { splash.remove(); } catch {}
-    }
-    if (typeof (window as any).hidePreReactSplash === 'function') {
-      (window as any).hidePreReactSplash();
-    }
-  }, []);
-
   const [schoolIdentityRev, setSchoolIdentityRev] = useState(0);
 
   useEffect(() => {
@@ -1045,7 +997,7 @@ export function App() {
     }
 
     // 1. Super Admin: DIRECT TO SCHOOL ERP SUPERADMIN HUB!
-    if (newUser && (isSuperAdminEmail(newUser.email) || newUser.id === 'super_admin_nadim' || newUser.uid === 'super_admin_nadim' || newUser.role === 'SUPERADMIN')) {
+    if (newUser && (isSuperAdminEmail(newUser.email) || newUser.role === 'SUPERADMIN')) {
       newUser.role = 'SUPERADMIN';
       newUser.isAdmin = true;
       newUser.isSuperAdmin = true;
@@ -1211,14 +1163,12 @@ export function App() {
 
         const cachedMatchesFirebase = Boolean(
           parsedCached &&
+          !isLegacyBypassSession(parsedCached) &&
           (parsedCached.uid === firebaseUser.uid ||
             parsedCached.id === firebaseUser.uid ||
             parsedCached.linkedGoogleUid === firebaseUser.uid)
         );
         if (cachedMatchesFirebase) {
-          if (isSchoolAdminEmail(parsedCached.email)) {
-            parsedCached.role = 'SCHOOL_ADMIN';
-          }
           handleLogin(parsedCached, { keepWebsiteOpen: !shouldOpenPortal });
           return;
         }
@@ -1242,27 +1192,24 @@ export function App() {
           console.warn('[App] Error getting fresh user data on auth change:', e);
         }
 
+        const verifiedFbEmail = (firebaseUser.email || '').toLowerCase().trim();
         const cleanEmail = (firebaseUser.email || parsedCached?.email || fresh?.email || '').toLowerCase().trim();
-        const isSuperAdm = isSuperAdminEmail(cleanEmail);
+        const isSuperAdm = Boolean(firebaseUser.emailVerified && isSuperAdminEmail(verifiedFbEmail));
         const isFbAdmin =
           fresh?.role === 'ADMIN' ||
-          fresh?.role === 'SUPERADMIN' ||
+          (fresh?.role === 'SUPERADMIN' && isSuperAdm) ||
           fresh?.isAdmin === true ||
-          fresh?.userType === 'ADMIN' ||
-          parsedCached?.role === 'ADMIN' ||
-          parsedCached?.role === 'SUPERADMIN' ||
-          parsedCached?.isAdmin === true;
+          fresh?.userType === 'ADMIN';
 
         if (isSuperAdm || isFbAdmin) {
           const resolvedAdminId = fresh?.id || fresh?.uid || firebaseUser.uid;
           const adminUser = {
-            ...(parsedCached || {}),
             ...(fresh || {}),
             id: resolvedAdminId,
             uid: resolvedAdminId,
             linkedGoogleUid: fresh?.linkedGoogleUid || firebaseUser.uid,
             displayId: isSuperAdm ? 'SUPERADMIN' : 'ADMIN',
-            name: fresh?.name || parsedCached?.name || firebaseUser.displayName || (isSuperAdm ? 'Nadim Anwar (Super Admin)' : 'Admin User'),
+            name: fresh?.name || firebaseUser.displayName || (isSuperAdm ? 'Nadim Anwar (Super Admin)' : 'Admin User'),
             email: fresh?.email || firebaseUser.email || cleanEmail,
             photoURL: fresh?.photoURL || firebaseUser.photoURL || '',
             role: isSuperAdm ? 'SUPERADMIN' : 'ADMIN',
@@ -1283,28 +1230,29 @@ export function App() {
           return;
         }
 
-        if (parsedCached && (parsedCached.uid === firebaseUser.uid || parsedCached.id === firebaseUser.uid || parsedCached.linkedGoogleUid === firebaseUser.uid)) {
-          if (isSchoolAdminEmail(parsedCached.email)) {
-            parsedCached.role = 'SCHOOL_ADMIN';
-          }
+        if (
+          parsedCached &&
+          !isLegacyBypassSession(parsedCached) &&
+          (parsedCached.uid === firebaseUser.uid || parsedCached.id === firebaseUser.uid || parsedCached.linkedGoogleUid === firebaseUser.uid)
+        ) {
           handleLogin(parsedCached, { keepWebsiteOpen: !shouldOpenPortal });
         } else {
-          const isSuperAdm = isSuperAdminEmail(cleanEmail);
-          const isSchoolAdm = !isSuperAdm && isSchoolAdminEmail(cleanEmail);
           const resolvedId = fresh?.id || fresh?.uid || firebaseUser.uid;
+          const resolvedRole = fresh?.role || 'STUDENT';
+          const isSchoolAdm = resolvedRole === 'SCHOOL_ADMIN' || resolvedRole === 'PRINCIPAL' || resolvedRole === 'SCHOOL_SUB_ADMIN';
           const resolvedUser = {
             ...(fresh || {}),
             id: resolvedId,
             uid: resolvedId,
             linkedGoogleUid: fresh?.linkedGoogleUid || firebaseUser.uid,
-            displayId: isSuperAdm ? 'SUPERADMIN' : isSchoolAdm ? 'ADMIN-LMPS' : (fresh?.displayId || `NSTA-${resolvedId.slice(-6).toUpperCase()}`),
-            name: fresh?.name || firebaseUser.displayName || (isSuperAdm ? 'Super Admin' : isSchoolAdm ? 'SHAHID KHAN SIR (Principal & School Admin)' : 'Student'),
+            displayId: isSuperAdm ? 'SUPERADMIN' : isSchoolAdm ? (fresh?.displayId || 'SCHOOL-ADMIN') : (fresh?.displayId || `NSTA-${resolvedId.slice(-6).toUpperCase()}`),
+            name: fresh?.name || firebaseUser.displayName || (isSuperAdm ? 'Super Admin' : 'Student'),
             email: fresh?.email || firebaseUser.email || '',
             photoURL: fresh?.photoURL || firebaseUser.photoURL || '',
-            role: isSuperAdm ? 'SUPERADMIN' : isSchoolAdm ? 'SCHOOL_ADMIN' : (fresh?.role || 'STUDENT'),
-            schoolId: isSuperAdm ? '' : (isSchoolAdm ? DEFAULT_SCHOOL_ID : (fresh?.schoolId === 'dps_gurgaon_sector45' ? DEFAULT_SCHOOL_ID : (fresh?.schoolId || ''))),
+            role: resolvedRole,
+            schoolId: isSuperAdm ? '' : (fresh?.schoolId === 'dps_gurgaon_sector45' ? DEFAULT_SCHOOL_ID : (fresh?.schoolId || '')),
             isGuest: false,
-            provider: isSuperAdm ? 'superadmin_login' : isSchoolAdm ? 'admin_login' : (fresh?.provider || 'google'),
+            provider: isSuperAdm ? 'superadmin_login' : (fresh?.provider || 'google'),
             credits: isSuperAdm ? 99999 : isSchoolAdm ? 10000 : (fresh?.credits || 50),
             diamonds: isSuperAdm ? 99999 : (fresh?.diamonds || 0),
             streak: fresh?.streak || 1,
@@ -1689,6 +1637,7 @@ export function App() {
   };
 
   const renderSchoolLoader = (subtitle: string, lightBg = false) => {
+    if (showBootSplash) return null;
     const loaderThemeClass = lightBg
       ? 'bg-[#eef2f7] text-slate-900'
       : isSchoolErpActive
@@ -2008,14 +1957,14 @@ export function App() {
             ) : (
               <SchoolEcosystem
                 key={user.uid || user.id || 'school-ecosystem'}
-                uid={user.uid || user.id || 'admin_uid'}
+                uid={user.uid || user.id || ''}
                 email={user.email || ''}
-                displayName={user.name || (user.role === 'TEACHER' ? 'Teacher' : isSchoolAdminEmail(user.email) || user.role === 'SCHOOL_ADMIN' ? 'SHAHID KHAN SIR (Principal & School Admin)' : 'Student')}
+                displayName={user.name || (user.role === 'TEACHER' ? 'Teacher' : user.role === 'SCHOOL_ADMIN' ? 'School Admin' : 'Student')}
                 isSuperAdmin={Boolean(isSuperAdminEmail(user.email) || user.role === 'SUPERADMIN')}
-                userRole={user.role || (isSchoolAdminEmail(user.email) ? 'SCHOOL_ADMIN' : 'STUDENT')}
+                userRole={user.role || 'STUDENT'}
                 user={user}
                 defaultSchoolId={user.schoolId || ''}
-                forceAdminView={isSchoolAdminEmail(user.email) || user.role === 'SCHOOL_ADMIN' || user.role === 'ADMIN' || user.role === 'SUPERADMIN' || user.role === 'PRINCIPAL'}
+                forceAdminView={user.role === 'SCHOOL_ADMIN' || user.role === 'ADMIN' || user.role === 'SUPERADMIN' || user.role === 'PRINCIPAL'}
                 onVisitWebsite={handleVisitWebsiteFromPortal}
                 onOpenPublicAdmission={(sid) => {
                   if (sid) handleSelectPublicSchool(sid);

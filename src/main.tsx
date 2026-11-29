@@ -65,10 +65,6 @@ class RootErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Uncaught error in React tree:', error, errorInfo);
-    // Dismiss splash screen in case error happened during mount
-    if (typeof (window as any).hidePreReactSplash === 'function') {
-      (window as any).hidePreReactSplash();
-    }
     const errStr = String(error?.message || error || '');
     const isChunkOrHookError =
       errStr.includes("reading 'useState'") ||
@@ -180,11 +176,6 @@ if (rootElement) {
       </RootErrorBoundary>
     </React.StrictMode>
   );
-
-  // Trigger splash dismissal as soon as render is dispatched
-  if (typeof (window as any).hidePreReactSplash === 'function') {
-    (window as any).hidePreReactSplash();
-  }
 
   // Pre-register root PWA & Web Push Service Worker so Android WebAPK binds to NSTA immediately
   if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {

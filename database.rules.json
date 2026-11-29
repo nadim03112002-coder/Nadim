@@ -3,114 +3,165 @@
     ".read": false,
     ".write": false,
 
+    "system_config": {
+      ".read": false,
+      ".write": false
+    },
+    "school_payment_configs": {
+      ".read": false,
+      ".write": false
+    },
+    "school_payment_orders": {
+      ".read": false,
+      ".write": false
+    },
+    "system_email_otps": {
+      ".read": false,
+      ".write": false
+    },
+    "system_otp_cooldowns": {
+      ".read": false,
+      ".write": false
+    },
+    "qr_login_nonces": {
+      ".read": false,
+      ".write": false
+    },
+
     "__backup__": {
-      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')",
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "trash": {
-      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')",
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "maintenance": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "system_settings": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "deleted_schools": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "admin_highlights": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "redeem_codes": {
-      ".read": "auth != null",
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "fcm_tokens": {
-      ".read": "auth != null",
-      ".write": "auth != null",
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
+      "$tokenKey": {
+        ".read": "auth != null && (data.child('userId').val() == auth.uid || data.child('studentId').val() == auth.token.studentId)",
+        ".write": "auth != null && (!data.exists() || data.child('userId').val() == auth.uid || data.child('studentId').val() == auth.token.studentId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
+      },
       ".indexOn": ["userId", "token", "lastUpdated"]
     },
 
     "school_webpush_subs": {
-      ".read": "auth != null",
-      ".write": "auth != null",
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
+      "$subId": {
+        ".read": "auth != null && (data.child('userId').val() == auth.uid || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        ".write": "auth != null && (!data.exists() || data.child('userId').val() == auth.uid || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
+      },
       ".indexOn": ["userId", "schoolId", "createdAt"]
     },
 
     "notification_preferences": {
-      ".read": "auth != null",
-      ".write": "auth != null"
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || auth.token.studentId == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        ".write": "auth != null && (auth.uid == $userId || auth.token.studentId == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
+      }
     },
 
     "user_notifications": {
-      ".read": "auth != null",
-      ".write": "auth != null"
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || auth.token.studentId == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        "$notifId": {
+          ".write": "auth != null && (auth.uid == $userId || auth.token.studentId == $userId || !data.exists() || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
+        }
+      }
     },
 
     "school_notifications": {
-      ".read": "auth != null",
-      ".write": "auth != null"
+      "$schoolId": {
+        ".read": "auth != null && (auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        ".write": "auth != null && (auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
+      }
     },
 
     "broadcast_notifications": {
       ".read": "auth != null",
-      ".write": "auth != null",
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
       ".indexOn": ["timestamp", "schoolId"]
     },
 
     "school_walkie": {
       "$schoolId": {
         "schedule": {
-          ".read": "auth != null",
-          ".write": "auth != null"
+          ".read": "auth != null && (auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+          ".write": "auth != null && (auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
         },
         "messages": {
-          ".read": "auth != null",
-          ".write": "auth != null",
+          ".read": "auth != null && (auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+          ".write": "auth != null && (auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
           ".indexOn": ["createdAtMs"]
         }
       }
     },
 
     "active_sessions": {
-      ".read": "auth != null",
-      ".write": "auth != null",
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
+      "$sessionId": {
+        ".read": "auth != null && (data.child('userId').val() == auth.uid || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        ".write": "auth != null && (!data.exists() || data.child('userId').val() == auth.uid || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
+      },
       ".indexOn": ["userId", "lastSeen"]
     },
 
     "user_sessions": {
-      ".read": "auth != null",
-      ".write": "auth != null",
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        ".write": "auth != null && (auth.uid == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
+      },
       ".indexOn": ["userId", "deviceId"]
     },
 
     "user_active_sessions": {
-      ".read": "auth != null",
-      ".write": "auth != null"
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        ".write": "auth != null && (auth.uid == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
+      }
     },
 
     "login_challenges": {
-      ".read": "auth != null",
-      ".write": "auth != null",
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        ".write": "auth != null && (auth.uid == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
+      },
       ".indexOn": ["userId", "timestamp"]
     },
 
     "live_users": {
-      ".read": "auth != null",
-      ".write": "auth != null",
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        ".write": "auth != null && (auth.uid == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
+      },
       ".indexOn": ["timestamp", "role"]
     },
 
@@ -126,129 +177,126 @@
     },
 
     "support_threads": {
-      ".read": "auth != null",
-      ".write": "auth != null",
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
+      "$threadId": {
+        ".read": "auth != null && (auth.uid == $threadId || data.child('userId').val() == auth.uid || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        ".write": "auth != null && (auth.uid == $threadId || !data.exists() || data.child('userId').val() == auth.uid || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
+      },
       ".indexOn": ["userId", "lastMessageTime"]
     },
 
     "users": {
-      ".read": "auth != null",
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
       "$userId": {
-        ".write": "auth != null",
-        ".validate": "newData.hasChildren() && (!newData.child('isSuperAdmin').exists() || newData.child('isSuperAdmin').val() == false || (auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')))"
+        ".read": "auth != null && (auth.uid == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        ".write": "auth != null && (auth.uid == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        ".validate": "newData.hasChildren() && ((!newData.child('isSuperAdmin').exists() || newData.child('isSuperAdmin').val() == false) && (!newData.child('isAdmin').exists() || newData.child('isAdmin').val() == false) && (!newData.child('role').exists() || (newData.child('role').val() != 'SUPERADMIN' && newData.child('role').val() != 'ADMIN' && newData.child('role').val() != 'SUPER_ADMIN')) || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
       }
     },
 
     "schools_profiles": {
       ".read": true,
       "$schoolId": {
-        ".write": "auth != null"
+        ".write": "auth != null && ((auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com') || auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId)"
       }
     },
 
     "school_users": {
-      ".read": "auth != null",
-      ".write": "auth != null"
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        ".write": "auth != null && ((auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com') || (auth.uid == $userId && (!newData.child('role').exists() || (newData.child('role').val() == 'STUDENT' || newData.child('role').val() == 'SCHOOL_STUDENT' || newData.child('role').val() == 'PARENT'))))"
+      }
     },
 
     "school_user_links": {
-      ".read": "auth != null",
-      ".write": "auth != null"
+      "$userId": {
+        ".read": "auth != null && (auth.uid == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))",
+        ".write": "auth != null && (auth.uid == $userId || (auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'))"
+      }
     },
 
     "school_admins_by_email": {
-      ".read": "auth != null",
-      ".write": "auth != null"
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "school_admin_attendance": {
-      ".read": "auth != null",
-      ".write": "auth != null"
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "school_staff_attendance": {
-      ".read": "auth != null",
-      ".write": "auth != null"
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "schools": {
-      ".read": "auth != null",
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
       "$schoolId": {
         ".indexOn": ["code", "adminEmail"],
-        ".write": "auth != null",
+        ".read": "auth != null && ((auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com') || auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId || data.child('adminUid').val() == auth.uid)",
+        ".write": "auth != null && ((auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com') || auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId || data.child('adminUid').val() == auth.uid)",
 
-        "classes": { ".read": true, ".write": "auth != null" },
-        "sessions": { ".read": true, ".write": "auth != null" },
-        "notices": { ".read": true, ".write": "auth != null" },
-        "holidays": { ".read": true, ".write": "auth != null" },
-        "events": { ".read": true, ".write": "auth != null" },
-        "class_seat_configs": { ".read": true, ".write": "auth != null" },
-        "bus_routes": { ".read": true, ".write": "auth != null" },
-        "certificates": { ".read": true, ".write": "auth != null" },
-        "admit_cards": { ".read": true, ".write": "auth != null" },
+        "classes": { ".read": true },
+        "sessions": { ".read": true },
+        "notices": { ".read": true },
+        "holidays": { ".read": true },
+        "events": { ".read": true },
+        "class_seat_configs": { ".read": true },
+        "bus_routes": { ".read": true },
+        "certificates": { ".read": true },
+        "admit_cards": { ".read": true },
 
         "admissions": {
           "$admId": {
-            ".read": "auth != null",
-            ".write": "auth != null || !data.exists()",
+            ".write": "!data.exists() || (auth != null && ((auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com') || auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId))",
             ".validate": "newData.hasChildren(['studentName', 'phone']) && newData.child('studentName').isString() && newData.child('studentName').val().length <= 160 && newData.child('phone').isString() && newData.child('phone').val().length <= 32"
           }
         },
 
         "inquiries": {
           "$inqId": {
-            ".read": "auth != null",
-            ".write": "auth != null || !data.exists()",
+            ".write": "!data.exists() || (auth != null && ((auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com') || auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId))",
             ".validate": "newData.hasChildren(['phone']) && newData.child('phone').isString() && newData.child('phone').val().length <= 32"
           }
         },
 
         "public_test_attempts": {
           "$attemptId": {
-            ".read": "auth != null",
-            ".write": "auth != null || !data.exists()"
+            ".write": "!data.exists() || (auth != null && ((auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com') || auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId))"
           }
         },
 
         "bus_live_locations": {
           "$busId": {
-            ".read": "auth != null",
-            ".write": "auth != null",
             ".validate": "newData.child('lat').isNumber() && newData.child('lat').val() >= -90 && newData.child('lat').val() <= 90 && newData.child('lng').isNumber() && newData.child('lng').val() >= -180 && newData.child('lng').val() <= 180"
           }
         },
 
         "error_logs": {
-          ".read": "auth != null",
-          ".write": "auth != null",
           ".indexOn": ["timestamp"]
-        },
-
-        "student_link_slots": {
-          ".read": "auth != null",
-          ".write": "auth != null"
         }
       }
     },
 
     "school_bus_locations": {
       "$schoolId": {
-        ".read": "auth != null",
+        ".read": "auth != null && ((auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com') || auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId)",
         "$busId": {
-          ".read": "auth != null",
-          ".write": "auth != null"
+          ".write": "auth != null && ((auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com') || auth.token.schoolId == $schoolId || root.child('school_users').child(auth.uid).child('schoolId').val() == $schoolId)"
         }
       }
     },
 
     "homework_index": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "lucent_index": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "group_study_rooms": {
@@ -264,52 +312,52 @@
 
     "content_data": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "content_index": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "custom_syllabus": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "homework_entries": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "lucent_entries": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "mcq_lessons": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "mcqs": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "compre_notes": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "competition_mcqs": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "daily_gk": {
       ".read": true,
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "coaching_homework": {
@@ -343,12 +391,12 @@
     },
 
     "demand_requests": {
-      ".read": "auth != null",
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
       ".write": "auth != null"
     },
 
     "recovery_requests": {
-      ".read": "auth != null",
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
       ".write": "auth != null"
     },
 
@@ -358,33 +406,33 @@
     },
 
     "ai_interactions": {
-      ".read": "auth != null",
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
       ".write": "auth != null"
     },
 
     "universal_analysis_logs": {
-      ".read": "auth != null",
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
       ".write": "auth != null"
     },
 
     "universal_updates": {
       ".read": true,
-      ".write": "auth != null"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     },
 
     "compare_analytics": {
-      ".read": "auth != null",
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
       ".write": "auth != null"
     },
 
     "error_logs": {
-      ".read": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')",
+      ".read": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'",
       ".write": "auth != null"
     },
 
     "error_resolutions": {
       ".read": "auth != null",
-      ".write": "auth != null && auth.token.email_verified == true && (auth.token.email == 'nadimanwar794@gmail.com' || auth.token.email == 'nsdimanwar794@gmail.com' || auth.token.email == 'nadiman0636indo@gmail.com' || auth.token.email == 'nsbdhdh70@gmail.com' || auth.token.email == 'n44438403@gmail.com' || auth.token.email == 'ghduug6@gmail.com')"
+      ".write": "auth != null && auth.token.email_verified == true && auth.token.email == 'nadimanwar794@gmail.com'"
     }
   }
 }

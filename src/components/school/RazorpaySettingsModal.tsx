@@ -17,6 +17,7 @@ import {
   Lock,
 } from "lucide-react";
 import { toast } from "sonner";
+import { authFetch } from "../../utils/authFetch";
 
 interface Props {
   isOpen: boolean;
@@ -131,7 +132,7 @@ export const RazorpaySettingsModal: React.FC<Props> = ({
 
     setSaving(true);
     try {
-      const res = await fetch("/api/razorpay/config", {
+      const res = await authFetch("/api/razorpay/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -178,7 +179,7 @@ export const RazorpaySettingsModal: React.FC<Props> = ({
     setTesting(true);
     setStatusBanner(null);
     try {
-      const res = await fetch("/api/razorpay/test", {
+      const res = await authFetch("/api/razorpay/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ schoolId }),
