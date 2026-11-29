@@ -34,12 +34,14 @@ interface Props {
   onUpdatedTeacher?: (updated: Partial<SchoolTeacher>) => void;
 }
 
+const EMPTY_CLASSES: SchoolClass[] = [];
+
 export const AppointmentLetterModal: React.FC<Props> = ({
   isOpen,
   onClose,
   school,
   teacher,
-  classes = [],
+  classes = EMPTY_CLASSES,
   activeSession,
   canEdit = true,
   onOpenTeacherSignaturePad,

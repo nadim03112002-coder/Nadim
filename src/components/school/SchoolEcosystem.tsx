@@ -1,5 +1,7 @@
 // @ts-nocheck
 import React, { useState, useEffect, useRef, lazy, Suspense } from "react";
+
+const EMPTY_SESSIONS: any[] = [];
 import {
   getSchoolUserProfile,
   saveSchoolUserProfile,
@@ -2296,7 +2298,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
           <OnlineAdmissionManager
             school={currentSchool as any}
             classes={activeClasses}
-            sessions={demoData?.sessions || []}
+            sessions={demoData?.sessions || EMPTY_SESSIONS}
             activeSession={demoData?.sessions?.[0] || null}
             isAdmin={false}
             onBack={() => setShowOnlineAdmission(false)}
@@ -2786,7 +2788,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
             linkedStudent={linkedEntity}
             allLinkedStudents={linkedStudents}
             initialTab={requestedTab as any}
-            onTabChange={(tab) => setStudentActiveTab(tab)}
+            onTabChange={setStudentActiveTab}
             onRemoveLinkedStudent={handleRemoveLinkedStudent}
             onSwitchStudent={handleSelectLinkedStudent}
             onAddAnotherStudentQr={() => {

@@ -133,6 +133,62 @@ const DEFAULT_QUESTIONS = [
   "Aapka birth city / gaon kaunsa hai?"
 ];
 
+const formatOtpCooldown = (totalSec: number): string => {
+  const sec = Math.max(0, Math.ceil(totalSec));
+  if (sec <= 0) return '';
+  if (sec >= 3600) {
+    const hrs = Math.floor(sec / 3600);
+    const mins = Math.floor((sec % 3600) / 60);
+    return `${hrs}h ${String(mins).padStart(2, '0')}m`;
+  }
+  if (sec >= 60) {
+    const mins = Math.floor(sec / 60);
+    const remSec = sec % 60;
+    return `${mins}m ${String(remSec).padStart(2, '0')}s`;
+  }
+  return `${sec}s`;
+};
+
+const getOtpCooldownStorageKey = (email: string): string => {
+  const clean = email.trim().toLowerCase();
+  let hash = 0;
+  for (let i = 0; i < clean.length; i++) {
+    hash = (Math.imul(hash, 31) + clean.charCodeAt(i)) >>> 0;
+  }
+  return `nst_otp_cd_${hash.toString(36)}`;
+};
+
+const readLocalOtpCooldown = (email: string): { remainingSec: number; sendCount: number } => {
+  try {
+    const clean = email.trim().toLowerCase();
+    if (!clean || !clean.includes('@')) return { remainingSec: 0, sendCount: 0 };
+    const raw = localStorage.getItem(getOtpCooldownStorageKey(clean));
+    if (!raw) return { remainingSec: 0, sendCount: 0 };
+    const parsed = JSON.parse(raw);
+    const until = Number(parsed?.until || 0);
+    const rem = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    if (rem <= 0) {
+      localStorage.removeItem(getOtpCooldownStorageKey(clean));
+      return { remainingSec: 0, sendCount: 0 };
+    }
+    return { remainingSec: rem, sendCount: Number(parsed?.sendCount || 1) };
+  } catch {
+    return { remainingSec: 0, sendCount: 0 };
+  }
+};
+
+const saveLocalOtpCooldown = (email: string, seconds: number, sendCount = 1, cooldownUntil?: number): void => {
+  try {
+    const clean = email.trim().toLowerCase();
+    if (!clean || !clean.includes('@') || seconds <= 0) return;
+    const until = cooldownUntil && cooldownUntil > Date.now() ? cooldownUntil : Date.now() + seconds * 1000;
+    localStorage.setItem(
+      getOtpCooldownStorageKey(clean),
+      JSON.stringify({ until, sendCount })
+    );
+  } catch {}
+};
+
 // Persistent session
 setPersistence(auth, browserLocalPersistence).catch(() => {});
 
@@ -143,6 +199,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
   const [formData, setFormData] = useState({
     id: '',
     password: '',
+    confirmPassword: '',
     name: '',
     mobile: '',
     email: '',
@@ -162,39 +219,34 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
   const [rememberMe, setRememberMe] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  // Email OTP Login / Signup / Recovery States
-  const [loginMode, setLoginMode] = useState<'PASSWORD' | 'EMAIL_OTP'>('PASSWORD');
-  const [emailOtpConfigured, setEmailOtpConfigured] = useState<boolean | null>(null);
-  const [otpEmail, setOtpEmail] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [otpChallengeToken, setOtpChallengeToken] = useState<string | null>(null);
-  const [otpMaskedEmail, setOtpMaskedEmail] = useState('');
-  const [otpSending, setOtpSending] = useState(false);
-  const [otpVerifying, setOtpVerifying] = useState(false);
-  const [otpCooldownSec, setOtpCooldownSec] = useState(0);
-  const [otpSuccessNotice, setOtpSuccessNotice] = useState<string | null>(null);
-
-  // Signup Email Verification States
-  const [signupOtpChallenge, setSignupOtpChallenge] = useState<string | null>(null);
-  const [signupOtpCode, setSignupOtpCode] = useState('');
-  const [signupEmailVerified, setSignupEmailVerified] = useState(false);
-  const [signupVerifiedEmail, setSignupVerifiedEmail] = useState('');
-  const [signupOtpBusy, setSignupOtpBusy] = useState(false);
-
-  // Recovery Email OTP States
-  const [recoveryOtpChallenge, setRecoveryOtpChallenge] = useState<string | null>(null);
-  const [recoveryOtpCode, setRecoveryOtpCode] = useState('');
-  const [recoveryOtpBusy, setRecoveryOtpBusy] = useState(false);
-
-  // Recovery States
+  // Forgot Password (Email + OTP -> New Password) States
   const [recoveryUserObj, setRecoveryUserObj] = useState<any>(null);
   const [recoveryStep, setRecoveryStep] = useState<1 | 2 | 3>(1);
-  const [userEnteredAnswer, setUserEnteredAnswer] = useState('');
-  const [recoveryLinkedPasskey, setRecoveryLinkedPasskey] = useState<PasskeySavedAccount | null>(null);
+  const [recoveryEmailInput, setRecoveryEmailInput] = useState('');
   const [recoveryNewPassword, setRecoveryNewPassword] = useState('');
   const [recoveryConfirmPassword, setRecoveryConfirmPassword] = useState('');
   const [showRecoveryNewPassword, setShowRecoveryNewPassword] = useState(false);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
+
+  // Email OTP Auth States (Signup & Forgot Password only)
+  const [emailOtpStatus, setEmailOtpStatus] = useState<{ configured: boolean; maskedSender?: string } | null>(null);
+  const [otpCooldownSec, setOtpCooldownSec] = useState(0);
+  const [otpSendCount, setOtpSendCount] = useState(0);
+
+  const [signupStep, setSignupStep] = useState<1 | 2>(1);
+  const [signupOtpChallengeToken, setSignupOtpChallengeToken] = useState('');
+  const [signupOtpCode, setSignupOtpCode] = useState('');
+  const [signupOtpSentToMasked, setSignupOtpSentToMasked] = useState('');
+  const [signupOtpVerifiedEmail, setSignupOtpVerifiedEmail] = useState('');
+  const [signupOtpSending, setSignupOtpSending] = useState(false);
+  const [signupOtpVerifying, setSignupOtpVerifying] = useState(false);
+  const [signupOtpNotice, setSignupOtpNotice] = useState<string | null>(null);
+
+  const [recoveryOtpChallengeToken, setRecoveryOtpChallengeToken] = useState('');
+  const [recoveryOtpCode, setRecoveryOtpCode] = useState('');
+  const [recoveryOtpSentToMasked, setRecoveryOtpSentToMasked] = useState('');
+  const [recoveryOtpSending, setRecoveryOtpSending] = useState(false);
+  const [recoveryOtpVerifying, setRecoveryOtpVerifying] = useState(false);
 
   // Quick Login, Passkey, QR Scanner & Face ID Login States
   const [passkeyCaps] = useState(() => getPasskeyCapabilities());
@@ -237,21 +289,14 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
     if (s) {
       try { setSettings(JSON.parse(s)); } catch {}
     }
-  }, []);
-
-  useEffect(() => {
-    let active = true;
     fetch('/api/auth/email-otp-status')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (active && data && typeof data.configured === 'boolean') {
-          setEmailOtpConfigured(data.configured);
+        if (data && typeof data.configured === 'boolean') {
+          setEmailOtpStatus({ configured: data.configured, maskedSender: data.maskedSender || '' });
         }
       })
       .catch(() => {});
-    return () => {
-      active = false;
-    };
   }, []);
 
   useEffect(() => {
@@ -2597,8 +2642,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
       const isNstaId = /^NSTA[-_\s]?\d+$/i.test(cleanId) || (/^\d{4,8}$/.test(rawDigits) && !cleanId.includes('@'));
       const isEmailFormat = cleanId.includes('@');
 
-      if (isPhone || isNstaId || isEmailFormat) {
-        // Check local profile cache by email/mobile/ID before minting a restored ID so existing QR links stay intact
+      if (isEmailFormat) {
         try {
           const normMail = cleanId.toLowerCase();
           for (let i = 0; i < localStorage.length; i++) {
@@ -2609,10 +2653,34 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                 const parsed = JSON.parse(raw);
                 if (!parsed || !(parsed.id || parsed.uid)) continue;
                 const pMail = String(parsed.email || '').toLowerCase();
+                if (pMail === normMail) {
+                  matchedUser = parsed;
+                  break;
+                }
+              }
+            }
+          }
+        } catch {}
+
+        if (!matchedUser) {
+          return {
+            ok: false,
+            error: 'Yeh Email registered nahi hai. Kripya pehle Create Account par jaakar account banayein.'
+          };
+        }
+      } else if (isPhone || isNstaId) {
+        // Check local profile cache by mobile/ID before minting a restored ID so existing QR links stay intact
+        try {
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && (k.startsWith('nst_user_profile_') || k === 'nsta_cached_user' || k === 'nst_current_user')) {
+              const raw = localStorage.getItem(k);
+              if (raw) {
+                const parsed = JSON.parse(raw);
+                if (!parsed || !(parsed.id || parsed.uid)) continue;
                 const pMob = String(parsed.mobile || parsed.phone || '').replace(/\D/g, '').slice(-10);
                 const pId = String(parsed.displayId || parsed.id || '').toUpperCase();
                 if (
-                  (isEmailFormat && pMail === normMail) ||
                   (isPhone && pMob === rawDigits) ||
                   (isNstaId && pId === cleanId.toUpperCase())
                 ) {
@@ -2625,24 +2693,17 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         } catch {}
 
         if (!matchedUser) {
-          let emailHash = 0;
-          if (isEmailFormat) {
-            const normMail = cleanId.toLowerCase();
-            for (let i = 0; i < normMail.length; i++) {
-              emailHash = (Math.imul(emailHash, 31) + normMail.charCodeAt(i)) >>> 0;
-            }
-          }
           const restoredId = isNstaId
             ? (cleanId.toUpperCase().startsWith('NSTA') ? cleanId.toUpperCase() : `NSTA-${cleanId}`)
-            : (isPhone ? `NSTA-${rawDigits.slice(-6)}` : `NSTA-E${String(emailHash % 900000 + 100000)}`);
+            : `NSTA-${rawDigits.slice(-6)}`;
 
           matchedUser = {
             id: restoredId,
             uid: restoredId,
             displayId: restoredId,
-            name: isEmailFormat ? cleanId.split('@')[0] : 'Student',
+            name: 'Student',
             mobile: isPhone ? rawDigits : '',
-            email: isEmailFormat ? cleanId : `${restoredId.toLowerCase()}@nsta.app`,
+            email: `${restoredId.toLowerCase()}@nsta.app`,
             role: 'STUDENT',
             classLevel: '10',
             schoolId: DEFAULT_SCHOOL_ID,
@@ -2742,430 +2803,6 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
     } catch (err: any) {
       setError(err?.message || 'Login fail hua. Kripya check karke dobara try karein.');
       setLoading(false);
-    }
-  };
-
-  // ── EMAIL OTP LOGIN, SIGNUP & RECOVERY HELPERS ─────────────────────────────
-  const isDeliverableEmail = (rawEmail?: string | null): boolean => {
-    const clean = String(rawEmail || '').trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) return false;
-    const domain = clean.split('@')[1] || '';
-    if (BLOCKED_DOMAINS.includes(domain)) return false;
-    if (
-      clean.endsWith('@nsta.app') ||
-      clean.endsWith('@student.nsta.app') ||
-      clean.endsWith('@student.nsta.in') ||
-      clean.endsWith('@demo-school.example') ||
-      clean === 'n@gmail.com'
-    ) {
-      return false;
-    }
-    return true;
-  };
-
-  const getActiveAuthSchoolId = (): string => {
-    try {
-      const stored = localStorage.getItem('nst_active_school_id') || '';
-      if (stored && stored !== 'dps_gurgaon_sector45') return stored;
-    } catch {}
-    return DEFAULT_SCHOOL_ID;
-  };
-
-  const resolveVerifiedEmailUser = async (verifiedEmailRaw: string): Promise<User> => {
-    const cleanEmail = verifiedEmailRaw.trim().toLowerCase();
-
-    if (isSuperAdminEmailClean(cleanEmail)) {
-      return {
-        id: 'super_admin_nadim',
-        uid: 'super_admin_nadim',
-        displayId: 'SUPERADMIN',
-        name: 'Nadim Anwar (Super Admin)',
-        email: cleanEmail,
-        role: 'SUPERADMIN',
-        isAdmin: true,
-        isSuperAdmin: true,
-        schoolId: '',
-        credits: 99999,
-        diamonds: 99999,
-        streak: 100,
-        profileCompleted: true,
-        emailVerified: true,
-        provider: 'email_otp_login',
-      };
-    }
-
-    if (isSchoolAdminEmailClean(cleanEmail)) {
-      return {
-        id: 'admin_uid',
-        uid: 'admin_uid',
-        displayId: 'ADM-LMPS-001',
-        name: 'SHAHID KHAN SIR (Principal & School Admin)',
-        email: cleanEmail,
-        role: 'SCHOOL_ADMIN',
-        schoolId: DEFAULT_SCHOOL_ID,
-        credits: 10000,
-        diamonds: 500,
-        streak: 30,
-        profileCompleted: true,
-        subscriptionTier: 'PRO',
-        emailVerified: true,
-        provider: 'email_otp_login',
-      };
-    }
-
-    let matchedUser: any = await getUserByEmail(cleanEmail).catch(() => null);
-
-    if (!matchedUser) {
-      try {
-        for (let i = 0; i < localStorage.length; i++) {
-          const k = localStorage.key(i);
-          if (k && (k.startsWith('nst_user_profile_') || k === 'nst_current_user' || k === 'nst_user_profile')) {
-            const raw = localStorage.getItem(k);
-            if (!raw) continue;
-            const parsed = JSON.parse(raw);
-            if (parsed && String(parsed.email || '').trim().toLowerCase() === cleanEmail) {
-              matchedUser = parsed;
-              break;
-            }
-          }
-        }
-      } catch {}
-    }
-
-    if (!matchedUser) {
-      const foundTeacher = resolveTeacherOrStaff(cleanEmail);
-      if (foundTeacher) {
-        const resolvedRole = foundTeacher._resolvedRole === 'ACCOUNTANT' ? 'ACCOUNTANT' : 'TEACHER';
-        matchedUser = {
-          id: foundTeacher.id || `tea_${Date.now()}`,
-          uid: foundTeacher.id || `tea_${Date.now()}`,
-          displayId: foundTeacher.employeeId
-            ? `EMP-${foundTeacher.employeeId}`
-            : `${resolvedRole === 'ACCOUNTANT' ? 'ACC' : 'TEA'}-${(foundTeacher.id || '').slice(0, 6).toUpperCase()}`,
-          name: foundTeacher.name,
-          email: cleanEmail,
-          mobile: foundTeacher.phone || '',
-          role: resolvedRole,
-          schoolId: foundTeacher.schoolId && foundTeacher.schoolId !== 'dps_gurgaon_sector45'
-            ? foundTeacher.schoolId
-            : DEFAULT_SCHOOL_ID,
-          department: foundTeacher.department || (resolvedRole === 'ACCOUNTANT' ? 'Accounts' : 'Academic'),
-          designation: foundTeacher.designation || (resolvedRole === 'ACCOUNTANT' ? 'Accountant' : 'Teacher'),
-          credits: 500,
-          streak: 1,
-          profileCompleted: true,
-          subscriptionTier: 'PRO',
-          provider: 'email_otp_login',
-        };
-      }
-    }
-
-    if (!matchedUser) {
-      try {
-        const activeSid = getActiveAuthSchoolId();
-        const studentPool = getLocalStudents(activeSid);
-        const foundByEmail = studentPool.find(
-          (s: any) => s && String(s.email || '').trim().toLowerCase() === cleanEmail && isActiveRosterPerson(s)
-        );
-        if (foundByEmail) {
-          matchedUser = {
-            id: foundByEmail.id,
-            uid: foundByEmail.id,
-            studentId: foundByEmail.id,
-            displayId: foundByEmail.rollNo ? `ROLL-${foundByEmail.rollNo}` : (foundByEmail.admissionNo || foundByEmail.id),
-            name: foundByEmail.name,
-            email: cleanEmail,
-            mobile: foundByEmail.phone || '',
-            role: 'STUDENT',
-            userType: 'SCHOOL_STUDENT',
-            schoolId: foundByEmail.schoolId || activeSid,
-            classLevel: foundByEmail.classGrade || foundByEmail.className || '10',
-            className: foundByEmail.className || '',
-            admissionNo: foundByEmail.admissionNo || '',
-            rollNo: foundByEmail.rollNo || '',
-            credits: 100,
-            diamonds: 50,
-            streak: 1,
-            profileCompleted: true,
-            provider: 'email_otp_login',
-          };
-        }
-      } catch {}
-    }
-
-    if (!matchedUser) {
-      const savedPk = findSavedPasskeyForAccount(cleanEmail);
-      if (savedPk?.userSnapshot) {
-        matchedUser = { ...savedPk.userSnapshot };
-      }
-    }
-
-    if (!matchedUser) {
-      let emailHash = 0;
-      for (let i = 0; i < cleanEmail.length; i++) {
-        emailHash = (Math.imul(emailHash, 31) + cleanEmail.charCodeAt(i)) >>> 0;
-      }
-      const restoredId = `NSTA-E${String((emailHash % 900000) + 100000)}`;
-      matchedUser = {
-        id: restoredId,
-        uid: restoredId,
-        displayId: restoredId,
-        name: cleanEmail.split('@')[0],
-        mobile: '',
-        email: cleanEmail,
-        role: 'STUDENT',
-        classLevel: '10',
-        schoolId: getActiveAuthSchoolId(),
-        credits: 100,
-        diamonds: 50,
-        streak: 1,
-        totalScore: 0,
-        profileCompleted: true,
-        provider: 'email_otp_restore',
-      };
-    }
-
-    const enrichedUser: any = {
-      ...matchedUser,
-      email: matchedUser.email || cleanEmail,
-      emailVerified: true,
-      lastOtpVerifiedAt: new Date().toISOString(),
-    };
-    void saveUserToLive(enrichedUser, { immediate: true }).catch(() => {});
-    return enrichedUser;
-  };
-
-  const handleSendLoginEmailOtp = async () => {
-    setError(null);
-    setOtpSuccessNotice(null);
-    const cleanEmail = otpEmail.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
-      setError('Kripya ek valid Gmail / Email address darj karein.');
-      return;
-    }
-    const domain = cleanEmail.split('@')[1] || '';
-    if (BLOCKED_DOMAINS.includes(domain)) {
-      setError('Temporary email domains allowed nahi hain. Kripya apna real Gmail / Email daalein.');
-      return;
-    }
-
-    setOtpSending(true);
-    try {
-      const res = await fetch('/api/auth/send-email-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: cleanEmail,
-          schoolId: getActiveAuthSchoolId(),
-          purpose: 'LOGIN',
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (typeof data?.configured === 'boolean') {
-        setEmailOtpConfigured(data.configured);
-      }
-      if (!res.ok || !data?.ok) {
-        if (Number(data?.retryAfterSeconds) > 0) {
-          setOtpCooldownSec(Number(data.retryAfterSeconds));
-        }
-        setError(data?.error || 'OTP bhejne me problem aayi. Kripya dubara try karein.');
-        return;
-      }
-
-      setOtpChallengeToken(data.challengeToken);
-      setOtpMaskedEmail(data.maskedEmail || cleanEmail);
-      setOtpCooldownSec(Number(data.resendCooldownSeconds || 45));
-      setOtpCode('');
-      setOtpSuccessNotice(`${data.maskedEmail || cleanEmail} par 6-digit OTP bhej diya gaya hai. Spam/Promotions folder bhi check karein.`);
-      triggerAuthHaptic('success');
-    } catch (err: any) {
-      setError(err?.message || 'Network error — OTP bhejne me samasya aayi.');
-    } finally {
-      setOtpSending(false);
-    }
-  };
-
-  const handleVerifyLoginEmailOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    const cleanEmail = otpEmail.trim().toLowerCase();
-    const cleanOtp = otpCode.replace(/\D/g, '').trim();
-    if (!otpChallengeToken) {
-      setError('Pehle "Send OTP" par click karke apna email OTP mangwayein.');
-      return;
-    }
-    if (cleanOtp.length !== 6) {
-      setError('Kripya 6-digit OTP darj karein.');
-      return;
-    }
-
-    setOtpVerifying(true);
-    try {
-      const res = await fetch('/api/auth/verify-email-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: cleanEmail,
-          otp: cleanOtp,
-          challengeToken: otpChallengeToken,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.verified) {
-        setError(data?.error || 'OTP verify nahi hua. Dobara check karein.');
-        triggerAuthHaptic('error');
-        return;
-      }
-
-      const resolvedUser = await resolveVerifiedEmailUser(cleanEmail);
-      triggerAuthHaptic('success');
-      triggerLoginSuccess(resolvedUser);
-    } catch (err: any) {
-      setError(err?.message || 'OTP verify karne me network samasya aayi.');
-    } finally {
-      setOtpVerifying(false);
-    }
-  };
-
-  const handleSendSignupEmailOtp = async () => {
-    setError(null);
-    const cleanEmail = formData.email.trim().toLowerCase();
-    if (!isDeliverableEmail(cleanEmail)) {
-      setError('Kripya pehle ek valid Gmail / Email address darj karein.');
-      return;
-    }
-    setSignupOtpBusy(true);
-    try {
-      const res = await fetch('/api/auth/send-email-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: cleanEmail,
-          schoolId: getActiveAuthSchoolId(),
-          purpose: 'SIGNUP',
-          userName: formData.name.trim(),
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (typeof data?.configured === 'boolean') {
-        setEmailOtpConfigured(data.configured);
-      }
-      if (!res.ok || !data?.ok) {
-        setError(data?.error || 'Signup OTP bhejne me samasya aayi.');
-        return;
-      }
-      setSignupOtpChallenge(data.challengeToken);
-      setSignupOtpCode('');
-      setOtpCooldownSec(Number(data.resendCooldownSeconds || 45));
-      triggerAuthHaptic('success');
-    } catch (err: any) {
-      setError(err?.message || 'OTP bhejne me network error aaya.');
-    } finally {
-      setSignupOtpBusy(false);
-    }
-  };
-
-  const handleVerifySignupEmailOtp = async () => {
-    setError(null);
-    const cleanEmail = formData.email.trim().toLowerCase();
-    const cleanOtp = signupOtpCode.replace(/\D/g, '').trim();
-    if (!signupOtpChallenge || cleanOtp.length !== 6) {
-      setError('6-digit OTP darj karein.');
-      return;
-    }
-    setSignupOtpBusy(true);
-    try {
-      const res = await fetch('/api/auth/verify-email-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: cleanEmail,
-          otp: cleanOtp,
-          challengeToken: signupOtpChallenge,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.verified) {
-        setError(data?.error || 'Galat OTP hai.');
-        return;
-      }
-      setSignupEmailVerified(true);
-      setSignupVerifiedEmail(cleanEmail);
-      setSignupOtpChallenge(null);
-      setSignupOtpCode('');
-      triggerAuthHaptic('success');
-    } catch (err: any) {
-      setError(err?.message || 'OTP verify nahi ho saka.');
-    } finally {
-      setSignupOtpBusy(false);
-    }
-  };
-
-  const handleSendRecoveryEmailOtp = async () => {
-    if (!recoveryUserObj?.email) return;
-    setError(null);
-    setRecoveryNotice(null);
-    setRecoveryOtpBusy(true);
-    try {
-      const res = await fetch('/api/auth/send-email-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: String(recoveryUserObj.email).trim().toLowerCase(),
-          schoolId: recoveryUserObj.schoolId || getActiveAuthSchoolId(),
-          purpose: 'RECOVERY',
-          userName: recoveryUserObj.name || '',
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.ok) {
-        setError(data?.error || 'Recovery OTP bhejne me samasya aayi.');
-        return;
-      }
-      setRecoveryOtpChallenge(data.challengeToken);
-      setRecoveryOtpCode('');
-      setOtpCooldownSec(Number(data.resendCooldownSeconds || 45));
-      setRecoveryNotice(`${data.maskedEmail || recoveryUserObj.email} par 6-digit recovery OTP bheja gaya hai.`);
-      triggerAuthHaptic('success');
-    } catch (err: any) {
-      setError(err?.message || 'Recovery OTP bhejne me network error aaya.');
-    } finally {
-      setRecoveryOtpBusy(false);
-    }
-  };
-
-  const handleVerifyRecoveryEmailOtp = async () => {
-    if (!recoveryUserObj?.email || !recoveryOtpChallenge) return;
-    setError(null);
-    const cleanOtp = recoveryOtpCode.replace(/\D/g, '').trim();
-    if (cleanOtp.length !== 6) {
-      setError('6-digit OTP darj karein.');
-      return;
-    }
-    setRecoveryOtpBusy(true);
-    try {
-      const res = await fetch('/api/auth/verify-email-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: String(recoveryUserObj.email).trim().toLowerCase(),
-          otp: cleanOtp,
-          challengeToken: recoveryOtpChallenge,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.verified) {
-        setError(data?.error || 'Galat OTP hai.');
-        return;
-      }
-      triggerAuthHaptic('success');
-      setRecoveryOtpChallenge(null);
-      setRecoveryNotice('Email OTP verify ho gaya! Ab apna naya password set karein.');
-      setRecoveryStep(3);
-    } catch (err: any) {
-      setError(err?.message || 'OTP verify karne me samasya aayi.');
-    } finally {
-      setRecoveryOtpBusy(false);
     }
   };
 
@@ -3330,19 +2967,380 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
     }
   };
 
+  // ── EMAIL OTP HELPERS & HANDLERS ──────────────────────────────────────────
+  const isDeliverableEmail = (rawEmail?: string | null): boolean => {
+    const clean = String(rawEmail || '').trim().toLowerCase();
+    if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) return false;
+    const domain = clean.split('@')[1] || '';
+    if (
+      BLOCKED_DOMAINS.includes(domain) ||
+      domain === 'example.com' ||
+      domain === 'demo-school.example' ||
+      domain.endsWith('.internal') ||
+      domain.endsWith('.example') ||
+      domain === 'nsta.app' ||
+      domain === 'school.edu.in'
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  const findExistingAccountByEmail = async (rawEmail: string): Promise<any | null> => {
+    const cleanEmail = rawEmail.trim().toLowerCase();
+    if (!cleanEmail) return null;
+
+    let matched: any = await getUserByEmail(cleanEmail).catch(() => null);
+
+    if (!matched) {
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && (k.startsWith('nst_user_profile_') || k === 'nst_current_user' || k === 'nsta_cached_user')) {
+            const raw = localStorage.getItem(k);
+            if (!raw) continue;
+            const parsed = JSON.parse(raw);
+            if (parsed && String(parsed.email || '').trim().toLowerCase() === cleanEmail) {
+              matched = parsed;
+              break;
+            }
+          }
+        }
+        if (!matched) {
+          const usersRaw = localStorage.getItem('nst_users');
+          if (usersRaw) {
+            const list = JSON.parse(usersRaw);
+            if (Array.isArray(list)) {
+              matched = list.find((u: any) => String(u?.email || '').trim().toLowerCase() === cleanEmail) || null;
+            }
+          }
+        }
+      } catch {}
+    }
+
+    if (!matched) {
+      const foundDriver = await resolveDriverByMobileOrId(cleanEmail).catch(() => null);
+      if (foundDriver) matched = foundDriver;
+    }
+
+    if (!matched) {
+      const foundTeacher = resolveTeacherOrStaff(cleanEmail);
+      if (foundTeacher) {
+        const resolvedRole = foundTeacher._resolvedRole === 'ACCOUNTANT' ? 'ACCOUNTANT' : 'TEACHER';
+        matched = {
+          id: foundTeacher.id || `tea_${Date.now()}`,
+          uid: foundTeacher.id || `tea_${Date.now()}`,
+          name: foundTeacher.name,
+          email: foundTeacher.email || cleanEmail,
+          mobile: foundTeacher.phone || '',
+          role: resolvedRole,
+          schoolId: foundTeacher.schoolId || DEFAULT_SCHOOL_ID,
+        };
+      }
+    }
+
+    if (!matched) {
+      const foundStudent = resolveStudent(cleanEmail);
+      if (foundStudent) {
+        matched = {
+          id: foundStudent.id,
+          uid: foundStudent.id,
+          displayId: foundStudent.rollNo ? `ROLL-${foundStudent.rollNo}` : foundStudent.admissionNo,
+          name: foundStudent.name,
+          email: foundStudent.email || cleanEmail,
+          mobile: foundStudent.phone || '',
+          role: 'STUDENT',
+          userType: 'SCHOOL_STUDENT',
+          schoolId: foundStudent.schoolId || DEFAULT_SCHOOL_ID,
+        };
+      }
+    }
+
+    if (!matched && isSuperAdminEmailClean(cleanEmail)) {
+      matched = {
+        id: 'super_admin_nadim',
+        uid: 'super_admin_nadim',
+        displayId: 'SUPERADMIN',
+        name: 'Nadim Anwar (Super Admin)',
+        email: cleanEmail,
+        role: 'SUPERADMIN',
+        isAdmin: true,
+        isSuperAdmin: true,
+        schoolId: '',
+      };
+    } else if (!matched && isSchoolAdminEmailClean(cleanEmail)) {
+      matched = {
+        id: 'admin_uid',
+        uid: 'admin_uid',
+        displayId: 'ADM-LMPS-001',
+        name: 'SHAHID KHAN SIR (Principal & School Admin)',
+        email: cleanEmail,
+        role: 'SCHOOL_ADMIN',
+        schoolId: DEFAULT_SCHOOL_ID,
+      };
+    }
+
+    return matched;
+  };
+
+  const getActiveSchoolIdForOtp = (): string => {
+    try {
+      return (
+        new URLSearchParams(window.location.search).get('school') ||
+        new URLSearchParams(window.location.search).get('schoolId') ||
+        localStorage.getItem('nst_active_school_id') ||
+        ''
+      );
+    } catch {
+      return '';
+    }
+  };
+
+  const handleSendSignupEmailOtp = async () => {
+    setError(null);
+    setSignupOtpNotice(null);
+    const cleanEmail = formData.email.trim().toLowerCase();
+    if (!isDeliverableEmail(cleanEmail)) {
+      setError('OTP ke liye valid Email / Gmail ID daalein.');
+      return;
+    }
+
+    const localCd = readLocalOtpCooldown(cleanEmail);
+    if (localCd.remainingSec > 0) {
+      setOtpCooldownSec(localCd.remainingSec);
+      setOtpSendCount(localCd.sendCount);
+      setError(`Kripya ${formatOtpCooldown(localCd.remainingSec)} baad dubara OTP bhejein.`);
+      return;
+    }
+
+    setSignupOtpSending(true);
+    try {
+      const existing = await findExistingAccountByEmail(cleanEmail);
+      if (existing && (existing.password || existing.recoveryPassword)) {
+        setError('Yeh Email pehle se registered hai. Kripya Login karein ya Forgot Password use karein.');
+        return;
+      }
+
+      const activeSchoolId = getActiveSchoolIdForOtp();
+      const res = await fetch('/api/auth/send-email-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail, purpose: 'signup', ...(activeSchoolId ? { schoolId: activeSchoolId } : {}) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        if (data?.retryAfter) {
+          const sec = Number(data.retryAfter);
+          const cnt = Number(data.sendCount || 1);
+          setOtpCooldownSec(sec);
+          setOtpSendCount(cnt);
+          saveLocalOtpCooldown(cleanEmail, sec, cnt, data.cooldownUntil);
+        }
+        setError(data?.error || 'Signup Email OTP nahi ja saka.');
+        return;
+      }
+      const sec = Number(data.cooldownSeconds || 600);
+      const cnt = Number(data.sendCount || 1);
+      setSignupOtpChallengeToken(data.challengeToken || '');
+      setSignupOtpSentToMasked(data.maskedEmail || cleanEmail);
+      setOtpCooldownSec(sec);
+      setOtpSendCount(cnt);
+      saveLocalOtpCooldown(cleanEmail, sec, cnt, data.cooldownUntil);
+      const nextStepNote =
+        cnt >= 3
+          ? 'Limit poori (agla OTP 24 hours baad).'
+          : cnt === 2
+          ? 'Agla resend 1 hour baad available hoga.'
+          : 'Agla resend 10 minutes baad available hoga.';
+      setSignupOtpNotice(`${data.maskedEmail || cleanEmail} par 6-digit OTP bheja gaya hai. Spam/Promotions folder bhi check karein. (${nextStepNote})`);
+      triggerAuthHaptic('success');
+    } catch {
+      setError('Network error — Signup Email OTP bhejne me samasya aayi.');
+    } finally {
+      setSignupOtpSending(false);
+    }
+  };
+
+  const handleVerifySignupEmailOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setError(null);
+    const cleanEmail = formData.email.trim().toLowerCase();
+    const cleanOtp = signupOtpCode.replace(/\D/g, '').trim();
+    if (!signupOtpChallengeToken || cleanOtp.length !== 6) {
+      setError('Kripya valid 6-digit OTP daalein.');
+      return;
+    }
+    setSignupOtpVerifying(true);
+    try {
+      const res = await fetch('/api/auth/verify-email-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: cleanEmail,
+          otp: cleanOtp,
+          purpose: 'signup',
+          challengeToken: signupOtpChallengeToken,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.verified) {
+        setError(data?.error || 'Email OTP galat hai.');
+        return;
+      }
+      setSignupOtpVerifiedEmail(cleanEmail);
+      setSignupOtpNotice('Email verify ho gaya! Ab apna Naam aur Password set karein.');
+      setSignupOtpChallengeToken('');
+      setSignupOtpCode('');
+      setSignupStep(2);
+      triggerAuthHaptic('success');
+    } catch {
+      setError('Email OTP verify nahi ho saka.');
+    } finally {
+      setSignupOtpVerifying(false);
+    }
+  };
+
+  const handleSendForgotPasswordOtp = async (e?: React.FormEvent | React.MouseEvent) => {
+    if (e) e.preventDefault();
+    const cleanEmail = recoveryEmailInput.trim().toLowerCase();
+    if (!isDeliverableEmail(cleanEmail)) {
+      setError('Kripya apna valid registered Gmail / Email daalein.');
+      return;
+    }
+    setError(null);
+    setRecoveryNotice(null);
+
+    const localCd = readLocalOtpCooldown(cleanEmail);
+    if (localCd.remainingSec > 0) {
+      setOtpCooldownSec(localCd.remainingSec);
+      setOtpSendCount(localCd.sendCount);
+      if (recoveryOtpChallengeToken && recoveryUserObj) {
+        setRecoveryStep(2);
+      }
+      setError(`Kripya ${formatOtpCooldown(localCd.remainingSec)} baad dubara OTP bhejein.`);
+      return;
+    }
+
+    setRecoveryOtpSending(true);
+    try {
+      const matched = await findExistingAccountByEmail(cleanEmail);
+      if (!matched) {
+        setError('Yeh Email kisi bhi account se registered nahi hai. Kripya pehle Create Account karein.');
+        return;
+      }
+
+      const activeSchoolId = getActiveSchoolIdForOtp();
+      const res = await fetch('/api/auth/send-email-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail, purpose: 'recovery', ...(activeSchoolId ? { schoolId: activeSchoolId } : {}) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        if (data?.retryAfter) {
+          const sec = Number(data.retryAfter);
+          const cnt = Number(data.sendCount || 1);
+          setOtpCooldownSec(sec);
+          setOtpSendCount(cnt);
+          saveLocalOtpCooldown(cleanEmail, sec, cnt, data.cooldownUntil);
+        }
+        setError(data?.error || 'Password reset OTP bhejne me samasya aayi.');
+        return;
+      }
+      const sec = Number(data.cooldownSeconds || 600);
+      const cnt = Number(data.sendCount || 1);
+      setRecoveryUserObj(matched);
+      setRecoveryOtpChallengeToken(data.challengeToken || '');
+      setRecoveryOtpSentToMasked(data.maskedEmail || cleanEmail);
+      setOtpCooldownSec(sec);
+      setOtpSendCount(cnt);
+      saveLocalOtpCooldown(cleanEmail, sec, cnt, data.cooldownUntil);
+      const nextStepNote =
+        cnt >= 3
+          ? 'Limit poori (agla OTP 24 hours baad).'
+          : cnt === 2
+          ? 'Agla resend 1 hour baad available hoga.'
+          : 'Agla resend 10 minutes baad available hoga.';
+      setRecoveryNotice(`${data.maskedEmail || cleanEmail} par 6-digit OTP bhej diya gaya hai. Spam/Promotions folder bhi check karein. (${nextStepNote})`);
+      setRecoveryStep(2);
+      triggerAuthHaptic('success');
+    } catch {
+      setError('Network error — OTP nahi ja saka.');
+    } finally {
+      setRecoveryOtpSending(false);
+    }
+  };
+
+  const handleVerifyRecoveryEmailOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = recoveryEmailInput.trim().toLowerCase();
+    const cleanOtp = recoveryOtpCode.replace(/\D/g, '').trim();
+    if (!recoveryOtpChallengeToken || cleanOtp.length !== 6) {
+      setError('Kripya 6-digit OTP daalein.');
+      return;
+    }
+    setError(null);
+    setRecoveryOtpVerifying(true);
+    try {
+      const res = await fetch('/api/auth/verify-email-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: cleanEmail,
+          otp: cleanOtp,
+          purpose: 'recovery',
+          challengeToken: recoveryOtpChallengeToken,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.verified) {
+        setError(data?.error || 'OTP verify nahi ho saka.');
+        return;
+      }
+      triggerAuthHaptic('success');
+      setRecoveryOtpChallengeToken('');
+      setRecoveryOtpCode('');
+      setRecoveryNotice('OTP verify ho gaya! Ab apna naya password set karein.');
+      setRecoveryNewPassword('');
+      setRecoveryConfirmPassword('');
+      setRecoveryStep(3);
+    } catch {
+      setError('OTP verification fail hua.');
+    } finally {
+      setRecoveryOtpVerifying(false);
+    }
+  };
+
   // ── MANUAL SIGNUP SUBMIT ──────────────────────────────────────────────────
   const handleSignupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    const cleanSignupEmail = formData.email.trim().toLowerCase();
+    if (!signupOtpVerifiedEmail || signupOtpVerifiedEmail !== cleanSignupEmail) {
+      setError('Pehle apna Email OTP se verify karein.');
+      setSignupStep(1);
+      return;
+    }
+
+    if (!formData.name.trim()) {
+      setError('Kripya apna Poora Naam daalein.');
+      return;
+    }
+
+    const cleanPass = formData.password.trim();
+    const cleanConfirm = formData.confirmPassword.trim();
+    if (cleanPass.length < 6) {
+      setError('Password kam se kam 6 characters ka hona chahiye.');
+      return;
+    }
+    if (cleanPass !== cleanConfirm) {
+      setError('Dono password match nahi ho rahe hain. Dobara check karein.');
+      return;
+    }
+
     setLoading(true);
-
     try {
-      if (!formData.name.trim() || !formData.mobile.trim() || !formData.password.trim()) {
-        setError('Naam, Mobile aur Password zaroori hain.');
-        setLoading(false);
-        return;
-      }
-
       const newId = generateUserId();
       const newUser: User = {
         id: newId,
@@ -3350,8 +3348,8 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         displayId: newId,
         name: formData.name.trim(),
         mobile: formData.mobile.trim(),
-        email: formData.email.trim() || `${newId.toLowerCase()}@nsta.app`,
-        password: formData.password.trim(),
+        email: cleanSignupEmail,
+        password: cleanPass,
         role: 'STUDENT',
         classLevel: '10',
         schoolId: DEFAULT_SCHOOL_ID,
@@ -3359,21 +3357,12 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         streak: 1,
         totalScore: 0,
         profileCompleted: true,
-        provider: 'password',
-        securityQuestion: formData.securityQuestion,
-        securityAnswer: formData.securityAnswer.trim().toLowerCase(),
+        provider: 'email_password',
+        emailVerified: true,
         createdAt: new Date().toISOString()
       };
 
-      await saveUserToLive(
-        {
-          ...newUser,
-          emailVerified:
-            signupEmailVerified &&
-            signupVerifiedEmail === (formData.email.trim().toLowerCase() || ''),
-        },
-        { immediate: true }
-      );
+      await saveUserToLive(newUser, { immediate: true });
       localStorage.setItem('nst_last_registered_id', newId);
 
       // Auto-dispatch official welcome message & set welcome celebratory popup flag
@@ -3382,7 +3371,6 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         localStorage.setItem(`nst_show_welcome_popup_${newUser.id}`, 'true');
       } catch {}
 
-      // Direct navigation: User account creation instantly transitions to the School ID Card gateway screen
       triggerLoginSuccess(newUser);
     } catch (err: any) {
       setError(err?.message || 'Account create nahi ho saka.');
@@ -3390,112 +3378,8 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
     }
   };
 
-  // ── RECOVERY SUBMIT ───────────────────────────────────────────────────────
-  const handleFindRecoveryAccount = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
-    setError(null);
-    setRecoveryNotice(null);
-
-    try {
-      const cleanId = formData.id.trim();
-      let matched = cleanId.includes('@') ? await getUserByEmail(cleanId) : await getUserByMobileOrId(cleanId);
-      if (!matched && cleanId.includes('@')) matched = await getUserByMobileOrId(cleanId);
-
-      if (!matched) {
-        const savedPk = findSavedPasskeyForAccount(cleanId);
-        if (savedPk?.userSnapshot) {
-          matched = { ...savedPk.userSnapshot };
-        }
-      }
-
-      if (!matched) {
-        const foundDriver = await resolveDriverByMobileOrId(cleanId);
-        if (foundDriver) {
-          matched = foundDriver;
-        }
-      }
-
-      if (!matched) {
-        const foundTeacher = resolveTeacherOrStaff(cleanId);
-        if (foundTeacher) {
-          const resolvedRole = foundTeacher._resolvedRole === 'ACCOUNTANT' ? 'ACCOUNTANT' : 'TEACHER';
-          matched = {
-            id: foundTeacher.id,
-            uid: foundTeacher.id,
-            name: foundTeacher.name,
-            email: foundTeacher.email || '',
-            mobile: foundTeacher.phone || cleanId,
-            role: resolvedRole,
-            schoolId: foundTeacher.schoolId || DEFAULT_SCHOOL_ID,
-          };
-        }
-      }
-
-      if (!matched && !looksLikeDriverIdString(cleanId)) {
-        const foundStudent = resolveStudent(cleanId);
-        if (foundStudent) {
-          matched = {
-            id: foundStudent.id,
-            uid: foundStudent.id,
-            displayId: foundStudent.rollNo ? `ROLL-${foundStudent.rollNo}` : foundStudent.admissionNo,
-            name: foundStudent.name,
-            email: foundStudent.email || '',
-            mobile: foundStudent.phone || cleanId,
-            role: 'STUDENT',
-            userType: 'SCHOOL_STUDENT',
-            schoolId: foundStudent.schoolId || DEFAULT_SCHOOL_ID,
-          };
-        }
-      }
-
-      if (!matched) {
-        setError('Yeh Mobile / Email / ID match nahi hua.');
-        setLoading(false);
-        return;
-      }
-
-      const linkedPk = await findCloudPasskeyForAccount(matched);
-      setRecoveryUserObj(matched);
-      setRecoveryLinkedPasskey(linkedPk);
-      setRecoveryNewPassword('');
-      setRecoveryConfirmPassword('');
-      setRecoveryStep(2);
-      setLoading(false);
-    } catch (err: any) {
-      setError('Account search notice: ' + (err?.message || 'Not found'));
-      setLoading(false);
-    }
-  };
-
-  const handleVerifyPasskeyForReset = async () => {
-    if (!recoveryUserObj || !recoveryLinkedPasskey) return;
-    setError(null);
-    setRecoveryNotice(null);
-    setPasskeyBusy(true);
-
-    try {
-      const verifyRes = await authenticateWithPasskey(
-        recoveryLinkedPasskey,
-        `Reset Password · ${recoveryUserObj.name || 'SCHOOL+'}`
-      );
-      if (!verifyRes.ok) {
-        setError(verifyRes.error || 'Passkey verification fail hua.');
-        triggerAuthHaptic('error');
-        return;
-      }
-
-      triggerAuthHaptic('success');
-      setRecoveryNotice('Passkey verify ho gaya! Ab apna naya password set karein.');
-      setRecoveryStep(3);
-    } catch (err: any) {
-      setError(err?.message || 'Passkey verify karne me samasya aayi.');
-    } finally {
-      setPasskeyBusy(false);
-    }
-  };
-
-  const handlePasskeyPasswordResetSubmit = async (e: React.FormEvent) => {
+  // ── FORGOT PASSWORD RESET SUBMIT ──────────────────────────────────────────
+  const handleForgotPasswordResetSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!recoveryUserObj) return;
     setError(null);
@@ -3503,8 +3387,8 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
     const newPass = recoveryNewPassword.trim();
     const confirmPass = recoveryConfirmPassword.trim();
 
-    if (newPass.length < 4) {
-      setError('Naya password kam se kam 4 characters ka hona chahiye.');
+    if (newPass.length < 6) {
+      setError('Naya password kam se kam 6 characters ka hona chahiye.');
       return;
     }
     if (newPass !== confirmPass) {
@@ -3519,7 +3403,8 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         password: newPass,
         recoveryPassword: newPass,
         passwordUpdatedAt: new Date().toISOString(),
-        provider: recoveryUserObj.provider || 'passkey_password_reset',
+        emailVerified: true,
+        provider: recoveryUserObj.provider || 'email_password',
       };
 
       await saveUserToLive(updatedUser, { immediate: true });
@@ -3540,7 +3425,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
           if (Array.isArray(parsed)) {
             const nextUsers = parsed.map((u: any) =>
               u && (u.id === updatedUser.id || u.uid === updatedUser.uid || (updatedUser.email && u.email === updatedUser.email))
-                ? { ...u, password: newPass, recoveryPassword: newPass, passwordUpdatedAt: updatedUser.passwordUpdatedAt }
+                ? { ...u, password: newPass, recoveryPassword: newPass, passwordUpdatedAt: updatedUser.passwordUpdatedAt, emailVerified: true }
                 : u
             );
             localStorage.setItem('nst_users', JSON.stringify(nextUsers));
@@ -3558,28 +3443,52 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
     }
   };
 
-  const handleVerifyAnswerSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!recoveryUserObj) return;
+  const isFlipped = view === 'SIGNUP';
+  const schoolBrandTitle = (() => {
+    const raw = String(settings?.appName || appSettings?.appName || '').trim();
+    return !raw || ['School ERP', 'LIFE MAKER', 'Life Maker', 'LIFE MAKER PUBLIC SCHOOL'].includes(raw) ? 'SCHOOL+' : raw;
+  })();
 
-    const actual = (recoveryUserObj.securityAnswer || '').trim().toLowerCase();
-    const recPass = (recoveryUserObj.recoveryPassword || '').trim();
-    const entered = userEnteredAnswer.trim();
+  const signupPwd = formData.password || '';
+  const signupPwdScore =
+    (signupPwd.length >= 6 ? 1 : 0) +
+    (/[A-Z]/.test(signupPwd) || /[0-9]/.test(signupPwd) ? 1 : 0) +
+    (signupPwd.length >= 8 && /[^A-Za-z0-9]/.test(signupPwd) ? 1 : 0);
 
-    if (actual && entered.toLowerCase() !== actual && (!recPass || entered !== recPass)) {
-      setError('Galat Security Answer ya Recovery Password hai.');
-      return;
-    }
+  const recoveryPwd = recoveryNewPassword || '';
+  const recoveryPwdScore =
+    (recoveryPwd.length >= 6 ? 1 : 0) +
+    (/[A-Z]/.test(recoveryPwd) || /[0-9]/.test(recoveryPwd) ? 1 : 0) +
+    (recoveryPwd.length >= 8 && /[^A-Za-z0-9]/.test(recoveryPwd) ? 1 : 0);
 
-    triggerLoginSuccess(recoveryUserObj);
+  const openRecoveryFromAuth = (prefillEmail?: string) => {
+    const cleanEmail = (prefillEmail || '').includes('@') ? (prefillEmail || '').trim() : '';
+    setRecoveryStep(1);
+    setRecoveryUserObj(null);
+    setRecoveryEmailInput(cleanEmail);
+    setRecoveryNotice(null);
+    setRecoveryNewPassword('');
+    setRecoveryConfirmPassword('');
+    setRecoveryOtpChallengeToken('');
+    setRecoveryOtpCode('');
+    const cd = cleanEmail ? readLocalOtpCooldown(cleanEmail) : { remainingSec: 0, sendCount: 0 };
+    setOtpCooldownSec(cd.remainingSec);
+    setOtpSendCount(cd.sendCount);
+    setView('RECOVERY');
+    setError(null);
   };
 
-  const isFlipped = view === 'SIGNUP';
+  const openSignupFromAuth = () => {
+    setSignupStep(signupOtpVerifiedEmail && signupOtpVerifiedEmail === formData.email.trim().toLowerCase() ? 2 : 1);
+    const cd = readLocalOtpCooldown(formData.email);
+    setOtpCooldownSec(cd.remainingSec);
+    setOtpSendCount(cd.sendCount);
+    setView('SIGNUP');
+    setError(null);
+  };
 
   return (
-    <div className="nst-auth-shell min-h-screen min-h-[100dvh] w-full flex flex-col justify-between bg-[#F8F9FB] dark:bg-[#070b14] text-slate-900 dark:text-slate-100 font-sans relative overflow-x-hidden select-none px-4 sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-      {/* Subtle Ambient Background Glow */}
-      <div className="pointer-events-none fixed inset-x-0 -top-24 h-72 bg-gradient-to-b from-amber-500/10 via-indigo-500/5 to-transparent blur-3xl dark:from-amber-500/15 dark:via-indigo-600/10" />
+    <div className="nst-auth-shell auth-surface-white min-h-screen min-h-[100dvh] w-full flex flex-col justify-between bg-white text-zinc-950 font-sans relative overflow-x-hidden select-none px-5 sm:px-8 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
       <CustomAlert
         isOpen={alertConfig.isOpen}
         message={alertConfig.message}
@@ -3589,130 +3498,133 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         }}
       />
 
-      {showGuide && <LoginGuide onClose={() => setShowGuide(false)} />}
+      {showGuide && (
+        <LoginGuide
+          onClose={() => setShowGuide(false)}
+          onOpenRecovery={() => openRecoveryFromAuth(formData.id)}
+          onOpenSignup={openSignupFromAuth}
+        />
+      )}
 
-      {/* ── TOP UTILITY BAR (Anchored Cleanly at Top) ── */}
-      <div className="w-full max-w-md lg:max-w-5xl mx-auto flex items-center justify-between gap-3 py-1 z-10 shrink-0 lm-enter">
+      {/* ── COMPACT PROFESSIONAL TOP BAR ── */}
+      <div className="w-full max-w-[420px] lg:max-w-4xl mx-auto flex items-center justify-between gap-2 py-2.5 border-b auth-border-hairline z-10 shrink-0 lm-enter">
         {onBackToWebsite ? (
           <button
             type="button"
             onClick={() => { triggerAuthHaptic('light'); onBackToWebsite(); }}
-            className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all cursor-pointer shadow-2xs active:scale-95 whitespace-nowrap shrink-0"
+            className="auth-btn-compact inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border text-[11.5px] font-semibold tracking-tight transition-all cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
           >
-            <ArrowLeft size={14} />
-            <Globe size={13} className="text-emerald-600 dark:text-emerald-400" />
-            <span>Back to Website</span>
+            <ArrowLeft size={13} className="auth-ink-muted shrink-0" />
+            <Globe size={12} className="auth-ink-primary shrink-0" />
+            <span className="auth-ink-primary">Website</span>
           </button>
         ) : (
-          <span className="text-xs font-bold text-slate-500 dark:text-slate-400 tracking-wide">
-            {(() => {
-              const raw = String(settings?.appName || appSettings?.appName || '').trim();
-              return !raw || ['School ERP', 'LIFE MAKER', 'Life Maker', 'LIFE MAKER PUBLIC SCHOOL'].includes(raw) ? 'SCHOOL+' : raw;
-            })()}
+          <span className="text-xs font-extrabold auth-ink-primary tracking-wide">
+            {schoolBrandTitle}
           </span>
         )}
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => { triggerAuthHaptic('light'); setShowGuide(true); }}
-            className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all cursor-pointer shadow-2xs shrink-0 active:scale-95 whitespace-nowrap"
+            className="auth-btn-compact inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border text-[11.5px] font-semibold tracking-tight transition-all cursor-pointer shrink-0 active:scale-95 whitespace-nowrap"
             title="Login Help Guide"
           >
-            <HelpCircle size={14} className="text-indigo-600 dark:text-indigo-400" />
-            <span>Portal Guide</span>
+            <HelpCircle size={13} className="auth-ink-primary shrink-0" />
+            <span className="auth-ink-primary">Login Help</span>
           </button>
         </div>
       </div>
 
-      {/* ── CENTERED AUTH STAGE (Balanced Vertically on Mobile & 2-Column on Desktop) ── */}
-      <div className="w-full max-w-md lg:max-w-5xl mx-auto flex-1 flex flex-col justify-center py-4 sm:py-6 z-10">
+      {/* ── CARD-FREE FULL-PAGE AUTH STAGE ── */}
+      <div className="w-full max-w-[420px] lg:max-w-4xl mx-auto flex-1 flex flex-col justify-center py-5 sm:py-8 z-10">
         <div className="w-full lg:grid lg:grid-cols-12 lg:gap-12 lg:items-center">
-          {/* Desktop Brand Panel */}
-          <div className="hidden lg:flex lg:col-span-6 flex-col justify-center space-y-6 pr-4 lm-enter">
+          {/* Desktop Brand Panel (No Card, Hairline Divider Only) */}
+          <div className="hidden lg:flex lg:col-span-6 flex-col justify-center space-y-6 lg:border-r auth-border-hairline lg:pr-10 lm-enter">
             <div className="flex items-center gap-4">
-              <div className="relative w-16 h-16 rounded-2xl bg-slate-950 dark:bg-slate-900 flex items-center justify-center shadow-lg p-2 border border-amber-400/50 shrink-0">
-                <GraduationCap size={28} className="text-amber-400" />
+              <div className="relative w-14 h-14 rounded-2xl auth-surface-white flex items-center justify-center p-1.5 border auth-border-hairline shrink-0">
+                <GraduationCap size={26} className="auth-ink-primary" />
                 <img
                   src={settings?.appLogo || '/icons/icon-512.png?v=4'}
                   alt="SCHOOL+"
                   referrerPolicy="no-referrer"
-                  className="absolute inset-1.5 w-[calc(100%-0.75rem)] h-[calc(100%-0.75rem)] object-contain rounded-xl bg-slate-950"
+                  className="absolute inset-1.5 w-[calc(100%-0.75rem)] h-[calc(100%-0.75rem)] object-contain rounded-xl bg-white"
                   onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
                 />
               </div>
               <div>
-                <h1 className="text-3xl font-black tracking-tight text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
-                  {(() => {
-                    const raw = String(settings?.appName || appSettings?.appName || '').trim();
-                    return !raw || ['School ERP', 'LIFE MAKER', 'Life Maker', 'LIFE MAKER PUBLIC SCHOOL'].includes(raw) ? 'SCHOOL+' : raw;
-                  })()}
+                <h1 className="text-3xl font-black tracking-tight auth-ink-primary leading-tight [text-wrap:balance]">
+                  {schoolBrandTitle}
                 </h1>
-                <p className="text-sm font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                <p className="text-sm font-semibold auth-ink-muted mt-0.5">
                   Digital Smart Campus &amp; School ERP
                 </p>
               </div>
             </div>
 
-            <p className="text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-md">
+            <p className="text-base auth-ink-secondary leading-relaxed max-w-md">
               Ek hi surakshit portal par attendance alerts, digital ID card login, fees receipt, aur live classes access karein.
             </p>
 
-            <div className="border-t border-slate-200 dark:border-slate-800 pt-5 space-y-3 text-sm text-slate-600 dark:text-slate-300">
+            <div className="border-t auth-border-hairline pt-5 space-y-3.5 text-sm auth-ink-secondary font-medium">
               <div className="flex items-center gap-3">
-                <ScanFace size={18} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <div className="w-8 h-8 rounded-lg auth-surface-soft border auth-border-hairline flex items-center justify-center shrink-0">
+                  <ScanFace size={16} className="auth-ink-primary" />
+                </div>
                 <span>Instant Face ID aur Student/Staff QR Card sign-in</span>
               </div>
               <div className="flex items-center gap-3">
-                <ShieldCheck size={18} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <div className="w-8 h-8 rounded-lg auth-surface-soft border auth-border-hairline flex items-center justify-center shrink-0">
+                  <ShieldCheck size={16} className="auth-ink-primary" />
+                </div>
                 <span>Real-time lock-screen voice attendance &amp; notice alerts</span>
               </div>
               <div className="flex items-center gap-3">
-                <School size={18} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                <div className="w-8 h-8 rounded-lg auth-surface-soft border auth-border-hairline flex items-center justify-center shrink-0">
+                  <School size={16} className="auth-ink-primary" />
+                </div>
                 <span>Parent, Student, Teacher, Driver aur Admin unified access</span>
               </div>
             </div>
           </div>
 
-          {/* Auth Card Column (Centered on Mobile & Right Column on Desktop) */}
-          <div className="lg:col-span-6 w-full max-w-md mx-auto flex flex-col items-center">
-            {/* Mobile Brand Lockup (Grouped with Card for True Vertical Centering) */}
-            <header className="flex lg:hidden items-center justify-center gap-3 mb-4 lm-enter">
-              <div className="relative w-11 h-11 rounded-full bg-slate-950 dark:bg-slate-900 flex items-center justify-center shadow-md p-1 border border-amber-400/50 dark:border-amber-400/40 shrink-0">
-                <GraduationCap size={20} className="text-amber-400" />
+          {/* Direct Full-Page Auth Form Column (No Box/Card Wrapper) */}
+          <div className="lg:col-span-6 w-full max-w-[400px] mx-auto flex flex-col">
+            {/* Mobile Brand Lockup Directly on Pure White Page */}
+            <header className="flex lg:hidden items-center gap-3 mb-6 lm-enter">
+              <div className="relative w-11 h-11 rounded-xl auth-surface-white flex items-center justify-center p-1 border auth-border-hairline shrink-0">
+                <GraduationCap size={20} className="auth-ink-primary" />
                 <img
                   src={settings?.appLogo || '/icons/icon-512.png?v=4'}
                   alt="SCHOOL+"
                   referrerPolicy="no-referrer"
-                  className="absolute inset-0.5 w-[calc(100%-0.25rem)] h-[calc(100%-0.25rem)] object-contain rounded-full bg-slate-950"
+                  className="absolute inset-1 w-[calc(100%-0.5rem)] h-[calc(100%-0.5rem)] object-contain rounded-lg bg-white"
                   onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
                 />
               </div>
               <div className="min-w-0 text-left">
-                <h1 className="text-lg font-black tracking-tight text-slate-900 dark:text-white leading-tight truncate">
-                  {(() => {
-                    const raw = String(settings?.appName || appSettings?.appName || '').trim();
-                    return !raw || ['School ERP', 'LIFE MAKER', 'Life Maker', 'LIFE MAKER PUBLIC SCHOOL'].includes(raw) ? 'SCHOOL+' : raw;
-                  })()}
+                <h1 className="text-lg font-black tracking-tight auth-ink-primary leading-tight truncate">
+                  {schoolBrandTitle}
                 </h1>
-                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                <p className="text-xs font-medium auth-ink-muted">
                   Digital Smart Campus
                 </p>
               </div>
             </header>
 
-            <div className="w-full bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/90 dark:border-slate-800 p-5 sm:p-7 shadow-xl shadow-slate-900/[0.04] dark:shadow-black/40">
+            <div className="w-full">
               {/* ── ERROR NOTICE ── */}
               {error && (
-                <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800/80 text-rose-700 dark:text-rose-200 text-xs font-bold flex items-center justify-between gap-2 lm-shake">
+                <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center justify-between gap-2 lm-shake">
                   <div className="flex items-center gap-2 min-w-0">
-                    <XCircle size={15} className="shrink-0 text-rose-500 dark:text-rose-400" />
+                    <XCircle size={15} className="shrink-0 text-rose-600" />
                     <span className="break-words">{error}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setError(null)}
-                    className="text-rose-500 dark:text-rose-300 hover:text-rose-700 dark:hover:text-white font-bold p-1 shrink-0 cursor-pointer"
+                    className="text-rose-600 hover:text-rose-900 font-bold p-1 shrink-0 cursor-pointer"
                     aria-label="Dismiss error"
                   >
                     ✕
@@ -3720,472 +3632,354 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                 </div>
               )}
 
-              {/* ── SUB-VIEW: RECOVERY ── */}
+              {/* ── SUB-VIEW: FORGOT PASSWORD (EMAIL + OTP -> NEW PASSWORD) ── */}
               {view === 'RECOVERY' && (
-                <div key="auth-recovery" className="w-full space-y-4 lm-enter">
+                <div key="auth-recovery" className="w-full space-y-5 lm-enter">
                   <div>
-                    <div className="w-11 h-11 rounded-2xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center mb-3 border border-rose-200 dark:border-rose-900/60">
-                      <KeyRound size={20} />
+                    <div className="flex items-center justify-between gap-3 mb-3">
+                      <div className="w-10 h-10 rounded-xl auth-surface-soft auth-ink-primary flex items-center justify-center border auth-border-hairline shrink-0">
+                        <KeyRound size={18} />
+                      </div>
+                      <span className="text-[11px] font-bold auth-ink-muted uppercase tracking-wider tabular-nums">
+                        Step {recoveryStep} of 3
+                      </span>
                     </div>
-                    <h2 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
-                      {recoveryStep === 3 ? 'Set New Password' : 'Instant Recovery'}
+
+                    {/* Minimal 3-Step Track */}
+                    <div className="grid grid-cols-3 gap-2 mb-4">
+                      {[
+                        { num: 1, label: '01 · Email' },
+                        { num: 2, label: '02 · OTP' },
+                        { num: 3, label: '03 · Reset' },
+                      ].map((item) => {
+                        const isDone = recoveryStep > item.num;
+                        const isActive = recoveryStep === item.num;
+                        return (
+                          <div key={item.num} className="space-y-1.5">
+                            <div
+                              className={`h-[3px] rounded-full transition-all duration-200 ${
+                                isDone
+                                  ? 'bg-emerald-600'
+                                  : isActive
+                                  ? 'bg-zinc-950'
+                                  : 'bg-zinc-200'
+                              }`}
+                            />
+                            <p
+                              className={`text-[10.5px] font-bold tabular-nums truncate ${
+                                isDone
+                                  ? 'text-emerald-700'
+                                  : isActive
+                                  ? 'auth-ink-primary'
+                                  : 'auth-ink-muted'
+                              }`}
+                            >
+                              {item.label}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <h2 className="text-2xl sm:text-[26px] font-black auth-ink-primary tracking-tight">
+                      {recoveryStep === 3
+                        ? 'Set New Password'
+                        : recoveryStep === 2
+                        ? 'Verify Email OTP'
+                        : 'Forgot Password'}
                     </h2>
-                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+                    <p className="text-xs sm:text-sm auth-ink-secondary mt-1">
                       {recoveryStep === 1
-                        ? 'Apna account search karein'
-                        : recoveryStep === 3
-                        ? 'Passkey verify ho gaya — ab naya password lagayein'
-                        : recoveryLinkedPasskey
-                        ? 'Passkey (Fingerprint / Face Lock) ya Security Answer se recover karein'
-                        : 'Sahi answer se instant login karein'}
+                        ? 'Apna registered Gmail / Email daalein — password reset OTP bheja jayega'
+                        : recoveryStep === 2
+                        ? 'Email par aaya 6-digit OTP darj karke verify karein'
+                        : 'OTP verify ho gaya — ab apna naya password banayein'}
                     </p>
                   </div>
 
                   {recoveryNotice && (
-                    <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 text-xs font-semibold text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
-                      <CheckCircle2 size={15} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900 flex items-start gap-2">
+                      <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-emerald-700" />
                       <span>{recoveryNotice}</span>
                     </div>
                   )}
 
                   {recoveryStep === 1 && (
-                    <form onSubmit={handleFindRecoveryAccount} className="space-y-4">
-                      <div className="relative flex items-center">
-                        <UserIcon size={17} className="absolute left-3.5 text-slate-400 dark:text-slate-500" />
-                        <input
-                          name="id"
-                          type="text"
-                          required
-                          placeholder="Mobile / Email / Student ID"
-                          value={formData.id}
-                          onChange={handleChange}
-                          className="w-full bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:border-slate-900 dark:focus:border-indigo-400 rounded-xl pl-10 pr-3.5 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 outline-none transition font-medium"
-                        />
+                    <form onSubmit={handleSendForgotPasswordOtp} className="space-y-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold auth-ink-primary block">
+                          Registered Email / Gmail Address
+                        </label>
+                        <div className="relative flex items-center">
+                          <Mail size={16} className="absolute left-3.5 auth-ink-muted pointer-events-none" />
+                          <input
+                            type="email"
+                            required
+                            placeholder="name@gmail.com"
+                            value={recoveryEmailInput}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              setRecoveryEmailInput(nextVal);
+                              setError(null);
+                              const cd = readLocalOtpCooldown(nextVal);
+                              setOtpCooldownSec(cd.remainingSec);
+                              setOtpSendCount(cd.sendCount);
+                            }}
+                            autoCapitalize="none"
+                            className="w-full rounded-xl pl-10 pr-3.5 py-3 text-sm border font-medium outline-none transition"
+                          />
+                        </div>
+                        {recoveryEmailInput.trim().length > 0 && !recoveryEmailInput.includes('@') && (
+                          <div className="flex justify-end pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextVal = `${recoveryEmailInput.trim()}@gmail.com`;
+                                setRecoveryEmailInput(nextVal);
+                                const cd = readLocalOtpCooldown(nextVal);
+                                setOtpCooldownSec(cd.remainingSec);
+                                setOtpSendCount(cd.sendCount);
+                              }}
+                              className="text-[11px] font-bold auth-ink-primary hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                              + @gmail.com add karein
+                            </button>
+                          </div>
+                        )}
                       </div>
 
                       <button
                         type="submit"
-                        disabled={loading}
-                        className="w-full min-h-[46px] py-3 rounded-xl text-sm font-black tracking-wide text-white bg-slate-950 hover:bg-slate-900 dark:bg-indigo-600 dark:hover:bg-indigo-500 shadow-md transition flex items-center justify-center gap-2 uppercase cursor-pointer whitespace-nowrap"
+                        disabled={recoveryOtpSending || otpCooldownSec > 0}
+                        className="auth-btn-black w-full min-h-[48px] py-3 rounded-xl text-sm font-black tracking-wider disabled:opacity-60 transition-all duration-200 flex items-center justify-center gap-2 uppercase cursor-pointer active:scale-[0.98] whitespace-nowrap"
                       >
-                        {loading ? <Loader2 size={16} className="animate-spin text-white" /> : <span>FIND ACCOUNT</span>}
+                        {recoveryOtpSending ? (
+                          <Loader2 size={16} className="animate-spin" />
+                        ) : otpCooldownSec > 0 ? (
+                          <span className="auth-btn-shimmer-text tabular-nums">WAIT {formatOtpCooldown(otpCooldownSec)}</span>
+                        ) : (
+                          <span className="auth-btn-shimmer-text">SEND RESET OTP</span>
+                        )}
                         <ArrowRight size={16} />
                       </button>
                     </form>
                   )}
 
                   {recoveryStep === 2 && (
-                    <div className="space-y-4">
-                      {recoveryLinkedPasskey && passkeyCaps.supported ? (
-                        <div className="p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/35 border border-indigo-200/80 dark:border-indigo-800/70 space-y-3">
-                          <div className="flex items-start gap-3">
-                            <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
-                              <Fingerprint size={20} />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <h3 className="text-sm font-black text-slate-900 dark:text-white">
-                                Passkey se Naya Password Lagayein
-                              </h3>
-                              <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                                {recoveryUserObj?.name || recoveryLinkedPasskey.name} ke liye is phone par Passkey linked hai.
-                              </p>
-                            </div>
-                          </div>
-
-                          <button
-                            type="button"
-                            disabled={passkeyBusy}
-                            onClick={handleVerifyPasskeyForReset}
-                            className="w-full min-h-[46px] py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.98] whitespace-nowrap"
-                          >
-                            {passkeyBusy ? <Loader2 size={16} className="animate-spin" /> : <Fingerprint size={17} />}
-                            <span>{passkeyBusy ? 'Verifying Passkey...' : 'Verify Fingerprint / Face Lock'}</span>
-                          </button>
-                        </div>
-                      ) : (
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                          Is phone par is ID ke liye Passkey link nahi hai — neeche Email OTP ya Security Question se recover karein.
-                        </p>
-                      )}
-
-                      {emailOtpConfigured && isDeliverableEmail(recoveryUserObj?.email) && (
-                        <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/70 space-y-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <Mail size={16} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                              <span className="text-xs font-black text-slate-900 dark:text-white truncate">
-                                Email OTP Verification
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              disabled={recoveryOtpBusy || otpCooldownSec > 0}
-                              onClick={handleSendRecoveryEmailOtp}
-                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                            >
-                              {recoveryOtpBusy
-                                ? 'Sending...'
-                                : recoveryOtpChallenge
-                                ? otpCooldownSec > 0
-                                  ? `Resend (${otpCooldownSec}s)`
-                                  : 'Resend OTP'
-                                : 'Send OTP'}
-                            </button>
-                          </div>
-                          {recoveryOtpChallenge && (
-                            <div className="flex items-center gap-2 pt-1">
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                maxLength={6}
-                                placeholder="6-digit OTP"
-                                value={recoveryOtpCode}
-                                onChange={(e) => {
-                                  setRecoveryOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
-                                  setError(null);
-                                }}
-                                className="flex-1 bg-white dark:bg-slate-950 border border-emerald-300 dark:border-emerald-800 rounded-xl px-3 py-2 text-sm font-mono font-bold tracking-widest text-slate-900 dark:text-white outline-none"
-                              />
-                              <button
-                                type="button"
-                                disabled={recoveryOtpBusy || recoveryOtpCode.length !== 6}
-                                onClick={handleVerifyRecoveryEmailOtp}
-                                className="px-3.5 py-2 rounded-xl bg-slate-950 dark:bg-emerald-600 hover:bg-slate-900 text-white text-xs font-black disabled:opacity-50 cursor-pointer whitespace-nowrap"
-                              >
-                                Verify
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-left">
-                        <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 tracking-wide block">Security Question</span>
-                        <p className="text-sm font-bold text-slate-800 dark:text-slate-100 mt-1">
-                          {recoveryUserObj?.securityQuestion || "Aapka favorite subject kaunsa hai?"}
-                        </p>
+                    <form onSubmit={handleVerifyRecoveryEmailOtp} className="space-y-4">
+                      <div className="p-3 rounded-xl auth-surface-soft border auth-border-hairline flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold auth-ink-primary truncate">
+                          {recoveryOtpSentToMasked || recoveryEmailInput}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecoveryStep(1);
+                            setRecoveryOtpChallengeToken('');
+                            setRecoveryOtpCode('');
+                            setRecoveryNotice(null);
+                            setError(null);
+                          }}
+                          className="font-bold auth-ink-primary hover:underline shrink-0 cursor-pointer whitespace-nowrap"
+                        >
+                          Change Email
+                        </button>
                       </div>
 
-                      <form onSubmit={handleVerifyAnswerSubmit} className="space-y-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold auth-ink-primary block">
+                          6-Digit Verification OTP
+                        </label>
                         <div className="relative flex items-center">
-                          <ShieldQuestion size={17} className="absolute left-3.5 text-slate-400 dark:text-slate-500" />
+                          <ShieldCheck size={16} className="absolute left-3.5 auth-ink-primary pointer-events-none" />
                           <input
                             type="text"
+                            inputMode="numeric"
+                            maxLength={6}
                             required
-                            placeholder="Enter Security Answer"
-                            value={userEnteredAnswer}
-                            onChange={(e) => { setUserEnteredAnswer(e.target.value); setError(null); }}
-                            className="w-full bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:border-emerald-600 dark:focus:border-emerald-400 rounded-xl pl-10 pr-3.5 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 outline-none transition font-medium"
-                          />
-                        </div>
-
-                        <button
-                          type="submit"
-                          disabled={loading}
-                          className="w-full min-h-[46px] py-3 rounded-xl text-sm font-black tracking-wide text-white bg-emerald-600 hover:bg-emerald-700 shadow-md transition flex items-center justify-center gap-2 uppercase cursor-pointer whitespace-nowrap"
-                        >
-                          {loading ? <Loader2 size={16} className="animate-spin text-white" /> : <span>VERIFY &amp; LOGIN</span>}
-                          <CheckCircle2 size={16} />
-                        </button>
-                      </form>
-                    </div>
-                  )}
-
-                  {recoveryStep === 3 && (
-                    <form onSubmit={handlePasskeyPasswordResetSubmit} className="space-y-3.5">
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                          Naya Password
-                        </label>
-                        <div className="relative flex items-center">
-                          <Lock size={17} className="absolute left-3.5 text-slate-400 dark:text-slate-500" />
-                          <input
-                            type={showRecoveryNewPassword ? 'text' : 'password'}
-                            required
-                            minLength={4}
-                            placeholder="Kam se kam 4 characters"
-                            value={recoveryNewPassword}
-                            onChange={(e) => { setRecoveryNewPassword(e.target.value); setError(null); }}
-                            className="w-full bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:border-indigo-500 rounded-xl pl-10 pr-11 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 outline-none transition font-medium"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowRecoveryNewPassword((v) => !v)}
-                            className="absolute right-1.5 min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer rounded-lg"
-                            aria-label={showRecoveryNewPassword ? 'Hide password' : 'Show password'}
-                          >
-                            {showRecoveryNewPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                          Confirm New Password
-                        </label>
-                        <div className="relative flex items-center">
-                          <ShieldCheck size={17} className="absolute left-3.5 text-slate-400 dark:text-slate-500" />
-                          <input
-                            type={showRecoveryNewPassword ? 'text' : 'password'}
-                            required
-                            minLength={4}
-                            placeholder="Naya password dobara daalein"
-                            value={recoveryConfirmPassword}
-                            onChange={(e) => { setRecoveryConfirmPassword(e.target.value); setError(null); }}
-                            className="w-full bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:border-emerald-600 rounded-xl pl-10 pr-3.5 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 outline-none transition font-medium"
+                            placeholder="Enter 6-digit OTP"
+                            value={recoveryOtpCode}
+                            onChange={(e) => {
+                              setRecoveryOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                              setError(null);
+                            }}
+                            className="w-full rounded-xl pl-10 pr-3.5 py-3 text-base border font-mono font-bold tracking-[0.25em] placeholder:text-sm placeholder:font-sans placeholder:tracking-normal outline-none transition tabular-nums"
                           />
                         </div>
                       </div>
 
                       <button
                         type="submit"
-                        disabled={loading}
-                        className="w-full min-h-[46px] py-3 rounded-xl text-sm font-black tracking-wide text-white bg-emerald-600 hover:bg-emerald-700 shadow-md transition flex items-center justify-center gap-2 uppercase cursor-pointer whitespace-nowrap"
+                        disabled={recoveryOtpVerifying}
+                        className="auth-btn-black w-full min-h-[48px] py-3 rounded-xl text-sm font-black tracking-wider transition flex items-center justify-center gap-2 uppercase cursor-pointer active:scale-[0.98] whitespace-nowrap"
                       >
-                        {loading ? <Loader2 size={16} className="animate-spin text-white" /> : <CheckCircle2 size={16} />}
-                        <span>SAVE PASSWORD &amp; LOGIN</span>
+                        {recoveryOtpVerifying ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />}
+                        <span className="auth-btn-shimmer-text">{recoveryOtpVerifying ? 'VERIFYING...' : 'VERIFY OTP'}</span>
+                      </button>
+
+                      <div className="flex items-center justify-between text-xs pt-0.5">
+                        <span className="auth-ink-muted">
+                          OTP nahi mila? Spam folder check karein
+                        </span>
+                        <button
+                          type="button"
+                          disabled={recoveryOtpSending || otpCooldownSec > 0}
+                          onClick={handleSendForgotPasswordOtp}
+                          className="font-bold auth-ink-primary disabled:opacity-40 hover:underline cursor-pointer whitespace-nowrap tabular-nums"
+                        >
+                          {recoveryOtpSending
+                            ? 'Sending...'
+                            : otpCooldownSec > 0
+                            ? `Resend (${formatOtpCooldown(otpCooldownSec)})`
+                            : 'Resend OTP'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {recoveryStep === 3 && (
+                    <form onSubmit={handleForgotPasswordResetSubmit} className="space-y-3.5">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold auth-ink-primary block">
+                          Naya Password
+                        </label>
+                        <div className="relative flex items-center">
+                          <Lock size={16} className="absolute left-3.5 auth-ink-muted pointer-events-none" />
+                          <input
+                            type={showRecoveryNewPassword ? 'text' : 'password'}
+                            required
+                            minLength={6}
+                            placeholder="Kam se kam 6 characters"
+                            value={recoveryNewPassword}
+                            onChange={(e) => { setRecoveryNewPassword(e.target.value); setError(null); }}
+                            className="w-full rounded-xl pl-10 pr-11 py-3 text-sm border outline-none transition font-medium"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowRecoveryNewPassword((v) => !v)}
+                            className="absolute right-1.5 min-w-[40px] min-h-[40px] flex items-center justify-center auth-ink-muted hover:text-zinc-950 cursor-pointer rounded-lg"
+                            aria-label={showRecoveryNewPassword ? 'Hide password' : 'Show password'}
+                          >
+                            {showRecoveryNewPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                          </button>
+                        </div>
+                        {recoveryPwd.length > 0 && (
+                          <div className="flex items-center gap-2 pt-1">
+                            <div className="flex-1 grid grid-cols-3 gap-1">
+                              {[1, 2, 3].map((lvl) => (
+                                <div
+                                  key={lvl}
+                                  className={`h-1 rounded-full transition-colors ${
+                                    recoveryPwdScore >= lvl
+                                      ? recoveryPwdScore === 3
+                                        ? 'bg-emerald-600'
+                                        : recoveryPwdScore === 2
+                                        ? 'bg-zinc-700'
+                                        : 'bg-rose-500'
+                                      : 'bg-zinc-200'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                            <span className="text-[10.5px] font-bold auth-ink-muted whitespace-nowrap">
+                              {recoveryPwdScore === 3 ? 'Strong' : recoveryPwdScore === 2 ? 'Good' : 'Min 6 chars'}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold auth-ink-primary block">
+                          Confirm New Password
+                        </label>
+                        <div className="relative flex items-center">
+                          <ShieldCheck size={16} className="absolute left-3.5 auth-ink-muted pointer-events-none" />
+                          <input
+                            type={showRecoveryNewPassword ? 'text' : 'password'}
+                            required
+                            minLength={6}
+                            placeholder="Naya password dobara daalein"
+                            value={recoveryConfirmPassword}
+                            onChange={(e) => { setRecoveryConfirmPassword(e.target.value); setError(null); }}
+                            className="w-full rounded-xl pl-10 pr-3.5 py-3 text-sm border outline-none transition font-medium"
+                          />
+                        </div>
+                        {recoveryConfirmPassword.length > 0 && (
+                          <p className={`text-[11px] font-semibold ${recoveryConfirmPassword === recoveryNewPassword ? 'text-emerald-700' : 'text-rose-600'}`}>
+                            {recoveryConfirmPassword === recoveryNewPassword ? 'Passwords match' : 'Passwords do not match'}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="auth-btn-black w-full min-h-[48px] py-3 rounded-xl text-sm font-black tracking-wider transition flex items-center justify-center gap-2 uppercase cursor-pointer active:scale-[0.98] whitespace-nowrap"
+                      >
+                        {loading ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />}
+                        <span className="auth-btn-shimmer-text">CHANGE PASSWORD &amp; LOGIN</span>
                       </button>
                     </form>
                   )}
 
-                  <p className="text-xs text-slate-500 dark:text-slate-400 text-center pt-1">
-                    Wapas login par jaane ke liye:{' '}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setView('LOGIN');
-                        setRecoveryStep(1);
-                        setRecoveryNotice(null);
-                        setError(null);
-                      }}
-                      className="font-black text-slate-900 dark:text-indigo-400 hover:underline cursor-pointer py-1"
-                    >
-                      Login karein
-                    </button>
-                  </p>
+                  <div className="pt-3 border-t auth-border-hairline text-center">
+                    <p className="text-xs auth-ink-muted">
+                      Wapas login par jaane ke liye:{' '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setView('LOGIN');
+                          setRecoveryStep(1);
+                          setRecoveryNotice(null);
+                          setError(null);
+                        }}
+                        className="font-black auth-ink-primary hover:underline cursor-pointer py-1 whitespace-nowrap"
+                      >
+                        Login karein
+                      </button>
+                    </p>
+                  </div>
                 </div>
               )}
 
-              {/* ── SUB-VIEW: LOGIN ── */}
+              {/* ── SUB-VIEW: LOGIN (PASSWORD ONLY — NO OTP TAB) ── */}
               {view === 'LOGIN' && (
-                <div key="auth-login" className="w-full space-y-4 lm-enter">
+                <div key="auth-login" className="w-full space-y-5 lm-enter">
                   <div>
-                    <h2 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight leading-tight">
+                    <h2 className="text-2xl sm:text-[26px] font-black auth-ink-primary tracking-tight leading-tight">
                       Welcome Back
                     </h2>
-                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-                      Sign in to access your classes &amp; school portal
+                    <p className="text-xs sm:text-sm auth-ink-secondary mt-1">
+                      Sign in with your Email &amp; Password to access your portal
                     </p>
                   </div>
 
-                  {/* Login Method Switcher: Password vs Email OTP */}
-                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-950/80 border border-slate-200/80 dark:border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerAuthHaptic('light');
-                        setLoginMode('PASSWORD');
-                        setError(null);
-                        setOtpSuccessNotice(null);
-                      }}
-                      className={`min-h-[38px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                        loginMode === 'PASSWORD'
-                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                      }`}
-                    >
-                      <Lock size={13} />
-                      <span>Password</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        triggerAuthHaptic('light');
-                        setLoginMode('EMAIL_OTP');
-                        setError(null);
-                      }}
-                      className={`min-h-[38px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                        loginMode === 'EMAIL_OTP'
-                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                      }`}
-                    >
-                      <Mail size={13} />
-                      <span>Email OTP</span>
-                    </button>
-                  </div>
-
-                  {loginMode === 'EMAIL_OTP' ? (
-                    <form onSubmit={handleVerifyLoginEmailOtp} className="w-full space-y-3.5">
-                      <div className="space-y-1.5">
-                        <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                          Registered Email / Gmail Address
-                        </label>
-                        <div className="relative flex items-center">
-                          <Mail size={17} className="absolute left-3.5 text-slate-400 dark:text-slate-500" />
-                          <input
-                            type="email"
-                            required
-                            placeholder="student@gmail.com"
-                            value={otpEmail}
-                            onChange={(e) => {
-                              setOtpEmail(e.target.value);
-                              setError(null);
-                              if (otpChallengeToken) {
-                                setOtpChallengeToken(null);
-                                setOtpCode('');
-                                setOtpSuccessNotice(null);
-                              }
-                            }}
-                            autoCapitalize="none"
-                            className="w-full bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:border-slate-900 dark:focus:border-indigo-400 focus:ring-4 focus:ring-slate-900/10 dark:focus:ring-indigo-500/20 rounded-xl pl-10 pr-28 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-medium outline-none transition-all duration-200"
-                          />
-                          <button
-                            type="button"
-                            disabled={otpSending || otpCooldownSec > 0 || !otpEmail.trim()}
-                            onClick={handleSendLoginEmailOtp}
-                            className="absolute right-1.5 px-3 min-h-[36px] rounded-lg bg-slate-950 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-black transition cursor-pointer whitespace-nowrap"
-                          >
-                            {otpSending
-                              ? 'Sending...'
-                              : otpCooldownSec > 0
-                              ? `${otpCooldownSec}s`
-                              : otpChallengeToken
-                              ? 'Resend'
-                              : 'Send OTP'}
-                          </button>
-                        </div>
-                      </div>
-
-                      {otpSuccessNotice && (
-                        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-xs font-semibold text-emerald-800 dark:text-emerald-200 flex items-start gap-2">
-                          <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
-                          <span>{otpSuccessNotice}</span>
-                        </div>
-                      )}
-
-                      {emailOtpConfigured === false && (
-                        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11.5px] font-medium text-amber-800 dark:text-amber-200">
-                          Server par Gmail SMTP env variables (`SMTP_USER`, `SMTP_PASS`) set karne ke baad OTP emails turant bheje ja sakenge.
-                        </div>
-                      )}
-
-                      {otpChallengeToken && (
-                        <div className="space-y-1.5 lm-enter">
-                          <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                            <span>6-Digit Verification OTP</span>
-                            {otpMaskedEmail && (
-                              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                                Sent to {otpMaskedEmail}
-                              </span>
-                            )}
-                          </label>
-                          <div className="relative flex items-center">
-                            <ShieldCheck size={17} className="absolute left-3.5 text-emerald-600 dark:text-emerald-400" />
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              autoFocus
-                              required
-                              maxLength={6}
-                              placeholder="Enter 6-digit OTP"
-                              value={otpCode}
-                              onChange={(e) => {
-                                setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
-                                setError(null);
-                              }}
-                              className="w-full bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:border-emerald-600 dark:focus:border-emerald-400 rounded-xl pl-10 pr-3.5 py-3 text-base font-mono font-black tracking-[0.35em] text-slate-900 dark:text-white placeholder:tracking-normal placeholder:font-sans placeholder:text-sm placeholder-slate-400 outline-none transition"
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      <button
-                        type={otpChallengeToken ? 'submit' : 'button'}
-                        disabled={otpSending || otpVerifying}
-                        onClick={() => {
-                          if (!otpChallengeToken) {
-                            void handleSendLoginEmailOtp();
-                          }
-                        }}
-                        className="w-full min-h-[48px] py-3 rounded-xl text-sm font-black tracking-wider text-white bg-slate-950 hover:bg-slate-900 dark:bg-indigo-600 dark:hover:bg-indigo-500 shadow-md shadow-slate-900/10 dark:shadow-indigo-950/40 transition-all duration-200 flex items-center justify-center gap-2 uppercase cursor-pointer hover:-translate-y-0.5 active:scale-[0.98] whitespace-nowrap"
-                      >
-                        {(otpSending || otpVerifying) ? (
-                          <Loader2 size={16} className="animate-spin text-white" />
-                        ) : (
-                          <span>{otpChallengeToken ? 'VERIFY OTP & LOGIN' : 'SEND EMAIL OTP'}</span>
-                        )}
-                        <ArrowRight size={16} />
-                      </button>
-
-                      {/* ── UNIFIED QUICK LOGIN TRIGGER ── */}
-                      <div className="pt-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            triggerAuthHaptic('light');
-                            setError(null);
-                            setQuickModalError(null);
-                            setSavedPasskeys(listSavedPasskeyAccounts());
-                            if (passkeyCaps.supported) {
-                              setPasskeySyncing(true);
-                              syncPasskeysFromCloud(true)
-                                .then((list) => setSavedPasskeys(list))
-                                .catch(() => {})
-                                .finally(() => setPasskeySyncing(false));
-                            }
-                            setShowPasskeyDrawerInModal(false);
-                            setShowPasskeyEnrollForm(false);
-                            setShowQuickLoginModal(true);
-                          }}
-                          disabled={loading || otpSending || otpVerifying}
-                          className="w-full min-h-[48px] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/80 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-700/80 transition-all duration-200 flex items-center justify-between gap-3 cursor-pointer active:scale-[0.98]"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-9 h-9 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center shrink-0">
-                              <Zap size={17} className="text-indigo-600 dark:text-indigo-400" />
-                            </div>
-                            <div className="text-left min-w-0">
-                              <span className="block text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                                Quick Login
-                              </span>
-                              <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
-                                Face ID · Passkey · QR Code
-                                {savedPasskeys.length > 0 ? ` · ${savedPasskeys.length} saved` : ''}
-                              </span>
-                            </div>
-                          </div>
-                          <ArrowRight size={16} className="text-slate-400 dark:text-slate-500 shrink-0" />
-                        </button>
-                      </div>
-                    </form>
-                  ) : (
-                  <form onSubmit={handleLoginSubmit} className="w-full space-y-3.5">
+                  <form onSubmit={handleLoginSubmit} className="w-full space-y-4">
                     <div className="space-y-1.5 lm-enter-delay-1">
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
-                        Mobile / Email / ID (Student, Staff, Driver)
+                      <label className="text-xs font-bold auth-ink-primary block">
+                        Email / Mobile / ID (Student, Staff, Driver)
                       </label>
                       <div className="relative flex items-center">
-                        <UserIcon size={17} className="absolute left-3.5 text-slate-400 dark:text-slate-500" />
+                        <UserIcon size={16} className="absolute left-3.5 auth-ink-muted pointer-events-none" />
                         <input
                           name="id"
                           type="text"
                           required
-                          placeholder="Mobile, Email, Student / Teacher / Driver ID"
+                          placeholder="name@gmail.com ya Mobile / Student ID"
                           value={formData.id}
                           onChange={handleChange}
-                          className="w-full bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:border-slate-900 dark:focus:border-indigo-400 focus:ring-4 focus:ring-slate-900/10 dark:focus:ring-indigo-500/20 rounded-xl pl-10 pr-3.5 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-medium outline-none transition-all duration-200"
+                          className="w-full rounded-xl pl-10 pr-3.5 py-3 text-sm border font-medium outline-none transition-all duration-200"
                           autoCapitalize="none"
                         />
                       </div>
                     </div>
 
                     <div className="space-y-1.5 lm-enter-delay-1">
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">
+                      <label className="text-xs font-bold auth-ink-primary block">
                         Password
                       </label>
                       <div className="relative flex items-center">
-                        <Lock size={17} className="absolute left-3.5 text-slate-400 dark:text-slate-500" />
+                        <Lock size={16} className="absolute left-3.5 auth-ink-muted pointer-events-none" />
                         <input
                           name="password"
                           type={showPassword ? "text" : "password"}
@@ -4195,59 +3989,68 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                           onChange={handleChange}
                           onFocus={() => setIsPasswordFocused(true)}
                           onBlur={() => setIsPasswordFocused(false)}
-                          className="w-full bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:border-slate-900 dark:focus:border-indigo-400 focus:ring-4 focus:ring-slate-900/10 dark:focus:ring-indigo-500/20 rounded-xl pl-10 pr-11 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-medium outline-none transition-all duration-200"
+                          className="w-full rounded-xl pl-10 pr-11 py-3 text-sm border font-medium outline-none transition-all duration-200"
                         />
                         <button
                           type="button"
                           onClick={() => setShowPassword(!showPassword)}
-                          className="absolute right-1.5 min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer rounded-lg"
+                          className="absolute right-1.5 min-w-[40px] min-h-[40px] flex items-center justify-center auth-ink-muted hover:text-zinc-950 cursor-pointer rounded-lg"
                           aria-label={showPassword ? "Hide password" : "Show password"}
                         >
-                          {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                          {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                         </button>
                       </div>
                     </div>
 
-                    <div className="space-y-1.5 pt-0.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <label className="flex items-center gap-2 text-slate-600 dark:text-slate-400 cursor-pointer select-none font-medium py-1">
+                    <div className="space-y-2 pt-0.5">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <label className="inline-flex items-center gap-2.5 auth-ink-secondary hover:text-zinc-950 cursor-pointer select-none font-semibold py-1">
                           <input
                             type="checkbox"
                             checked={rememberMe}
                             onChange={(e) => setRememberMe(e.target.checked)}
-                            className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-indigo-500 focus:ring-indigo-500"
+                            className="sr-only peer"
                           />
+                          <span
+                            className={`w-[18px] h-[18px] rounded-[5px] border flex items-center justify-center transition-all shrink-0 ${
+                              rememberMe
+                                ? 'bg-zinc-950 border-zinc-950 text-white'
+                                : 'bg-white border-zinc-300 text-transparent'
+                            }`}
+                          >
+                            <Check size={12} strokeWidth={3} />
+                          </span>
                           <span>Remember me</span>
                         </label>
                         <button
                           type="button"
                           onClick={() => {
                             triggerAuthHaptic('light');
-                            setRecoveryStep(1);
-                            setRecoveryUserObj(null);
-                            setRecoveryLinkedPasskey(null);
-                            setRecoveryNotice(null);
-                            setRecoveryNewPassword('');
-                            setRecoveryConfirmPassword('');
-                            setRecoveryOtpChallenge(null);
-                            setRecoveryOtpCode('');
-                            setView('RECOVERY');
-                            setError(null);
+                            openRecoveryFromAuth(formData.id);
                           }}
-                          className="font-black text-slate-900 dark:text-indigo-400 hover:underline cursor-pointer py-1 whitespace-nowrap"
+                          className="font-extrabold auth-ink-primary hover:underline cursor-pointer py-1 whitespace-nowrap"
                         >
                           Forgot Password?
                         </button>
                       </div>
 
                       {passkeyCaps.supported && (
-                        <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer select-none font-medium py-0.5">
+                        <label className="inline-flex items-center gap-2.5 text-xs auth-ink-secondary hover:text-zinc-950 cursor-pointer select-none font-medium py-0.5">
                           <input
                             type="checkbox"
                             checked={enablePasskeyOnLogin}
                             onChange={(e) => setEnablePasskeyOnLogin(e.target.checked)}
-                            className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-indigo-600 focus:ring-indigo-500"
+                            className="sr-only peer"
                           />
+                          <span
+                            className={`w-[18px] h-[18px] rounded-[5px] border flex items-center justify-center transition-all shrink-0 ${
+                              enablePasskeyOnLogin
+                                ? 'bg-zinc-950 border-zinc-950 text-white'
+                                : 'bg-white border-zinc-300 text-transparent'
+                            }`}
+                          >
+                            <Check size={12} strokeWidth={3} />
+                          </span>
                           <span>Save Passkey (Fingerprint / Face Lock) on this device</span>
                         </label>
                       )}
@@ -4257,9 +4060,9 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                       type="submit"
                       disabled={loading}
                       onClick={() => triggerAuthHaptic('light')}
-                      className="w-full min-h-[48px] py-3 rounded-xl text-sm font-black tracking-wider text-white bg-slate-950 hover:bg-slate-900 dark:bg-indigo-600 dark:hover:bg-indigo-500 shadow-md shadow-slate-900/10 dark:shadow-indigo-950/40 transition-all duration-200 flex items-center justify-center gap-2 uppercase cursor-pointer hover:-translate-y-0.5 active:scale-[0.98] whitespace-nowrap lm-enter-delay-2"
+                      className="auth-btn-black w-full min-h-[48px] py-3 rounded-xl text-sm font-black tracking-wider transition-all duration-200 flex items-center justify-center gap-2 uppercase cursor-pointer hover:-translate-y-0.5 active:scale-[0.98] whitespace-nowrap lm-enter-delay-2"
                     >
-                      {loading ? <Loader2 size={16} className="animate-spin text-white" /> : <span>LOGIN</span>}
+                      {loading ? <Loader2 size={16} className="animate-spin" /> : <span className="auth-btn-shimmer-text">LOGIN</span>}
                       <ArrowRight size={16} />
                     </button>
 
@@ -4284,35 +4087,37 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                           setShowQuickLoginModal(true);
                         }}
                         disabled={loading}
-                        className="w-full min-h-[48px] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/80 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-700/80 transition-all duration-200 flex items-center justify-between gap-3 cursor-pointer active:scale-[0.98]"
+                        className="auth-surface-soft auth-border-hairline w-full min-h-[52px] py-2.5 px-3.5 rounded-xl text-xs sm:text-sm font-bold border hover:border-zinc-900 transition-all duration-200 flex items-center justify-between gap-3 cursor-pointer active:scale-[0.98]"
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-9 h-9 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center shrink-0">
-                            <Zap size={17} className="text-indigo-600 dark:text-indigo-400" />
+                          <div className="w-9 h-9 rounded-lg auth-surface-white border auth-border-hairline flex items-center justify-center shrink-0">
+                            <Zap size={16} className="auth-ink-primary" />
                           </div>
                           <div className="text-left min-w-0">
-                            <span className="block text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                            <span className="block text-sm font-extrabold auth-ink-primary truncate">
                               Quick Login
                             </span>
-                            <span className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                            <span className="block text-[11px] font-medium auth-ink-muted truncate">
                               Face ID · Passkey · QR Code
                               {savedPasskeys.length > 0 ? ` · ${savedPasskeys.length} saved` : ''}
                             </span>
                           </div>
                         </div>
-                        <ArrowRight size={16} className="text-slate-400 dark:text-slate-500 shrink-0" />
+                        <ArrowRight size={16} className="auth-ink-muted shrink-0" />
                       </button>
                     </div>
                   </form>
-                  )}
 
-                  <div className="pt-1 text-center">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <div className="pt-3 border-t auth-border-hairline text-center">
+                    <p className="text-xs auth-ink-muted">
                       Naya student account banana hai?{' '}
                       <button
                         type="button"
-                        onClick={() => { triggerAuthHaptic('light'); setView('SIGNUP'); setError(null); }}
-                        className="font-black text-slate-900 dark:text-indigo-400 hover:underline cursor-pointer py-1 whitespace-nowrap"
+                        onClick={() => {
+                          triggerAuthHaptic('light');
+                          openSignupFromAuth();
+                        }}
+                        className="font-black auth-ink-primary hover:underline cursor-pointer py-1 whitespace-nowrap"
                       >
                         Create Account
                       </button>
@@ -4321,181 +4126,342 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                 </div>
               )}
 
-              {/* ── SUB-VIEW: CREATE ACCOUNT ── */}
+              {/* ── SUB-VIEW: CREATE ACCOUNT (STEP 1: EMAIL + OTP -> STEP 2: NAME + PASSWORD) ── */}
               {view === 'SIGNUP' && (
-                <div key="auth-signup" className="w-full space-y-4 lm-enter">
+                <div key="auth-signup" className="w-full space-y-5 lm-enter">
                   <div>
-                    <h2 className="text-2xl font-black text-slate-900 dark:text-white tracking-tight leading-tight">
+                    <div className="flex items-center justify-between gap-3 mb-2.5">
+                      <span className="text-[11px] font-extrabold auth-ink-primary uppercase tracking-wider">
+                        Student Registration
+                      </span>
+                      <span className="text-[11px] font-bold auth-ink-muted uppercase tracking-wider tabular-nums">
+                        Step {signupStep} of 2
+                      </span>
+                    </div>
+
+                    {/* 2-Step Minimalist Track */}
+                    <div className="grid grid-cols-2 gap-2.5 mb-4">
+                      {[
+                        { num: 1, label: '01 · Verify Email' },
+                        { num: 2, label: '02 · Name & Password' },
+                      ].map((stepItem) => {
+                        const isDone = signupStep > stepItem.num;
+                        const isActive = signupStep === stepItem.num;
+                        return (
+                          <div key={stepItem.num} className="space-y-1.5">
+                            <div
+                              className={`h-[3px] rounded-full transition-all duration-200 ${
+                                isDone
+                                  ? 'bg-emerald-600'
+                                  : isActive
+                                  ? 'bg-zinc-950'
+                                  : 'bg-zinc-200'
+                              }`}
+                            />
+                            <p
+                              className={`text-[11px] font-bold tabular-nums truncate ${
+                                isDone
+                                  ? 'text-emerald-700'
+                                  : isActive
+                                  ? 'auth-ink-primary'
+                                  : 'auth-ink-muted'
+                              }`}
+                            >
+                              {stepItem.label}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <h2 className="text-2xl sm:text-[26px] font-black auth-ink-primary tracking-tight leading-tight">
                       Create Account
                     </h2>
-                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-                      New student permanent ID generate karein
+                    <p className="text-xs sm:text-sm auth-ink-secondary mt-1">
+                      {signupStep === 1
+                        ? 'Pehle apna Gmail / Email OTP se verify karein'
+                        : 'Email verify ho gaya — ab apna Naam aur Password banayein'}
                     </p>
                   </div>
 
-                  <form onSubmit={handleSignupSubmit} className="w-full space-y-3">
-                    <div className="space-y-1">
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Full Name</label>
-                      <div className="relative flex items-center">
-                        <UserIcon size={16} className="absolute left-3.5 text-slate-400 dark:text-slate-500" />
-                        <input
-                          name="name"
-                          type="text"
-                          required
-                          placeholder="Poora Naam (Full Name)"
-                          value={formData.name}
-                          onChange={handleChange}
-                          className="w-full bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:border-slate-900 dark:focus:border-indigo-400 rounded-xl pl-10 pr-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-medium outline-none transition"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Mobile Number</label>
-                      <div className="relative flex items-center">
-                        <Phone size={16} className="absolute left-3.5 text-slate-400 dark:text-slate-500" />
-                        <input
-                          name="mobile"
-                          type="tel"
-                          required
-                          placeholder="10-digit Mobile Number"
-                          value={formData.mobile}
-                          onChange={handleChange}
-                          className="w-full bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:border-slate-900 dark:focus:border-indigo-400 rounded-xl pl-10 pr-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-medium outline-none transition"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                        <span>Email Address (Optional)</span>
-                        {signupEmailVerified && signupVerifiedEmail === formData.email.trim().toLowerCase() && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-black text-emerald-600 dark:text-emerald-400">
-                            <CheckCircle2 size={12} /> Verified
-                          </span>
+                  {signupStep === 1 ? (
+                    <div className="w-full space-y-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold auth-ink-primary block">
+                          Gmail / Email Address
+                        </label>
+                        <div className="relative flex items-center">
+                          <Mail size={16} className="absolute left-3.5 auth-ink-muted pointer-events-none" />
+                          <input
+                            name="email"
+                            type="email"
+                            required
+                            placeholder="name@gmail.com"
+                            value={formData.email}
+                            onChange={(e) => {
+                              handleChange(e);
+                              setSignupOtpNotice(null);
+                              const nextEmail = e.target.value.trim().toLowerCase();
+                              if (signupOtpVerifiedEmail && nextEmail !== signupOtpVerifiedEmail) {
+                                setSignupOtpVerifiedEmail('');
+                              }
+                              const cd = readLocalOtpCooldown(nextEmail);
+                              setOtpCooldownSec(cd.remainingSec);
+                              setOtpSendCount(cd.sendCount);
+                            }}
+                            autoCapitalize="none"
+                            className="w-full rounded-xl pl-10 pr-3.5 py-3 text-sm border font-medium outline-none transition"
+                          />
+                        </div>
+                        {formData.email.trim().length > 0 && !formData.email.includes('@') && (
+                          <div className="flex justify-end pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextEmail = `${formData.email.trim()}@gmail.com`;
+                                setFormData((prev) => ({ ...prev, email: nextEmail }));
+                                setSignupOtpNotice(null);
+                                const cd = readLocalOtpCooldown(nextEmail.toLowerCase());
+                                setOtpCooldownSec(cd.remainingSec);
+                                setOtpSendCount(cd.sendCount);
+                              }}
+                              className="text-[11px] font-bold auth-ink-primary hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                              + @gmail.com add karein
+                            </button>
+                          </div>
                         )}
-                      </label>
-                      <div className="relative flex items-center">
-                        <Mail size={16} className="absolute left-3.5 text-slate-400 dark:text-slate-500" />
-                        <input
-                          name="email"
-                          type="email"
-                          placeholder="Email ID (e.g. name@gmail.com)"
-                          value={formData.email}
-                          onChange={(e) => {
-                            handleChange(e);
-                            if (signupEmailVerified && e.target.value.trim().toLowerCase() !== signupVerifiedEmail) {
-                              setSignupEmailVerified(false);
-                              setSignupVerifiedEmail('');
-                            }
-                            if (signupOtpChallenge) {
-                              setSignupOtpChallenge(null);
-                              setSignupOtpCode('');
-                            }
-                          }}
-                          className={`w-full bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:border-slate-900 dark:focus:border-indigo-400 rounded-xl pl-10 ${emailOtpConfigured && isDeliverableEmail(formData.email) ? 'pr-24' : 'pr-3.5'} py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-medium outline-none transition`}
-                        />
-                        {emailOtpConfigured && isDeliverableEmail(formData.email) && !(signupEmailVerified && signupVerifiedEmail === formData.email.trim().toLowerCase()) && (
+                      </div>
+
+                      {signupOtpNotice && (
+                        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-900 flex items-start gap-2">
+                          <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-emerald-700" />
+                          <span>{signupOtpNotice}</span>
+                        </div>
+                      )}
+
+                      {signupOtpChallengeToken ? (
+                        <form onSubmit={handleVerifySignupEmailOtp} className="space-y-3.5">
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-xs">
+                              <label className="font-bold auth-ink-primary">
+                                6-Digit Email OTP
+                              </label>
+                              {signupOtpSentToMasked && (
+                                <span className="text-[11px] auth-ink-muted">
+                                  Sent to {signupOtpSentToMasked}
+                                </span>
+                              )}
+                            </div>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              required
+                              placeholder="Enter 6-digit OTP"
+                              value={signupOtpCode}
+                              onChange={(e) => {
+                                setSignupOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                                setError(null);
+                              }}
+                              className="w-full rounded-xl px-4 py-3 text-base border font-mono font-bold tracking-[0.25em] placeholder:text-sm placeholder:font-sans placeholder:tracking-normal outline-none transition tabular-nums"
+                            />
+                          </div>
+
+                          <button
+                            type="submit"
+                            disabled={signupOtpVerifying}
+                            className="auth-btn-black w-full min-h-[48px] py-3 rounded-xl text-sm font-black tracking-wider transition-all flex items-center justify-center gap-2 uppercase cursor-pointer active:scale-[0.98] whitespace-nowrap"
+                          >
+                            {signupOtpVerifying ? <Loader2 size={16} className="animate-spin" /> : <CheckCircle2 size={16} />}
+                            <span className="auth-btn-shimmer-text">{signupOtpVerifying ? 'VERIFYING...' : 'VERIFY EMAIL & CONTINUE'}</span>
+                          </button>
+
+                          <div className="flex items-center justify-between text-xs pt-0.5">
+                            <span className="auth-ink-muted">
+                              Spam/Promotions folder check karein
+                            </span>
+                            <button
+                              type="button"
+                              disabled={signupOtpSending || otpCooldownSec > 0}
+                              onClick={handleSendSignupEmailOtp}
+                              className="font-bold auth-ink-primary disabled:opacity-40 hover:underline cursor-pointer whitespace-nowrap tabular-nums"
+                            >
+                              {signupOtpSending
+                                ? 'Sending...'
+                                : otpCooldownSec > 0
+                                ? `Resend (${formatOtpCooldown(otpCooldownSec)})`
+                                : 'Resend OTP'}
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <>
+                          <div className="px-3.5 py-2.5 rounded-xl auth-surface-soft border auth-border-hairline flex items-center gap-2.5 text-xs auth-ink-secondary">
+                            <ShieldCheck size={16} className="auth-ink-primary shrink-0" />
+                            <span>6-digit OTP verification ke baad turant Student ID generate hogi.</span>
+                          </div>
+
                           <button
                             type="button"
-                            disabled={signupOtpBusy || otpCooldownSec > 0}
+                            disabled={signupOtpSending || otpCooldownSec > 0}
                             onClick={handleSendSignupEmailOtp}
-                            className="absolute right-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                            className="auth-btn-black w-full min-h-[48px] py-3 rounded-xl text-sm font-black tracking-wider disabled:opacity-60 transition-all duration-200 flex items-center justify-center gap-2 uppercase cursor-pointer active:scale-[0.98] whitespace-nowrap"
                           >
-                            {signupOtpBusy ? '...' : otpCooldownSec > 0 ? `${otpCooldownSec}s` : 'Verify OTP'}
+                            {signupOtpSending ? (
+                              <Loader2 size={16} className="animate-spin" />
+                            ) : otpCooldownSec > 0 ? (
+                              <span className="auth-btn-shimmer-text tabular-nums">WAIT {formatOtpCooldown(otpCooldownSec)}</span>
+                            ) : (
+                              <span className="auth-btn-shimmer-text">SEND EMAIL OTP</span>
+                            )}
+                            <ArrowRight size={16} />
                           </button>
-                        )}
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <form onSubmit={handleSignupSubmit} className="w-full space-y-3.5">
+                      <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <CheckCircle2 size={15} className="shrink-0 text-emerald-700" />
+                          <span className="font-bold text-emerald-950 truncate">
+                            {signupOtpVerifiedEmail}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSignupStep(1);
+                            setSignupOtpVerifiedEmail('');
+                            setSignupOtpNotice(null);
+                            setError(null);
+                          }}
+                          className="font-bold auth-ink-primary hover:underline shrink-0 cursor-pointer whitespace-nowrap"
+                        >
+                          Change
+                        </button>
                       </div>
-                      {signupOtpChallenge && (
-                        <div className="flex items-center gap-2 pt-1">
+
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold auth-ink-primary">Full Name</label>
+                        <div className="relative flex items-center">
+                          <UserIcon size={16} className="absolute left-3.5 auth-ink-muted pointer-events-none" />
                           <input
+                            name="name"
                             type="text"
-                            inputMode="numeric"
-                            maxLength={6}
-                            placeholder="Enter 6-digit Email OTP"
-                            value={signupOtpCode}
-                            onChange={(e) => {
-                              setSignupOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
-                              setError(null);
-                            }}
-                            className="flex-1 px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-emerald-300 dark:border-emerald-800 rounded-xl text-xs sm:text-sm font-mono font-bold tracking-widest text-slate-900 dark:text-white outline-none"
+                            required
+                            placeholder="Poora Naam (Full Name)"
+                            value={formData.name}
+                            onChange={handleChange}
+                            className="w-full rounded-xl pl-10 pr-3.5 py-2.5 text-sm border font-medium outline-none transition"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold auth-ink-primary">Mobile Number (Optional)</label>
+                        <div className="relative flex items-center">
+                          <Phone size={16} className="absolute left-3.5 auth-ink-muted pointer-events-none" />
+                          <input
+                            name="mobile"
+                            type="tel"
+                            placeholder="10-digit Mobile Number"
+                            value={formData.mobile}
+                            onChange={handleChange}
+                            className="w-full rounded-xl pl-10 pr-3.5 py-2.5 text-sm border font-medium outline-none transition"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold auth-ink-primary">Create Password</label>
+                        <div className="relative flex items-center">
+                          <Lock size={16} className="absolute left-3.5 auth-ink-muted pointer-events-none" />
+                          <input
+                            name="password"
+                            type={showPassword ? "text" : "password"}
+                            required
+                            minLength={6}
+                            placeholder="Kam se kam 6 characters"
+                            value={formData.password}
+                            onChange={handleChange}
+                            className="w-full rounded-xl pl-10 pr-11 py-2.5 text-sm border font-medium outline-none transition"
                           />
                           <button
                             type="button"
-                            disabled={signupOtpBusy || signupOtpCode.length !== 6}
-                            onClick={handleVerifySignupEmailOtp}
-                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                            onClick={() => setShowPassword(!showPassword)}
+                            className="absolute right-1.5 min-w-[40px] min-h-[40px] flex items-center justify-center auth-ink-muted hover:text-zinc-950 cursor-pointer rounded-lg"
+                            aria-label={showPassword ? "Hide password" : "Show password"}
                           >
-                            Confirm
+                            {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                           </button>
                         </div>
-                      )}
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300">Create Password</label>
-                      <div className="relative flex items-center">
-                        <Lock size={16} className="absolute left-3.5 text-slate-400 dark:text-slate-500" />
-                        <input
-                          name="password"
-                          type={showPassword ? "text" : "password"}
-                          required
-                          placeholder="Password banayein"
-                          value={formData.password}
-                          onChange={handleChange}
-                          className="w-full bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 focus:bg-white dark:focus:bg-slate-950 focus:border-slate-900 dark:focus:border-indigo-400 rounded-xl pl-10 pr-11 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-medium outline-none transition"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword(!showPassword)}
-                          className="absolute right-1.5 min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer rounded-lg"
-                          aria-label={showPassword ? "Hide password" : "Show password"}
-                        >
-                          {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                        </button>
+                        {signupPwd.length > 0 && (
+                          <div className="flex items-center gap-2 pt-1">
+                            <div className="flex-1 grid grid-cols-3 gap-1">
+                              {[1, 2, 3].map((lvl) => (
+                                <div
+                                  key={lvl}
+                                  className={`h-1 rounded-full transition-colors ${
+                                    signupPwdScore >= lvl
+                                      ? signupPwdScore === 3
+                                        ? 'bg-emerald-600'
+                                        : signupPwdScore === 2
+                                        ? 'bg-zinc-700'
+                                        : 'bg-rose-500'
+                                      : 'bg-zinc-200'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                            <span className="text-[10.5px] font-bold auth-ink-muted whitespace-nowrap">
+                              {signupPwdScore === 3 ? 'Strong' : signupPwdScore === 2 ? 'Good' : 'Min 6 chars'}
+                            </span>
+                          </div>
+                        )}
                       </div>
-                    </div>
 
-                    <div className="space-y-1.5 pt-0.5">
-                      <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block">Security Question (ID recovery ke liye)</label>
-                      <select
-                        name="securityQuestion"
-                        value={formData.securityQuestion}
-                        onChange={handleChange}
-                        className="w-full px-3 py-2.5 bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl text-xs sm:text-sm text-slate-800 dark:text-slate-200 outline-none"
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold auth-ink-primary">Confirm Password</label>
+                        <div className="relative flex items-center">
+                          <ShieldCheck size={16} className="absolute left-3.5 auth-ink-muted pointer-events-none" />
+                          <input
+                            name="confirmPassword"
+                            type={showPassword ? "text" : "password"}
+                            required
+                            minLength={6}
+                            placeholder="Password dobara daalein"
+                            value={formData.confirmPassword}
+                            onChange={handleChange}
+                            className="w-full rounded-xl pl-10 pr-3.5 py-2.5 text-sm border font-medium outline-none transition"
+                          />
+                        </div>
+                        {formData.confirmPassword.length > 0 && (
+                          <p className={`text-[11px] font-semibold ${formData.confirmPassword === formData.password ? 'text-emerald-700' : 'text-rose-600'}`}>
+                            {formData.confirmPassword === formData.password ? 'Passwords match' : 'Passwords do not match'}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={loading}
+                        className="auth-btn-black w-full min-h-[48px] py-3 rounded-xl text-sm font-black tracking-wider transition-all flex items-center justify-center gap-2 uppercase cursor-pointer active:scale-[0.98] mt-1 whitespace-nowrap"
                       >
-                        {DEFAULT_QUESTIONS.map(q => (
-                          <option key={q} value={q}>{q}</option>
-                        ))}
-                      </select>
-                      <input
-                        name="securityAnswer"
-                        type="text"
-                        required
-                        placeholder="Aapka answer yahan likhein"
-                        value={formData.securityAnswer}
-                        onChange={handleChange}
-                        className="w-full px-3.5 py-2.5 bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 outline-none"
-                      />
-                    </div>
+                        {loading ? <Loader2 size={16} className="animate-spin" /> : <span className="auth-btn-shimmer-text">CREATE ACCOUNT</span>}
+                        <CheckCircle2 size={16} />
+                      </button>
+                    </form>
+                  )}
 
-                    <button
-                      type="submit"
-                      disabled={loading}
-                      className="w-full min-h-[46px] py-3 rounded-xl text-sm font-black tracking-wide text-white bg-emerald-600 hover:bg-emerald-700 shadow-md transition-all flex items-center justify-center gap-2 uppercase cursor-pointer active:scale-[0.98] mt-1 whitespace-nowrap"
-                    >
-                      {loading ? <Loader2 size={16} className="animate-spin text-white" /> : <span>CREATE ACCOUNT</span>}
-                      <CheckCircle2 size={16} />
-                    </button>
-                  </form>
-
-                  <div className="pt-1 text-center">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <div className="pt-3 border-t auth-border-hairline text-center">
+                    <p className="text-xs auth-ink-muted">
                       Pehle se account hai?{' '}
                       <button
                         type="button"
                         onClick={() => { triggerAuthHaptic('light'); setView('LOGIN'); setError(null); }}
-                        className="font-black text-slate-900 dark:text-indigo-400 hover:underline cursor-pointer py-1 whitespace-nowrap"
+                        className="font-black auth-ink-primary hover:underline cursor-pointer py-1 whitespace-nowrap"
                       >
                         Login karein
                       </button>
@@ -4506,23 +4472,23 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
 
               {/* ── SUB-VIEW: SUCCESS ID ── */}
               {view === 'SUCCESS_ID' && (
-                <div key="auth-success" className="w-full text-center space-y-4 lm-enter">
-                  <div className="w-12 h-12 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto border border-emerald-500/30">
+                <div key="auth-success" className="w-full text-center space-y-5 lm-enter">
+                  <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto border border-emerald-200">
                     <CheckCircle2 size={24} />
                   </div>
                   <div>
-                    <h3 className="text-xl font-black text-slate-900 dark:text-white">Account Ban Gaya!</h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Yeh aapki permanent NSTA Student ID hai:</p>
+                    <h3 className="text-2xl font-black auth-ink-primary">Account Ban Gaya!</h3>
+                    <p className="text-xs auth-ink-muted mt-1">Yeh aapki permanent NSTA Student ID hai:</p>
                   </div>
 
-                  <div className="p-3.5 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl flex items-center justify-between">
-                    <span className="font-mono text-base sm:text-lg font-black text-amber-600 dark:text-amber-400 tabular-nums">{generatedId}</span>
+                  <div className="p-3.5 auth-surface-soft border auth-border-hairline rounded-xl flex items-center justify-between gap-2">
+                    <span className="font-mono text-base sm:text-lg font-black auth-ink-primary tabular-nums">{generatedId}</span>
                     <button
                       type="button"
                       onClick={handleCopyId}
-                      className="px-3 min-h-[38px] rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                      className="auth-btn-compact px-3 min-h-[38px] rounded-lg border text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      {copied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
+                      {copied ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
                       <span>{copied ? 'Copied!' : 'Copy'}</span>
                     </button>
                   </div>
@@ -4532,9 +4498,9 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                     onClick={() => {
                       if (pendingLoginUser) onLogin(pendingLoginUser);
                     }}
-                    className="w-full min-h-[46px] py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs uppercase tracking-wider shadow-md transition cursor-pointer active:scale-[0.98] whitespace-nowrap"
+                    className="auth-btn-black w-full min-h-[48px] py-3 rounded-xl font-bold text-xs uppercase tracking-wider transition cursor-pointer active:scale-[0.98] whitespace-nowrap"
                   >
-                    Start Learning Now
+                    <span className="auth-btn-shimmer-text">Start Learning Now</span>
                   </button>
                 </div>
               )}
@@ -4544,22 +4510,22 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
       </div>
 
       {/* FOOTER */}
-      <footer className="w-full max-w-md lg:max-w-5xl mx-auto text-center pt-2 pb-1 z-10 text-xs text-slate-400 dark:text-slate-500 shrink-0">
-        <p>SCHOOL+ · Smart School ERP &amp; Learning Portal</p>
+      <footer className="w-full max-w-[420px] lg:max-w-4xl mx-auto text-center pt-3 pb-1 border-t auth-border-hairline z-10 text-xs auth-ink-muted shrink-0 font-medium">
+        <p>{schoolBrandTitle} · Smart School ERP &amp; Learning Portal</p>
       </footer>
 
       {/* ── ID CARD QR SCANNER MODAL (+ 2-FACTOR DEVICE VERIFICATION) ── */}
       {showQrModal && (
-        <div className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="w-full max-w-sm rounded-3xl bg-slate-900 border border-slate-800 p-5 shadow-2xl text-white space-y-4">
-            <div className="flex items-center justify-between pb-1 border-b border-slate-800">
+        <div className="nst-auth-backdrop fixed inset-0 z-[99999] backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="nst-auth-sheet auth-surface-white auth-border-hairline w-full max-w-sm rounded-2xl border p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-2.5 border-b auth-border-hairline">
               <div className="flex items-center gap-2">
                 {pendingQrFactorChallenge ? (
-                  <ShieldCheck size={20} className="text-emerald-400" />
+                  <ShieldCheck size={19} className="text-emerald-600" />
                 ) : (
-                  <QrCode size={20} className="text-amber-400" />
+                  <QrCode size={19} className="auth-ink-primary" />
                 )}
-                <h3 className="text-sm font-black tracking-wide">
+                <h3 className="text-sm font-black tracking-wide auth-ink-primary">
                   {pendingQrFactorChallenge ? 'Device & Identity Verification' : 'ID Card QR Scanner'}
                 </h3>
               </div>
@@ -4571,41 +4537,42 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                   setQrFactorError(null);
                   setShowQrModal(false);
                 }}
-                className="p-1 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition cursor-pointer"
+                className="auth-btn-compact min-w-[34px] min-h-[34px] rounded-lg border flex items-center justify-center auth-ink-secondary transition cursor-pointer"
+                aria-label="Close QR scanner"
               >
-                <X size={18} />
+                <X size={16} />
               </button>
             </div>
 
             {pendingQrFactorChallenge ? (
               <form onSubmit={handleVerifyQrSecondFactor} className="space-y-4">
-                <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 space-y-1.5">
+                <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-black uppercase tracking-wider text-emerald-300">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-emerald-800">
                       ✓ QR ID Verified
                     </span>
-                    <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-200 text-[10px] font-mono">
+                    <span className="px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-zinc-900 text-[10px] font-mono tabular-nums">
                       {pendingQrFactorChallenge.user.displayId}
                     </span>
                   </div>
-                  <p className="text-sm font-black text-white">
+                  <p className="text-sm font-black text-zinc-950">
                     {pendingQrFactorChallenge.user.name}
                   </p>
                   {pendingQrFactorChallenge.schoolName && (
-                    <p className="text-[11px] text-slate-300">
+                    <p className="text-[11px] text-zinc-700">
                       {pendingQrFactorChallenge.schoolName}
                     </p>
                   )}
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-200 block">
+                  <label className="text-xs font-bold auth-ink-primary block">
                     {pendingQrFactorChallenge.kind === 'STUDENT'
                       ? 'सुरक्षा सत्यापन: अभिभावक मोबाइल (पूरा या अंतिम 4 अंक) या जन्मतिथि दर्ज करें'
                       : 'सुरक्षा सत्यापन: पंजीकृत मोबाइल नंबर (या अंतिम 4 अंक / Staff ID) दर्ज करें'}
                   </label>
                   {pendingQrFactorChallenge.maskedPhone && (
-                    <p className="text-[11px] text-amber-300 font-medium">
+                    <p className="text-[11px] auth-ink-secondary font-semibold tabular-nums">
                       Registered Mobile Hint: {pendingQrFactorChallenge.maskedPhone}
                     </p>
                   )}
@@ -4623,15 +4590,15 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                         ? 'Mobile Last 4 Digits / Full Mobile / YYYY-MM-DD'
                         : 'Registered Mobile / Last 4 Digits / ID'
                     }
-                    className="w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-emerald-400 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 outline-none"
+                    className="w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none"
                   />
-                  <p className="text-[10.5px] text-slate-400 leading-relaxed">
+                  <p className="text-[10.5px] auth-ink-muted leading-relaxed">
                     सुरक्षा कारणों से केवल प्रिंटेड QR से सीधा लॉगिन नहीं होता; डिवाइस सत्यापन आवश्यक है।
                   </p>
                 </div>
 
                 {qrFactorError && (
-                  <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200 font-semibold">
+                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold">
                     {qrFactorError}
                   </div>
                 )}
@@ -4644,30 +4611,30 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                       setQrFactorError(null);
                       startScanner();
                     }}
-                    className="min-h-[44px] py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 transition cursor-pointer"
+                    className="auth-btn-compact min-h-[44px] py-2.5 rounded-xl border text-xs font-bold transition cursor-pointer whitespace-nowrap"
                   >
                     Scan Another QR
                   </button>
                   <button
                     type="submit"
                     disabled={qrFactorVerifying}
-                    className="min-h-[44px] py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-black text-white flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    className="auth-btn-black min-h-[44px] py-2.5 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
                   >
                     {qrFactorVerifying ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
-                    <span>Verify &amp; Login</span>
+                    <span className="auth-btn-shimmer-text">Verify &amp; Login</span>
                   </button>
                 </div>
               </form>
             ) : (
               <>
-                <p className="text-xs text-slate-400 text-center">
+                <p className="text-xs auth-ink-muted text-center">
                   Student, Teacher ya Driver ID Card ka QR code camera ke saamne laayein
                 </p>
 
                 {/* Camera Scanner Viewport */}
-                <div className="relative w-full aspect-square bg-black rounded-2xl overflow-hidden border border-slate-700/80 shadow-inner flex items-center justify-center">
+                <div className="relative w-full aspect-square bg-zinc-950 rounded-2xl overflow-hidden border auth-border-hairline flex items-center justify-center">
                   <div id="auth-qr-reader" className="w-full h-full" />
-                  <div className="pointer-events-none absolute inset-6 border-2 border-dashed border-amber-400/70 rounded-2xl flex items-center justify-center" />
+                  <div className="pointer-events-none absolute inset-6 border-2 border-dashed border-amber-400/80 rounded-2xl flex items-center justify-center" />
                 </div>
 
                 {/* Action Buttons */}
@@ -4675,13 +4642,13 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                   <button
                     type="button"
                     onClick={switchCamera}
-                    className="min-h-[44px] py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    className="auth-btn-compact min-h-[44px] py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
                   >
                     <RefreshCw size={14} />
                     Flip Camera
                   </button>
 
-                  <label className="min-h-[44px] py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer text-center">
+                  <label className="auth-btn-compact min-h-[44px] py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer text-center whitespace-nowrap">
                     <Upload size={14} />
                     Upload Photo
                     <input
@@ -4701,7 +4668,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                     stopScanner();
                     setShowQrModal(false);
                   }}
-                  className="w-full min-h-[44px] py-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-800 text-xs font-bold text-slate-300 transition cursor-pointer"
+                  className="auth-btn-compact w-full min-h-[44px] py-2.5 rounded-xl border text-xs font-bold transition cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -4715,36 +4682,36 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
       {showQuickLoginModal && (
         <div
           onClick={() => !passkeyBusy && setShowQuickLoginModal(false)}
-          className="fixed inset-0 z-[99990] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="nst-auth-backdrop fixed inset-0 z-[99990] backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 sm:p-6 space-y-4 max-h-[88dvh] overflow-y-auto pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+            className="nst-auth-sheet auth-surface-white auth-border-hairline w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border shadow-2xl p-5 sm:p-6 space-y-4 max-h-[88dvh] overflow-y-auto pb-[max(1.25rem,env(safe-area-inset-bottom))]"
           >
-            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto sm:hidden" />
+            <div className="w-10 h-1 bg-zinc-200 rounded-full mx-auto sm:hidden" />
 
             <div className="flex items-center justify-between gap-3">
               <div>
-                <h3 className="text-lg font-black text-slate-900 dark:text-white tracking-tight">
+                <h3 className="text-lg font-black auth-ink-primary tracking-tight">
                   Quick Login
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs auth-ink-muted">
                   Apna fast sign-in option chunein
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowQuickLoginModal(false)}
-                className="min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 dark:text-slate-400 transition cursor-pointer"
+                className="auth-btn-compact min-w-[36px] min-h-[36px] rounded-lg border flex items-center justify-center auth-ink-secondary transition cursor-pointer"
                 aria-label="Close quick login"
               >
-                <X size={18} />
+                <X size={17} />
               </button>
             </div>
 
             {quickModalError && (
-              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900/70 text-xs font-semibold text-rose-700 dark:text-rose-200 flex items-start gap-2">
-                <XCircle size={15} className="shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700 flex items-start gap-2">
+                <XCircle size={15} className="shrink-0 mt-0.5 text-rose-600" />
                 <span>{quickModalError}</span>
               </div>
             )}
@@ -4759,26 +4726,26 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                   setShowQuickLoginModal(false);
                   setShowFaceLoginModal(true);
                 }}
-                className="w-full min-h-[60px] p-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/75 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 flex items-center justify-between gap-3 transition cursor-pointer active:scale-[0.98]"
+                className="auth-surface-soft auth-border-hairline w-full min-h-[60px] p-3.5 rounded-xl border hover:border-zinc-900 flex items-center justify-between gap-3 transition cursor-pointer active:scale-[0.98]"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
-                    <ScanFace size={20} className="text-indigo-600 dark:text-indigo-400" />
+                  <div className="w-10 h-10 rounded-lg auth-surface-white border auth-border-hairline flex items-center justify-center shrink-0">
+                    <ScanFace size={19} className="auth-ink-primary" />
                   </div>
                   <div className="text-left min-w-0">
-                    <span className="block text-sm font-black text-slate-900 dark:text-white truncate">
+                    <span className="block text-sm font-black auth-ink-primary truncate">
                       Face ID Login
                     </span>
-                    <span className="block text-xs text-slate-500 dark:text-slate-400 truncate">
+                    <span className="block text-xs auth-ink-muted truncate">
                       Camera AI face scan se instant login
                     </span>
                   </div>
                 </div>
-                <ArrowRight size={16} className="text-slate-400 shrink-0" />
+                <ArrowRight size={16} className="auth-ink-muted shrink-0" />
               </button>
 
               {/* Option 2: Passkey (Fingerprint / Mobile Face Lock) */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-800/75 overflow-hidden">
+              <div className="rounded-xl border auth-border-hairline auth-surface-soft overflow-hidden">
                 <button
                   type="button"
                   disabled={passkeyBusy}
@@ -4798,21 +4765,21 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                       setShowPasskeyEnrollForm(true);
                     }
                   }}
-                  className="w-full min-h-[60px] p-3.5 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-3 transition cursor-pointer active:scale-[0.99]"
+                  className="w-full min-h-[60px] p-3.5 hover:bg-zinc-100/70 flex items-center justify-between gap-3 transition cursor-pointer active:scale-[0.99]"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+                    <div className="w-10 h-10 rounded-lg auth-surface-white border auth-border-hairline flex items-center justify-center shrink-0">
                       {passkeyBusy ? (
-                        <Loader2 size={20} className="animate-spin text-indigo-600 dark:text-indigo-400" />
+                        <Loader2 size={19} className="animate-spin auth-ink-primary" />
                       ) : (
-                        <Fingerprint size={20} className="text-indigo-600 dark:text-indigo-400" />
+                        <Fingerprint size={19} className="auth-ink-primary" />
                       )}
                     </div>
                     <div className="text-left min-w-0">
-                      <span className="block text-sm font-black text-slate-900 dark:text-white truncate">
+                      <span className="block text-sm font-black auth-ink-primary truncate">
                         Passkey
                       </span>
-                      <span className="block text-xs text-slate-500 dark:text-slate-400 truncate">
+                      <span className="block text-xs auth-ink-muted truncate">
                         {savedPasskeys.length === 1
                           ? `1-Tap Unlock · ${savedPasskeys[0].name}`
                           : savedPasskeys.length > 1
@@ -4821,12 +4788,12 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                       </span>
                     </div>
                   </div>
-                  <ArrowRight size={16} className="text-slate-400 shrink-0" />
+                  <ArrowRight size={16} className="auth-ink-muted shrink-0" />
                 </button>
 
                 {passkeyCaps.supported && (
-                  <div className="px-3.5 pb-2.5 flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-slate-700/60 pt-2">
-                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center gap-1.5 truncate">
+                  <div className="px-3.5 pb-2.5 flex items-center justify-between gap-2 border-t auth-border-hairline pt-2">
+                    <span className="text-[11px] font-medium auth-ink-muted flex items-center gap-1.5 truncate">
                       <Smartphone size={12} className="shrink-0" />
                       <span>
                         {passkeySyncing
@@ -4843,7 +4810,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                         setShowPasskeyDrawerInModal((prev) => !prev);
                         if (savedPasskeys.length === 0) setShowPasskeyEnrollForm(true);
                       }}
-                      className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline py-1 whitespace-nowrap cursor-pointer"
+                      className="text-[11px] font-bold auth-ink-primary hover:underline py-1 whitespace-nowrap cursor-pointer"
                     >
                       {showPasskeyDrawerInModal ? 'Hide options' : savedPasskeys.length > 0 ? 'Manage / Link ID' : 'Link ID'}
                     </button>
@@ -4851,38 +4818,38 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                 )}
 
                 {showPasskeyDrawerInModal && passkeyCaps.supported && (
-                  <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-200 dark:border-slate-700/70 space-y-2.5 bg-white/70 dark:bg-slate-900/60">
+                  <div className="px-3.5 pb-3.5 pt-2 border-t auth-border-hairline space-y-2.5 auth-surface-white">
                     {passkeyCaps.hasWebAuthn && (
                       <button
                         type="button"
                         disabled={passkeyBusy}
                         onClick={handleDiscoverablePasskeyUnlock}
-                        className="w-full min-h-[44px] py-2.5 px-3 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:hover:bg-indigo-950/90 border border-indigo-200 dark:border-indigo-800/80 text-left flex items-center justify-between gap-2.5 transition cursor-pointer"
+                        className="w-full min-h-[44px] py-2.5 px-3 rounded-xl auth-surface-soft border auth-border-hairline hover:border-zinc-900 text-left flex items-center justify-between gap-2.5 transition cursor-pointer"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <Fingerprint size={17} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                          <Fingerprint size={17} className="auth-ink-primary shrink-0" />
                           <div className="min-w-0">
-                            <span className="block text-xs font-black text-indigo-950 dark:text-indigo-100 truncate">
+                            <span className="block text-xs font-black auth-ink-primary truncate">
                               Use Saved Google / Device Passkey
                             </span>
-                            <span className="block text-[10px] font-medium text-indigo-700/80 dark:text-indigo-300/80 truncate">
+                            <span className="block text-[10px] font-medium auth-ink-muted truncate">
                               Clear data ya reinstall ke baad saved passkey se unlock karein
                             </span>
                           </div>
                         </div>
-                        <ArrowRight size={14} className="text-indigo-500 shrink-0" />
+                        <ArrowRight size={14} className="auth-ink-muted shrink-0" />
                       </button>
                     )}
 
                     {savedPasskeys.length > 0 && (
                       <div className="space-y-1.5">
-                        <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                        <p className="text-[11px] font-bold auth-ink-muted">
                           Saved accounts on this phone
                         </p>
                         {savedPasskeys.map((entry) => (
                           <div
                             key={entry.key}
-                            className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                            className="flex items-center justify-between gap-2 p-2 rounded-xl auth-surface-soft border auth-border-hairline"
                           >
                             <button
                               type="button"
@@ -4890,12 +4857,12 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                               onClick={() => handlePasskeyUnlock(entry)}
                               className="flex-1 min-w-0 min-h-[40px] flex items-center gap-2.5 text-left cursor-pointer"
                             >
-                              <Fingerprint size={16} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                              <Fingerprint size={16} className="auth-ink-primary shrink-0" />
                               <div className="min-w-0">
-                                <span className="block text-xs font-bold text-slate-900 dark:text-white truncate">
+                                <span className="block text-xs font-bold auth-ink-primary truncate">
                                   {entry.name}
                                 </span>
-                                <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                <span className="block text-[11px] auth-ink-muted truncate">
                                   {entry.role || 'USER'} {entry.displayId ? `· ${entry.displayId}` : ''}
                                 </span>
                               </div>
@@ -4909,7 +4876,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                                 setSavedPasskeys(updated);
                                 if (updated.length === 0) setShowPasskeyEnrollForm(true);
                               }}
-                              className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition cursor-pointer"
+                              className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center auth-ink-muted hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
                               title="Remove saved passkey"
                               aria-label="Remove saved passkey"
                             >
@@ -4927,13 +4894,13 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                           setQuickModalError(null);
                           setShowPasskeyEnrollForm(true);
                         }}
-                        className="w-full min-h-[42px] py-2 px-3 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                        className="auth-btn-compact w-full min-h-[42px] py-2 px-3 rounded-xl border border-dashed text-xs font-bold transition cursor-pointer"
                       >
                         + Link New ID with Passkey
                       </button>
                     ) : (
                       <form onSubmit={handleLinkPasskeyAndLogin} className="space-y-2.5 pt-1">
-                        <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                        <p className="text-xs font-bold auth-ink-primary">
                           Pehli baar ID &amp; Password se verify karke Passkey link karein:
                         </p>
                         <input
@@ -4943,7 +4910,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                           value={passkeyLinkId}
                           onChange={(e) => { setPasskeyLinkId(e.target.value); setQuickModalError(null); }}
                           autoCapitalize="none"
-                          className="w-full px-3 py-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                          className="w-full px-3 py-2.5 rounded-xl border text-xs sm:text-sm outline-none"
                         />
                         <div className="relative flex items-center">
                           <input
@@ -4952,12 +4919,12 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                             placeholder="Password"
                             value={passkeyLinkPassword}
                             onChange={(e) => { setPasskeyLinkPassword(e.target.value); setQuickModalError(null); }}
-                            className="w-full px-3 pr-10 py-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                            className="w-full px-3 pr-10 py-2.5 rounded-xl border text-xs sm:text-sm outline-none"
                           />
                           <button
                             type="button"
                             onClick={() => setShowPasskeyLinkPassword((v) => !v)}
-                            className="absolute right-1 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                            className="absolute right-1 min-w-[36px] min-h-[36px] flex items-center justify-center auth-ink-muted hover:text-zinc-950 cursor-pointer"
                             aria-label={showPasskeyLinkPassword ? 'Hide password' : 'Show password'}
                           >
                             {showPasskeyLinkPassword ? <EyeOff size={15} /> : <Eye size={15} />}
@@ -4967,16 +4934,16 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                           <button
                             type="submit"
                             disabled={passkeyBusy}
-                            className="flex-1 min-h-[42px] py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                            className="auth-btn-black flex-1 min-h-[42px] py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
                           >
                             {passkeyBusy ? <Loader2 size={14} className="animate-spin" /> : <Fingerprint size={15} />}
-                            <span>Verify &amp; Link Passkey</span>
+                            <span className="auth-btn-shimmer-text">Verify &amp; Link Passkey</span>
                           </button>
                           {savedPasskeys.length > 0 && (
                             <button
                               type="button"
                               onClick={() => setShowPasskeyEnrollForm(false)}
-                              className="min-h-[42px] px-3 rounded-lg bg-slate-200/80 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                              className="auth-btn-compact min-h-[42px] px-3 rounded-xl border text-xs font-bold cursor-pointer"
                             >
                               Cancel
                             </button>
@@ -4997,22 +4964,22 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                   setShowQuickLoginModal(false);
                   setShowQrModal(true);
                 }}
-                className="w-full min-h-[60px] p-3.5 rounded-xl bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/75 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 flex items-center justify-between gap-3 transition cursor-pointer active:scale-[0.98]"
+                className="auth-surface-soft auth-border-hairline w-full min-h-[60px] p-3.5 rounded-xl border hover:border-zinc-900 flex items-center justify-between gap-3 transition cursor-pointer active:scale-[0.98]"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
-                    <QrCode size={20} className="text-emerald-600 dark:text-emerald-400" />
+                  <div className="w-10 h-10 rounded-lg auth-surface-white border auth-border-hairline flex items-center justify-center shrink-0">
+                    <QrCode size={19} className="auth-ink-primary" />
                   </div>
                   <div className="text-left min-w-0">
-                    <span className="block text-sm font-black text-slate-900 dark:text-white truncate">
+                    <span className="block text-sm font-black auth-ink-primary truncate">
                       QR Code Login
                     </span>
-                    <span className="block text-xs text-slate-500 dark:text-slate-400 truncate">
+                    <span className="block text-xs auth-ink-muted truncate">
                       Student, Teacher ya Driver ID Card scan karein
                     </span>
                   </div>
                 </div>
-                <ArrowRight size={16} className="text-slate-400 shrink-0" />
+                <ArrowRight size={16} className="auth-ink-muted shrink-0" />
               </button>
             </div>
           </div>
@@ -5034,3 +5001,5 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
 };
 
 export default Auth;
+
+

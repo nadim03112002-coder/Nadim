@@ -294,11 +294,47 @@ class LifeMakerMessagingService : FirebaseMessagingService() {
         }.format(Date())
 
         executor.execute {
+            val authToken = AppPrefs.getFirebaseAuthToken(applicationContext)
+            val authQuery = if (authToken.isNotEmpty()) "?auth=${URLEncoder.encode(authToken, "UTF-8")}" else ""
+
+            // 1. Register on backend API (updates Supabase + RTDB with all student aliases)
+            try {
+                val apiBase = BuildConfig.APP_BASE_URL.trimEnd('/')
+                val apiUrl = URL("$apiBase/api/fcm/register-token")
+                val apiConn = (apiUrl.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                val studentArr = org.json.JSONArray().apply {
+                    studentIds.forEach { put(it) }
+                }
+                val apiBody = JSONObject().apply {
+                    put("userId", userId.ifBlank { studentIds.firstOrNull() ?: "" })
+                    put("token", token)
+                    put("platform", "android_native")
+                    put("deviceId", deviceId)
+                    if (schoolId.isNotEmpty()) put("schoolId", schoolId)
+                    if (studentIds.isNotEmpty()) {
+                        put("studentId", studentIds.first())
+                        put("studentIds", studentArr)
+                    }
+                }
+                OutputStreamWriter(apiConn.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(apiBody.toString())
+                }
+                apiConn.responseCode
+                apiConn.disconnect()
+            } catch (_: Exception) {}
+
+            // 2. Direct RTDB sync with auth token if available
             val base = BuildConfig.RTDB_BASE_URL.trimEnd('/')
             for (k in keys) {
                 try {
                     val encodedKey = URLEncoder.encode("${k}__android", "UTF-8")
-                    val url = URL("$base/fcm_tokens/$encodedKey.json")
+                    val url = URL("$base/fcm_tokens/$encodedKey.json$authQuery")
                     val conn = (url.openConnection() as HttpURLConnection).apply {
                         requestMethod = "PUT"
                         connectTimeout = 8000

@@ -931,11 +931,13 @@ export const WING_PRESETS: Record<SchoolLevelWing, { title: string; defaultExamT
 
 const DEFAULT_SUBJECTS: MarksheetSubjectRow[] = WING_PRESETS.middle_secondary.subjects;
 
+const EMPTY_TEACHERS: SchoolTeacher[] = [];
+
 export const MarksheetGenerator: React.FC<Props> = ({
   school,
   classes,
   students: initialStudents,
-  teachers = [],
+  teachers = EMPTY_TEACHERS,
   activeSession,
   onSchoolUpdated,
   onBack,

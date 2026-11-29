@@ -174,6 +174,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
   const [showTemplateStudio, setShowTemplateStudio] = useState<boolean>(false);
   const [showTermSchedulerModal, setShowTermSchedulerModal] = useState<boolean>(false);
   const [showAdmissionKitModal, setShowAdmissionKitModal] = useState<boolean>(false);
+  const [admissionKitInitialStudentId, setAdmissionKitInitialStudentId] = useState<string>("");
   const [showFeeTagadaModal, setShowFeeTagadaModal] = useState<boolean>(false);
   const [showUpiApprovals, setShowUpiApprovals] = useState<boolean>(false);
   const [upiProofs, setUpiProofs] = useState<UpiPaymentProofRecord[]>([]);
@@ -624,6 +625,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
             classObj: targetClass,
             campaigns: activeCampaigns,
             feeHistory: history,
+            excludeAdmissionKitFromMonthly: true,
           });
           const priorPermDisc = computePermanentSiblingDiscount(student, monthlyBaseRate);
           const basePriorDue = paidAtAdmissionMonth ? 0 : Math.max(0, monthlyBaseRate - priorPermDisc);
@@ -645,16 +647,12 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
         });
       }
 
-      // Carry forward unpaid Previous Session Back-Due, Admission Fee Balance, & Deferred Optional 1st-Month Tuition
+      // Carry forward unpaid Previous Session Back-Due & Deferred Optional 1st-Month Tuition
+      // (Unpaid Admission & Kit balances remain strictly in the Admission Kit Desk, never mixed into Monthly Tuition!)
       const prevSessionDue = Math.max(0, Number(student.previousSessionDue || 0));
       if (prevSessionDue > 0) {
         calculatedArrears += prevSessionDue;
         unpaidMonthsSet.add("0000-BACK-DUE");
-      }
-      const admDueBal = Math.max(0, Number(student.admissionDueBalance || 0));
-      if (admDueBal > 0) {
-        calculatedArrears += admDueBal;
-        unpaidMonthsSet.add("0001-ADM-DUE");
       }
       // If optional 1st month tuition was skipped at admission and its month isn't already the current billed month or already counted in unpaidMonthsSet, carry it forward once!
       const deferredAdmTuition =
@@ -706,6 +704,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
             classObj: targetClass,
             campaigns: activeCampaigns,
             feeHistory: history,
+            excludeAdmissionKitFromMonthly: true,
           })
         : null;
       const appliedTermFees: AppliedTermFeeItem[] = isExistingPaidClean
@@ -714,10 +713,8 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       const termCampaignAmount = isExistingPaidClean
         ? Number(existing?.termCampaignAmount || 0)
         : Number(termResolution?.totalTermCampaignAmount || 0);
-      const deferredAdmissionHeadsAmount = isExistingPaidClean
-        ? Number(existing?.deferredAdmissionHeadsAmount || 0)
-        : Number(termResolution?.totalDeferredAdmissionAmount || 0);
-      const termExtraTotal = termCampaignAmount + deferredAdmissionHeadsAmount;
+      const deferredAdmissionHeadsAmount = 0;
+      const termExtraTotal = termCampaignAmount;
 
       const currentMonthHeadsTotal = Math.max(0, monthlyAmount + admFee + cauFee + annFee + busFee + termExtraTotal - concession);
 
@@ -732,7 +729,6 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
 
       const hasPersistentCarryDue =
         prevSessionDue > 0 ||
-        admDueBal > 0 ||
         unpaidMonthsSet.has("0002-DEFERRED-TUITION");
       const totalAmount = existing?.paid && (!existing.balanceDue || existing.balanceDue === 0) && !hasPersistentCarryDue
         ? Number(existing.amount ?? currentMonthHeadsTotal)
@@ -1562,17 +1558,6 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
             totalBill: backDueVal,
           };
         }
-        if (m === "0001-ADM-DUE") {
-          const admDueVal = Math.max(0, Number(student?.admissionDueBalance || 0));
-          return {
-            month: m,
-            label: formatMonthLabel(m),
-            monthlyAmount: admDueVal,
-            totalDue: admDueVal,
-            alreadyPaid: 0,
-            totalBill: admDueVal,
-          };
-        }
         if (m === "0002-DEFERRED-TUITION") {
           const defVal =
             student?.advanceMonthlyFeePaid === false
@@ -1596,6 +1581,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
               classObj: targetClass,
               campaigns: termCampaigns,
               feeHistory,
+              excludeAdmissionKitFromMonthly: true,
             }).totalExtraHeadsAmount
           : 0;
         const stdRate = monthlyAmount + busAmount + priorTermExtra;
@@ -1730,13 +1716,11 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
             await saveFee(advRecord).catch(() => {});
           }
 
-          // Sync student-level due fields & Tagada auto-settle
+          // Sync student-level due fields & Tagada auto-settle (admissionDueBalance stays strictly in Admission Kit Desk)
           if (sibStudent) {
             const sp: Partial<SchoolStudent> = {};
             const backAlloc = childRes.allocations.find((a) => a.month === "0000-BACK-DUE");
             if (backAlloc) sp.previousSessionDue = Math.max(0, Number(backAlloc.balanceDueAfter || 0));
-            const admAllocSib = childRes.allocations.find((a) => a.month === "0001-ADM-DUE");
-            if (admAllocSib) sp.admissionDueBalance = Math.max(0, Number(admAllocSib.balanceDueAfter || 0));
             if (Object.keys(sp).length > 0) {
               await updateStudent(schoolId, sibStudent.id, sp).catch(() => {});
             }
@@ -2048,48 +2032,10 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
         if (customIncludeBusFee && Number(customBusFeeAmount) !== student.busFee) {
           studentPatch.busFee = Number(customBusFeeAmount);
         }
-        // Deduct exact FIFO allocations for Back Session Due & Admission Due so unpaid balances stay on Fee Slips until 0
+        // Deduct exact FIFO allocation for Back Session Tuition Due only (Admission & Kit Due stay strictly in Admission Kit Desk)
         const backDueAlloc = fifoResult.allocations.find(a => a.month === "0000-BACK-DUE");
         if (backDueAlloc) {
           studentPatch.previousSessionDue = Math.max(0, Number(backDueAlloc.balanceDueAfter || 0));
-        }
-
-        const admAlloc = fifoResult.allocations.find(a => a.month === "0001-ADM-DUE");
-        const curAdmDue = Number(student.admissionDueBalance || 0);
-        if (admAlloc) {
-          const clearedAdm = Math.max(0, Number(admAlloc.allocatedThisTime || 0));
-          const remainingAdm = Math.max(0, Number(admAlloc.balanceDueAfter || 0));
-          studentPatch.admissionDueBalance = remainingAdm;
-          if (clearedAdm > 0) {
-            studentPatch.admissionPaidAmount = Number(student.admissionPaidAmount || 0) + clearedAdm;
-            studentPatch.admissionBalanceHistory = [
-              ...(student.admissionBalanceHistory || []),
-              {
-                date: paidDate,
-                paidAmount: clearedAdm,
-                remainingDue: remainingAdm,
-                receiptNo,
-                paymentMode: customPayMode || "Cash",
-              },
-            ];
-          }
-        } else if (curAdmDue > 0 && effectivePaid > 0) {
-          const clearedAdm = updatedFee.paid
-            ? curAdmDue
-            : Math.min(curAdmDue, effectivePaid);
-          const remainingAdm = Math.max(0, curAdmDue - clearedAdm);
-          studentPatch.admissionDueBalance = remainingAdm;
-          studentPatch.admissionPaidAmount = Number(student.admissionPaidAmount || 0) + clearedAdm;
-          studentPatch.admissionBalanceHistory = [
-            ...(student.admissionBalanceHistory || []),
-            {
-              date: paidDate,
-              paidAmount: clearedAdm,
-              remainingDue: remainingAdm,
-              receiptNo,
-              paymentMode: customPayMode || "Cash",
-            },
-          ];
         }
         const defAlloc = fifoResult.allocations.find(a => a.month === "0002-DEFERRED-TUITION");
         if (defAlloc) {
@@ -2355,8 +2301,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     const baseFee = Number(fee.monthlyAmount ?? fee.amount ?? struct?.tuitionFee ?? 2000);
     const effectivePaid = fee.paidAmount !== undefined ? Number(fee.paidAmount) : (fee.paid ? baseFee : 0);
     const student = studentByIdMap.get(fee.studentId) || students.find(s => s.id === fee.studentId);
-    const admDue = Math.max(0, Number(student?.admissionDueBalance || 0));
-    const nonAdmArrears = Math.max(0, arrears - admDue);
+    const nonAdmArrears = Math.max(0, arrears);
     const nonAdmMonths = (fee.arrearsMonths || []).filter((m) => m !== "0001-ADM-DUE");
 
     const conciseArrears = formatConciseArrearsMonths(nonAdmMonths);
@@ -2380,19 +2325,6 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
               paid: isPaid ? tf.amount : 0,
             });
           }
-        });
-      }
-      const hasAdmDueItem = nextItems.some(
-        (it) => it.id === "adm-due" || String(it.description || "").toLowerCase().includes("admission balance due") || String(it.description || "").includes("प्रवेश बकाया")
-      );
-      if (admDue > 0 && !hasAdmDueItem) {
-        nextItems.push({
-          id: "adm-due",
-          slNo: nextItems.length + 1,
-          description: "Term 2 Admission Balance (प्रवेश द्वितीय किस्त)",
-          due: admDue,
-          con: 0,
-          paid: 0,
         });
       }
       const hasArrearsItem = nextItems.some(
@@ -2490,19 +2422,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       });
     }
 
-    // 6. Unpaid Admission Balance Due Carry-Forward (until cleared to ₹0)
-    if (admDue > 0) {
-      itemsList.push({
-        id: "adm-due",
-        slNo: sl++,
-        description: "Term 2 Admission Balance (प्रवेश द्वितीय किस्त)",
-        due: admDue,
-        con: 0,
-        paid: 0,
-      });
-    }
-
-    // 7. Back Due / Previous Monthly & Session Arrears
+    // 6. Back Due / Previous Monthly & Session Arrears
     if (nonAdmArrears > 0) {
       itemsList.push({
         id: "arrears",
@@ -3009,10 +2929,6 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
         const backVal = Math.max(0, Number(activeCollectingStudent?.previousSessionDue || 0));
         return { month: m, hist: undefined, alreadyPaid: 0, due: backVal };
       }
-      if (m === "0001-ADM-DUE") {
-        const admVal = Math.max(0, Number(activeCollectingStudent?.admissionDueBalance || 0));
-        return { month: m, hist: undefined, alreadyPaid: 0, due: admVal };
-      }
       if (m === "0002-DEFERRED-TUITION") {
         const defVal =
           activeCollectingStudent?.advanceMonthlyFeePaid === false
@@ -3029,6 +2945,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
             classObj: modalTargetClass,
             campaigns: termCampaigns,
             feeHistory,
+            excludeAdmissionKitFromMonthly: true,
           }).totalExtraHeadsAmount
         : 0;
       const alreadyPaid = Number(hist?.paidAmount || 0);
@@ -3159,10 +3076,6 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
           }
           if (m === "0000-BACK-DUE") {
             const v = Math.max(0, Number(st.previousSessionDue || 0));
-            return { month: m, label: formatMonthLabel(m), monthlyAmount: v, totalDue: v, alreadyPaid: 0, totalBill: v };
-          }
-          if (m === "0001-ADM-DUE") {
-            const v = Math.max(0, Number(st.admissionDueBalance || 0));
             return { month: m, label: formatMonthLabel(m), monthlyAmount: v, totalDue: v, alreadyPaid: 0, totalBill: v };
           }
           const hist = localFeeList.find((h) => h.studentId === sid && h.month === m) || feeHistory.find((h) => h.studentId === sid && h.month === m);
@@ -3363,7 +3276,12 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
         sessionId={sessionId}
         actorName={actorName}
         isAdmin={true}
-        onBack={() => setShowAdmissionKitModal(false)}
+        initialTab="one_time"
+        initialStudentId={admissionKitInitialStudentId}
+        onBack={() => {
+          setShowAdmissionKitModal(false);
+          setAdmissionKitInitialStudentId("");
+        }}
         onOpenTermPlanner={() => {
           setShowAdmissionKitModal(false);
           setShowTermSchedulerModal(true);
@@ -3585,9 +3503,12 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
           {/* Quick Admission Kit Control & Tracker Launcher */}
           <button
             type="button"
-            onClick={() => setShowAdmissionKitModal(true)}
+            onClick={() => {
+              setAdmissionKitInitialStudentId("");
+              setShowAdmissionKitModal(true);
+            }}
             className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors active:scale-95 cursor-pointer whitespace-nowrap shadow-xs"
-            title="Admission Kit Control: One-Time Rates, Term JSON Setup व Student Kit Tracker"
+            title="Admission & Kit Desk: बकाया Admission/Kit आइटम चुनकर अलग जमा करें व Slip निकालें"
           >
             <Package className="w-3.5 h-3.5 shrink-0" />
             <span className="whitespace-nowrap">Admission Kit</span>
@@ -4242,7 +4163,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                     ? Number(fee.balanceDue) + Number(fee.arrearsAmount || 0)
                     : Math.max(0, totalFee - Number(fee.paidAmount || 0)));
               const isPartial = !isFullPaid && (paidAmt > 0 || Number(fee.paidAmount || 0) > 0);
-              const backDueOnly = Math.max(0, Number(fee.arrearsAmount || 0) - Number(student?.admissionDueBalance || 0));
+              const backDueOnly = Math.max(0, Number(fee.arrearsAmount || 0));
 
               return (
                 <div
@@ -4350,9 +4271,19 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                     {Number(student?.admissionDueBalance || 0) > 0 && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="font-semibold text-indigo-700 dark:text-indigo-300">
-                          Term 2 Adm. Balance: +₹{Number(student?.admissionDueBalance || 0).toLocaleString("en-IN")}
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (student?.id) {
+                              setAdmissionKitInitialStudentId(student.id);
+                              setShowAdmissionKitModal(true);
+                            }
+                          }}
+                          className="font-semibold text-indigo-700 dark:text-indigo-300 hover:underline cursor-pointer"
+                          title="Separate from Monthly Tuition — click to collect in Admission Kit Desk"
+                        >
+                          Adm/Kit Due: ₹{Number(student?.admissionDueBalance || 0).toLocaleString("en-IN")} (Collect →)
+                        </button>
                       </>
                     )}
                     {student?.advanceMonthlyFeePaid === false && Number(student?.advanceMonthlyFeeDue || 0) > 0 && (
@@ -4948,18 +4879,27 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                   </div>
                 ))}
 
-                {/* Term 2 Scheduled Admission Balance */}
+                {/* Admission & Kit Balance Notice (Strictly Separate — Not Added to Monthly Bill) */}
                 {Number(modalStudent?.admissionDueBalance || 0) > 0 && (
-                  <div className="p-2 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-xs flex items-center justify-between text-indigo-900 dark:text-indigo-200">
+                  <div className="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
                     <div>
-                      <span className="font-black block">🎓 Term 2 Admission Balance (प्रवेश द्वितीय किस्त):</span>
-                      <span className="text-[10px] text-indigo-700 dark:text-indigo-300">
-                        2-Term प्रवेश योजना की शेष राशि — सहजता से इसी रसीद में समायोजित होगी
+                      <span className="font-bold block">📦 Admission &amp; Kit Balance (अलग खाता — Monthly में नहीं जुड़ा):</span>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                        बकाया ₹{Number(modalStudent?.admissionDueBalance || 0).toLocaleString("en-IN")} · Admission Kit Desk से अलग जमा करें
                       </span>
                     </div>
-                    <span className="font-black text-sm text-indigo-700 dark:text-indigo-300 tabular-nums">
-                      +₹{Number(modalStudent?.admissionDueBalance || 0).toLocaleString("en-IN")}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetId = modalStudent?.id || "";
+                        setCollectingFee(null);
+                        setAdmissionKitInitialStudentId(targetId);
+                        setShowAdmissionKitModal(true);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Kit Desk खोलें →
+                    </button>
                   </div>
                 )}
 
@@ -4979,7 +4919,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                 )}
 
                 {/* Previous Arrears Warning if any */}
-                {Math.max(0, modalArrears - Number(modalStudent?.admissionDueBalance || 0)) > 0 && (
+                {modalArrears > 0 && (
                   <div className="p-2 rounded-lg bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-800 text-xs flex items-center justify-between text-orange-900 dark:text-orange-200">
                     <div>
                       <span className="font-black block">⚠️ Pichhle Mahine Ka Baki (Arrears):</span>
@@ -4988,7 +4928,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                       </span>
                     </div>
                     <span className="font-black text-sm text-orange-600 tabular-nums">
-                      +₹{Math.max(0, modalArrears - Number(modalStudent?.admissionDueBalance || 0)).toLocaleString("en-IN")}
+                      +₹{modalArrears.toLocaleString("en-IN")}
                     </span>
                   </div>
                 )}

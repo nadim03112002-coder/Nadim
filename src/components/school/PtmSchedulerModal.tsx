@@ -12,7 +12,9 @@ import {
   Trash2,
   Ticket,
   Search,
-  BookOpen
+  BookOpen,
+  ChevronLeft,
+  X
 } from "lucide-react";
 import { School, SchoolSession, SchoolStudent } from "../../school-types";
 import { loadSchoolSubcollection, syncSchoolSubcollection } from "../../utils/schoolCloudSync";
@@ -48,8 +50,10 @@ interface Props {
   activeSession: SchoolSession | null;
   mode: "ADMIN_TEACHER" | "PARENT_STUDENT";
   currentStudent?: SchoolStudent | null;
-  isOpen: boolean;
-  onClose: () => void;
+  isOpen?: boolean;
+  onClose?: () => void;
+  asPage?: boolean;
+  showBackButton?: boolean;
 }
 
 export const PtmSchedulerModal: React.FC<Props> = ({
@@ -57,8 +61,10 @@ export const PtmSchedulerModal: React.FC<Props> = ({
   activeSession,
   mode = "ADMIN_TEACHER",
   currentStudent,
-  isOpen,
-  onClose
+  isOpen = true,
+  onClose,
+  asPage = true,
+  showBackButton = false
 }) => {
   const schoolId = school?.id || "SCH-001";
   const isDemo = shouldUseDemoForSchool(schoolId);
@@ -248,34 +254,53 @@ export const PtmSchedulerModal: React.FC<Props> = ({
     toast.success(`PTM स्लॉट (${slot.startTime} - ${slot.endTime}) सफलतापूर्वक बुक हो गया!`);
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xs">
-      <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-4xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
-        {/* Header */}
-        <div className="p-5 bg-gradient-to-r from-blue-50 via-indigo-50 to-sky-50 dark:from-indigo-950 dark:via-slate-900 dark:to-slate-900 border-b-2 border-indigo-700 dark:border-indigo-500/40 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-indigo-100 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-400 border-2 border-indigo-600 dark:border-indigo-500/30">
-              <Users className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-                पीटीएम (PTM) स्लॉट शेड्यूलर व बुकिंग इंजन
-              </h3>
-              <p className="text-xs text-slate-600 dark:text-indigo-200/80 font-medium">
-                अभिभावक-शिक्षक बैठक समय सारणी • लाइन रहित डिजिटल स्लॉट बुकिंग
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="text-slate-700 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white p-2 rounded-lg text-lg font-bold cursor-pointer"
-          >
-            ✕
-          </button>
-        </div>
+  if (!isOpen) return null;
 
-        {/* Body Content */}
-        <div className="p-5 overflow-y-auto space-y-5">
+  const pageBody = (
+    <div className={asPage ? "w-full min-w-0 max-w-6xl mx-auto space-y-4 sm:space-y-5" : "bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-4xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"}>
+      {/* Header */}
+      <div className={`flex flex-wrap items-center justify-between gap-3 ${
+        asPage
+          ? "p-4 sm:p-5 rounded-2xl bg-slate-900 border border-slate-800 shadow-xs"
+          : "p-5 bg-gradient-to-r from-blue-50 via-indigo-50 to-sky-50 dark:from-indigo-950 dark:via-slate-900 dark:to-slate-900 border-b-2 border-indigo-700 dark:border-indigo-500/40"
+      }`}>
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          {asPage && showBackButton && onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+              <span>वापस</span>
+            </button>
+          )}
+          <div className="p-2.5 rounded-xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 shrink-0">
+            <Users className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h3 className="text-sm sm:text-base font-black text-white leading-snug">
+              पीटीएम (PTM) स्लॉट शेड्यूलर व बुकिंग इंजन
+            </h3>
+            <p className="text-xs text-slate-400 font-medium">
+              अभिभावक-शिक्षक बैठक समय सारणी • लाइन रहित डिजिटल स्लॉट बुकिंग
+            </p>
+          </div>
+        </div>
+        {!asPage && onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-slate-400 hover:text-white p-2 rounded-xl bg-slate-800 hover:bg-slate-700 cursor-pointer shrink-0"
+            aria-label="Close"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
+      {/* Body Content */}
+      <div className={asPage ? "space-y-4 sm:space-y-5" : "p-5 overflow-y-auto space-y-5"}>
           {bookedPass ? (
             /* PRINTABLE DIGITAL PTM ENTRY PASS */
             <div className="space-y-4">
@@ -353,13 +378,13 @@ export const PtmSchedulerModal: React.FC<Props> = ({
           ) : (
             <>
               {/* Event Bar & Creator */}
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-slate-950/80 p-3.5 rounded-2xl border border-slate-800">
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  <span className="text-xs text-slate-400 font-semibold">PTM मीटिंग:</span>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-slate-900 p-3.5 sm:p-4 rounded-2xl border border-slate-800">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto min-w-0 flex-1">
+                  <span className="text-xs text-slate-400 font-semibold shrink-0">PTM मीटिंग:</span>
                   <select
                     value={selectedEventId}
                     onChange={(e) => setSelectedEventId(e.target.value)}
-                    className="flex-1 sm:flex-initial px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white font-bold"
+                    className="w-full sm:max-w-sm min-w-0 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-bold"
                   >
                     {events.map((ev) => (
                       <option key={ev.id} value={ev.id}>
@@ -370,20 +395,22 @@ export const PtmSchedulerModal: React.FC<Props> = ({
                 </div>
 
                 {mode === "ADMIN_TEACHER" && (
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap shrink-0">
                     <button
+                      type="button"
                       onClick={() => setShowCreateModal(true)}
-                      className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1.5"
+                      className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      + नया PTM इवेंट बनाएं
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
+                      <span>नया PTM इवेंट बनाएं</span>
                     </button>
                     <button
+                      type="button"
                       onClick={() => schedulePrintRef.current && printElementInIframe(schedulePrintRef.current, `PTM_Schedule_${activeEvent?.className || "Schedule"}`, `body { background: #fff !important; color: #0f172a !important; } * { color: #0f172a !important; background-color: transparent !important; border-color: #cbd5e1 !important; }`)}
-                      className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs flex items-center gap-1.5"
+                      className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                     >
-                      <Printer className="w-3.5 h-3.5" />
-                      शेड्यूल प्रिंट
+                      <Printer className="w-3.5 h-3.5 shrink-0" />
+                      <span>शेड्यूल प्रिंट</span>
                     </button>
                   </div>
                 )}
@@ -392,22 +419,22 @@ export const PtmSchedulerModal: React.FC<Props> = ({
               <div ref={schedulePrintRef} className="space-y-4">
               {/* Event Details Card */}
               {activeEvent && (
-                <div className="p-4 rounded-2xl bg-indigo-950/30 border border-indigo-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
-                  <div>
+                <div className="p-4 rounded-2xl bg-slate-900 border border-indigo-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
                     <h4 className="font-black text-white text-sm">{activeEvent.title}</h4>
-                    <div className="text-slate-400 flex items-center gap-3 mt-1 flex-wrap">
+                    <div className="text-slate-400 flex items-center gap-x-3 gap-y-1 mt-1 flex-wrap">
                       <span>📅 {activeEvent.date}</span>
                       <span>🏫 {activeEvent.className}</span>
                       <span>📍 {activeEvent.roomNo}</span>
                       <span>👤 {activeEvent.teacherName}</span>
                     </div>
                   </div>
-                  <div className="flex items-center gap-3">
-                    <div className="text-right">
+                  <div className="flex items-center gap-4 tabular-nums shrink-0">
+                    <div className="sm:text-right">
                       <div className="text-[10px] text-slate-400">कुल स्लॉट्स:</div>
                       <div className="font-black text-white">{activeEvent.slots.length} ({activeEvent.slotDurationMinutes} mins)</div>
                     </div>
-                    <div className="text-right">
+                    <div className="sm:text-right">
                       <div className="text-[10px] text-slate-400">बुक हो चुके:</div>
                       <div className="font-black text-amber-400">{activeEvent.slots.filter((s) => s.isBooked).length}</div>
                     </div>
@@ -418,7 +445,7 @@ export const PtmSchedulerModal: React.FC<Props> = ({
               {/* Slots Grid */}
               {activeEvent && (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="text-xs font-black uppercase tracking-wider text-slate-400">
                       उपलब्ध टाइम स्लॉट्स (Time Slots):
                     </h4>
@@ -432,7 +459,7 @@ export const PtmSchedulerModal: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3 tabular-nums">
                     {activeEvent.slots.map((slot) => {
                       const isBooked = slot.isBooked;
                       const isConfirming = confirmBookSlotId === slot.id;
@@ -492,15 +519,24 @@ export const PtmSchedulerModal: React.FC<Props> = ({
             </>
           )}
         </div>
-      </div>
 
       {/* CREATE EVENT MODAL */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl p-6 w-full max-w-md shadow-2xl space-y-4">
-            <h3 className="text-base font-black text-white pb-2 border-b border-slate-800">
-              नया PTM इवेंट और स्लॉट्स बनाएं
-            </h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl p-5 sm:p-6 w-full max-w-md shadow-2xl space-y-4 my-auto max-h-[90dvh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+              <h3 className="text-base font-black text-white">
+                नया PTM इवेंट और स्लॉट्स बनाएं
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
             <form onSubmit={handleCreateEvent} className="space-y-3 text-xs">
               <div>
@@ -600,13 +636,13 @@ export const PtmSchedulerModal: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setShowCreateModal(false)}
-                  className="flex-1 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold"
+                  className="flex-1 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold cursor-pointer"
                 >
                   रद्द करें
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold"
+                  className="flex-1 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer"
                 >
                   स्लॉट्स जनरेट करें
                 </button>
@@ -615,6 +651,16 @@ export const PtmSchedulerModal: React.FC<Props> = ({
           </div>
         </div>
       )}
+    </div>
+  );
+
+  if (asPage) {
+    return pageBody;
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xs">
+      {pageBody}
     </div>
   );
 };

@@ -92,6 +92,68 @@ export const pickBestVoice = (voices: SpeechSynthesisVoice[], preferredLang: str
 
 let isSpeakingActive = false;
 const recentSpokenCache = new Map<string, number>();
+let sharedAudioCtx: AudioContext | null = null;
+let hasPrimedSpeechEngine = false;
+let hasUserActivation = false;
+
+interface PendingSpeechItem {
+  title: string;
+  body?: string;
+  options?: { force?: boolean; rate?: number; playTone?: boolean; dedupeKey?: string };
+  queuedAt: number;
+}
+const pendingSpeechQueue: PendingSpeechItem[] = [];
+
+const getSharedAudioContext = (): AudioContext | null => {
+  if (typeof window === "undefined") return null;
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === "suspended") {
+      void sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+};
+
+const enqueuePendingSpeech = (
+  title: string,
+  body?: string,
+  options?: { force?: boolean; rate?: number; playTone?: boolean; dedupeKey?: string }
+) => {
+  const now = Date.now();
+  const key = options?.dedupeKey || `${title}|${body || ""}`;
+  const alreadyQueued = pendingSpeechQueue.some(
+    (item) => (item.options?.dedupeKey || `${item.title}|${item.body || ""}`) === key
+  );
+  if (alreadyQueued) return;
+  pendingSpeechQueue.push({
+    title,
+    body,
+    options: { ...options, dedupeKey: `${key}__retry` },
+    queuedAt: now,
+  });
+  while (pendingSpeechQueue.length > 3) {
+    pendingSpeechQueue.shift();
+  }
+};
+
+const flushPendingSpeechQueue = () => {
+  if (pendingSpeechQueue.length === 0) return;
+  const now = Date.now();
+  const nextItem = pendingSpeechQueue.shift();
+  if (!nextItem) return;
+  if (now - nextItem.queuedAt > 90_000) {
+    flushPendingSpeechQueue();
+    return;
+  }
+  speakNotification(nextItem.title, nextItem.body, nextItem.options);
+};
 
 const normalizeDedupeKey = (title: string, body?: string, explicitKey?: string): string => {
   if (explicitKey && explicitKey.trim()) return `id:${explicitKey.trim()}`;
@@ -119,17 +181,13 @@ const shouldSkipDuplicateSpeech = (key: string, windowMs = 12000): boolean => {
 export const playNotificationTone = () => {
   if (typeof window === "undefined") return;
   try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    if (ctx.state === "suspended") {
-      void ctx.resume();
-    }
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sine";
     gain.gain.setValueAtTime(0.18, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.42);
 
     // Two-tone bell chime
     osc.frequency.setValueAtTime(880, ctx.currentTime); // A5
@@ -138,7 +196,7 @@ export const playNotificationTone = () => {
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start();
-    osc.stop(ctx.currentTime + 0.45);
+    osc.stop(ctx.currentTime + 0.42);
   } catch {}
 };
 
@@ -189,6 +247,16 @@ export const speakNotification = (
       playNotificationTone();
     }
 
+    const userActivationActive = Boolean(
+      hasUserActivation ||
+        (typeof navigator !== "undefined" && (navigator as any).userActivation?.isActive) ||
+        (typeof navigator !== "undefined" && (navigator as any).userActivation?.hasBeenActive)
+    );
+
+    if (!userActivationActive && !options?.force) {
+      enqueuePendingSpeech(title, body, options);
+    }
+
     // Cancel any previous speech so notifications don't overlap awkwardly
     window.speechSynthesis.cancel();
     if (window.speechSynthesis.paused) {
@@ -219,22 +287,23 @@ export const speakNotification = (
       window.dispatchEvent(new CustomEvent("nst_voice_speaking_state", { detail: { speaking: false } }));
     };
 
-    utterance.onerror = (e) => {
+    utterance.onerror = (e: any) => {
       isSpeakingActive = false;
+      const errCode = String(e?.error || "").toLowerCase();
+      if (errCode === "not-allowed" || errCode === "audio-busy" || errCode === "interrupted") {
+        enqueuePendingSpeech(title, body, options);
+      }
       console.warn("[VoiceNotifyEngine] Speech error:", e);
       window.dispatchEvent(new CustomEvent("nst_voice_speaking_state", { detail: { speaking: false } }));
     };
 
-    // Small delay if chime is playing so bell sounds first, then speech
-    setTimeout(() => {
-      try {
-        window.speechSynthesis.speak(utterance);
-      } catch {}
-    }, 120);
+    // Call speechSynthesis.speak synchronously (no setTimeout) so user-gesture activation is never lost on Chrome Android / iOS Safari
+    window.speechSynthesis.speak(utterance);
 
     return true;
   } catch (err) {
     console.warn("[VoiceNotifyEngine] Failed to speak notification:", err);
+    enqueuePendingSpeech(title, body, options);
     return false;
   }
 };
@@ -243,6 +312,7 @@ export const speakNotification = (
  * Stop currently playing voice
  */
 export const stopVoiceNotification = () => {
+  pendingSpeechQueue.length = 0;
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
     try {
       window.speechSynthesis.cancel();
@@ -365,27 +435,41 @@ if (typeof window !== "undefined") {
     }
   });
 
-  // 3. User Gesture Audio & Speech Unlocker (pre-warm on first tap/interaction)
-  let hasUnlockedAudio = false;
-  const unlockAudioContext = () => {
-    if (hasUnlockedAudio) return;
-    hasUnlockedAudio = true;
+  // 3. User Gesture Audio & Speech Unlocker (pre-warm AudioContext + silent TTS utterance and auto-flush queued notifications)
+  const unlockAudioAndFlush = () => {
+    hasUserActivation = true;
     try {
+      const ctx = getSharedAudioContext();
+      if (ctx && ctx.state === "suspended") {
+        void ctx.resume().catch(() => {});
+      }
       if ("speechSynthesis" in window) {
         window.speechSynthesis.getVoices();
-      }
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = new AudioCtx();
-        if (ctx.state === "suspended") {
-          void ctx.resume();
+        if (window.speechSynthesis.paused) {
+          try { window.speechSynthesis.resume(); } catch {}
+        }
+        if (!hasPrimedSpeechEngine && pendingSpeechQueue.length === 0) {
+          hasPrimedSpeechEngine = true;
+          try {
+            const silent = new SpeechSynthesisUtterance("");
+            silent.volume = 0;
+            window.speechSynthesis.speak(silent);
+          } catch {}
         }
       }
+      flushPendingSpeechQueue();
     } catch {}
-    window.removeEventListener("click", unlockAudioContext);
-    window.removeEventListener("touchstart", unlockAudioContext);
   };
-  window.addEventListener("click", unlockAudioContext, { once: true, passive: true });
-  window.addEventListener("touchstart", unlockAudioContext, { once: true, passive: true });
+  window.addEventListener("pointerdown", unlockAudioAndFlush, { passive: true });
+  window.addEventListener("click", unlockAudioAndFlush, { passive: true });
+  window.addEventListener("touchstart", unlockAudioAndFlush, { passive: true });
+  window.addEventListener("keydown", unlockAudioAndFlush, { passive: true });
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && hasUserActivation) {
+        flushPendingSpeechQueue();
+      }
+    });
+  }
 }
 

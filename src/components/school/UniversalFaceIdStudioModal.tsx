@@ -622,16 +622,11 @@ export const UniversalFaceIdStudioModal: React.FC<Props> = ({
                     });
 
                     try {
-                      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-                        window.speechSynthesis.cancel();
-                        const utt = new SpeechSynthesisUtterance(
-                          `${rec.name} ${action === "out" ? "प्रस्थान OUT" : "उपस्थित IN"}`
-                        );
-                        utt.lang = "hi-IN";
-                        window.speechSynthesis.speak(utt);
-                      } else {
-                        speakNotification(`${rec.name} ${action.toUpperCase()}`, undefined, { force: true, playTone: false });
-                      }
+                      speakNotification(
+                        `${rec.name} ${action === "out" ? "प्रस्थान OUT" : "उपस्थित IN"}`,
+                        undefined,
+                        { force: true, playTone: false, dedupeKey: `studio_test_${rec.studentId}_${nextCount}_${nowMs}` }
+                      );
                     } catch {}
 
                     const clsLabel = rec.className || (rec.role === "TEACHER" ? "शिक्षक (Faculty)" : "Class");
@@ -653,6 +648,8 @@ export const UniversalFaceIdStudioModal: React.FC<Props> = ({
                       title: pushTitle,
                       body: pushBody,
                       type: "SCHOOL_NOTICE",
+                      threadType: "SCHOOL_DESK",
+                      voiceSpeak: true,
                       url: `/?schoolPortal=1&studentId=${encodeURIComponent(rec.studentId)}&schoolTab=messenger&subTab=school`,
                       urgent: true,
                     }).catch(() => {});

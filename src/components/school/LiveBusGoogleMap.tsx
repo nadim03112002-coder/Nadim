@@ -291,6 +291,10 @@ interface LeafletMapProps {
   onSwitchEngine?: () => void;
 }
 
+const EMPTY_STRING_RECORD: Record<string, string> = {};
+const EMPTY_ROUTES: MapRouteOverlay[] = [];
+const EMPTY_HOME_PINS: MapHomePinOverlay[] = [];
+
 const LeafletFleetMap: React.FC<LeafletMapProps> = ({
   busesWithCoords,
   selectedBus,
@@ -306,8 +310,8 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
   showOpenInMapsButton = true,
   connectBusToHome = false,
   fitAllOnLoad = false,
-  areaNameByBusId = {},
-  stoppedLabelByBusId = {},
+  areaNameByBusId = EMPTY_STRING_RECORD,
+  stoppedLabelByBusId = EMPTY_STRING_RECORD,
   canSwitchToGoogle = false,
   onSwitchEngine,
 }) => {
@@ -322,6 +326,7 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
   const busMarkersRef = useRef<Map<string, L.Marker>>(new Map());
   const initialFitDoneRef = useRef<boolean>(false);
   const onPickRef = useRef(onPickLocation);
+  const onSelectBusRef = useRef(onSelectBus);
   const pinPickActiveRef = useRef(Boolean(pinPickLabel));
 
   const [mapType, setMapType] = useState<"roadmap" | "hybrid">("roadmap");
@@ -333,6 +338,7 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
   const lastSnapAtRef = useRef<Record<string, number>>({});
 
   onPickRef.current = onPickLocation;
+  onSelectBusRef.current = onSelectBus;
   pinPickActiveRef.current = Boolean(pinPickLabel);
 
   // Build route color map per busId
@@ -900,15 +906,15 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
         });
         marker.bindPopup(popupHtml, { maxWidth: 260 });
         marker.on("click", () => {
-          if (!readOnly && onSelectBus) {
-            onSelectBus(bus.busId);
+          if (!readOnly && onSelectBusRef.current) {
+            onSelectBusRef.current(bus.busId);
           }
         });
         marker.addTo(layer);
         busMarkersRef.current.set(bus.busId, marker);
       }
     });
-  }, [busesWithCoords, selectedBus?.busId, colorByBusId, onSelectBus, readOnly, showOpenInMapsButton, areaNameByBusId, stoppedLabelByBusId]);
+  }, [busesWithCoords, selectedBus?.busId, colorByBusId, readOnly, showOpenInMapsButton, areaNameByBusId, stoppedLabelByBusId]);
 
   const hadSelectedCoordsRef = useRef<boolean>(hasValidCoords(selectedBus));
 
@@ -1369,7 +1375,7 @@ const GoogleMapContent: React.FC<GoogleMapContentProps> = ({
   connectBusToHome,
   showOpenInMapsButton = true,
   readOnly = false,
-  stoppedLabelByBusId = {},
+  stoppedLabelByBusId = EMPTY_STRING_RECORD,
 }) => {
   const map = useMap();
   const polylinesRef = useRef<google.maps.Polyline[]>([]);
@@ -1792,8 +1798,8 @@ export const LiveBusGoogleMap: React.FC<LiveBusGoogleMapProps> = ({
   heightClass = "h-[420px] sm:h-[520px]",
   schoolId,
   schoolCode,
-  routes = [],
-  homePins = [],
+  routes = EMPTY_ROUTES,
+  homePins = EMPTY_HOME_PINS,
   schoolPin = null,
   readOnly = false,
   pinPickLabel = null,
@@ -1936,11 +1942,14 @@ export const LiveBusGoogleMap: React.FC<LiveBusGoogleMapProps> = ({
     };
   }, [busesWithCoords]);
 
+  const onAreaNamesResolvedRef = useRef(onAreaNamesResolved);
+  onAreaNamesResolvedRef.current = onAreaNamesResolved;
+
   useEffect(() => {
     if (Object.keys(areaNameByBusId).length > 0) {
-      onAreaNamesResolved?.(areaNameByBusId);
+      onAreaNamesResolvedRef.current?.(areaNameByBusId);
     }
-  }, [areaNameByBusId, onAreaNamesResolved]);
+  }, [areaNameByBusId]);
 
   const stoppedLabelByBusId = useMemo(() => {
     const out: Record<string, string> = {};

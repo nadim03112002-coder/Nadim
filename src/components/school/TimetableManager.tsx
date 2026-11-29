@@ -64,11 +64,15 @@ export const DEFAULT_PERIOD_TIMES: PeriodSlotConfig[] = [
   { periodNumber: 8, label: "Period 8", startTime: "02:15", endTime: "03:00" },
 ];
 
+const EMPTY_CLASSES: SchoolClass[] = [];
+const EMPTY_SUBJECTS: SchoolSubject[] = [];
+const EMPTY_TEACHERS: SchoolTeacher[] = [];
+
 export const TimetableManager: React.FC<Props> = ({
   school,
-  classes = [],
-  subjects = [],
-  teachers = [],
+  classes = EMPTY_CLASSES,
+  subjects = EMPTY_SUBJECTS,
+  teachers = EMPTY_TEACHERS,
   activeSession,
   isAdmin = false,
   isTeacher = false,
@@ -81,7 +85,11 @@ export const TimetableManager: React.FC<Props> = ({
 
   useEffect(() => {
     if (teachers && teachers.length > 1) {
-      setLiveTeachers(teachers);
+      setLiveTeachers((prev) =>
+        prev === teachers || (prev.length === teachers.length && prev.every((t, i) => t === teachers[i]))
+          ? prev
+          : teachers
+      );
       return;
     }
     if (!school?.id) return;

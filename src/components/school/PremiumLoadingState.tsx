@@ -1,9 +1,66 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { resolveActiveSchoolBrand } from "../../utils/activeSchoolBrand";
+
+let activeLoadingOverlayCount = 0;
+
+export const acquireLoadingOverlayLock = (): (() => void) => {
+  if (typeof document === "undefined") return () => {};
+  activeLoadingOverlayCount += 1;
+  document.documentElement.classList.add("nst-loading-active");
+  document.body?.classList.add("nst-loading-active");
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeLoadingOverlayCount = Math.max(0, activeLoadingOverlayCount - 1);
+    if (activeLoadingOverlayCount === 0) {
+      document.documentElement.classList.remove("nst-loading-active");
+      document.body?.classList.remove("nst-loading-active");
+    }
+  };
+};
+
+const detectIsDarkSurface = (): boolean => {
+  if (typeof document === "undefined") return false;
+  const targets = [document.documentElement, document.body];
+  const hasWhite = targets.some(
+    (el) =>
+      el &&
+      (el.classList.contains("student-theme-white") ||
+        el.classList.contains("admin-theme-white") ||
+        el.classList.contains("teacher-theme-white") ||
+        el.classList.contains("app-theme-white"))
+  );
+  if (hasWhite) return false;
+  const hasDark = targets.some(
+    (el) =>
+      el &&
+      (el.classList.contains("dark") ||
+        el.classList.contains("dark-mode") ||
+        el.classList.contains("dark-mode-blue") ||
+        el.classList.contains("dark-mode-black") ||
+        el.classList.contains("student-theme-black") ||
+        el.classList.contains("admin-theme-black") ||
+        el.classList.contains("teacher-theme-black") ||
+        el.classList.contains("app-theme-black") ||
+        el.classList.contains("student-theme-blue") ||
+        el.classList.contains("admin-theme-blue") ||
+        el.classList.contains("teacher-theme-blue") ||
+        el.classList.contains("app-theme-blue"))
+  );
+  if (hasDark) return true;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  }
+  return false;
+};
 
 interface TypewriterSchoolTitleProps {
   text: string;
   className?: string;
+  textClassName?: string;
   caretClassName?: string;
   loop?: boolean;
   onTypingComplete?: () => void;
@@ -12,6 +69,7 @@ interface TypewriterSchoolTitleProps {
 export const TypewriterSchoolTitle: React.FC<TypewriterSchoolTitleProps> = ({
   text,
   className = "",
+  textClassName = "",
   caretClassName = "bg-amber-400",
   loop = false,
   onTypingComplete,
@@ -100,7 +158,7 @@ export const TypewriterSchoolTitle: React.FC<TypewriterSchoolTitleProps> = ({
       style={{ textWrap: "balance" }}
       aria-label={cleanText}
     >
-      <span>{typed || "\u00A0"}</span>
+      <span className={textClassName}>{typed || "\u00A0"}</span>
       {!isDone && (
         <span
           aria-hidden="true"
@@ -148,13 +206,30 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
   const isCard = variant === "card";
   const isFullscreen = variant === "fullscreen";
 
-  const hasCustomBg = /\bbg-/.test(className);
-  const surfaceClass =
+  useEffect(() => {
+    if (isCard) return;
+    return acquireLoadingOverlayLock();
+  }, [isCard]);
+
+  const resolvedTone: "dark" | "light" =
     tone === "dark"
+      ? "dark"
+      : tone === "light"
+      ? "light"
+      : detectIsDarkSurface()
+      ? "dark"
+      : "light";
+
+  const hasCustomBg = /\bbg-/.test(className) && !/\bbg-transparent\b/.test(className);
+  const surfaceClass = isCard
+    ? tone === "dark"
       ? `nst-isolated-modal ${hasCustomBg ? "" : "bg-[#070B14]"} text-slate-100`
       : tone === "light"
       ? `${hasCustomBg ? "" : "bg-[#eef2f7]"} text-slate-900`
-      : "bg-transparent text-slate-900 dark:text-slate-100";
+      : "bg-transparent text-slate-900 dark:text-slate-100"
+    : resolvedTone === "dark"
+    ? `nst-isolated-modal ${hasCustomBg ? "" : "bg-[#070B14]"} text-slate-100`
+    : `${hasCustomBg ? "" : "bg-[#eef2f7]"} text-slate-900`;
 
   const accentGradient =
     accent === "emerald"
@@ -164,46 +239,58 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
       : "from-amber-300 via-amber-400 to-amber-500";
 
   const schoolHeadingClass =
-    tone === "dark"
-      ? "text-white"
-      : tone === "light"
-      ? "text-slate-900"
-      : "text-slate-900 dark:text-white";
+    resolvedTone === "dark"
+      ? "bg-gradient-to-b from-white via-slate-100 to-amber-200 bg-clip-text text-transparent drop-shadow-[0_4px_20px_rgba(251,191,36,0.22)]"
+      : "bg-gradient-to-b from-slate-950 via-slate-900 to-slate-700 bg-clip-text text-transparent";
 
   const caretClass =
     accent === "emerald"
       ? "bg-emerald-400"
       : accent === "sky"
       ? "bg-sky-400"
-      : tone === "light"
+      : resolvedTone === "light"
       ? "bg-amber-600"
       : "bg-amber-400";
 
   const statusClass =
-    tone === "dark"
-      ? "text-slate-400"
-      : tone === "light"
-      ? "text-slate-500"
-      : "text-slate-500 dark:text-slate-400";
+    resolvedTone === "dark" ? "text-slate-400" : "text-slate-500";
 
   const auraBg =
-    tone === "light"
+    resolvedTone === "light"
       ? "radial-gradient(circle, rgba(245,158,11,0.08) 0%, transparent 68%)"
       : "radial-gradient(circle, rgba(251,191,36,0.08) 0%, transparent 68%)";
 
   const showCustomCrest = brand.hasCustomLogo && !logoFailed;
 
-  const containerSizeClass = isFullscreen
-    ? "min-h-screen min-h-[100dvh] w-full flex-1 px-6 py-10"
-    : isCard
-    ? "w-full py-8 px-4"
-    : "min-h-[calc(100dvh-4.5rem)] w-full flex-1 px-6 py-10";
+  const containerSizeClass = isCard
+    ? "relative w-full py-8 px-4 justify-center"
+    : "fixed inset-0 z-[9999999] w-full h-[100dvh] min-h-screen min-h-[100dvh] px-6 py-8 sm:py-10 justify-between";
 
   const displaySchoolName = brand.name || (isFullscreen ? "SCHOOL+" : "");
 
-  return (
+  const creditPrefixClass =
+    resolvedTone === "dark" ? "text-slate-400" : "text-slate-500";
+  const creditFirstClass =
+    resolvedTone === "dark"
+      ? "text-slate-100 drop-shadow-[0_2px_8px_rgba(255,255,255,0.18)]"
+      : "text-slate-900";
+  const creditLastClass =
+    resolvedTone === "dark"
+      ? "sp-prem-gold-dark"
+      : "sp-prem-gold-light";
+
+  const content = (
     <div
-      className={`relative flex flex-col items-center justify-center text-center overflow-hidden select-none ${containerSizeClass} ${surfaceClass} ${className}`}
+      className={`flex flex-col items-center text-center overflow-hidden select-none ${containerSizeClass} ${surfaceClass} ${className}`}
+      style={
+        !isCard && !hasCustomBg
+          ? {
+              backgroundColor: resolvedTone === "dark" ? "#070B14" : "#eef2f7",
+            }
+          : undefined
+      }
+      role="status"
+      aria-live="polite"
     >
       <style>{`
         @keyframes spSweepBar {
@@ -214,11 +301,49 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
           0%, 100% { transform: translateY(0px) scale(1); }
           50% { transform: translateY(-4px) scale(1.015); }
         }
+        @keyframes spPremHairlineFlow {
+          0% { opacity: 0; transform: scaleX(0); }
+          100% { opacity: 1; transform: scaleX(1); }
+        }
+        @keyframes spPremPrefixReveal {
+          0% { opacity: 0; transform: translateY(3px); letter-spacing: 0.32em; filter: blur(2px); }
+          100% { opacity: 1; transform: translateY(0); letter-spacing: 0.24em; filter: blur(0px); }
+        }
+        @keyframes spPremAuthorGlide {
+          0% { opacity: 0; transform: translateY(6px) scale(0.97); filter: blur(3px); }
+          100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0px); }
+        }
+        @keyframes spPremGoldSweep {
+          0% { background-position: 180% 50%; }
+          50% { background-position: 0% 50%; }
+          100% { background-position: -180% 50%; }
+        }
+        .sp-prem-gold-dark {
+          background-image: linear-gradient(110deg, #fbbf24 0%, #fef3c7 35%, #f59e0b 52%, #fde68a 72%, #fbbf24 100%);
+          background-size: 220% 100%;
+          -webkit-background-clip: text;
+          background-clip: text;
+          color: transparent;
+          filter: drop-shadow(0 2px 10px rgba(251, 191, 36, 0.28));
+        }
+        .sp-prem-gold-light {
+          background-image: linear-gradient(110deg, #b45309 0%, #f59e0b 35%, #92400e 52%, #d97706 72%, #b45309 100%);
+          background-size: 220% 100%;
+          -webkit-background-clip: text;
+          background-clip: text;
+          color: transparent;
+        }
         @media (prefers-reduced-motion: reduce) {
           .sp-prem-sweep,
-          .sp-crest-float {
+          .sp-crest-float,
+          .sp-prem-credit-anim,
+          .sp-prem-gold-dark,
+          .sp-prem-gold-light {
             animation: none !important;
+            opacity: 1 !important;
             transform: none !important;
+            filter: none !important;
+            background-position: 0% 50% !important;
           }
         }
       `}</style>
@@ -230,6 +355,8 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
           style={{ background: auraBg, filter: "blur(48px)" }}
         />
       )}
+
+      {!isCard && <div className="h-4" aria-hidden="true" />}
 
       <div className="relative z-10 w-full max-w-md flex flex-col items-center">
         {/* Clean Flagship Crest / Logo — Zero Spinning Circles */}
@@ -281,10 +408,10 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
           )}
         </div>
 
-        {/* Looping Letter-by-Letter School Name */}
+        {/* Flagship School Name */}
         {displaySchoolName && (
           <div
-            className={`px-3 max-w-sm flex items-center justify-center ${
+            className={`px-3 max-w-md flex flex-col items-center justify-center ${
               isCard ? "min-h-[2.25rem] mb-2" : "min-h-[3.25rem] sm:min-h-[3.75rem] mb-3"
             }`}
           >
@@ -295,10 +422,21 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
                   : isFullscreen
                   ? "text-xl sm:text-2xl"
                   : "text-lg sm:text-xl"
-              } font-extrabold tracking-wide leading-snug ${schoolHeadingClass}`}
+              } font-black tracking-[0.04em] leading-snug`}
             >
-              <TypewriterSchoolTitle text={displaySchoolName} caretClassName={caretClass} />
+              <TypewriterSchoolTitle
+                text={displaySchoolName}
+                textClassName={schoolHeadingClass}
+                caretClassName={caretClass}
+              />
             </h3>
+            <div
+              className="w-14 h-[1.5px] mt-2 rounded-full bg-gradient-to-r from-transparent via-amber-400/75 to-transparent origin-center sp-prem-credit-anim"
+              style={{
+                opacity: 0,
+                animation: "spPremHairlineFlow 680ms cubic-bezier(0.16, 1, 0.3, 1) 180ms forwards",
+              }}
+            />
           </div>
         )}
 
@@ -323,8 +461,58 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
 
         {actions && <div className="mt-4 flex flex-wrap items-center justify-center gap-2">{actions}</div>}
       </div>
+
+      {!isCard && (
+        <div className="relative z-10 min-h-[2.5rem] flex flex-col items-center justify-center text-center pt-4">
+          <div
+            className="w-16 h-[1px] mb-1.5 bg-gradient-to-r from-transparent via-amber-400/75 to-transparent origin-center sp-prem-credit-anim"
+            style={{
+              opacity: 0,
+              animation: "spPremHairlineFlow 680ms cubic-bezier(0.16, 1, 0.3, 1) 60ms forwards",
+            }}
+          />
+          <div className="inline-flex items-center justify-center gap-[0.45em] whitespace-nowrap">
+            <span
+              className={`text-[6.5px] sm:text-[7.5px] font-bold tracking-[0.24em] uppercase sp-prem-credit-anim ${creditPrefixClass}`}
+              style={{
+                opacity: 0,
+                animation: "spPremPrefixReveal 720ms cubic-bezier(0.16, 1, 0.3, 1) 140ms forwards",
+              }}
+            >
+              DEVELOPED BY
+            </span>
+            <span className="inline-flex items-center gap-[0.36em] text-[8.5px] sm:text-[10px] font-black tracking-[0.18em] uppercase">
+              <span
+                className={`inline-block sp-prem-credit-anim ${creditFirstClass}`}
+                style={{
+                  opacity: 0,
+                  animation: "spPremAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 240ms forwards",
+                }}
+              >
+                NADIM
+              </span>
+              <span
+                className={`inline-block sp-prem-credit-anim ${creditLastClass}`}
+                style={{
+                  opacity: 0,
+                  animation:
+                    "spPremAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 360ms forwards, spPremGoldSweep 4.8s ease-in-out 1.1s infinite",
+                }}
+              >
+                ANWAR
+              </span>
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   );
+
+  if (!isCard && typeof document !== "undefined" && document.body) {
+    return createPortal(content, document.body);
+  }
+
+  return content;
 };
 
 export default PremiumLoadingState;

@@ -11,6 +11,7 @@ import {
   ULTRA_YEARLY_PRICING,
   ULTRA_AGENT_SCHEDULE,
   YEARLY_STUDENT_SLABS,
+  formatStudentSlabLabel,
   getElitePricingForSlab,
   getLitePriceForSlab,
   type School,
@@ -252,9 +253,9 @@ const SubEditor = ({
       {edition !== "ultra" && (
         <div>
           <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1.5">
-            Student Capacity Slab (Yearly):
+            Student Capacity Slab (Yearly · Combined Across Branches):
           </p>
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
             {YEARLY_STUDENT_SLABS.filter((slab) => (edition === "lite" ? slab <= 2000 : true)).map((slab) => (
               <button
                 key={slab}
@@ -268,10 +269,10 @@ const SubEditor = ({
                     : "bg-slate-50 dark:bg-slate-700/50 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-600"
                 }`}
               >
-                {slab >= 5000 ? "5000+" : slab}
+                {formatStudentSlabLabel(slab)}
                 <span className="block text-[9px] font-bold opacity-85">
                   {edition === "lite"
-                    ? `₹${(LITE_YEARLY_PRICES[slab] || 20000).toLocaleString("en-IN")}`
+                    ? `₹${(LITE_YEARLY_PRICES[slab] || 30000).toLocaleString("en-IN")}`
                     : `₹${(isRenewal ? getElitePricingForSlab(slab).renewal : getElitePricingForSlab(slab).firstYear).toLocaleString("en-IN")}`}
                 </span>
               </button>
@@ -374,10 +375,10 @@ const SubEditor = ({
         <div className="text-xs space-y-0.5">
           <p className="font-black text-slate-800 dark:text-white">
             {edition === "ultra"
-              ? "💎 ULTRA (2,000+ · Unlimited Branches)"
+              ? "💎 ULTRA (Unlimited Students · Unlimited Branches)"
               : edition === "elite"
-              ? `👑 Elite (${currentSlab >= 5000 ? "5,000+" : currentSlab} Std · 3 Branches)`
-              : `⚡ Lite (${currentSlab} Std · 1 Branch Max)`}
+              ? `👑 Elite (${formatStudentSlabLabel(currentSlab)} Std Combined · 3 Branches)`
+              : `⚡ Lite (${formatStudentSlabLabel(currentSlab)} Std · 1 Branch Max)`}
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-300">
             {edition === "lite"
@@ -606,9 +607,9 @@ const PlanAssigner: React.FC<{
       {edition !== "ultra" && (
         <div>
           <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1.5">
-            Student Capacity Chunein ({edition === "lite" ? "Lite: ₹20k–₹1L up to 2,000 Std" : "Elite: Slab-based up to 5,000+ Std"}):
+            Student Capacity Chunein ({edition === "lite" ? "Lite: ₹30k–₹1L up to 2,000 Std" : "Elite: Combined 3-Branch Cap · 200 to Unlimited"}):
           </p>
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 tabular-nums">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 tabular-nums">
             {YEARLY_STUDENT_SLABS.filter((s) => (edition === "lite" ? s <= 2000 : true)).map((slab) => (
               <button
                 key={slab}
@@ -625,7 +626,7 @@ const PlanAssigner: React.FC<{
                     : "bg-slate-50 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-600"
                 }`}
               >
-                {slab >= 5000 ? "5000+" : slab}
+                {formatStudentSlabLabel(slab)}
                 <span className="block text-[9px] opacity-85">
                   {edition === "lite"
                     ? `₹${LITE_YEARLY_PRICES[slab].toLocaleString("en-IN")}`
@@ -791,7 +792,7 @@ const PlanAssigner: React.FC<{
               {edition === "ultra"
                 ? `💎 ULTRA White-Label · Unlimited Branches${agentAddOn ? ` · +Agent Yr ${agentYear}` : ""}`
                 : edition === "elite"
-                ? `👑 Elite ${isRenewal ? "Renewal" : "1st Year"} · ${studentSlab >= 5000 ? "5000+" : studentSlab} Std · 3 Branches`
+                ? `👑 Elite ${isRenewal ? "Renewal" : "1st Year"} · ${formatStudentSlabLabel(studentSlab)} Std Combined · 3 Branches`
                 : `⚡ Lite Yearly · ${studentSlab} Std · 1 Branch Max`}
             </p>
             <p className="text-[10px] text-slate-400">Valid till: {computeExpiry(duration)}</p>

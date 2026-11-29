@@ -176,7 +176,7 @@ import {
   syncStudentFeeDueForPush,
   sendSchoolPushNotification,
 } from "../../utils/schoolPushClient";
-import { subscribeUserToPush } from "../NotificationManager";
+import { subscribeUserToPush, syncNativeAndroidIdentity } from "../NotificationManager";
 import { hasEliteCallAccess, type School, type SchoolStudent, type SchoolTeacher, type NstaWelcomeData, type NstaBirthdayData } from "../../school-types";
 const ParentLeaveManager = lazyWithRetry(() => import("./ParentLeaveManager").then(m => ({ default: m.ParentLeaveManager })), "Leave Desk");
 const PtmSchedulerModal = lazyWithRetry(() => import("./PtmSchedulerModal").then(m => ({ default: m.PtmSchedulerModal })), "PTM Scheduler");
@@ -247,6 +247,7 @@ type TabType =
   | "explore_plus"
   | "growth_hub"
   | "health_safety"
+  | "ptm"
   | "store"
   | "question_bank"
   | "advance"
@@ -317,7 +318,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     if ([
       "overview", "channel", "attendance", "fees", "exams", "homework",
       "idcard", "teachers", "videos", "holidays",
-      "growth_hub", "health_safety", "store", "question_bank", "advance", "profile"
+      "growth_hub", "health_safety", "ptm", "store", "question_bank", "advance", "profile"
     ].includes(t)) {
       return t as TabType;
     }
@@ -394,8 +395,11 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     }
   }, [initialTab]);
 
+  const onTabChangeRef = useRef(onTabChange);
+  onTabChangeRef.current = onTabChange;
+
   useEffect(() => {
-    onTabChange?.(activeTab);
+    onTabChangeRef.current?.(activeTab);
     setErrorLoggerModule(`Student/Parent → ${activeTab}`);
     setErrorLoggerContext({
       schoolId: schoolId || null,
@@ -403,7 +407,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       className: linkedStudent?.className || classId || null,
       userPhone: linkedStudent?.phone || linkedStudent?.fatherPhone || null,
     });
-  }, [activeTab, onTabChange, schoolId, studentName, linkedStudent, classId]);
+  }, [activeTab, schoolId, studentName, linkedStudent, classId]);
 
   const effectiveUid = useMemo(() => {
     if (uid) return uid;
@@ -420,7 +424,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   const [pushEnabled, setPushEnabled] = useState<boolean>(() => getSchoolPushEnabledState(effectiveUid));
   const [pushBusy, setPushBusy] = useState<boolean>(false);
   const [pushFeedback, setPushFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
-  const [showPtmModal, setShowPtmModal] = useState<boolean>(false);
   const [confirmRemoveLinkedKey, setConfirmRemoveLinkedKey] = useState<string | null>(null);
   const [busAlarmTriggered, setBusAlarmTriggered] = useState<boolean>(false);
   const [showBusLiveMapModal, setShowBusLiveMapModal] = useState<boolean>(false);
@@ -900,17 +903,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
           clsObj?.name ||
           linkedCls ||
           ((healed.classId || "").toLowerCase().includes("nursery") ? "Nursery" : undefined);
-
-        try {
-          const targetSid = healed.schoolId || schoolId;
-          const pool = getLocalStudents(targetSid);
-          if (pool.some((p) => p.id === healed.id)) {
-            setLocalStudents(
-              targetSid,
-              pool.map((p) => (p.id === healed.id ? { ...p, className: healed.className } : p))
-            );
-          }
-        } catch {}
       }
 
       if (linkedStudent) {
@@ -2363,29 +2355,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         note: `पिछला सत्र (${(activeStudent as any)?.previousSessionName || "Back Session"}) बकाया`,
       });
     }
-    const admBalRem = Math.max(0, Number((activeStudent as any)?.admissionDueBalance ?? (currentStudent as any)?.admissionDueBalance ?? 0));
-    if (admBalRem > 0) {
-      carryEntries.push({
-        id: `adm_due_${currentStudent.id}`,
-        schoolId,
-        sessionId: currentStudent.sessionId || sessionId || "",
-        studentId: currentStudent.id,
-        studentName: currentStudent.name,
-        rollNo: currentStudent.rollNo,
-        classId: currentStudent.classId,
-        month: "0001-ADM-DUE",
-        amount: admBalRem,
-        monthlyAmount: admBalRem,
-        paid: false,
-        paidAmount: 0,
-        balanceDue: admBalRem,
-        status: "due",
-        receiptNo: "ADM-DUE",
-        paymentMode: "Admission Balance",
-        note: "बकाया प्रवेश शुल्क (Admission Arrears)",
-      });
-    }
-
     return [...carryEntries, ...extraFees, ...sessionList];
   }, [liveFees, currentStudent, dataset, studentMonthlyFee, schoolId, schoolDemoActive, activeStudent, enrichedData, sessionId, activeStudentSessionObj]);
 
@@ -3019,7 +2988,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   useBackHandler(Boolean(selectedSchoolSubject), () => setSelectedSchoolSubject(null), 22);
   useBackHandler(showClassSyllabusModal, () => setShowClassSyllabusModal(false), 20);
   useBackHandler(showSchoolSyllabusModal, () => setShowSchoolSyllabusModal(false), 20);
-  useBackHandler(showPtmModal, () => setShowPtmModal(false), 20);
   useBackHandler(showBusLiveMapModal, () => setShowBusLiveMapModal(false), 20);
   useBackHandler(showThemeModal, () => setShowThemeModal(false), 20);
   useBackHandler(showNotificationModal, () => setShowNotificationModal(false), 20);
@@ -3135,6 +3103,10 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   useEffect(() => {
     if (!activeStudent?.id || !schoolId) return;
     const resolvedClassName = formatClassLabel(studentClassLabel) || (activeStudent as any).className || "";
+    const pushStudents = buildPushStudentList();
+    const allStudentIds = Array.from(
+      new Set([activeStudent.id, ...pushStudents.map((s) => s.id)].filter(Boolean))
+    );
     try {
       const cachedPayload = {
         id: activeStudent.id,
@@ -3159,11 +3131,19 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       );
     } catch {}
 
+    // Always sync native Android bridge + any existing FCM token aliases for ALL linked children, even if Web Notification.permission isn't granted (APK WebView / custom browser)
+    const targetSyncUid = effectiveUid && effectiveUid !== "guest" ? effectiveUid : activeStudent.id;
+    void syncNativeAndroidIdentity({
+      userId: targetSyncUid,
+      schoolId,
+      extraIds: allStudentIds,
+    }).catch(() => {});
+
     if (typeof Notification !== "undefined" && Notification.permission === "granted") {
       autoSyncSchoolPushIfPermitted({
         userId: effectiveUid,
         schoolId,
-        students: buildPushStudentList(),
+        students: pushStudents,
       })
         .then((ok) => {
           if (ok) setPushEnabled(true);
@@ -3171,7 +3151,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         .catch(() => {});
 
       try {
-        const fcmSyncKey = `nst_fcm_student_synced_${activeStudent.id}_${activeStudent.classId || ""}`;
+        const fcmSyncKey = `nst_fcm_student_synced_${allStudentIds.join("_")}_${activeStudent.classId || ""}`;
         if (!sessionStorage.getItem(fcmSyncKey)) {
           const targetPushUid = effectiveUid && effectiveUid !== "guest" ? effectiveUid : activeStudent.id;
           subscribeUserToPush(targetPushUid)
@@ -3322,7 +3302,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
 
   return (
     <Suspense fallback={null}>
-    <div className={`min-h-screen flex flex-col font-sans transition-colors duration-200 student-theme-${studentTheme} app-theme-${studentTheme} ${
+    <div className={`min-h-screen w-full max-w-full overflow-x-clip flex flex-col font-sans transition-colors duration-200 student-theme-${studentTheme} app-theme-${studentTheme} ${
       studentTheme === "white"
         ? "bg-slate-100 text-slate-900"
         : studentTheme === "black"
@@ -3563,7 +3543,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       )}
 
       {/* ── MAIN TAB CONTENT CONTAINER ─────────────────────────────────────── */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-2.5 py-3 sm:p-6 pb-28 space-y-5">
+      <main className="flex-1 min-w-0 max-w-6xl w-full mx-auto px-2.5 py-3 sm:p-6 pb-28 space-y-5 overflow-x-hidden">
         {activeTab !== "overview" && (
           <div className={`flex items-center justify-between gap-2 px-3 py-2 rounded-2xl border ${
             studentTheme === "white"
@@ -4501,6 +4481,22 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                   </div>
                 </div>
               </div>
+
+              {Number((activeStudent as any)?.admissionDueBalance || 0) > 0 && (
+                <div className="p-3.5 rounded-2xl bg-slate-900 border border-slate-700/80 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="text-xs font-bold text-slate-200 block">
+                      प्रवेश एवं किट शेष बकाया (Admission &amp; Kit Balance)
+                    </span>
+                    <span className="text-[11px] text-slate-400 block">
+                      यह मासिक ट्यूशन फीस से अलग खाता है — स्कूल के Admission Kit काउंटर से आइटम चुनकर अलग जमा किया जा सकता है।
+                    </span>
+                  </div>
+                  <span className="text-sm font-black font-mono tabular-nums text-indigo-400 shrink-0">
+                    ₹{Number((activeStudent as any)?.admissionDueBalance || 0).toLocaleString("en-IN")}
+                  </span>
+                </div>
+              )}
 
               {pendingDues > 0 && (
                 <div className="p-3.5 rounded-2xl bg-indigo-950/30 border border-indigo-500/30 space-y-2.5">
@@ -6479,6 +6475,20 @@ export const StudentSchoolPanel: React.FC<Props> = ({
           />
         )}
 
+        {/* TAB: PTM SLOT SCHEDULER & BOOKING ─────────────────────────────────── */}
+        {activeTab === "ptm" && (
+          <PtmSchedulerModal
+            school={school}
+            activeSession={null}
+            mode="PARENT_STUDENT"
+            currentStudent={activeStudent}
+            isOpen={true}
+            asPage={true}
+            showBackButton={true}
+            onClose={() => setActiveTab("overview")}
+          />
+        )}
+
         {/* TAB: ADVANCE LEARNING HUB (CLASS WORK | ACADEMIC CLASS | ONLINE TEST | QUESTION PAPER | LIBRARY) */}
         {activeTab === "advance" && (() => {
           const activeSessLabel =
@@ -7203,7 +7213,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
 
                   <button
                     type="button"
-                    onClick={() => setShowPtmModal(true)}
+                    onClick={() => setActiveTab("ptm")}
                     className={`min-h-[64px] p-3 rounded-xl border text-left transition active:scale-[0.98] cursor-pointer flex items-center gap-2.5 ${actionTile}`}
                   >
                     <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
@@ -8298,18 +8308,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
             }}
           />
         </Suspense>
-      )}
-
-      {/* ── PTM SLOT BOOKING MODAL FOR PARENTS ── */}
-      {showPtmModal && (
-        <PtmSchedulerModal
-          school={school}
-          activeSession={null}
-          mode="PARENT_STUDENT"
-          currentStudent={activeStudent}
-          isOpen={showPtmModal}
-          onClose={() => setShowPtmModal(false)}
-        />
       )}
 
       {/* ── 3-THEME CUSTOMIZER MODAL FOR STUDENTS ── */}

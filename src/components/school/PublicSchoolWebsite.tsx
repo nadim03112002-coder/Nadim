@@ -193,15 +193,21 @@ const getClassWing = (className: string): WingFilter => {
   return "PRIMARY";
 };
 
+const EMPTY_SCHOOLS: School[] = [];
+const EMPTY_CLASSES: SchoolClass[] = [];
+const EMPTY_SESSIONS: SchoolSession[] = [];
+const EMPTY_TEACHERS: SchoolTeacher[] = [];
+const EMPTY_STUDENTS: SchoolStudent[] = [];
+
 export const PublicSchoolWebsite: React.FC<Props> = ({
   school,
-  schools = [],
+  schools = EMPTY_SCHOOLS,
   selectedSchoolId,
   onSelectSchool,
-  classes: classesProp = [],
-  sessions: sessionsProp = [],
-  teachers: teachersProp = [],
-  students: studentsProp = [],
+  classes: classesProp = EMPTY_CLASSES,
+  sessions: sessionsProp = EMPTY_SESSIONS,
+  teachers: teachersProp = EMPTY_TEACHERS,
+  students: studentsProp = EMPTY_STUDENTS,
   isAuthenticated = false,
   portalButtonLabel = "Switch to Student Portal",
   onSwitchToPortal,
@@ -316,19 +322,43 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
 
   // Sync props when parent updates them
   useEffect(() => {
-    if (classesProp.length > 0) setClassesList(classesProp);
+    if (classesProp.length > 0) {
+      setClassesList((prev) =>
+        prev === classesProp || (prev.length === classesProp.length && prev.every((c, i) => c === classesProp[i]))
+          ? prev
+          : classesProp
+      );
+    }
   }, [classesProp]);
 
   useEffect(() => {
-    if (sessionsProp.length > 0) setSessionsList(sessionsProp);
+    if (sessionsProp.length > 0) {
+      setSessionsList((prev) =>
+        prev === sessionsProp || (prev.length === sessionsProp.length && prev.every((s, i) => s === sessionsProp[i]))
+          ? prev
+          : sessionsProp
+      );
+    }
   }, [sessionsProp]);
 
   useEffect(() => {
-    if (teachersProp.length > 0) setTeachersList(teachersProp);
+    if (teachersProp.length > 0) {
+      setTeachersList((prev) =>
+        prev === teachersProp || (prev.length === teachersProp.length && prev.every((t, i) => t === teachersProp[i]))
+          ? prev
+          : teachersProp
+      );
+    }
   }, [teachersProp]);
 
   useEffect(() => {
-    if (studentsProp.length > 0) setStudentsList(studentsProp);
+    if (studentsProp.length > 0) {
+      setStudentsList((prev) =>
+        prev === studentsProp || (prev.length === studentsProp.length && prev.every((s, i) => s === studentsProp[i]))
+          ? prev
+          : studentsProp
+      );
+    }
   }, [studentsProp]);
 
   // Active academic session detection + deduplication so multi-session classes NEVER appear twice

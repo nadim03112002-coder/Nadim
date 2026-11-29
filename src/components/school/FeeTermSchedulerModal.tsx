@@ -33,6 +33,7 @@ import type {
 import { sortSchoolClasses } from "../../school-types";
 import { updateSchool, updateStudent } from "../../school-firebase";
 import {
+  ADMISSION_KIT_AND_ONE_TIME_HEADS,
   FEE_HEAD_OPTIONS,
   addMonthsToYYYYMM,
   buildRecommended12MonthSchoolJson,
@@ -196,17 +197,21 @@ export const FeeTermSchedulerModal: React.FC<Props> = ({
     () => school?.feeTermCampaigns || []
   );
 
-  // Page navigation: either a headKey ("exam", "admission", "kit", ..., "custom_xyz") OR "__reg_students__"
-  const [activePageKey, setActivePageKey] = useState<string>(initialHeadKey || "admission");
+  // Page navigation: defaults to "exam" (Admission & Kit heads are handled in Admission Kit Counter, never added to Monthly Fees)
+  const resolvedInitialKey =
+    initialHeadKey && !ADMISSION_KIT_AND_ONE_TIME_HEADS.has(initialHeadKey)
+      ? initialHeadKey
+      : "exam";
+  const [activePageKey, setActivePageKey] = useState<string>(resolvedInitialKey);
   const [draftPlan, setDraftPlan] = useState<FeeTypeSchedulePlan>(() =>
     createInitialPlanForHead({
-      headKey: initialHeadKey || "admission",
+      headKey: resolvedInitialKey,
       headLabel:
-        FEE_HEAD_OPTIONS.find((o) => o.key === (initialHeadKey || "admission"))?.label ||
-        "Admission Fee",
+        FEE_HEAD_OPTIONS.find((o) => o.key === resolvedInitialKey)?.label ||
+        "Examination Fee",
       currentMonth,
       classes: sortedClasses,
-      existingPlan: school?.feeTypeSchedulePlans?.[initialHeadKey || "admission"],
+      existingPlan: school?.feeTypeSchedulePlans?.[resolvedInitialKey],
       existingCampaigns: school?.feeTermCampaigns,
     })
   );
@@ -231,15 +236,17 @@ export const FeeTermSchedulerModal: React.FC<Props> = ({
   const [studentSearch, setStudentSearch] = useState<string>("");
   const [classFilterId, setClassFilterId] = useState<string>(initialClassId || "ALL");
   const [selectedStudentId, setSelectedStudentId] = useState<string>("");
-  const [stuHeadKey, setStuHeadKey] = useState<string>("admission");
-  const [stuCustomDesc, setStuCustomDesc] = useState<string>("Admission Fee Balance");
-  const [stuAmount, setStuAmount] = useState<string>("500");
+  const [stuHeadKey, setStuHeadKey] = useState<string>("exam");
+  const [stuCustomDesc, setStuCustomDesc] = useState<string>("Exam Fee Term");
+  const [stuAmount, setStuAmount] = useState<string>("250");
   const [stuTargetMonth, setStuTargetMonth] = useState<string>(currentMonth);
   const [savingStudentDefer, setSavingStudentDefer] = useState<boolean>(false);
 
-  // Merge built-in heads + any saved custom heads
+  // Merge built-in Monthly/Exam/Event heads + any saved custom heads (exclude Admission & Kit heads)
   const feeHeadPages = useMemo(() => {
-    const base = FEE_HEAD_OPTIONS.filter((o) => o.key !== "custom").map((o) => ({
+    const base = FEE_HEAD_OPTIONS.filter(
+      (o) => o.key !== "custom" && !ADMISSION_KIT_AND_ONE_TIME_HEADS.has(o.key)
+    ).map((o) => ({
       key: o.key,
       label: o.label,
       hindiLabel: o.hindiLabel,
@@ -247,7 +254,7 @@ export const FeeTermSchedulerModal: React.FC<Props> = ({
     }));
     const knownKeys = new Set(base.map((b) => b.key));
     Object.values(savedPlans || {}).forEach((p) => {
-      if (p && !knownKeys.has(p.headKey)) {
+      if (p && !knownKeys.has(p.headKey) && !ADMISSION_KIT_AND_ONE_TIME_HEADS.has(p.headKey)) {
         knownKeys.add(p.headKey);
         base.push({
           key: p.headKey,
@@ -271,7 +278,13 @@ export const FeeTermSchedulerModal: React.FC<Props> = ({
     setErrorMsg(null);
     setStuTargetMonth(currentMonth);
     if (initialClassId) setClassFilterId(initialClassId);
-    const startKey = initialHeadKey || activePageKey || "admission";
+    const startKey =
+      initialHeadKey && !ADMISSION_KIT_AND_ONE_TIME_HEADS.has(initialHeadKey)
+        ? initialHeadKey
+        : ADMISSION_KIT_AND_ONE_TIME_HEADS.has(activePageKey)
+        ? "exam"
+        : activePageKey || "exam";
+    if (startKey !== activePageKey) setActivePageKey(startKey);
     if (startKey !== "__reg_students__") {
       const meta = FEE_HEAD_OPTIONS.find((o) => o.key === startKey);
       setDraftPlan(
@@ -912,7 +925,7 @@ export const FeeTermSchedulerModal: React.FC<Props> = ({
               </span>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              हर Fee Type का अलग पेज • Class-wise अलग दर, Term/किस्त, Month और Registration-Only Auto-Add सेव करें
+              केवल मासिक Exam / Event शुल्क सेट करें (Admission व Kit बकाया 'Admission Kit Counter' से अलग जमा होते हैं)
             </p>
           </div>
         </div>

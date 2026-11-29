@@ -27,9 +27,9 @@ export interface SchoolSubscription {
   paymentNotes?: string; // admin notes on payment
   status: 'active' | 'inactive' | 'suspended';
   tier?: SubscriptionTier;
-  maxStudents?: number; // 100, 300, 500, 1000, 2000, or 5000+ students
+  maxStudents?: number; // 200, 500, 1000, 2000, or 5000 (Unlimited) students combined across branches
   maxTeachers?: number; // Unlimited or tier-based staff limit
-  maxBranches?: number; // Lite = 1, Elite = 3, Supreme (whitelabel_5000) = 9999 (Unlimited)
+  maxBranches?: number; // Lite = 1, Elite = 3 (Combined student pool), Supreme (whitelabel_5000) = 9999 (Unlimited)
   planDuration?: PlanDuration; // Yearly duration of assigned plan
   assignedAt?: string; // ISO date — when plan was last assigned by super admin
   agentAddOn?: boolean; // Optional Dedicated ERP Agent add-on for ULTRA plan
@@ -37,11 +37,15 @@ export interface SchoolSubscription {
   agentAnnualFee?: number; // Dedicated agent annual tariff
 }
 
-export const YEARLY_STUDENT_SLABS = [100, 300, 500, 1000, 2000, 5000] as const;
+export const YEARLY_STUDENT_SLABS = [200, 500, 1000, 2000, 5000] as const;
 export type YearlyStudentSlab = (typeof YEARLY_STUDENT_SLABS)[number];
+
+export const formatStudentSlabLabel = (students: number): string =>
+  students >= 5000 ? "Unlimited" : students.toLocaleString("en-IN");
 
 export const LITE_YEARLY_PRICES: Record<number, number> = {
   100: 20000,
+  200: 30000,
   300: 40000,
   500: 60000,
   1000: 80000,
@@ -53,6 +57,7 @@ export const ELITE_SLAB_PRICING: Record<
   { mrp: number; firstYear: number; renewal: number }
 > = {
   100: { mrp: 100000, firstYear: 75000, renewal: 60000 },
+  200: { mrp: 115000, firstYear: 85000, renewal: 70000 },
   300: { mrp: 125000, firstYear: 95000, renewal: 80000 },
   500: { mrp: 150000, firstYear: 120000, renewal: 100000 },
   1000: { mrp: 175000, firstYear: 140000, renewal: 115000 },
@@ -64,6 +69,7 @@ export const getElitePricingForSlab = (
   students: number
 ): { mrp: number; firstYear: number; renewal: number } => {
   if (students <= 100) return ELITE_SLAB_PRICING[100];
+  if (students <= 200) return ELITE_SLAB_PRICING[200];
   if (students <= 300) return ELITE_SLAB_PRICING[300];
   if (students <= 500) return ELITE_SLAB_PRICING[500];
   if (students <= 1000) return ELITE_SLAB_PRICING[1000];
@@ -101,6 +107,7 @@ export const SUPREME_YEARLY_PRICING = ULTRA_YEARLY_PRICING;
 
 export const getLitePriceForSlab = (students: number): number => {
   if (students <= 100) return LITE_YEARLY_PRICES[100];
+  if (students <= 200) return LITE_YEARLY_PRICES[200];
   if (students <= 300) return LITE_YEARLY_PRICES[300];
   if (students <= 500) return LITE_YEARLY_PRICES[500];
   if (students <= 1000) return LITE_YEARLY_PRICES[1000];
@@ -109,18 +116,18 @@ export const getLitePriceForSlab = (students: number): number => {
 
 export const TIER_CONFIG: Record<SubscriptionTier, { name: string; maxStudents: number; maxTeachers: number; maxBranches: number; monthlyPrice: number; sessionPrice: number; eliteMonthlyPrice: number; eliteSessionPrice: number; eliteRenewalPrice?: number; eliteMrpPrice?: number; badge: string; desc: string }> = {
   starter_200: {
-    name: "Lite Yearly (100–2,000 Students)",
+    name: "Lite Yearly (200–2,000 Students)",
     maxStudents: 2000,
     maxTeachers: 9999,
     maxBranches: 1,
-    monthlyPrice: 20000,
-    sessionPrice: 20000,
+    monthlyPrice: 30000,
+    sessionPrice: 30000,
     eliteMonthlyPrice: 120000,
     eliteSessionPrice: 120000,
     eliteRenewalPrice: 100000,
     eliteMrpPrice: 150000,
     badge: "LITE YEARLY",
-    desc: "100–2,000 Students • 1 Branch • QR Attendance, Core ERP & Default School Website"
+    desc: "200–2,000 Students • 1 Branch • QR Attendance, Core ERP & Default School Website"
   },
   growth_500: {
     name: "Lite Growth (500 Students)",
@@ -137,7 +144,7 @@ export const TIER_CONFIG: Record<SubscriptionTier, { name: string; maxStudents: 
     desc: "Up to 500 Students • 1 Branch • Sub-Admins, QR ID Cards, Fees & Default Website"
   },
   enterprise_2000: {
-    name: "Elite Yearly (100–5,000 Students)",
+    name: "Elite Yearly (200–2,000 or Unlimited)",
     maxStudents: 5000,
     maxTeachers: 9999,
     maxBranches: 3,
@@ -148,10 +155,10 @@ export const TIER_CONFIG: Record<SubscriptionTier, { name: string; maxStudents: 
     eliteRenewalPrice: 100000,
     eliteMrpPrice: 150000,
     badge: "👑 ELITE BEST SELLER",
-    desc: "Up to 5,000 Students • 3 Branches • AI Face ID, Fee Tagada Caller, Custom CMS & 60 Layouts"
+    desc: "200–2,000 or Unlimited Students (3 Branches Combined Pool) • AI Face ID, Fee Tagada Caller, Custom CMS & 60 Layouts"
   },
   whitelabel_5000: {
-    name: "ULTRA White-Label (2,000+ Students)",
+    name: "ULTRA White-Label (2,000 / Unlimited)",
     maxStudents: 5000,
     maxTeachers: 9999,
     maxBranches: 9999,
@@ -162,24 +169,24 @@ export const TIER_CONFIG: Record<SubscriptionTier, { name: string; maxStudents: 
     eliteRenewalPrice: 200000,
     eliteMrpPrice: 350000,
     badge: "💎 ULTRA 2000+",
-    desc: "2,000+ Students Only • Unlimited Branches • Own Domain, Brand Play Store APK, On-Site Training & Optional Agent"
+    desc: "2,000+ / Unlimited Students • Unlimited Branches • Own Domain, Brand Play Store APK, On-Site Training & Optional Agent"
   },
   lite: {
-    name: "Lite Yearly (100–2,000 Students)",
+    name: "Lite Yearly (200–2,000 Students)",
     maxStudents: 2000,
     maxTeachers: 9999,
     maxBranches: 1,
-    monthlyPrice: 20000,
-    sessionPrice: 20000,
+    monthlyPrice: 30000,
+    sessionPrice: 30000,
     eliteMonthlyPrice: 120000,
     eliteSessionPrice: 120000,
     eliteRenewalPrice: 100000,
     eliteMrpPrice: 150000,
     badge: "LITE YEARLY",
-    desc: "100–2,000 Students • 1 Branch • QR Code Scan Attendance & Default School Website"
+    desc: "200–2,000 Students • 1 Branch • QR Code Scan Attendance & Default School Website"
   },
   full: {
-    name: "Elite Yearly (100–5,000 Students)",
+    name: "Elite Yearly (200–2,000 or Unlimited)",
     maxStudents: 5000,
     maxTeachers: 9999,
     maxBranches: 3,
@@ -190,7 +197,7 @@ export const TIER_CONFIG: Record<SubscriptionTier, { name: string; maxStudents: 
     eliteRenewalPrice: 100000,
     eliteMrpPrice: 150000,
     badge: "👑 ELITE YEARLY",
-    desc: "Up to 5,000 Students • 3 Branches • Custom Website CMS, AI Face ID, Tagada Caller & Full Suite"
+    desc: "3 Branches Combined Pool • Custom Website CMS, AI Face ID, Tagada Caller & Full Suite"
   }
 };
 
@@ -596,6 +603,8 @@ export interface SettledFeeHeadRecord {
   targetCap?: number;
   source?: string;
   updatedAt?: string;
+  paidDate?: string;
+  receiptNo?: string;
 }
 
 export interface KitDeliveryStatusRecord {
@@ -1530,6 +1539,8 @@ export interface MonthlyFee {
     con: number;
     paid: number;
     headKey?: string;
+    paidDate?: string;
+    receiptNo?: string;
   }[];
   siblingDiscountAmount?: number;
   referredByTeacherId?: string;

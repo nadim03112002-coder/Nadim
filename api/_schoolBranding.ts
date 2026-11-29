@@ -27,6 +27,10 @@ export interface PublicSchoolMeta {
     heroBannerUrl?: string;
     aboutSchool?: string;
     admissionSessionLabel?: string;
+    facebookUrl?: string;
+    instagramUrl?: string;
+    youtubeUrl?: string;
+    whatsappGroupUrl?: string;
   };
 }
 
@@ -71,6 +75,10 @@ const DEFAULT_FALLBACK_SCHOOL: PublicSchoolMeta = {
     aboutSchool:
       "LIFE MAKER PUBLIC SCHOOL, situated at Dharaka Market Affour, Nagra, Saran (Ummid Educational & Welfare Trust), delivers disciplined, technology-enabled education from Nursery to Class X.",
     admissionSessionLabel: "2027-28",
+    facebookUrl: "https://www.facebook.com/share/1CJQaSqUYB/",
+    instagramUrl: "https://www.instagram.com/lmpsaffour?obrf=Z3hxbXE2dnZ3c3g3",
+    youtubeUrl: "https://youtube.com/@lmps_affour?si=s7uW_2wSYdZO2tIx",
+    whatsappGroupUrl: "https://wa.me/qr/YPWEWGEIQ6DHB1",
   },
 };
 
@@ -148,6 +156,12 @@ function sanitizeSchoolMeta(id: string, raw: any): PublicSchoolMeta | null {
             aboutSchool: raw.websiteConfig.aboutSchool ? String(raw.websiteConfig.aboutSchool).trim() : undefined,
             admissionSessionLabel: raw.websiteConfig.admissionSessionLabel
               ? String(raw.websiteConfig.admissionSessionLabel).trim()
+              : undefined,
+            facebookUrl: raw.websiteConfig.facebookUrl ? String(raw.websiteConfig.facebookUrl).trim() : undefined,
+            instagramUrl: raw.websiteConfig.instagramUrl ? String(raw.websiteConfig.instagramUrl).trim() : undefined,
+            youtubeUrl: raw.websiteConfig.youtubeUrl ? String(raw.websiteConfig.youtubeUrl).trim() : undefined,
+            whatsappGroupUrl: raw.websiteConfig.whatsappGroupUrl
+              ? String(raw.websiteConfig.whatsappGroupUrl).trim()
               : undefined,
           }
         : undefined,
@@ -694,10 +708,21 @@ export async function resolveSchoolAssetPayload(opts: {
       DEFAULT_FALLBACK_SCHOOL;
   }
 
-  const candidateUrl =
+  let candidateUrl =
     assetType === "og"
       ? school?.websiteConfig?.heroBannerUrl || school?.logoUrl
       : school?.logoUrl;
+
+  // If Supabase school metadata lacked a logoUrl, check RTDB schools_profiles directly for the latest uploaded logoUrl
+  if (!candidateUrl && school?.id) {
+    const rtdbLogo = await fetchJsonWithTimeout<string>(
+      `${RTDB_BASE_URL}/schools_profiles/${encodeURIComponent(school.id)}/logoUrl.json`,
+      2000
+    ).catch(() => null);
+    if (typeof rtdbLogo === "string" && rtdbLogo.trim()) {
+      candidateUrl = rtdbLogo.trim();
+    }
+  }
 
   if (candidateUrl && candidateUrl.startsWith("data:image/")) {
     const match = candidateUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/s);
@@ -709,7 +734,7 @@ export async function resolveSchoolAssetPayload(opts: {
     }
   }
 
-  if (candidateUrl && candidateUrl.startsWith("/api/telegram/file")) {
+  if (candidateUrl && (candidateUrl.startsWith("/api/telegram/file") || candidateUrl.includes("/api/telegram/file?"))) {
     try {
       const parsed = extractTelegramParamsFromUrl(candidateUrl);
       if (parsed && (parsed.fileId || parsed.path)) {
@@ -724,7 +749,7 @@ export async function resolveSchoolAssetPayload(opts: {
         }
       }
     } catch {
-      // Fall through to local fallback
+      // Fall through to HTTP fetch or local fallback
     }
   }
 

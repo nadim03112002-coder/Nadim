@@ -69,8 +69,8 @@ import {
 } from "./_qrSecurity.js";
 import {
   getEmailOtpStatus,
-  sendSchoolEmailOtpServer,
-  verifySchoolEmailOtpServer,
+  sendEmailOtpHandler,
+  verifyEmailOtpHandler,
 } from "./_emailOtp.js";
 
 let cachedBuiltHtmlTemplate: string | null = null;
@@ -516,10 +516,14 @@ async function dispatchFcmToUsers(
     if (entryUserId && (excludeRawSet.has(entryUserId) || excludeCleanSet.has(entryUserId.replace(/[.#$[\]/]/g, "_")))) continue;
     if (entryStudentId && (excludeRawSet.has(entryStudentId) || excludeCleanSet.has(entryStudentId.replace(/[.#$[\]/]/g, "_")))) continue;
 
+    const baseKey = key.endsWith("__android") ? key.slice(0, -"__android".length) : key;
+    const entryStudentIdsList = Array.isArray(entry.studentIds) ? entry.studentIds.map((x: any) => String(x || "").trim()).filter(Boolean) : [];
     const explicitIdMatch =
       cleanSet.has(key) ||
+      cleanSet.has(baseKey) ||
       (entryUserId && (rawSet.has(entryUserId) || cleanSet.has(entryUserId.replace(/[.#$[\]/]/g, "_")))) ||
-      (entryStudentId && (rawSet.has(entryStudentId) || cleanSet.has(entryStudentId.replace(/[.#$[\]/]/g, "_"))));
+      (entryStudentId && (rawSet.has(entryStudentId) || cleanSet.has(entryStudentId.replace(/[.#$[\]/]/g, "_")))) ||
+      entryStudentIdsList.some((sid: string) => rawSet.has(sid) || cleanSet.has(sid.replace(/[.#$[\]/]/g, "_")));
 
     if (!explicitIdMatch && (filter?.classId || filter?.className)) {
       if (!doesClassMatch(entry.classId, entry.className, filter.classId, filter.className)) {
@@ -758,38 +762,60 @@ export default async function handler(req: any, res: any) {
     }
 
     if (method === "POST" && rawPath === "fcm/register-token") {
-      const { userId, token, platform = "pwa", studentId, schoolId, classId, className, role, deviceId } = req.body || {};
+      const { userId, token, platform = "pwa", studentId, studentIds, schoolId, classId, className, role, deviceId } = req.body || {};
       if (!userId || !token) {
         return res.status(400).json({ error: "userId and token are required" });
       }
       const safeId = String(userId).replace(/[.#$[\]/]/g, "_");
-      const tokenKey = platform === "android_native" ? `${safeId}__android` : safeId;
-      await Promise.allSettled([
-        upsertFcmTokenInSupabase({
-          tokenKey,
-          userId: String(userId),
-          studentId: studentId ? String(studentId) : "",
-          schoolId: schoolId ? String(schoolId) : "",
-          classId: classId ? String(classId) : "",
-          className: className ? String(className) : "",
-          role: role ? String(role) : "",
-          platform: String(platform),
+      const suffix = platform === "android_native" ? "__android" : "";
+      const tokenKey = `${safeId}${suffix}`;
+      const aliasStudentIds = Array.from(
+        new Set<string>([
+          ...(studentId ? [String(studentId).trim()] : []),
+          ...(Array.isArray(studentIds) ? studentIds.map((x: any) => String(x || "").trim()) : []),
+        ].filter(Boolean))
+      );
+
+      const targets = new Map<string, string>();
+      targets.set(tokenKey, aliasStudentIds[0] || (studentId ? String(studentId) : ""));
+      for (const sid of aliasStudentIds) {
+        const safeSid = sid.replace(/[.#$[\]/]/g, "_");
+        if (safeSid) targets.set(`${safeSid}${suffix}`, sid);
+      }
+
+      const nowIso = new Date().toISOString();
+      const writes: Promise<any>[] = [];
+      for (const [k, resolvedSid] of targets.entries()) {
+        const recordObj = {
           token: String(token),
-          deviceId: deviceId ? String(deviceId) : "",
-        }),
-        rtdbPut(`fcm_tokens/${tokenKey}`, {
-          token: String(token),
           userId: String(userId),
           platform: String(platform),
-          ...(studentId ? { studentId: String(studentId) } : {}),
+          ...(resolvedSid ? { studentId: resolvedSid } : {}),
+          ...(aliasStudentIds.length > 0 ? { studentIds: aliasStudentIds } : {}),
           ...(schoolId ? { schoolId: String(schoolId) } : {}),
           ...(classId ? { classId: String(classId) } : {}),
           ...(className ? { className: String(className) } : {}),
           ...(deviceId ? { deviceId: String(deviceId) } : {}),
-          updatedAt: new Date().toISOString(),
-        }),
-      ]);
-      return res.status(200).json({ ok: true, tokenKey });
+          updatedAt: nowIso,
+        };
+        writes.push(
+          upsertFcmTokenInSupabase({
+            tokenKey: k,
+            userId: String(userId),
+            studentId: resolvedSid,
+            schoolId: schoolId ? String(schoolId) : "",
+            classId: classId ? String(classId) : "",
+            className: className ? String(className) : "",
+            role: role ? String(role) : "",
+            platform: String(platform),
+            token: String(token),
+            deviceId: deviceId ? String(deviceId) : "",
+          }),
+          rtdbPut(`fcm_tokens/${k}`, recordObj)
+        );
+      }
+      await Promise.allSettled(writes);
+      return res.status(200).json({ ok: true, tokenKey, aliasesSynced: targets.size });
     }
 
     if (method === "GET" && rawPath === "manifest") {
@@ -1734,17 +1760,13 @@ export default async function handler(req: any, res: any) {
 
     if (method === "POST" && rawPath === "auth/send-email-otp") {
       res.setHeader("Cache-Control", "no-store");
-      const origin = getRequestOrigin(req);
-      const result = await sendSchoolEmailOtpServer({
-        ...(req.body || {}),
-        origin,
-      });
+      const result = await sendEmailOtpHandler(req.body || {});
       return res.status(result.status).json(result.body);
     }
 
     if (method === "POST" && rawPath === "auth/verify-email-otp") {
       res.setHeader("Cache-Control", "no-store");
-      const result = await verifySchoolEmailOtpServer(req.body || {});
+      const result = await verifyEmailOtpHandler(req.body || {});
       return res.status(result.status).json(result.body);
     }
 

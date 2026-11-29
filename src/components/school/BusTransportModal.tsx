@@ -48,14 +48,17 @@ interface Props {
   isEmbedded?: boolean;
 }
 
+const EMPTY_CLASSES: SchoolClass[] = [];
+const EMPTY_STUDENTS: SchoolStudent[] = [];
+
 export const BusTransportModal: React.FC<Props> = ({
   isOpen,
   onClose,
   schoolId,
   schoolName,
   schoolCode,
-  classes = [],
-  students = [],
+  classes = EMPTY_CLASSES,
+  students = EMPTY_STUDENTS,
   initialClassId,
   initialTab = "students",
   initialFullscreenMap = false,

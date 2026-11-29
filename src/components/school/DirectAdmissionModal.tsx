@@ -1301,6 +1301,7 @@ export const DirectAdmissionModal: React.FC<Props> = ({
           classObj: draftClsObj,
           nowIso: new Date().toISOString(),
           actorName,
+          receiptNo: sReceiptNo,
         });
 
         const sObj: SchoolStudent = {

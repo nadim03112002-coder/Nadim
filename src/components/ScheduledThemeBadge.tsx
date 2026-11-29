@@ -9,6 +9,8 @@ interface Props {
   accentColor?: string;
 }
 
+const EMPTY_SCHEDULED_THEMES: ScheduledTheme[] = [];
+
 // ─── Reactive now() — updates every second ─────────────────────────────────────
 function useNow(): number {
   const [now, setNow] = useState(Date.now);
@@ -95,7 +97,7 @@ export function ScheduledThemeBadge({ settings, userTier, accentColor = '#3b82f6
   // Reactive time — updates every second so transitions work automatically
   const now = useNow();
 
-  const scheduledThemes: ScheduledTheme[] = (settings as any)?.scheduledThemes || [];
+  const scheduledThemes: ScheduledTheme[] = (settings as any)?.scheduledThemes || EMPTY_SCHEDULED_THEMES;
 
   const relevantTheme = scheduledThemes.find(t => {
     if (t.target !== 'ALL') {
@@ -112,15 +114,16 @@ export function ScheduledThemeBadge({ settings, userTier, accentColor = '#3b82f6
   const endMs = relevantTheme ? startMs + relevantTheme.durationHours * 3600000 : 0;
   const isActive = relevantTheme ? now >= startMs && now < endMs : false;
   const isUpcoming = relevantTheme ? now < startMs : false;
+  const relevantThemeId = relevantTheme?.id ?? null;
 
   // Fire toast once when theme transitions from upcoming → active
   useEffect(() => {
-    if (!relevantTheme) { prevWasUpcoming.current = false; return; }
-    if (prevWasUpcoming.current && isActive && !showToast) {
-      setShowToast(true);
+    if (!relevantThemeId) { prevWasUpcoming.current = false; return; }
+    if (prevWasUpcoming.current && isActive) {
+      setShowToast((prev) => (prev ? prev : true));
     }
     prevWasUpcoming.current = isUpcoming;
-  }, [isActive, isUpcoming, relevantTheme, showToast]);
+  }, [isActive, isUpcoming, relevantThemeId]);
 
   if (!relevantTheme) return null;
   if (dismissed === relevantTheme.id) return null;

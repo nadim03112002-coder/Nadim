@@ -11,9 +11,6 @@ interface DevelopedByCreditProps {
   compact?: boolean;
 }
 
-const CREDIT_PREFIX = "DEVELOPED BY".split("");
-const CREDIT_AUTHOR = "NADIM ANWAR".split("");
-
 export const DevelopedByCredit: React.FC<DevelopedByCreditProps> = ({
   tone = "auto",
   className = "",
@@ -47,17 +44,17 @@ export const DevelopedByCredit: React.FC<DevelopedByCreditProps> = ({
 
   const schoolNameClass =
     tone === "dark"
-      ? "text-white drop-shadow-[0_2px_14px_rgba(251,191,36,0.22)]"
+      ? "bg-gradient-to-b from-white via-slate-100 to-amber-200 bg-clip-text text-transparent drop-shadow-[0_2px_14px_rgba(251,191,36,0.22)]"
       : tone === "light"
-      ? "text-slate-900"
-      : "text-slate-900 dark:text-white dark:drop-shadow-[0_2px_14px_rgba(251,191,36,0.22)]";
+      ? "bg-gradient-to-b from-slate-950 via-slate-900 to-slate-700 bg-clip-text text-transparent"
+      : "bg-gradient-to-b from-slate-950 via-slate-900 to-slate-700 dark:from-white dark:via-slate-100 dark:to-amber-200 bg-clip-text text-transparent dark:drop-shadow-[0_2px_14px_rgba(251,191,36,0.22)]";
 
   const schoolKickerClass =
     tone === "dark"
-      ? "text-sky-300/85"
+      ? "text-amber-300/85"
       : tone === "light"
-      ? "text-emerald-700"
-      : "text-emerald-700 dark:text-sky-300/85";
+      ? "text-amber-700"
+      : "text-amber-700 dark:text-amber-300/85";
 
   const labelClass =
     tone === "dark"
@@ -68,45 +65,35 @@ export const DevelopedByCredit: React.FC<DevelopedByCreditProps> = ({
 
   const firstAuthorClass =
     tone === "dark"
-      ? "text-slate-100 drop-shadow-[0_2px_10px_rgba(255,255,255,0.22)]"
+      ? "text-slate-100 drop-shadow-[0_2px_8px_rgba(255,255,255,0.18)]"
       : tone === "light"
       ? "text-slate-900"
-      : "text-slate-900 dark:text-slate-100 dark:drop-shadow-[0_2px_10px_rgba(255,255,255,0.22)]";
+      : "text-slate-900 dark:text-slate-100 dark:drop-shadow-[0_2px_8px_rgba(255,255,255,0.18)]";
 
-  const secondAuthorClass =
+  const secondAuthorToneClass =
     tone === "dark"
-      ? "text-amber-300 drop-shadow-[0_2px_12px_rgba(251,191,36,0.35)]"
+      ? "sp-credit-gold-dark"
       : tone === "light"
-      ? "text-amber-600"
-      : "text-amber-600 dark:text-amber-300 dark:drop-shadow-[0_2px_12px_rgba(251,191,36,0.35)]";
+      ? "sp-credit-gold-light"
+      : "sp-credit-gold-auto";
 
   const schoolWrapClass =
     tone === "dark"
-      ? "border-white/10 bg-white/[0.04]"
+      ? "border-amber-400/20 bg-white/[0.04] shadow-[0_8px_28px_rgba(251,191,36,0.08)]"
       : tone === "light"
-      ? "border-slate-200/80 bg-white/75"
-      : "border-slate-200/80 dark:border-white/10 bg-white/75 dark:bg-white/[0.04]";
+      ? "border-amber-600/20 bg-white/85 shadow-[0_8px_24px_rgba(15,23,42,0.06)]"
+      : "border-amber-600/20 dark:border-amber-400/20 bg-white/85 dark:bg-white/[0.04] shadow-[0_8px_24px_rgba(15,23,42,0.06)] dark:shadow-[0_8px_28px_rgba(251,191,36,0.08)]";
 
   return (
     <div
       className={`${compact ? "mt-3" : "mt-5"} flex flex-col items-center text-center select-none ${className}`}
     >
       <style>{`
-        @keyframes spCreditLetterIn {
-          0% {
-            opacity: 0;
-            transform: translateY(8px) scale(0.88);
-          }
-          100% {
-            opacity: 1;
-            transform: translateY(0) scale(1);
-          }
-        }
         @keyframes spSchoolWordIn {
           0% {
             opacity: 0;
-            transform: translateY(10px) scale(0.95);
-            filter: blur(2px);
+            transform: translateY(8px) scale(0.96);
+            filter: blur(2.5px);
           }
           100% {
             opacity: 1;
@@ -114,26 +101,87 @@ export const DevelopedByCredit: React.FC<DevelopedByCreditProps> = ({
             filter: blur(0px);
           }
         }
-        @keyframes spCreditHairline {
+        @keyframes spCreditHairlineFlow {
           0% { opacity: 0; transform: scaleX(0); }
           100% { opacity: 1; transform: scaleX(1); }
         }
+        @keyframes spCreditPrefixReveal {
+          0% {
+            opacity: 0;
+            transform: translateY(3px);
+            letter-spacing: 0.3em;
+            filter: blur(2px);
+          }
+          100% {
+            opacity: 1;
+            transform: translateY(0);
+            letter-spacing: 0.22em;
+            filter: blur(0px);
+          }
+        }
+        @keyframes spCreditAuthorGlide {
+          0% {
+            opacity: 0;
+            transform: translateY(6px) scale(0.97);
+            filter: blur(3px);
+          }
+          100% {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+            filter: blur(0px);
+          }
+        }
+        @keyframes spCreditGoldSweep {
+          0% { background-position: 180% 50%; }
+          50% { background-position: 0% 50%; }
+          100% { background-position: -180% 50%; }
+        }
+        .sp-credit-gold-dark {
+          background-image: linear-gradient(110deg, #fbbf24 0%, #fef3c7 35%, #f59e0b 52%, #fde68a 72%, #fbbf24 100%);
+          background-size: 220% 100%;
+          -webkit-background-clip: text;
+          background-clip: text;
+          color: transparent;
+          filter: drop-shadow(0 2px 10px rgba(251, 191, 36, 0.28));
+        }
+        .sp-credit-gold-light {
+          background-image: linear-gradient(110deg, #b45309 0%, #f59e0b 35%, #92400e 52%, #d97706 72%, #b45309 100%);
+          background-size: 220% 100%;
+          -webkit-background-clip: text;
+          background-clip: text;
+          color: transparent;
+        }
+        .sp-credit-gold-auto {
+          background-image: linear-gradient(110deg, #b45309 0%, #f59e0b 35%, #92400e 52%, #d97706 72%, #b45309 100%);
+          background-size: 220% 100%;
+          -webkit-background-clip: text;
+          background-clip: text;
+          color: transparent;
+        }
+        .dark .sp-credit-gold-auto {
+          background-image: linear-gradient(110deg, #fbbf24 0%, #fef3c7 35%, #f59e0b 52%, #fde68a 72%, #fbbf24 100%);
+          filter: drop-shadow(0 2px 10px rgba(251, 191, 36, 0.28));
+        }
         @media (prefers-reduced-motion: reduce) {
-          .sp-credit-anim {
+          .sp-credit-anim,
+          .sp-credit-gold-dark,
+          .sp-credit-gold-light,
+          .sp-credit-gold-auto {
             animation: none !important;
             opacity: 1 !important;
             transform: none !important;
             filter: none !important;
+            background-position: 0% 50% !important;
           }
         }
       `}</style>
 
       {!hideSchool && brand?.name && (
         <div
-          className={`mb-3 px-4 py-2 rounded-2xl border backdrop-blur-sm max-w-[min(90vw,22rem)] flex items-center justify-center gap-2.5 shadow-xs sp-credit-anim ${schoolWrapClass}`}
+          className={`mb-2.5 px-4 py-2.5 rounded-2xl border backdrop-blur-md max-w-[min(92vw,23rem)] flex items-center justify-center gap-3 sp-credit-anim ${schoolWrapClass}`}
           style={{
             opacity: 0,
-            animation: "spSchoolWordIn 320ms cubic-bezier(0.22, 1, 0.36, 1) 40ms forwards",
+            animation: "spSchoolWordIn 420ms cubic-bezier(0.16, 1, 0.3, 1) 40ms forwards",
           }}
         >
           {brand.hasCustomLogo && !logoFailed && (
@@ -141,72 +189,79 @@ export const DevelopedByCredit: React.FC<DevelopedByCreditProps> = ({
               src={brand.logoUrl}
               alt={brand.name}
               onError={() => setLogoFailed(true)}
-              className="w-6 h-6 rounded-lg object-contain bg-white/95 p-0.5 border border-amber-400/35 shrink-0"
+              className="w-7 h-7 rounded-xl object-contain bg-white p-0.5 border border-amber-400/50 shadow-xs shrink-0"
             />
           )}
           <div className="min-w-0 text-center">
-            <div className={`text-[9px] font-bold tracking-[0.22em] uppercase ${schoolKickerClass}`}>
+            <div className={`text-[7.5px] font-extrabold tracking-[0.28em] uppercase ${schoolKickerClass}`}>
               School Campus
             </div>
             <div
-              className={`text-xs sm:text-sm font-extrabold tracking-wide leading-snug ${schoolNameClass}`}
+              className="mt-0.5 text-[13px] sm:text-[15px] font-black tracking-[0.04em] leading-snug"
               style={{ textWrap: "balance" }}
             >
               {schoolWords.map((word, idx) => (
                 <span
                   key={`sw-${idx}`}
-                  className="inline-block mr-1 last:mr-0 sp-credit-anim"
+                  className={`inline-block mr-1.5 last:mr-0 sp-credit-anim ${schoolNameClass}`}
                   style={{
                     opacity: 0,
-                    animation: `spSchoolWordIn 280ms cubic-bezier(0.22, 1, 0.36, 1) ${90 + idx * 55}ms forwards`,
+                    animation: `spSchoolWordIn 360ms cubic-bezier(0.16, 1, 0.3, 1) ${90 + idx * 55}ms forwards`,
                   }}
                 >
                   {word}
                 </span>
               ))}
             </div>
+            <div
+              className={`w-12 h-[1px] mx-auto mt-1 bg-gradient-to-r from-transparent ${dividerClass} to-transparent origin-center sp-credit-anim`}
+              style={{
+                opacity: 0,
+                animation: "spCreditHairlineFlow 620ms cubic-bezier(0.16, 1, 0.3, 1) 240ms forwards",
+              }}
+            />
           </div>
         </div>
       )}
 
       <div
-        className={`w-24 h-[1px] mb-2 bg-gradient-to-r from-transparent ${dividerClass} to-transparent origin-center sp-credit-anim`}
+        className={`w-16 h-[1px] mb-1.5 bg-gradient-to-r from-transparent ${dividerClass} to-transparent origin-center sp-credit-anim`}
         style={{
           opacity: 0,
-          animation: "spCreditHairline 280ms ease-out 60ms forwards",
+          animation: "spCreditHairlineFlow 680ms cubic-bezier(0.16, 1, 0.3, 1) 40ms forwards",
         }}
       />
-      <div
-        className={`flex items-center justify-center text-[10px] font-bold tracking-[0.34em] uppercase ${labelClass}`}
-      >
-        {CREDIT_PREFIX.map((ch, idx) => (
+      <div className="inline-flex items-center justify-center gap-[0.42em] whitespace-nowrap">
+        <span
+          className={`text-[6.5px] sm:text-[7px] font-bold tracking-[0.22em] uppercase sp-credit-anim ${labelClass}`}
+          style={{
+            opacity: 0,
+            animation: "spCreditPrefixReveal 720ms cubic-bezier(0.16, 1, 0.3, 1) 120ms forwards",
+          }}
+        >
+          DEVELOPED BY
+        </span>
+        <span className="inline-flex items-center gap-[0.35em] text-[7.5px] sm:text-[8.5px] font-black tracking-[0.18em] uppercase">
           <span
-            key={`dcp-${idx}`}
-            className="inline-block sp-credit-anim"
+            className={`inline-block sp-credit-anim ${firstAuthorClass}`}
             style={{
-              width: ch === " " ? "0.45em" : undefined,
               opacity: 0,
-              animation: `spCreditLetterIn 180ms ease-out ${110 + idx * 26}ms forwards`,
+              animation: "spCreditAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 220ms forwards",
             }}
           >
-            {ch === " " ? "\u00A0" : ch}
+            NADIM
           </span>
-        ))}
-      </div>
-      <div className="mt-1 flex items-center justify-center text-xs sm:text-sm font-black tracking-[0.24em] uppercase">
-        {CREDIT_AUTHOR.map((ch, idx) => (
           <span
-            key={`dca-${idx}`}
-            className={`inline-block sp-credit-anim ${idx < 5 ? firstAuthorClass : secondAuthorClass}`}
+            className={`inline-block sp-credit-anim ${secondAuthorToneClass}`}
             style={{
-              width: ch === " " ? "0.45em" : undefined,
               opacity: 0,
-              animation: `spCreditLetterIn 210ms cubic-bezier(0.22, 1, 0.36, 1) ${360 + idx * 42}ms forwards`,
+              animation:
+                "spCreditAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 340ms forwards, spCreditGoldSweep 4.8s ease-in-out 1.1s infinite",
             }}
           >
-            {ch === " " ? "\u00A0" : ch}
+            ANWAR
           </span>
-        ))}
+        </span>
       </div>
     </div>
   );

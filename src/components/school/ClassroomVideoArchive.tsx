@@ -537,34 +537,34 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
   const isElite = isSchoolEliteCurriculum(school);
   if (!isElite) {
     return (
-      <div className="space-y-4 max-w-4xl mx-auto animate-in slide-in-from-right">
-        <div className="flex items-center gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+      <div className="w-full min-w-0 space-y-4 max-w-4xl mx-auto animate-in slide-in-from-right">
+        <div className="flex items-center gap-3 pb-3 border-b border-slate-200 dark:border-slate-800 min-w-0">
           {onBack && (
-            <button type="button" onClick={onBack} className="bg-slate-100 dark:bg-slate-800 p-2 rounded-full hover:bg-slate-200 cursor-pointer">
+            <button type="button" onClick={onBack} className="bg-slate-100 dark:bg-slate-800 p-2 rounded-full hover:bg-slate-200 cursor-pointer shrink-0">
               <ChevronLeft size={20} />
             </button>
           )}
           <div className="flex-1 min-w-0">
-            <h3 className="text-lg sm:text-xl font-black text-slate-800 dark:text-white flex items-center gap-2">
-              <Crown className="text-amber-500 shrink-0" size={22} />
+            <h3 className="text-base sm:text-xl font-black text-slate-800 dark:text-white flex items-center gap-2 min-w-0">
+              <Crown className="text-amber-500 shrink-0" size={20} />
               <span className="truncate">Classroom YouTube Live &amp; Video Lectures</span>
             </h3>
-            <p className="text-xs text-slate-500 font-medium">{school?.name || "School"} Video Archive Desk</p>
+            <p className="text-xs text-slate-500 font-medium truncate">{school?.name || "School"} Video Archive Desk</p>
           </div>
         </div>
 
-        <div className="bg-gradient-to-br from-amber-500/10 via-amber-50 dark:via-amber-950/20 to-orange-500/10 border border-amber-300 dark:border-amber-600/60 rounded-2xl p-5 sm:p-8 text-center space-y-4">
+        <div className="bg-gradient-to-br from-amber-500/10 via-amber-50 dark:via-amber-950/20 to-orange-500/10 border border-amber-300 dark:border-amber-600/60 rounded-2xl p-5 sm:p-8 text-center space-y-4 w-full min-w-0">
           <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-amber-500 to-amber-600 text-white flex items-center justify-center mx-auto shadow-lg shadow-amber-500/30">
             <Crown size={32} />
           </div>
           <div className="space-y-1">
-            <span className="px-3 py-1 bg-amber-200/80 text-amber-900 rounded-full text-[11px] font-black uppercase tracking-wider">
+            <span className="px-3 py-1 bg-amber-200/80 text-amber-900 rounded-full text-[11px] font-black uppercase tracking-wider inline-block">
               👑 Elite School Plan Required
             </span>
-            <h4 className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white mt-2">
+            <h4 className="text-lg sm:text-2xl font-black text-slate-900 dark:text-white mt-2">
               YouTube Live Streaming &amp; Video Lectures
             </h4>
-            <p className="text-sm text-slate-600 dark:text-slate-300 max-w-xl mx-auto leading-relaxed">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-xl mx-auto leading-relaxed">
               अपने स्कूल के छात्रों के लिए लाइव क्लासेस, ऑटो-रिकॉर्डेड लेक्चर्स और यूनिवर्सल स्कूल वीडियो हब एक्टिवेट करने के लिए <strong>School Elite Subscription (2× Price)</strong> अनलॉक करें।
             </p>
           </div>
@@ -574,7 +574,7 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
               href={`https://wa.me/${ADMIN_WHATSAPP_NUMBER}?text=${encodeURIComponent(`Hello Super Admin, I want to upgrade school "${school?.name || 'My School'}" (ID: ${school?.id}) to the Elite Plan to unlock YouTube Live & Video Lectures.`)}`}
               target="_blank"
               rel="noreferrer"
-              className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl text-sm shadow-lg shadow-emerald-600/30 flex items-center gap-2 cursor-pointer"
+              className="w-full sm:w-auto px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl text-xs sm:text-sm shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 cursor-pointer"
             >
               👑 Contact Super Admin for Elite Upgrade
             </a>
@@ -582,7 +582,7 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onBack}
-                className="px-5 py-3 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold rounded-xl text-sm cursor-pointer"
+                className="w-full sm:w-auto px-5 py-3 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold rounded-xl text-sm cursor-pointer"
               >
                 Back to Dashboard
               </button>
@@ -594,18 +594,18 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
   }
 
   return (
-    <div className="space-y-4 max-w-6xl mx-auto animate-in fade-in duration-150">
+    <div className="w-full min-w-0 space-y-4 max-w-6xl mx-auto animate-in fade-in duration-150">
       {/* ── TOP BANNER & ACTION HEADER ── */}
-      <div className="bg-gradient-to-r from-red-900 via-rose-900 to-slate-900 rounded-2xl p-4 sm:p-6 text-white shadow-xl border border-red-700/40 relative overflow-hidden">
+      <div className="w-full min-w-0 bg-gradient-to-r from-red-900 via-rose-900 to-slate-900 rounded-2xl p-3.5 sm:p-6 text-white shadow-xl border border-red-700/40 relative overflow-hidden">
         <div className="absolute right-0 top-0 bottom-0 w-1/3 bg-radial from-red-500/10 to-transparent pointer-events-none" />
-        <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2 mb-1.5 flex-wrap">
+        <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 sm:gap-4 min-w-0">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 mb-1.5 flex-wrap min-w-0">
               {onBack && (
                 <button
                   type="button"
                   onClick={onBack}
-                  className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white transition cursor-pointer mr-1"
+                  className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-current transition cursor-pointer shrink-0 border border-current/15"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -613,38 +613,38 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
               <div className="w-8 h-8 rounded-xl bg-red-600 flex items-center justify-center shrink-0 shadow-lg">
                 <Youtube className="w-4 h-4 fill-white text-white" />
               </div>
-              <h2 className="text-xl sm:text-2xl font-black tracking-tight">
+              <h2 className="text-base sm:text-2xl font-black tracking-tight break-words min-w-0">
                 स्कूल लाइव स्टूडियो व वीडियो हब
               </h2>
               {liveLectures.length > 0 && (
-                <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-500 text-white font-black text-[10px] uppercase tracking-wider animate-pulse shadow-md">
+                <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-600 text-white font-black text-[10px] uppercase tracking-wider animate-pulse shadow-md shrink-0">
                   <span className="w-2 h-2 rounded-full bg-white" />
                   <span>{liveLectures.length} Live Now</span>
                 </span>
               )}
             </div>
-            <p className="text-xs sm:text-sm text-rose-100/90 max-w-2xl leading-relaxed">
+            <p className="text-xs sm:text-sm text-rose-200 max-w-2xl leading-relaxed break-words">
               YouTube Live का लिंक डालें, क्लास में लाइव चलेगा। लाइव खत्म होने पर YouTube अपने आप इसे क्लास आर्काइव या यूनिवर्सल वीडियो में सेव कर देगा!
             </p>
           </div>
 
           {canEdit && (
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
               <button
                 type="button"
                 onClick={() => handleOpenAdd(true)}
-                className="px-4 py-2.5 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 shadow-lg shadow-red-600/30 active:scale-95 transition cursor-pointer"
+                className="flex-1 sm:flex-initial justify-center px-3.5 sm:px-4 py-2.5 bg-red-600 hover:bg-red-500 text-white rounded-xl text-xs sm:text-sm font-black flex items-center gap-1.5 shadow-lg shadow-red-600/30 active:scale-95 transition cursor-pointer whitespace-nowrap"
               >
-                <Radio className="w-4 h-4 text-white animate-pulse" />
+                <Radio className="w-4 h-4 text-white animate-pulse shrink-0" />
                 <span>+ Go Live (लाइव शुरू करें)</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => handleOpenAdd(false)}
-                className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                className="flex-1 sm:flex-initial justify-center px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
               >
-                <Plus className="w-4 h-4" />
+                <Plus className="w-4 h-4 shrink-0" />
                 <span>+ रिकॉर्डेड वीडियो</span>
               </button>
             </div>
@@ -653,19 +653,21 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
       </div>
 
       {/* ── 3 CORE WORKFLOW TABS (LIVE NOW / RECORDED ARCHIVE / UNIVERSAL) ── */}
-      <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 overflow-x-auto">
+      <div className="w-full max-w-full min-w-0 flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 overflow-x-auto no-scrollbar">
         <button
           type="button"
           onClick={() => setActiveTab("LIVE")}
-          className={`px-4 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition cursor-pointer shrink-0 border ${
+          className={`px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-1.5 sm:gap-2 transition cursor-pointer shrink-0 whitespace-nowrap border ${
             activeTab === "LIVE"
               ? "bg-red-600 text-white border-red-600 shadow-md shadow-red-600/20"
               : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-red-50"
           }`}
         >
-          <span className={`w-2.5 h-2.5 rounded-full ${liveLectures.length > 0 ? "bg-red-400 animate-ping" : "bg-slate-400"}`} />
+          <span className={`w-2 h-2 rounded-full ${liveLectures.length > 0 ? "bg-red-400 animate-ping" : "bg-slate-400"}`} />
           <span>🔴 लाइव क्लासेज (Live Now)</span>
-          <span className="px-2 py-0.5 rounded-full text-[10px] bg-black/20 text-white font-bold">
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+            activeTab === "LIVE" ? "bg-black/25 text-white" : "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200"
+          }`}>
             {liveLectures.length}
           </span>
         </button>
@@ -673,13 +675,13 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
         <button
           type="button"
           onClick={() => setActiveTab("RECORDED")}
-          className={`px-4 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition cursor-pointer shrink-0 border ${
+          className={`px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-1.5 sm:gap-2 transition cursor-pointer shrink-0 whitespace-nowrap border ${
             activeTab === "RECORDED"
               ? "bg-indigo-600 text-white border-indigo-600 shadow-md shadow-indigo-600/20"
               : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100"
           }`}
         >
-          <Video className="w-4 h-4" />
+          <Video className="w-4 h-4 shrink-0" />
           <span>📼 रिकॉर्डेड लेक्चर्स (Class Archive)</span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
             activeTab === "RECORDED"
@@ -693,15 +695,19 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
         <button
           type="button"
           onClick={() => setActiveTab("UNIVERSAL")}
-          className={`px-4 py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-2 transition cursor-pointer shrink-0 border ${
+          className={`px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl font-black text-xs sm:text-sm flex items-center gap-1.5 sm:gap-2 transition cursor-pointer shrink-0 whitespace-nowrap border ${
             activeTab === "UNIVERSAL"
               ? "bg-purple-600 text-white border-purple-600 shadow-md shadow-purple-600/20"
               : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-purple-50"
           }`}
         >
-          <Globe className="w-4 h-4 text-purple-400" />
+          <Globe className="w-4 h-4 shrink-0 text-purple-400" />
           <span>🌐 यूनिवर्सल स्कूल वीडियो (All School)</span>
-          <span className="px-2 py-0.5 rounded-full text-[10px] bg-purple-100 dark:bg-purple-900 text-purple-800 dark:text-purple-200 font-bold">
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+            activeTab === "UNIVERSAL"
+              ? "bg-white/20 text-white"
+              : "bg-purple-100 dark:bg-purple-900 text-purple-800 dark:text-purple-200"
+          }`}>
             {universalLectures.length}
           </span>
         </button>
@@ -709,16 +715,16 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
 
       {/* ── TAB 1: LIVE NOW VIEW ── */}
       {activeTab === "LIVE" && (
-        <div className="space-y-4">
+        <div className="space-y-4 w-full min-w-0">
           {liveLectures.length === 0 ? (
-            <div className="bg-white dark:bg-slate-800 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-3xl p-10 text-center space-y-3">
-              <div className="w-16 h-16 rounded-full bg-red-100 dark:bg-red-950/40 text-red-500 flex items-center justify-center mx-auto text-2xl">
+            <div className="w-full min-w-0 bg-white dark:bg-slate-800 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-2xl sm:rounded-3xl px-4 py-8 sm:p-10 text-center space-y-3">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-red-100 dark:bg-red-950/40 text-red-500 flex items-center justify-center mx-auto text-2xl">
                 📡
               </div>
               <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
                 अभी कोई लाइव क्लास नहीं चल रही है
               </h3>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
+              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
                 जब शिक्षक या स्कूल एडमिन YouTube Live का लिंक डालेंगे, तब लाइव वीडियो यहाँ तुरंत दिखाई देगा और छात्रों को मोबाइल पर नोटिफिकेशन मिल जाएगा।
               </p>
               {canEdit && (
@@ -856,24 +862,24 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
 
       {/* ── TAB 2: RECORDED CLASS LECTURES VIEW ── */}
       {activeTab === "RECORDED" && (
-        <div className="space-y-4">
+        <div className="space-y-4 w-full min-w-0">
           {/* Class & Month Selector Bar */}
-          <div className="bg-white dark:bg-slate-800 rounded-3xl p-4 sm:p-5 shadow-sm border border-slate-200 dark:border-slate-700 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="w-full min-w-0 overflow-hidden bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl p-3.5 sm:p-5 shadow-sm border border-slate-200 dark:border-slate-700 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
               {/* Class Selector Pills (Hidden in Student View — Locked strictly to Student's Class) */}
               {!isStudentLocked ? (
-                <div className="space-y-1.5 flex-1 min-w-0">
+                <div className="space-y-1.5 w-full flex-1 min-w-0">
                   <span className="text-xs font-bold text-slate-500 flex items-center gap-1.5">
-                    <BookOpen className="w-3.5 h-3.5 text-indigo-500" />
+                    <BookOpen className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                     <span>कक्षा चुनें (Select Class):</span>
                   </span>
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar w-full max-w-full min-w-0">
                     {deduplicatedClasses.map(cls => (
                       <button
                         key={cls.id}
                         type="button"
                         onClick={() => setSelectedClassId(cls.id)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer border ${
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer border ${
                           selectedClassGroup?.id === cls.id
                             ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
                             : "bg-slate-50 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-600 hover:bg-slate-100"
@@ -901,25 +907,25 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
               )}
 
               {/* Search Bar */}
-              <div className="relative w-full sm:w-64 shrink-0">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <div className="relative w-full sm:w-64 min-w-0 shrink-0">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                 <input
                   type="text"
                   placeholder="विषय या टॉपिक खोजें..."
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-800 dark:text-white"
+                  className="w-full min-w-0 pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-800 dark:text-white"
                 />
               </div>
             </div>
 
             {/* Month-wise Tabs */}
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-700 space-y-1.5">
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-700 space-y-1.5 min-w-0">
               <span className="text-xs font-bold text-slate-500 flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5 text-red-500" />
+                <Calendar className="w-3.5 h-3.5 text-red-500 shrink-0" />
                 <span>महीना चुनें (Month-wise Archive):</span>
               </span>
-              <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-12 gap-1.5">
+              <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-1.5 w-full min-w-0">
                 {MONTH_NAMES.map(m => {
                   const isSelected = selectedMonth === m.key;
                   const countInMonth = classRecordedBaseLectures.filter(l => l.date && l.date.slice(5, 7) === m.key).length;
@@ -928,14 +934,14 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
                       key={m.key}
                       type="button"
                       onClick={() => setSelectedMonth(m.key)}
-                      className={`py-1.5 px-2 rounded-xl text-xs font-bold transition flex flex-col items-center justify-center border cursor-pointer ${
+                      className={`py-1.5 px-1.5 sm:px-2 rounded-xl text-xs font-bold transition flex flex-col items-center justify-center border cursor-pointer min-w-0 ${
                         isSelected
                           ? "bg-red-600 text-white border-red-600 shadow-sm"
                           : "bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-red-50"
                       }`}
                     >
-                      <span>{m.name.slice(0, 3)}</span>
-                      <span className={`text-[9px] font-mono mt-0.5 ${isSelected ? "text-red-100" : "text-slate-400"}`}>
+                      <span className="truncate">{m.name.slice(0, 3)}</span>
+                      <span className={`text-[9px] font-mono tabular-nums mt-0.5 ${isSelected ? "text-red-100" : "text-slate-400"}`}>
                         {countInMonth} vid
                       </span>
                     </button>
@@ -946,21 +952,22 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
           </div>
 
           {/* Recorded Lectures Grid */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-black text-slate-800 dark:text-white flex items-center gap-2">
-                <Video className="w-4 h-4 text-red-500" />
-                <span>{selectedClass?.name || "Class"} - रिकॉर्डेड वीडियो लेक्चर्स ({dateLectures.length})</span>
+          <div className="space-y-3 w-full min-w-0">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <h3 className="text-xs sm:text-sm font-black text-slate-800 dark:text-white flex items-center gap-2 min-w-0">
+                <Video className="w-4 h-4 text-red-500 shrink-0" />
+                <span className="truncate">{selectedClass?.name || "Class"} - रिकॉर्डेड वीडियो लेक्चर्स ({dateLectures.length})</span>
               </h3>
             </div>
 
             {dateLectures.length === 0 ? (
-              <div className="bg-white dark:bg-slate-800 rounded-3xl p-8 text-center text-slate-500 text-xs border border-dashed border-slate-200 dark:border-slate-700 space-y-2">
-                <p>इस महीने या क्लास में अभी कोई रिकॉर्डेड लेक्चर नहीं है।</p>
+              <div className="w-full min-w-0 bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl px-4 py-8 text-center text-slate-500 text-xs border border-dashed border-slate-200 dark:border-slate-700 space-y-2.5">
+                <p className="leading-relaxed">इस महीने या क्लास में अभी कोई रिकॉर्डेड लेक्चर नहीं है।</p>
                 {canEdit && (
                   <button
+                    type="button"
                     onClick={() => handleOpenAdd(false)}
-                    className="px-4 py-2 bg-red-600 text-white font-bold rounded-xl text-xs cursor-pointer shadow"
+                    className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl text-xs cursor-pointer shadow"
                   >
                     + रिकॉर्डेड वीडियो जोड़ें
                   </button>
@@ -1073,17 +1080,17 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
 
       {/* ── TAB 3: UNIVERSAL SCHOOL VIDEO ARCHIVE ── */}
       {activeTab === "UNIVERSAL" && (
-        <div className="space-y-4">
-          <div className="bg-gradient-to-r from-purple-900 via-indigo-900 to-slate-900 rounded-3xl p-5 text-white shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <Globe className="w-5 h-5 text-purple-300" />
-                <h3 className="text-lg font-black text-white">यूनिवर्सल स्कूल वीडियो लाइब्रेरी</h3>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-purple-500/30 text-purple-200 border border-purple-400/30">
-                  Visible to All Students &amp; Staff
+        <div className="space-y-4 w-full min-w-0">
+          <div className="w-full min-w-0 overflow-hidden bg-gradient-to-r from-purple-900 via-indigo-900 to-slate-900 rounded-2xl sm:rounded-3xl p-4 sm:p-5 text-white shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <Globe className="w-5 h-5 text-purple-300 shrink-0" />
+                <h3 className="text-base sm:text-lg font-black text-white break-words">यूनिवर्सल स्कूल वीडियो लाइब्रेरी</h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-purple-600 text-white shrink-0">
+                  All Students &amp; Staff
                 </span>
               </div>
-              <p className="text-xs text-purple-100/80 mt-1 max-w-xl">
+              <p className="text-xs text-purple-200 mt-1 max-w-xl break-words leading-relaxed">
                 स्कूल असेंबली, वार्षिकोत्सव (Annual Function), विशेष घोषणाएं और मार्गदर्शन वीडियो जो सभी कक्षाओं के बच्चों और शिक्षकों के लिए उपलब्ध हैं।
               </p>
             </div>
@@ -1095,7 +1102,7 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
                   handleOpenAdd(false);
                   setFormIsUniversal(true);
                 }}
-                className="px-4 py-2.5 bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs rounded-xl shadow cursor-pointer shrink-0"
+                className="w-full sm:w-auto px-4 py-2.5 bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs rounded-xl shadow cursor-pointer shrink-0 whitespace-nowrap"
               >
                 + यूनिवर्सल वीडियो जोड़ें
               </button>
@@ -1103,7 +1110,7 @@ export const ClassroomVideoArchive: React.FC<Props> = ({
           </div>
 
           {universalLectures.length === 0 ? (
-            <div className="bg-white dark:bg-slate-800 rounded-3xl p-8 text-center text-slate-500 text-xs border border-dashed border-slate-200 dark:border-slate-700">
+            <div className="w-full min-w-0 bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl px-4 py-8 text-center text-slate-500 text-xs border border-dashed border-slate-200 dark:border-slate-700">
               अभी कोई यूनिवर्सल वीडियो नहीं है। ऊपर दिए गए बटन से कॉमन स्कूल वीडियो जोड़ें।
             </div>
           ) : (

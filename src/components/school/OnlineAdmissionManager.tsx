@@ -1071,28 +1071,53 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
   // Alias classes so all existing references use the live real classes of this school
   const classes = classesList;
 
+  const setClassesListIfChanged = (nextRaw: SchoolClass[]) => {
+    setClassesList((prev) => {
+      if (prev === nextRaw) return prev;
+      if (
+        prev.length === nextRaw.length &&
+        prev.every((c, idx) => {
+          const n = nextRaw[idx];
+          return (
+            n &&
+            c.id === n.id &&
+            c.name === n.name &&
+            c.section === n.section &&
+            c.defaultFee === n.defaultFee &&
+            c.sessionId === n.sessionId &&
+            c.updatedAt === n.updatedAt &&
+            c.feeStructure === n.feeStructure
+          );
+        })
+      ) {
+        return prev;
+      }
+      return nextRaw;
+    });
+  };
+
   // Real-time synchronization: when school admin creates/updates/deletes a class, it updates immediately!
   useEffect(() => {
     const syncClasses = () => {
       if (propClasses && propClasses.length > 0) {
         const realProp = filterClassesForActiveSession(propClasses);
         if (realProp.length > 0) {
-          setClassesList(normalizeSchoolClassesList(realProp));
+          setClassesListIfChanged(normalizeSchoolClassesList(realProp));
           return;
         }
       }
       const local = getLocalClasses(school.id);
       const realLocal = filterClassesForActiveSession(local);
       if (realLocal.length > 0) {
-        setClassesList(normalizeSchoolClassesList(realLocal));
+        setClassesListIfChanged(normalizeSchoolClassesList(realLocal));
         return;
       }
       if (shouldUseDemoForSchool(school.id)) {
-        setClassesList(normalizeSchoolClassesList(local.length > 0 ? local : (propClasses || [])));
+        setClassesListIfChanged(normalizeSchoolClassesList(local.length > 0 ? local : (propClasses || [])));
       } else if (isLifeMakerSchool(school)) {
-        setClassesList(normalizeSchoolClassesList([]));
+        setClassesListIfChanged(normalizeSchoolClassesList([]));
       } else {
-        setClassesList([]);
+        setClassesListIfChanged([]);
       }
     };
     syncClasses();
@@ -1100,13 +1125,13 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
     const unsub = subscribeToClasses(school.id, activeSession?.id || "", (latest) => {
       const real = filterClassesForActiveSession(latest);
       if (real.length > 0) {
-        setClassesList(normalizeSchoolClassesList(real));
+        setClassesListIfChanged(normalizeSchoolClassesList(real));
       } else if (shouldUseDemoForSchool(school.id)) {
-        setClassesList(normalizeSchoolClassesList(latest));
+        setClassesListIfChanged(normalizeSchoolClassesList(latest));
       } else if (isLifeMakerSchool(school)) {
-        setClassesList(normalizeSchoolClassesList([]));
+        setClassesListIfChanged(normalizeSchoolClassesList([]));
       } else {
-        setClassesList([]);
+        setClassesListIfChanged([]);
       }
     });
 
@@ -1322,13 +1347,15 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
 
   useEffect(() => {
     setClassFeeDrafts((prev) => {
+      let changed = false;
       const next: Record<string, ClassFeeStructure> = { ...prev };
       classesList.forEach((cls) => {
         if (!next[cls.id]) {
           next[cls.id] = buildClassFeeDraft(cls);
+          changed = true;
         }
       });
-      return next;
+      return changed ? next : prev;
     });
   }, [classesList]);
 
@@ -2236,7 +2263,8 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         const n = parseInt(String(s.rollNo || "").replace(/\D/g, ""), 10);
         return !isNaN(n) && n > m ? n : m;
       }, 0);
-      setAdminRollNo(String(maxRoll + 1));
+      const nextRollVal = String(maxRoll + 1);
+      setAdminRollNo((prev) => (prev === nextRollVal ? prev : nextRollVal));
 
       // Default monthly tuition fee
       const defMonthly = Number(
@@ -2245,7 +2273,8 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           getPosterFeeRowForClass(selectedCls.name)?.tuitionFee ??
           0
       );
-      setAdminMonthlyFee(String(defMonthly));
+      const nextMonthlyVal = String(defMonthly);
+      setAdminMonthlyFee((prev) => (prev === nextMonthlyVal ? prev : nextMonthlyVal));
 
       // Default total payable (including Re-Admission Back Due if toggled ON; Entrance Merit Off applies strictly to Term 1 Pay Now)
       const entArg =
@@ -2290,10 +2319,11 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           : null,
       });
       if (!adminPaidManual) {
-        setAdminPaidAmount(String(planSummary.term1PayNow));
+        const nextPaidVal = String(planSummary.term1PayNow);
+        setAdminPaidAmount((prev) => (prev === nextPaidVal ? prev : nextPaidVal));
       }
     } catch {
-      setAdminRollNo("1");
+      setAdminRollNo((prev) => (prev === "1" ? prev : "1"));
     }
   }, [
     form.classId,
@@ -2308,7 +2338,6 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
     entrancePrefillDiscountCancelled,
     effectiveTargetClasses,
     classesList,
-    classes,
     adminPaidManual,
     adminIncludeAdvanceTuition,
     adminPaymentPlan,
@@ -2453,8 +2482,11 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
     return () => window.clearInterval(timer);
   }, [isAdmin, school?.id, paymentSubmittedNotice, submittedApp?.status, parentApplications]);
 
+  const onStudentEnrolledAndLinkRef = useRef(onStudentEnrolledAndLink);
+  onStudentEnrolledAndLinkRef.current = onStudentEnrolledAndLink;
+
   useEffect(() => {
-    if (isAdmin || !submittedApp?.id || !onStudentEnrolledAndLink) return;
+    if (isAdmin || !submittedApp?.id || !onStudentEnrolledAndLinkRef.current) return;
     const latest = applications.find((a) => a.id === submittedApp.id);
     if (!latest || latest.status !== "approved") return;
     if (autoJumpedAppIdsRef.current.has(latest.id)) return;
@@ -2472,7 +2504,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           if (cancelled) return;
           setJumpingToPortalApp(null);
           setPaymentSubmittedNotice(false);
-          onStudentEnrolledAndLink(studentRecord);
+          onStudentEnrolledAndLinkRef.current?.(studentRecord);
         }, 700);
       })
       .catch(() => {
@@ -2482,7 +2514,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [applications, isAdmin, submittedApp?.id, onStudentEnrolledAndLink]);
+  }, [applications, isAdmin, submittedApp?.id]);
 
   const fetchApplications = async () => {
     setLoading(true);

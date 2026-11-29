@@ -350,6 +350,25 @@ export const saveFcmToken = async (
       }
     }
 
+    // Also mirror directly through backend API so Supabase/RTDB stays synced even if RTDB rules or cache lag
+    if (typeof fetch === 'function') {
+      void fetch('/api/fcm/register-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId,
+          studentId: studentId || Array.from(studentIdsToAlias)[0] || '',
+          studentIds: Array.from(studentIdsToAlias),
+          schoolId,
+          classId,
+          className,
+          platform,
+          token,
+          deviceId,
+        }),
+      }).catch(() => {});
+    }
+
     // Save in Firestore
     if (platform === 'pwa') {
       const userDoc = doc(db, 'users', safeUserId);
@@ -389,7 +408,6 @@ export const syncNativeAndroidIdentity = async (
 ): Promise<void> => {
   if (typeof window === 'undefined') return;
   const bridge = (window as any).LifeMakerAndroid;
-  if (!bridge) return;
 
   try {
     const opts =
@@ -447,25 +465,44 @@ export const syncNativeAndroidIdentity = async (
     } catch {}
 
     const extraList = Array.from(studentIdSet).filter(Boolean);
+    let authToken = '';
+    try {
+      if (auth?.currentUser) {
+        authToken = await auth.currentUser.getIdToken().catch(() => '');
+      }
+    } catch {}
+
     const payload = {
       userId,
       schoolId,
       classId,
       className,
       studentIds: extraList,
+      ...(authToken ? { authToken } : {}),
     };
 
-    if (typeof bridge.syncIdentity === 'function') {
+    if (bridge && typeof bridge.syncIdentity === 'function') {
       bridge.syncIdentity(JSON.stringify(payload));
     }
+    if (bridge && authToken && typeof bridge.setFirebaseAuthToken === 'function') {
+      bridge.setFirebaseAuthToken(authToken);
+    }
 
-    if (typeof bridge.getNativeFcmToken === 'function') {
+    if (bridge && typeof bridge.getNativeFcmToken === 'function') {
       const nativeToken = String(bridge.getNativeFcmToken() || '').trim();
       if (nativeToken) {
         const syncTargets = Array.from(new Set([userId, ...extraList].filter(Boolean)));
         await Promise.allSettled(syncTargets.map((tid) => saveFcmToken(tid, nativeToken, 'android_native')));
       }
     }
+
+    // Also sync PWA FCM token aliases whenever studentIds expand after StudentSchoolPanel loads
+    try {
+      const storedPwaToken = String(localStorage.getItem('nst_fcm_token') || '').trim();
+      if (storedPwaToken && userId && extraList.length > 0) {
+        await saveFcmToken(userId, storedPwaToken, 'pwa');
+      }
+    } catch {}
   } catch (err) {
     console.warn('[NotificationManager] Native Android sync warning:', err);
   }

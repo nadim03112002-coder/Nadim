@@ -23,6 +23,7 @@ import {
   ShoppingBag,
   X,
   CheckSquare,
+  ChevronDown,
 } from "lucide-react";
 import type {
   ClassFeeStructure,
@@ -37,7 +38,7 @@ import type {
   SettledFeeHeadRecord,
   WaivedFeeHeadRecord,
 } from "../../school-types";
-import { sortSchoolClasses } from "../../school-types";
+import { resolveSchoolSignatory, sortSchoolClasses } from "../../school-types";
 import {
   getLocalFees,
   getLocalStudents,
@@ -63,6 +64,15 @@ import {
 } from "../../utils/feeTermScheduler";
 import { formatMonthLabel } from "../../utils/feeFifoAllocation";
 import { printElementInIframe } from "./AdmissionFormPrintModal";
+import {
+  formatAcademicSession,
+  getSavedSchoolLogo,
+  getVisibleSchoolRegNo,
+  numberToIndianWords,
+} from "./feeReceiptUtils";
+import { buildFeeReceiptQrUrl } from "../../utils/qrVerifyUrl";
+import { computeClassAdmissionOfferBreakdown } from "../../utils/admissionOfferUtils";
+import { resolveEffectiveClassForAdmission } from "../../utils/schoolFeeChart2027";
 
 interface Props {
   school: School;
@@ -71,6 +81,8 @@ interface Props {
   sessionId?: string;
   actorName?: string;
   isAdmin?: boolean;
+  initialTab?: KitWorkspaceTab;
+  initialStudentId?: string;
   onBack?: () => void;
   onOpenTermPlanner?: () => void;
   onSchoolUpdated?: (patch: Partial<School>) => void;
@@ -94,14 +106,31 @@ interface KitReceiptSnapshot {
   receiptNo: string;
   linkedFeeReceiptNo: string;
   date: string;
+  studentId: string;
   studentName: string;
+  fatherName: string;
+  phone: string;
   className: string;
   rollNo: string;
   admissionNo: string;
   paymentMode: string;
   deliveredImmediately: boolean;
-  items: Array<{ label: string; amount: number }>;
+  items: Array<{
+    label: string;
+    grossAmount: number;
+    discountAmount: number;
+    paidAmount: number;
+    paidDate: string;
+  }>;
+  totalGross: number;
+  totalDiscount: number;
   totalAmount: number;
+  remainingBalanceAfter: number;
+  pendingItems: Array<{
+    label: string;
+    amount: number;
+    categoryLabel: string;
+  }>;
   collectedBy: string;
 }
 
@@ -111,6 +140,9 @@ export const AdmissionKitManager: React.FC<Props> = ({
   classes = [],
   sessionId,
   actorName = "Admin",
+  isAdmin = true,
+  initialTab = "one_time",
+  initialStudentId = "",
   onBack,
   onOpenTermPlanner,
   onSchoolUpdated,
@@ -120,7 +152,7 @@ export const AdmissionKitManager: React.FC<Props> = ({
   const sortedClasses = useMemo(() => sortSchoolClasses(classes || []), [classes]);
   const classMap = useMemo(() => new Map(sortedClasses.map((c) => [c.id, c])), [sortedClasses]);
 
-  const [activeTab, setActiveTab] = useState<KitWorkspaceTab>("tracker");
+  const [activeTab, setActiveTab] = useState<KitWorkspaceTab>(initialTab || "one_time");
   const [feeHistory, setFeeHistory] = useState<MonthlyFee[]>(() => {
     try {
       return getLocalFees(school?.id) || [];
@@ -552,13 +584,23 @@ export const AdmissionKitManager: React.FC<Props> = ({
   // ── TAB 2: ONE-TIME PAYMENT & CLASS DEFAULT KIT RATES ────────────────────────
   const [rateDraft, setRateDraft] = useState<Record<string, Record<string, number>>>({});
   const [savingRates, setSavingRates] = useState(false);
+  const [rateSelectedClassId, setRateSelectedClassId] = useState<string>("");
+  const [expandedDevBreakupKey, setExpandedDevBreakupKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!rateSelectedClassId && sortedClasses.length > 0) {
+      setRateSelectedClassId(sortedClasses[0].id);
+    }
+  }, [sortedClasses, rateSelectedClassId]);
 
   useEffect(() => {
     const init: Record<string, Record<string, number>> = {};
     ADMISSION_KIT_ITEMS.forEach((kit) => {
       init[kit.headKey] = {};
       sortedClasses.forEach((cls) => {
-        init[kit.headKey][cls.id] = getOneTimeKitRateForClass(cls, kit.headKey, liveSchool);
+        const effCls = resolveEffectiveClassForAdmission(cls, liveSchool);
+        const resolved = getOneTimeKitRateForClass(effCls, kit.headKey, liveSchool);
+        init[kit.headKey][cls.id] = resolved > 0 ? resolved : kit.defaultFallbackRate;
       });
     });
     setRateDraft(init);
@@ -609,7 +651,7 @@ export const AdmissionKitManager: React.FC<Props> = ({
   };
 
   // Counter One-Time Collection State
-  const [counterStudentId, setCounterStudentId] = useState<string>("");
+  const [counterStudentId, setCounterStudentId] = useState<string>(initialStudentId || "");
   const [counterSearch, setCounterSearch] = useState<string>("");
   const [selectedHeadKeys, setSelectedHeadKeys] = useState<Record<string, boolean>>({});
   const [paymentMode, setPaymentMode] = useState<"cash" | "online_upi" | "card">("cash");
@@ -618,6 +660,15 @@ export const AdmissionKitManager: React.FC<Props> = ({
   const [collectingFee, setCollectingFee] = useState<boolean>(false);
   const [lastReceipt, setLastReceipt] = useState<KitReceiptSnapshot | null>(null);
   const receiptPrintRef = useRef<HTMLDivElement>(null);
+  const pendingPrintRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (initialStudentId) {
+      setCounterStudentId(initialStudentId);
+      setActiveTab("one_time");
+      setSelectedHeadKeys({});
+    }
+  }, [initialStudentId]);
 
   const counterStudent = useMemo(
     () => mergedStudents.find((s) => s.id === counterStudentId) || null,
@@ -647,11 +698,27 @@ export const AdmissionKitManager: React.FC<Props> = ({
           (st.fatherName || "").toLowerCase().includes(q)
         );
       })
-      .slice(0, 40);
-  }, [mergedStudents, counterSearch]);
+      .map((st) => {
+        const cls = classMap.get(st.classId);
+        const bd = getStudentStorePendingBreakdown({
+          student: st,
+          classObj: cls,
+          school: liveSchool,
+          feeHistory,
+        });
+        const pendingRupees = bd.packageItems.reduce(
+          (s, x) => s + (x.isSettled ? 0 : x.remainingAmount),
+          0
+        );
+        return { student: st, pendingRupees, packageTotal: bd.packageTotal };
+      })
+      .sort((a, b) => b.pendingRupees - a.pendingRupees)
+      .slice(0, 50);
+  }, [mergedStudents, counterSearch, classMap, liveSchool, feeHistory]);
 
   const openStudentInCollector = (st: SchoolStudent) => {
     setCounterStudentId(st.id);
+    if (st.classId) setRateSelectedClassId(st.classId);
     setSelectedHeadKeys({});
     setCounterDiscount(0);
     setActiveTab("one_time");
@@ -660,8 +727,7 @@ export const AdmissionKitManager: React.FC<Props> = ({
   const selectedCounterHeads = useMemo(() => {
     if (!counterBreakdown) return [];
     const pool: StorePendingFeeHead[] = [
-      ...counterBreakdown.kitItems,
-      ...counterBreakdown.feeHeads,
+      ...counterBreakdown.packageItems,
       ...counterBreakdown.examTerms,
     ];
     return pool.filter((h) => !h.isSettled && h.remainingAmount > 0 && selectedHeadKeys[h.id]);
@@ -677,12 +743,78 @@ export const AdmissionKitManager: React.FC<Props> = ({
   const handleSelectAllPendingKitForStudent = () => {
     if (!counterBreakdown) return;
     const next: Record<string, boolean> = { ...selectedHeadKeys };
-    counterBreakdown.kitItems.forEach((k) => {
+    counterBreakdown.packageItems.forEach((k) => {
+      if (k.categoryType === "kit_item" && !k.isSettled && k.remainingAmount > 0) {
+        next[k.id] = true;
+      }
+    });
+    setSelectedHeadKeys(next);
+  };
+
+  const handleSelectAllPendingPackageForStudent = () => {
+    if (!counterBreakdown) return;
+    const next: Record<string, boolean> = {};
+    counterBreakdown.packageItems.forEach((k) => {
       if (!k.isSettled && k.remainingAmount > 0) {
         next[k.id] = true;
       }
     });
     setSelectedHeadKeys(next);
+  };
+
+  const handleToggleWaiveInCollector = async (head: StorePendingFeeHead) => {
+    if (!counterStudent || head.isSettled) return;
+    const hk = head.headKey || canonicalizeFeeHeadKey(head.label);
+    const opKey = `${counterStudent.id}_collect_waive_${hk}`;
+    setUpdatingDeliveryKey(opKey);
+    try {
+      const todayStr = new Date().toISOString().split("T")[0];
+      const nowIso = new Date().toISOString();
+      const nextWaived: Record<string, WaivedFeeHeadRecord> = {
+        ...(counterStudent.waivedFeeHeads || {}),
+        [hk]: {
+          waivedAmount: Math.max(0, head.remainingAmount),
+          fullWaived: true,
+          label: head.label,
+          reason: "Not Needed / Waived at Kit Counter",
+          date: todayStr,
+          by: actorName,
+        },
+      };
+      const nextSettled: Record<string, SettledFeeHeadRecord> = {
+        ...(counterStudent.settledFeeHeads || {}),
+        [hk]: {
+          ...(counterStudent.settledFeeHeads?.[hk] || { totalPaid: 0 }),
+          fullPaid: true,
+          waivedAmount: Math.max(0, head.remainingAmount),
+          targetCap: Math.max(head.amount, head.remainingAmount),
+          source: "kit_waived",
+          paidDate: todayStr,
+          updatedAt: nowIso,
+        },
+      };
+      const curAdmDue = Math.max(0, Number(counterStudent.admissionDueBalance || 0));
+      const nextAdmDue =
+        hk === "tuition_first_month"
+          ? curAdmDue
+          : Math.max(0, curAdmDue - Math.max(0, head.remainingAmount));
+
+      await persistStudentPatch(counterStudent, {
+        waivedFeeHeads: nextWaived,
+        settledFeeHeads: nextSettled,
+        admissionDueBalance: nextAdmDue,
+      });
+      setSelectedHeadKeys((prev) => {
+        const copy = { ...prev };
+        delete copy[head.id];
+        return copy;
+      });
+      toast.success(`"${head.label}" को Not Needed / Waived मार्क कर दिया गया।`);
+    } catch (err: any) {
+      toast.error(err?.message || "Waive अपडेट नहीं हो सका।");
+    } finally {
+      setUpdatingDeliveryKey(null);
+    }
   };
 
   const handleCompleteOneTimeKitPayment = async () => {
@@ -697,6 +829,8 @@ export const AdmissionKitManager: React.FC<Props> = ({
       const monthStr = todayStr.slice(0, 7);
       const receiptNo = `KIT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
       const linkedFeeReceiptNo = `KITF-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const payModeLabel =
+        paymentMode === "online_upi" ? "Online / UPI" : paymentMode === "card" ? "Card" : "Cash";
 
       // Distribute optional discount proportionally across selected items
       let remDisc = effectiveDiscount;
@@ -746,8 +880,7 @@ export const AdmissionKitManager: React.FC<Props> = ({
         note: `Admission Kit Counter #${receiptNo}${effectiveDiscount > 0 ? ` (Discount ₹${effectiveDiscount})` : ""}`,
         ...(appliedTermFees.length > 0 ? { appliedTermFees } : {}),
         payModeInfo: {
-          payMode:
-            paymentMode === "online_upi" ? "Online / UPI" : paymentMode === "card" ? "Card" : "Cash",
+          payMode: payModeLabel,
           date: todayStr,
           bank: "Admission Kit Counter",
           number: receiptNo,
@@ -760,6 +893,8 @@ export const AdmissionKitManager: React.FC<Props> = ({
           con: itemDisc,
           paid: paidAmt,
           headKey: h.headKey,
+          paidDate: todayStr,
+          receiptNo,
         })),
       });
 
@@ -775,7 +910,8 @@ export const AdmissionKitManager: React.FC<Props> = ({
       const nextPaidCampaignIds = new Set<string>(counterStudent.paidCampaignIds || []);
       let nextAdvancePaid = Boolean(counterStudent.advanceMonthlyFeePaid);
       let nextAdvanceDue = counterStudent.advanceMonthlyFeeDue;
-      let nextAdmDue = Math.max(0, Number(counterStudent.admissionDueBalance || 0));
+      const initialAdmDue = Math.max(0, Number(counterStudent.admissionDueBalance || 0));
+      let nextAdmDue = initialAdmDue;
 
       itemAllocations.forEach(({ head: h, dueAmt, itemDisc, paidAmt }) => {
         const hk = h.headKey || canonicalizeFeeHeadKey(h.label);
@@ -789,6 +925,8 @@ export const AdmissionKitManager: React.FC<Props> = ({
           ...(totalWaived > 0 ? { waivedAmount: totalWaived } : {}),
           targetCap: cap,
           source: "admission_kit_hub",
+          paidDate: todayStr,
+          receiptNo,
           updatedAt: nowIso,
         };
         if (markDeliveredNow && h.categoryType === "kit_item") {
@@ -809,6 +947,25 @@ export const AdmissionKitManager: React.FC<Props> = ({
         }
       });
 
+      const admDueReduced = Math.max(0, initialAdmDue - nextAdmDue);
+      const nextAdmPaidTotal =
+        admDueReduced > 0
+          ? Number(counterStudent.admissionPaidAmount || 0) + selectedCounterTotal
+          : counterStudent.admissionPaidAmount;
+      const nextAdmHistory =
+        admDueReduced > 0
+          ? [
+              ...(counterStudent.admissionBalanceHistory || []),
+              {
+                date: todayStr,
+                paidAmount: selectedCounterTotal,
+                remainingDue: nextAdmDue,
+                receiptNo,
+                paymentMode: payModeLabel,
+              },
+            ]
+          : counterStudent.admissionBalanceHistory;
+
       const purchaseRecord: PostAdmissionPurchaseRecord = stripUndefinedDeep({
         id: `pur_${Date.now()}`,
         date: todayStr,
@@ -827,8 +984,7 @@ export const AdmissionKitManager: React.FC<Props> = ({
         totalGross: selectedCounterGross,
         totalDiscount: effectiveDiscount,
         totalPaid: selectedCounterTotal,
-        paymentMode:
-          paymentMode === "online_upi" ? "Online / UPI" : paymentMode === "card" ? "Card" : "Cash",
+        paymentMode: payModeLabel,
         linkedFeeReceiptNo,
         updatedAt: nowIso,
       });
@@ -840,24 +996,59 @@ export const AdmissionKitManager: React.FC<Props> = ({
         advanceMonthlyFeePaid: nextAdvancePaid,
         ...(nextAdvanceDue !== undefined ? { advanceMonthlyFeeDue: nextAdvanceDue } : {}),
         admissionDueBalance: nextAdmDue,
+        ...(nextAdmPaidTotal !== undefined ? { admissionPaidAmount: nextAdmPaidTotal } : {}),
+        ...(nextAdmHistory ? { admissionBalanceHistory: nextAdmHistory } : {}),
         postAdmissionPurchases: [...(counterStudent.postAdmissionPurchases || []), purchaseRecord],
       };
 
-      await persistStudentPatch(counterStudent, patch);
+      const updatedStudentObj = await persistStudentPatch(counterStudent, patch);
+
+      // Compute remaining unpaid Admission/Kit heads AFTER this transaction for the Pending Balance Slip
+      const postBreakdown = getStudentStorePendingBreakdown({
+        student: updatedStudentObj,
+        classObj: counterStudentClass,
+        school: liveSchool,
+        feeHistory: [feeRec, ...feeHistory],
+      });
+      const pendingItemsList = postBreakdown.packageItems
+        .filter((p) => !p.isSettled && p.remainingAmount > 0)
+        .map((p) => ({
+          label: p.label,
+          amount: p.remainingAmount,
+          categoryLabel:
+            p.categoryType === "kit_item"
+              ? "Admission Kit"
+              : p.headKey === "admission_balance_remainder"
+              ? "Admission Balance"
+              : "Admission Package Head",
+        }));
+      const remainingBalanceAfter = pendingItemsList.reduce((s, it) => s + Number(it.amount || 0), 0);
 
       setLastReceipt({
         receiptNo,
         linkedFeeReceiptNo,
         date: todayStr,
+        studentId: counterStudent.id,
         studentName: counterStudent.name,
+        fatherName: counterStudent.fatherName || "—",
+        phone: counterStudent.phone || counterStudent.fatherPhone || "—",
         className: counterStudentClass?.name || counterStudent.className || "Class",
         rollNo: counterStudent.rollNo || "—",
         admissionNo: counterStudent.admissionNo || "—",
-        paymentMode:
-          paymentMode === "online_upi" ? "Online / UPI" : paymentMode === "card" ? "Card" : "Cash",
+        paymentMode: payModeLabel,
         deliveredImmediately: markDeliveredNow,
-        items: itemAllocations.map(({ head: h, paidAmt }) => ({ label: h.label, amount: paidAmt })),
+        items: itemAllocations.map(({ head: h, dueAmt, itemDisc, paidAmt }) => ({
+          label: h.label,
+          grossAmount: dueAmt,
+          discountAmount: itemDisc,
+          paidAmount: paidAmt,
+          paidDate: todayStr,
+        })),
+        totalGross: selectedCounterGross,
+        totalDiscount: effectiveDiscount,
         totalAmount: selectedCounterTotal,
+        remainingBalanceAfter,
+        pendingItems: pendingItemsList,
         collectedBy: actorName,
       });
       setSelectedHeadKeys({});
@@ -1044,77 +1235,68 @@ export const AdmissionKitManager: React.FC<Props> = ({
             )}
             <div className="min-w-0">
               <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
-                Admission Kit &amp; Term Control
+                Admission Package &amp; Kit Counter
               </h1>
               <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                <span>{sortedClasses.length} Classes</span>
+                <span>Website Package Synced</span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">{sortedClasses.length} Classes</span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular-nums">{mergedStudents.length} Students</span>
-                <span aria-hidden="true">·</span>
-                <span className="tabular-nums">{activeSavedPlansList.length} Term Rules Active</span>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {onOpenTermPlanner && (
-              <button
-                type="button"
-                onClick={onOpenTermPlanner}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Fee Term Pages</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </button>
-            )}
+          {onOpenTermPlanner && (
             <button
               type="button"
-              onClick={() => setActiveTab("term_json")}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition"
+              onClick={onOpenTermPlanner}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <FileJson className="w-3.5 h-3.5" />
-              <span>JSON Term Setup</span>
+              <CalendarClock className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Exam &amp; Event Terms</span>
+              <span className="sm:hidden">Terms</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
-          </div>
+          )}
         </div>
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-5 space-y-5">
-        {/* Segmented Workspace Tabs */}
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto no-scrollbar print:hidden">
-          <button
-            type="button"
-            onClick={() => setActiveTab("tracker")}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
-              activeTab === "tracker"
-                ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-            }`}
-          >
-            Student Kit Tracker (किसका क्या मिला / बाकी)
-          </button>
+        {/* Clean Responsive Workspace Tabs (Fits mobile without clipping) */}
+        <div className="grid grid-cols-3 gap-1 p-1 bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl print:hidden">
           <button
             type="button"
             onClick={() => setActiveTab("one_time")}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+            className={`px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-semibold truncate transition cursor-pointer ${
               activeTab === "one_time"
                 ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs"
                 : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
             }`}
           >
-            Type 1 · One-Time Payment &amp; Kit Rates
+            📦 Kit Counter &amp; Slip
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("tracker")}
+            className={`px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-semibold truncate transition cursor-pointer ${
+              activeTab === "tracker"
+                ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs"
+                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+            }`}
+          >
+            🚚 Delivery Tracker
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("term_json")}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+            className={`px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-semibold truncate transition cursor-pointer ${
               activeTab === "term_json"
                 ? "bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs"
                 : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
             }`}
           >
-            Type 2 · Term-Wise JSON Schedule (12-Month)
+            📅 Term Rules
           </button>
         </div>
 
@@ -1642,96 +1824,15 @@ export const AdmissionKitManager: React.FC<Props> = ({
             ═══════════════════════════════════════════════════════════════════ */}
         {activeTab === "one_time" && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* Left / Top: Default Admission Kit Class-Wise Rate Table */}
-            <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-              <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                    One-Time Kit Rate Chart (Default)
-                  </h2>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    यहाँ से पूरे स्कूल के Admission Kit का Default रेट बदलें (JSON से भी सिंक होता है)
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSaveOneTimeClassRates}
-                  disabled={savingRates}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {savingRates ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Save className="w-3.5 h-3.5" />
-                  )}
-                  <span>Save Rates</span>
-                </button>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                      <th className="py-2.5 px-3 whitespace-nowrap">Class</th>
-                      {ADMISSION_KIT_ITEMS.map((k) => (
-                        <th key={k.headKey} className="py-2.5 px-2 whitespace-nowrap">
-                          {k.shortLabel}
-                        </th>
-                      ))}
-                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Total</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {sortedClasses.map((cls) => {
-                      const rowSum = ADMISSION_KIT_ITEMS.reduce(
-                        (s, k) => s + Number(rateDraft[k.headKey]?.[cls.id] ?? 0),
-                        0
-                      );
-                      return (
-                        <tr key={cls.id}>
-                          <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                            {cls.name}
-                          </td>
-                          {ADMISSION_KIT_ITEMS.map((k) => (
-                            <td key={k.headKey} className="py-1.5 px-1.5">
-                              <input
-                                type="number"
-                                min={0}
-                                value={rateDraft[k.headKey]?.[cls.id] ?? 0}
-                                onChange={(e) => {
-                                  const val = Math.max(0, Math.round(Number(e.target.value) || 0));
-                                  setRateDraft((prev) => ({
-                                    ...prev,
-                                    [k.headKey]: {
-                                      ...(prev[k.headKey] || {}),
-                                      [cls.id]: val,
-                                    },
-                                  }));
-                                }}
-                                className="w-16 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-xs font-semibold text-slate-900 dark:text-white"
-                              />
-                            </td>
-                          ))}
-                          <td className="py-2 px-3 text-right font-mono tabular-nums font-bold text-indigo-600 dark:text-indigo-400 whitespace-nowrap">
-                            ₹{rowSum}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Right / Bottom: Counter One-Time Student Collection & Issue */}
+            {/* Primary Left/Top: Counter Student Collection & Official Slip */}
             <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                    One-Time Counter Payment &amp; Kit Issue
+                    Admission &amp; Kit Counter (बकाया चुनें, जमा करें व Slip निकालें)
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    छात्र चुनें — केवल बाकी Kit/शुल्क का One-Time भुगतान लें, जो जमा होगा वह Term-Wise में ₹0 हो जाएगा
+                    छात्र चुनें — बचा हुआ Admission व Kit शुल्क यहीं से Item चुनकर जमा करें (Monthly फीस में नहीं जुड़ता)
                   </p>
                 </div>
               </div>
@@ -1748,14 +1849,9 @@ export const AdmissionKitManager: React.FC<Props> = ({
               </div>
 
               {!counterStudent ? (
-                <div className="max-h-72 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {counterCandidateList.map((st) => {
+                <div className="max-h-80 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {counterCandidateList.map(({ student: st, pendingRupees }) => {
                     const cls = classMap.get(st.classId);
-                    const isReg = isStudentRegOnlyOrPending({
-                      student: st,
-                      feeHistory,
-                      classObj: cls,
-                    });
                     return (
                       <button
                         key={st.id}
@@ -1772,17 +1868,15 @@ export const AdmissionKitManager: React.FC<Props> = ({
                           </div>
                         </div>
                         <span
-                          className={`text-[11px] font-semibold shrink-0 ${
-                            isReg
+                          className={`font-mono tabular-nums text-[11px] font-bold shrink-0 ${
+                            pendingRupees > 0
                               ? "text-amber-600 dark:text-amber-400"
                               : "text-emerald-600 dark:text-emerald-400"
                           }`}
                         >
-                          {st.admissionPaymentPlan === "registration_only"
-                            ? "Reg-Only"
-                            : isReg
-                            ? "Due Pending"
-                            : "Full-Paid"}
+                          {pendingRupees > 0
+                            ? `₹${pendingRupees.toLocaleString("en-IN")} Due`
+                            : "Settled ✓"}
                         </span>
                       </button>
                     );
@@ -1817,136 +1911,225 @@ export const AdmissionKitManager: React.FC<Props> = ({
                     </button>
                   </div>
 
-                  {counterBreakdown && (
-                    <>
-                      {/* 1. Kit Items */}
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                            Admission Kit (Smart ID Card, Diary, Tie-Belt, Report Card &amp; Folder)
-                          </span>
-                          <button
-                            type="button"
-                            onClick={handleSelectAllPendingKitForStudent}
-                            className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
-                          >
-                            + Select All Pending Kit
-                          </button>
+                  {counterBreakdown && (() => {
+                    const pkgItems = counterBreakdown.packageItems;
+                    const pkgTotal = pkgItems.reduce((s, x) => s + Number(x.amount || 0), 0);
+                    const pkgPending = pkgItems.reduce(
+                      (s, x) => s + (x.isSettled ? 0 : Number(x.remainingAmount || 0)),
+                      0
+                    );
+                    const pkgPaid = Math.max(0, pkgTotal - pkgPending);
+                    const kitPendingTotal = pkgItems
+                      .filter((x) => x.categoryType === "kit_item" && !x.isSettled)
+                      .reduce((s, x) => s + Number(x.remainingAmount || 0), 0);
+
+                    return (
+                      <>
+                        {/* Website-Style Package Summary Strip */}
+                        <div className="grid grid-cols-3 gap-2">
+                          <div className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                            <div className="text-[10px] font-semibold text-slate-500 uppercase">Package Total</div>
+                            <div className="text-sm sm:text-base font-black font-mono tabular-nums text-slate-900 dark:text-white">
+                              ₹{pkgTotal.toLocaleString("en-IN")}
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30">
+                            <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 uppercase">Paid / Waived</div>
+                            <div className="text-sm sm:text-base font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+                              ₹{pkgPaid.toLocaleString("en-IN")}
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/30">
+                            <div className="text-[10px] font-semibold text-amber-800 dark:text-amber-300 uppercase">Balance Due</div>
+                            <div className="text-sm sm:text-base font-black font-mono tabular-nums text-amber-800 dark:text-amber-300">
+                              ₹{pkgPending.toLocaleString("en-IN")}
+                            </div>
+                          </div>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          {counterBreakdown.kitItems.map((kh) => {
-                            const checked = Boolean(selectedHeadKeys[kh.id]);
-                            return (
-                              <label
-                                key={kh.id}
-                                className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 ${
-                                  kh.isSettled
-                                    ? "bg-slate-100/70 dark:bg-slate-950/40 border-slate-200 dark:border-slate-800 opacity-70"
-                                    : checked
-                                    ? "bg-indigo-50 dark:bg-indigo-950/30 border-indigo-500 cursor-pointer"
-                                    : "bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 cursor-pointer"
-                                }`}
-                              >
-                                <div className="flex items-center gap-2 min-w-0">
-                                  {!kh.isSettled && (
-                                    <input
-                                      type="checkbox"
-                                      checked={checked}
-                                      onChange={(e) =>
-                                        setSelectedHeadKeys((prev) => ({
-                                          ...prev,
-                                          [kh.id]: e.target.checked,
-                                        }))
-                                      }
-                                      className="rounded accent-indigo-600"
-                                    />
-                                  )}
-                                  <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                                      {kh.label}
-                                    </div>
-                                    <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                                      Rate ₹{kh.amount} · {kh.sourceLabel}
-                                    </div>
-                                  </div>
-                                </div>
-                                {kh.isSettled ? (
-                                  <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
-                                    Paid ✓
-                                  </span>
-                                ) : (
-                                  <span className="font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-white shrink-0">
-                                    ₹{kh.remainingAmount}
-                                  </span>
-                                )}
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
+                        {/* Website-Style Itemized Package Checklist (01..08) */}
+                        <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-950">
+                          <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                                Complete Admission Package (Website Match)
+                              </p>
+                              <p className="text-xs font-bold text-slate-900 dark:text-white">
+                                जो आइटम जमा करना है उसे चुनें (बकाया अलग Slip में रहेगा)
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {kitPendingTotal > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={handleSelectAllPendingKitForStudent}
+                                  className="px-2.5 py-1 rounded-md border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                                >
+                                  + Only Kit (₹{kitPendingTotal})
+                                </button>
+                              )}
+                              {pkgPending > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={handleSelectAllPendingPackageForStudent}
+                                  className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                                >
+                                  ✓ Select All Pending (₹{pkgPending})
+                                </button>
+                              )}
+                            </div>
+                          </div>
 
-                      {/* 2. Other Pending Fee & Event Heads (1st Month Tuition, Campus, Sports, 15 Aug, 26 Jan, Exam) */}
-                      {(counterBreakdown.feeHeads.length > 0 ||
-                        counterBreakdown.examTerms.length > 0) && (
-                        <div className="space-y-2">
-                          <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                            Optional One-Time Fee / Events / Exam Payment (चाहें तो साथ में जमा करें)
-                          </span>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-0.5">
-                            {[...counterBreakdown.feeHeads, ...counterBreakdown.examTerms].map(
-                              (fh) => {
-                                const checked = Boolean(selectedHeadKeys[fh.id]);
-                                return (
-                                  <label
-                                    key={fh.id}
-                                    className={`p-2 rounded-lg border flex items-center justify-between gap-2 ${
-                                      fh.isSettled
-                                        ? "bg-slate-100/70 dark:bg-slate-950/40 border-slate-200 dark:border-slate-800 opacity-65"
-                                        : checked
-                                        ? "bg-indigo-50 dark:bg-indigo-950/30 border-indigo-500 cursor-pointer"
-                                        : "bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 cursor-pointer"
-                                    }`}
-                                  >
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      {!fh.isSettled && (
+                          <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                            {pkgItems.map((item, idx) => {
+                              const checked = Boolean(selectedHeadKeys[item.id]);
+                              const waiveKey = `${counterStudent.id}_collect_waive_${item.headKey}`;
+                              const hasDevBreakup =
+                                Array.isArray(item.developmentBreakup) &&
+                                item.developmentBreakup.length > 0;
+                              const isDevOpen = expandedDevBreakupKey === `${counterStudent.id}_${item.id}`;
+                              const numLabel = String(item.orderNumber || idx + 1).padStart(2, "0");
+
+                              return (
+                                <div
+                                  key={item.id}
+                                  className={`px-3.5 py-2.5 text-xs space-y-1.5 transition ${
+                                    item.isSettled
+                                      ? "bg-emerald-50/35 dark:bg-emerald-950/15"
+                                      : checked
+                                      ? "bg-indigo-50/80 dark:bg-indigo-950/30"
+                                      : "bg-white dark:bg-slate-950"
+                                  }`}
+                                >
+                                  <div className="flex items-start justify-between gap-2.5">
+                                    <label
+                                      className={`flex items-start gap-2.5 min-w-0 flex-1 ${
+                                        item.isSettled ? "" : "cursor-pointer"
+                                      }`}
+                                    >
+                                      {item.isSettled ? (
+                                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                                      ) : (
                                         <input
                                           type="checkbox"
                                           checked={checked}
                                           onChange={(e) =>
                                             setSelectedHeadKeys((prev) => ({
                                               ...prev,
-                                              [fh.id]: e.target.checked,
+                                              [item.id]: e.target.checked,
                                             }))
                                           }
-                                          className="rounded accent-indigo-600"
+                                          className="mt-0.5 rounded accent-indigo-600 shrink-0"
                                         />
                                       )}
-                                      <div className="min-w-0">
-                                        <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                                          {fh.label}
+
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span className="font-mono text-slate-400 tabular-nums font-semibold">
+                                            {numLabel}.
+                                          </span>
+                                          <span
+                                            className={`font-semibold ${
+                                              item.isSettled
+                                                ? "text-slate-600 dark:text-slate-300"
+                                                : "text-slate-900 dark:text-white"
+                                            }`}
+                                          >
+                                            {item.label}
+                                          </span>
+                                          {item.discountBadge && (
+                                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                                              {item.discountBadge}
+                                            </span>
+                                          )}
+                                          {hasDevBreakup && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setExpandedDevBreakupKey(
+                                                  isDevOpen ? null : `${counterStudent.id}_${item.id}`
+                                                );
+                                              }}
+                                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-indigo-600 dark:text-amber-400 text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
+                                            >
+                                              <span>Breakup</span>
+                                              <ChevronDown
+                                                className={`w-3 h-3 transition-transform ${
+                                                  isDevOpen ? "rotate-180" : ""
+                                                }`}
+                                              />
+                                            </button>
+                                          )}
                                         </div>
-                                        <div className="text-[10px] text-slate-500 truncate">
-                                          {fh.sourceLabel}
+                                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                          {item.isSettled
+                                            ? item.receiptNo
+                                              ? `${item.sourceLabel} · Slip #${item.receiptNo}`
+                                              : item.sourceLabel
+                                            : item.hint || item.sourceLabel}
                                         </div>
                                       </div>
+                                    </label>
+
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      {item.strikeOriginalAmount && item.strikeOriginalAmount > item.amount && (
+                                        <span className="text-[11px] font-mono tabular-nums text-slate-400 line-through">
+                                          ₹{item.strikeOriginalAmount.toLocaleString("en-IN")}
+                                        </span>
+                                      )}
+                                      {item.isSettled ? (
+                                        <span className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-mono font-bold text-[11px] tabular-nums">
+                                          {counterStudent.waivedFeeHeads?.[item.headKey]?.fullWaived
+                                            ? "Waived ✓"
+                                            : `₹${item.amount.toLocaleString("en-IN")} Paid ✓`}
+                                        </span>
+                                      ) : (
+                                        <>
+                                          <span className="font-mono tabular-nums text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                                            ₹{item.remainingAmount.toLocaleString("en-IN")}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            disabled={updatingDeliveryKey === waiveKey}
+                                            onClick={() => handleToggleWaiveInCollector(item)}
+                                            title="नहीं चाहिए / Waive करें"
+                                            className="px-1.5 py-0.5 rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 text-[10px] font-semibold hover:bg-amber-100 cursor-pointer whitespace-nowrap"
+                                          >
+                                            {updatingDeliveryKey === waiveKey ? "..." : "Waive"}
+                                          </button>
+                                        </>
+                                      )}
                                     </div>
-                                    {fh.isSettled ? (
-                                      <span className="text-[11px] font-semibold text-emerald-600 shrink-0">
-                                        Paid ✓
-                                      </span>
-                                    ) : (
-                                      <span className="font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-white shrink-0">
-                                        ₹{fh.remainingAmount}
-                                      </span>
-                                    )}
-                                  </label>
-                                );
-                              }
-                            )}
+                                  </div>
+
+                                  {hasDevBreakup && isDevOpen && (
+                                    <div className="ml-6 p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+                                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                        Development &amp; Activity Breakup
+                                      </div>
+                                      {item.developmentBreakup!.map((sub) => (
+                                        <div
+                                          key={sub.id}
+                                          className="flex items-center justify-between gap-2 text-[11px] text-slate-700 dark:text-slate-300"
+                                        >
+                                          <span>
+                                            • {sub.label}{" "}
+                                            <span className="text-slate-400">({sub.hindiLabel})</span>
+                                          </span>
+                                          <span className="font-mono font-bold tabular-nums shrink-0">
+                                            ₹{sub.amount.toLocaleString("en-IN")}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
-                      )}
 
                       {/* Checkout Controls */}
                       <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
@@ -2023,86 +2206,610 @@ export const AdmissionKitManager: React.FC<Props> = ({
                           </button>
                         </div>
                       </div>
-                    </>
-                  )}
+                      </>
+                    );
+                  })()}
                 </div>
               )}
 
-              {/* Printable Receipt Preview after Payment */}
+              {/* Printable Official Fee-Style Kit Receipt & Pending Balance Slip */}
               {lastReceipt && (
-                <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
                       <CheckCircle2 className="w-4 h-4" />
-                      <span>Receipt #{lastReceipt.receiptNo} Ready</span>
+                      <span>Official Kit &amp; Fee Receipt #{lastReceipt.receiptNo} Ready</span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (receiptPrintRef.current) {
-                          printElementInIframe(receiptPrintRef.current, `Receipt ${lastReceipt.receiptNo}`);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-xs font-semibold cursor-pointer"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      <span>Print Receipt</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {lastReceipt.pendingItems.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (pendingPrintRef.current) {
+                              printElementInIframe(
+                                pendingPrintRef.current,
+                                `Remaining Kit Balance Slip - ${lastReceipt.studentName}`
+                              );
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-500 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Print Pending Balance Slip (₹{lastReceipt.remainingBalanceAfter.toLocaleString("en-IN")})</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (receiptPrintRef.current) {
+                            printElementInIframe(receiptPrintRef.current, `Kit Receipt ${lastReceipt.receiptNo}`);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>Print Official Kit Receipt</span>
+                      </button>
+                    </div>
                   </div>
 
-                  <div
-                    ref={receiptPrintRef}
-                    className="p-4 rounded-lg border border-slate-200 bg-white text-slate-900 text-xs space-y-2"
-                  >
-                    <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-                      <div>
-                        <div className="font-bold text-sm">{liveSchool.name || "School"}</div>
-                        <div className="text-[11px] text-slate-500">
-                          Admission Kit &amp; Fee Receipt · {lastReceipt.date}
+                  {(() => {
+                    const rLogoUrl = getSavedSchoolLogo(liveSchool?.logoUrl, liveSchool?.id);
+                    const rRegNo = getVisibleSchoolRegNo(liveSchool);
+                    const rSession = formatAcademicSession(sessionId || "2026-27");
+                    const qrDataUrl = buildFeeReceiptQrUrl({
+                      receiptNo: lastReceipt.receiptNo,
+                      receiptTitle: "ADMISSION KIT & FEE RECEIPT",
+                      schoolId: liveSchool?.id,
+                      schoolName: liveSchool?.name,
+                      schoolAddress: liveSchool?.address,
+                      schoolPhone: liveSchool?.phone || liveSchool?.mobile,
+                      studentId: lastReceipt.studentId,
+                      studentName: lastReceipt.studentName,
+                      fatherName: lastReceipt.fatherName,
+                      className: lastReceipt.className,
+                      rollNo: lastReceipt.rollNo,
+                      admissionNo: lastReceipt.admissionNo,
+                      session: rSession,
+                      receiptDate: lastReceipt.date,
+                      paymentMode: lastReceipt.paymentMode,
+                      grandTotal: lastReceipt.totalGross,
+                      totalPaid: lastReceipt.totalAmount,
+                      balanceDue: lastReceipt.remainingBalanceAfter,
+                      totalConcession: lastReceipt.totalDiscount,
+                      items: lastReceipt.items.map((it) => ({
+                        description: it.label,
+                        due: it.grossAmount,
+                        con: it.discountAmount,
+                        paid: it.paidAmount,
+                      })),
+                    });
+                    const qrImgSrc = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=2&data=${encodeURIComponent(
+                      qrDataUrl
+                    )}`;
+                    const prinSig = resolveSchoolSignatory(liveSchool, "principal", "Principal (Seal & Sign)");
+                    const accSig = resolveSchoolSignatory(liveSchool, "accountant", lastReceipt.collectedBy);
+
+                    return (
+                      <>
+                        <div
+                          ref={receiptPrintRef}
+                          className="p-4 sm:p-5 rounded-lg border-2 border-emerald-800 bg-white text-slate-900 text-xs space-y-3"
+                        >
+                          {/* School Header */}
+                          <div className="flex items-center justify-between gap-3 border-b-2 border-emerald-800 pb-2.5">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-12 h-12 rounded-md border border-slate-300 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+                                {rLogoUrl ? (
+                                  <img
+                                    src={rLogoUrl}
+                                    alt="School Logo"
+                                    crossOrigin="anonymous"
+                                    className="w-full h-full object-contain"
+                                  />
+                                ) : (
+                                  <span className="font-black text-emerald-800 text-sm">
+                                    {(liveSchool?.name || "SC").slice(0, 2).toUpperCase()}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-black text-sm sm:text-base uppercase tracking-wide text-slate-950 truncate">
+                                  {liveSchool?.name || "School Campus"}
+                                </div>
+                                {liveSchool?.address && (
+                                  <div className="text-[11px] text-slate-600 truncate">
+                                    {liveSchool.address}
+                                  </div>
+                                )}
+                                <div className="text-[10px] text-slate-500">
+                                  {[
+                                    liveSchool?.phone || liveSchool?.mobile
+                                      ? `Helpline: ${liveSchool.phone || liveSchool.mobile}`
+                                      : "",
+                                    liveSchool?.email ? `Email: ${liveSchool.email}` : "",
+                                    rRegNo ? `Reg. No: ${rRegNo}` : "",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" • ")}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="px-2.5 py-0.5 rounded bg-emerald-800 text-white font-black text-[10px] tracking-wide uppercase">
+                                OFFICIAL KIT &amp; FEE RECEIPT
+                              </div>
+                              <div className="font-mono text-[11px] font-bold text-slate-800 mt-1">
+                                Session: {rSession}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Meta Grid */}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-emerald-50/60 border border-emerald-200 rounded-md p-2.5 text-[11px]">
+                            <div>
+                              <div className="text-[10px] text-slate-500 uppercase font-bold">Receipt No.</div>
+                              <div className="font-mono font-black text-emerald-900">#{lastReceipt.receiptNo}</div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-slate-500 uppercase font-bold">Payment Date</div>
+                              <div className="font-bold text-slate-900">
+                                {new Date(lastReceipt.date).toLocaleDateString("en-IN")}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-slate-500 uppercase font-bold">Student Name</div>
+                              <div className="font-black text-slate-950 uppercase">{lastReceipt.studentName}</div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-slate-500 uppercase font-bold">Class / Roll / Adm#</div>
+                              <div className="font-bold text-slate-900">
+                                {lastReceipt.className} · R-{lastReceipt.rollNo} · {lastReceipt.admissionNo}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-slate-500 uppercase font-bold">Father's Name</div>
+                              <div className="font-bold text-slate-800">{lastReceipt.fatherName}</div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-slate-500 uppercase font-bold">Payment Mode</div>
+                              <div className="font-bold text-slate-900">{lastReceipt.paymentMode}</div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-slate-500 uppercase font-bold">Kit Handover</div>
+                              <div className="font-bold text-emerald-800">
+                                {lastReceipt.deliveredImmediately ? "Items Delivered ✓" : "Payment Recorded"}
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[10px] text-slate-500 uppercase font-bold">Sync Ledger Ref</div>
+                              <div className="font-mono text-slate-700">{lastReceipt.linkedFeeReceiptNo}</div>
+                            </div>
+                          </div>
+
+                          {/* Paid Items Table */}
+                          <table className="w-full border-collapse text-xs">
+                            <thead>
+                              <tr className="bg-emerald-50 border border-emerald-200 text-emerald-950 font-bold">
+                                <th className="py-1.5 px-2 text-center border border-emerald-200 w-9">Sl.</th>
+                                <th className="py-1.5 px-2 text-left border border-emerald-200">
+                                  Kit / Admission Particulars (मद विवरण)
+                                </th>
+                                <th className="py-1.5 px-2 text-center border border-emerald-200 w-24">Paid Date</th>
+                                <th className="py-1.5 px-2 text-right border border-emerald-200 w-20">Gross (₹)</th>
+                                <th className="py-1.5 px-2 text-right border border-emerald-200 w-20">Disc (₹)</th>
+                                <th className="py-1.5 px-2 text-right border border-emerald-200 w-24">Paid (₹)</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {lastReceipt.items.map((it, idx) => (
+                                <tr key={idx} className="border-b border-slate-200">
+                                  <td className="py-1.5 px-2 text-center border border-slate-200 font-bold">
+                                    {idx + 1}
+                                  </td>
+                                  <td className="py-1.5 px-2 border border-slate-200 font-semibold text-slate-900">
+                                    {it.label}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-center border border-slate-200 font-mono text-[11px] text-slate-600">
+                                    {new Date(it.paidDate).toLocaleDateString("en-IN")}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right border border-slate-200 font-mono tabular-nums">
+                                    ₹{it.grossAmount.toLocaleString("en-IN")}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right border border-slate-200 font-mono tabular-nums text-amber-700">
+                                    {it.discountAmount > 0 ? `-₹${it.discountAmount.toLocaleString("en-IN")}` : "₹0"}
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right border border-slate-200 font-mono tabular-nums font-bold text-emerald-800">
+                                    ₹{it.paidAmount.toLocaleString("en-IN")}
+                                  </td>
+                                </tr>
+                              ))}
+                              <tr className="bg-slate-50 font-black border-t-2 border-emerald-800">
+                                <td colSpan={3} className="py-1.5 px-2 text-right border border-slate-200">
+                                  TOTAL PAID TODAY (कुल जमा) :
+                                </td>
+                                <td className="py-1.5 px-2 text-right border border-slate-200 font-mono tabular-nums">
+                                  ₹{lastReceipt.totalGross.toLocaleString("en-IN")}
+                                </td>
+                                <td className="py-1.5 px-2 text-right border border-slate-200 font-mono tabular-nums text-amber-700">
+                                  {lastReceipt.totalDiscount > 0
+                                    ? `-₹${lastReceipt.totalDiscount.toLocaleString("en-IN")}`
+                                    : "₹0"}
+                                </td>
+                                <td className="py-1.5 px-2 text-right border border-slate-200 font-mono tabular-nums text-sm text-emerald-800">
+                                  ₹{lastReceipt.totalAmount.toLocaleString("en-IN")}
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+
+                          {/* Amount in Words + QR */}
+                          <div className="flex items-stretch justify-between gap-3">
+                            <div className="flex-1 rounded-md border border-slate-200 bg-slate-50 p-2.5 space-y-1.5">
+                              <div className="text-[11px]">
+                                <span className="font-bold text-slate-600">Amount in Words: </span>
+                                <span className="font-bold text-slate-900 capitalize">
+                                  {numberToIndianWords(lastReceipt.totalAmount)}
+                                </span>
+                              </div>
+                              <div className="text-[11px] flex items-center justify-between border-t border-dashed border-slate-300 pt-1.5">
+                                <span className="font-bold text-slate-700">
+                                  Remaining Admission / Kit Balance (अलग से देय):
+                                </span>
+                                <span
+                                  className={`font-mono font-black tabular-nums ${
+                                    lastReceipt.remainingBalanceAfter > 0
+                                      ? "text-amber-700"
+                                      : "text-emerald-700"
+                                  }`}
+                                >
+                                  {lastReceipt.remainingBalanceAfter > 0
+                                    ? `₹${lastReceipt.remainingBalanceAfter.toLocaleString("en-IN")} (Separate Kit Slip)`
+                                    : "₹0 (NIL — Full Settled ✓)"}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                Note: यह भुगतान केवल प्रवेश/किट मद हेतु है और मासिक ट्यूशन फीस में नहीं जोड़ा गया है।
+                              </div>
+                            </div>
+                            <div className="flex flex-col items-center justify-center border border-slate-200 rounded-md p-1.5 bg-white shrink-0">
+                              <img
+                                src={qrImgSrc}
+                                alt="Verify Receipt QR"
+                                crossOrigin="anonymous"
+                                className="w-16 h-16 object-contain"
+                              />
+                              <span className="text-[8px] font-bold text-emerald-800 mt-0.5 text-center">
+                                SCAN TO VERIFY
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Remaining / Pending Items Separate Balance Slip Box */}
+                          {lastReceipt.pendingItems.length > 0 && (
+                            <div className="rounded-md border border-amber-400 bg-amber-50/70 p-2.5 space-y-1.5">
+                              <div className="flex items-center justify-between border-b border-amber-300 pb-1">
+                                <span className="text-[11px] font-black text-amber-950 uppercase">
+                                  Pending / Remaining Kit &amp; Admission Balance Slip (शेष बकाया सूची — अलग से जमा करें)
+                                </span>
+                                <span className="font-mono font-black text-xs text-amber-900 tabular-nums">
+                                  Total Due: ₹{lastReceipt.remainingBalanceAfter.toLocaleString("en-IN")}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px]">
+                                {lastReceipt.pendingItems.map((pItem, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white border border-amber-200"
+                                  >
+                                    <span className="font-semibold text-slate-800 truncate">
+                                      {idx + 1}. {pItem.label}
+                                    </span>
+                                    <span className="font-mono font-bold text-amber-800 tabular-nums shrink-0">
+                                      ₹{pItem.amount.toLocaleString("en-IN")}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Signatures */}
+                          <div className="flex items-end justify-between pt-4 border-t border-dashed border-slate-300 text-[10px] font-bold text-slate-700">
+                            <div className="text-center min-w-[95px]">
+                              <div className="h-6" />
+                              <div className="border-t border-slate-500 pt-0.5">Parent / Guardian</div>
+                            </div>
+                            <div className="text-center min-w-[110px]">
+                              {accSig?.signatureUrl ? (
+                                <img
+                                  src={accSig.signatureUrl}
+                                  alt="Collector Sign"
+                                  crossOrigin="anonymous"
+                                  className="h-7 mx-auto object-contain mb-0.5"
+                                />
+                              ) : (
+                                <div className="h-6" />
+                              )}
+                              <div className="border-t border-slate-500 pt-0.5">
+                                {lastReceipt.collectedBy} (Counter)
+                              </div>
+                            </div>
+                            <div className="text-center min-w-[110px]">
+                              {prinSig?.signatureUrl ? (
+                                <img
+                                  src={prinSig.signatureUrl}
+                                  alt="Principal Sign"
+                                  crossOrigin="anonymous"
+                                  className="h-7 mx-auto object-contain mb-0.5"
+                                />
+                              ) : (
+                                <div className="h-6" />
+                              )}
+                              <div className="border-t border-slate-500 pt-0.5">
+                                {liveSchool?.principalName || "Principal"} (Sign &amp; Seal)
+                              </div>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                      <div className="text-right font-mono text-[11px]">
-                        <div>#{lastReceipt.receiptNo}</div>
-                        <div className="text-slate-500">Ledger: {lastReceipt.linkedFeeReceiptNo}</div>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap justify-between gap-2 text-[11px]">
-                      <div>
-                        Student: <strong>{lastReceipt.studentName}</strong> ({lastReceipt.className} ·
-                        Roll {lastReceipt.rollNo})
-                      </div>
-                      <div>
-                        Mode: <strong>{lastReceipt.paymentMode}</strong> ·{" "}
-                        {lastReceipt.deliveredImmediately ? "Items Delivered ✓" : "Payment Recorded"}
-                      </div>
-                    </div>
-                    <table className="w-full border-collapse text-xs">
-                      <thead>
-                        <tr className="border-b border-slate-200 text-slate-500">
-                          <th className="py-1 text-left">Particulars</th>
-                          <th className="py-1 text-right">Amount</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {lastReceipt.items.map((it, idx) => (
-                          <tr key={idx} className="border-b border-slate-100">
-                            <td className="py-1">{it.label}</td>
-                            <td className="py-1 text-right font-mono tabular-nums">
-                              ₹{it.amount.toLocaleString("en-IN")}
-                            </td>
-                          </tr>
-                        ))}
-                        <tr className="font-bold">
-                          <td className="py-1.5">Total Paid</td>
-                          <td className="py-1.5 text-right font-mono tabular-nums">
-                            ₹{lastReceipt.totalAmount.toLocaleString("en-IN")}
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
+
+                        {/* Hidden/Printable Dedicated Remaining Balance Slip Only */}
+                        {lastReceipt.pendingItems.length > 0 && (
+                          <div className="hidden">
+                            <div
+                              ref={pendingPrintRef}
+                              className="p-5 border-2 border-amber-700 rounded-lg bg-white text-slate-900 text-xs space-y-3"
+                            >
+                              <div className="flex items-center justify-between border-b-2 border-amber-700 pb-2">
+                                <div>
+                                  <div className="font-black text-base uppercase text-slate-950">
+                                    {liveSchool?.name || "School Campus"}
+                                  </div>
+                                  {liveSchool?.address && (
+                                    <div className="text-[11px] text-slate-600">{liveSchool.address}</div>
+                                  )}
+                                </div>
+                                <div className="text-right">
+                                  <div className="px-2 py-0.5 rounded bg-amber-700 text-white font-black text-[10px]">
+                                    PENDING KIT &amp; ADMISSION BALANCE SLIP
+                                  </div>
+                                  <div className="font-mono text-[11px] mt-1">
+                                    Ref Receipt #{lastReceipt.receiptNo} · {new Date(lastReceipt.date).toLocaleDateString("en-IN")}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="grid grid-cols-3 gap-2 bg-amber-50 border border-amber-200 rounded p-2 text-[11px]">
+                                <div><strong>Student:</strong> {lastReceipt.studentName}</div>
+                                <div><strong>Class / Roll:</strong> {lastReceipt.className} / {lastReceipt.rollNo}</div>
+                                <div><strong>Adm No:</strong> {lastReceipt.admissionNo}</div>
+                              </div>
+                              <table className="w-full border-collapse text-xs">
+                                <thead>
+                                  <tr className="bg-amber-100 text-amber-950 font-bold">
+                                    <th className="py-1.5 px-2 border border-amber-300 text-center w-10">Sl.</th>
+                                    <th className="py-1.5 px-2 border border-amber-300 text-left">Pending Item / Head</th>
+                                    <th className="py-1.5 px-2 border border-amber-300 text-left w-36">Category</th>
+                                    <th className="py-1.5 px-2 border border-amber-300 text-right w-28">Balance Due (₹)</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {lastReceipt.pendingItems.map((pItem, idx) => (
+                                    <tr key={idx}>
+                                      <td className="py-1.5 px-2 border border-slate-200 text-center font-bold">
+                                        {idx + 1}
+                                      </td>
+                                      <td className="py-1.5 px-2 border border-slate-200 font-semibold">
+                                        {pItem.label}
+                                      </td>
+                                      <td className="py-1.5 px-2 border border-slate-200 text-slate-600">
+                                        {pItem.categoryLabel}
+                                      </td>
+                                      <td className="py-1.5 px-2 border border-slate-200 text-right font-mono font-bold tabular-nums text-amber-800">
+                                        ₹{pItem.amount.toLocaleString("en-IN")}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                  <tr className="bg-amber-50 font-black border-t-2 border-amber-700">
+                                    <td colSpan={3} className="py-2 px-2 border border-amber-300 text-right">
+                                      TOTAL REMAINING ADMISSION / KIT BALANCE :
+                                    </td>
+                                    <td className="py-2 px-2 border border-amber-300 text-right font-mono text-sm tabular-nums text-amber-900">
+                                      ₹{lastReceipt.remainingBalanceAfter.toLocaleString("en-IN")}
+                                    </td>
+                                  </tr>
+                                </tbody>
+                              </table>
+                              <div className="text-[11px] text-slate-600">
+                                नोट: यह केवल बकाया प्रवेश/किट आइटम की अलग रसीद है। अभिभावक जब चाहें तब इनमें से आइटम चुनकर Admission Kit Desk पर जमा कर सकते हैं। इसे मासिक ट्यूशन फीस में नहीं जोड़ा गया है।
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               )}
+            </div>
+
+            {/* Secondary Right Column: Website-Matched Complete Admission Package & Kit Rates */}
+            <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                    Website Admission Package
+                  </p>
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Class-Wise Package &amp; Kit Rates
+                  </h2>
+                </div>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    disabled={savingRates}
+                    onClick={handleSaveOneTimeClassRates}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    {savingRates ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" />
+                    )}
+                    <span>Save Kit Rates</span>
+                  </button>
+                )}
+              </div>
+
+              {sortedClasses.length === 0 ? (
+                <div className="p-4 text-center rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-500">
+                  कोई कक्षा नहीं मिली। पहले Classes &amp; Sections में कक्षा जोड़ें।
+                </div>
+              ) : (() => {
+                const activeCls =
+                  sortedClasses.find((c) => c.id === rateSelectedClassId) || sortedClasses[0];
+                const effectiveActiveCls = resolveEffectiveClassForAdmission(activeCls, liveSchool);
+                const pkg = computeClassAdmissionOfferBreakdown(effectiveActiveCls, null, {
+                  excludeTuition: false,
+                });
+
+                const kitHeadByItemKey = (itemKey: string): string | null => {
+                  if (itemKey === "diaryCharge") return "school_diary";
+                  if (itemKey === "idCardCharge") return "smart_id_card";
+                  if (itemKey === "tieBeltCharge") return "tie_belt_set";
+                  if (itemKey === "progressFolderCharge") return "progress_folder";
+                  if (/diary/i.test(itemKey)) return "school_diary";
+                  if (/id/i.test(itemKey)) return "smart_id_card";
+                  if (/tie|belt/i.test(itemKey)) return "tie_belt_set";
+                  if (/folder|progress|report/i.test(itemKey)) return "progress_folder";
+                  return null;
+                };
+
+                const editedPackageTotal = pkg.items.reduce((sum, it) => {
+                  const kh = kitHeadByItemKey(it.key) || kitHeadByItemKey(it.label);
+                  const val =
+                    kh && rateDraft[kh]?.[activeCls.id] !== undefined
+                      ? rateDraft[kh][activeCls.id]
+                      : it.finalAmount;
+                  return sum + Number(val || 0);
+                }, 0);
+
+                return (
+                  <div className="space-y-3">
+                    {/* Horizontal Class Tabs matching Website */}
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                      {sortedClasses.map((cls) => {
+                        const isCur = activeCls.id === cls.id;
+                        return (
+                          <button
+                            key={cls.id}
+                            type="button"
+                            onClick={() => setRateSelectedClassId(cls.id)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 border transition cursor-pointer ${
+                              isCur
+                                ? "bg-slate-900 dark:bg-amber-400 text-amber-400 dark:text-slate-950 border-slate-900 dark:border-amber-400"
+                                : "bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-400"
+                            }`}
+                          >
+                            {cls.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Itemized 01..08 Rows identical to Website */}
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                      {pkg.items.map((item, idx) => {
+                        const kh = kitHeadByItemKey(item.key) || kitHeadByItemKey(item.label);
+                        const discPct = item.registrationDiscountPct || item.prePrimaryExamDiscountPct || 0;
+                        const origAmt = item.registrationOriginalFee || item.prePrimaryExamOriginalFee || 0;
+                        const kitVal =
+                          kh && rateDraft[kh]?.[activeCls.id] !== undefined
+                            ? rateDraft[kh][activeCls.id]
+                            : item.finalAmount;
+
+                        return (
+                          <div
+                            key={item.key}
+                            className="px-3 py-2.5 flex items-center justify-between gap-2 text-xs bg-white dark:bg-slate-950"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono text-slate-400 tabular-nums">
+                                  {String(idx + 1).padStart(2, "0")}.
+                                </span>
+                                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                  {item.label}
+                                </span>
+                                {discPct > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                                    {discPct}% OFF
+                                  </span>
+                                )}
+                              </div>
+                              {item.hint && (
+                                <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                                  {item.hint}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0 font-mono tabular-nums">
+                              {origAmt > item.finalAmount && (
+                                <span className="text-[11px] text-slate-400 line-through">
+                                  ₹{origAmt}
+                                </span>
+                              )}
+                              {kh && isAdmin ? (
+                                <div className="flex items-center gap-1">
+                                  <span className="text-[11px] text-slate-400">₹</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={kitVal}
+                                    onChange={(e) => {
+                                      const nextVal = Math.max(0, Math.round(Number(e.target.value) || 0));
+                                      setRateDraft((prev) => ({
+                                        ...prev,
+                                        [kh]: {
+                                          ...(prev[kh] || {}),
+                                          [activeCls.id]: nextVal,
+                                        },
+                                      }));
+                                    }}
+                                    className="w-16 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-right font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-white"
+                                  />
+                                </div>
+                              ) : (
+                                <span className="font-bold text-slate-900 dark:text-white text-xs">
+                                  ₹{item.finalAmount.toLocaleString("en-IN")}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      <div className="px-3 py-2.5 bg-slate-50 dark:bg-slate-900 flex items-center justify-between text-xs font-bold">
+                        <span className="text-slate-700 dark:text-slate-200">
+                          {activeCls.name} Complete Package Total:
+                        </span>
+                        <span className="font-mono tabular-nums text-sm text-indigo-600 dark:text-indigo-400">
+                          ₹{editedPackageTotal.toLocaleString("en-IN")}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 text-[11px] text-slate-600 dark:text-slate-400 space-y-1">
+                <p>
+                  • यह चार्ट आपकी <strong>Public Website</strong> के Complete Admission Package से सीधे जुड़ा है — रेट और नाम हर जगह 100% एक जैसे रहेंगे।
+                </p>
+                <p>
+                  • जो भी आइटम प्रवेश के समय बाकी रहते हैं, वे मासिक ट्यूशन फीस में नहीं जुड़ते; यहीं से चुनकर जमा करने पर अलग <strong>Kit Slip व Pending Slip</strong> निकलती है।
+                </p>
+              </div>
             </div>
           </div>
         )}

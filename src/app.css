@@ -4065,27 +4065,27 @@ select:focus {
   color: #0f172a !important;
 }
 
-/* Neutral Dark Surfaces -> Crisp Light Surfaces (excludes fixed translucent scrims, .nst-isolated-modal, and solid dark .text-white buttons/links) */
+/* Neutral Dark Surfaces -> Crisp Light Surfaces (excludes fixed translucent scrims, .nst-isolated-modal, .nst-doc-preview, and solid dark .text-white buttons/links) */
 :is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white)
-  :is(.bg-slate-950, .dark\:bg-slate-950):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-drawer-backdrop):not(button.text-white):not(a.text-white):not([role="button"].text-white),
+  :is(.bg-slate-950, .dark\:bg-slate-950):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):not(.nst-drawer-backdrop):not(button.text-white):not(a.text-white):not([role="button"].text-white),
 :is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white)
-  :is([class^="bg-slate-950/"], [class*=" bg-slate-950/"], [class*=" dark:bg-slate-950/"]):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.fixed):not(.nst-drawer-backdrop):not(button.text-white):not(a.text-white):not([role="button"].text-white) {
+  :is([class^="bg-slate-950/"], [class*=" bg-slate-950/"], [class*=" dark:bg-slate-950/"]):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):not(.fixed):not(.nst-drawer-backdrop):not(button.text-white):not(a.text-white):not([role="button"].text-white) {
   background-color: #f8fafc !important;
   color: #0f172a !important;
 }
 
 :is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white)
-  :is(.bg-slate-900, .dark\:bg-slate-900):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-drawer-backdrop):not(button.text-white):not(a.text-white):not([role="button"].text-white),
+  :is(.bg-slate-900, .dark\:bg-slate-900):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):not(.nst-drawer-backdrop):not(button.text-white):not(a.text-white):not([role="button"].text-white),
 :is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white)
-  :is([class^="bg-slate-900/"], [class*=" bg-slate-900/"], [class*=" dark:bg-slate-900/"]):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.fixed):not(.nst-drawer-backdrop):not(button.text-white):not(a.text-white):not([role="button"].text-white) {
+  :is([class^="bg-slate-900/"], [class*=" bg-slate-900/"], [class*=" dark:bg-slate-900/"]):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):not(.fixed):not(.nst-drawer-backdrop):not(button.text-white):not(a.text-white):not([role="button"].text-white) {
   background-color: #ffffff !important;
   color: #0f172a !important;
 }
 
 :is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white)
-  :is(.bg-slate-800, .bg-slate-700, .dark\:bg-slate-800):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-drawer-backdrop):not(button.text-white):not(a.text-white):not([role="button"].text-white),
+  :is(.bg-slate-800, .bg-slate-700, .dark\:bg-slate-800):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):not(.nst-drawer-backdrop):not(button.text-white):not(a.text-white):not([role="button"].text-white),
 :is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white)
-  :is([class^="bg-slate-800/"], [class*=" bg-slate-800/"], [class^="bg-slate-700/"], [class*=" bg-slate-700/"], [class*=" dark:bg-slate-800/"]):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.fixed):not(.nst-drawer-backdrop):not(button.text-white):not(a.text-white):not([role="button"].text-white) {
+  :is([class^="bg-slate-800/"], [class*=" bg-slate-800/"], [class^="bg-slate-700/"], [class*=" bg-slate-700/"], [class*=" dark:bg-slate-800/"]):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):not(.fixed):not(.nst-drawer-backdrop):not(button.text-white):not(a.text-white):not([role="button"].text-white) {
   background-color: #eef2f6 !important;
   color: #0f172a !important;
 }
@@ -4207,46 +4207,46 @@ select:focus {
   [class^="dark:from-slate-9"], [class*=" dark:from-slate-9"],
   [class^="dark:from-blue-9"], [class*=" dark:from-blue-9"],
   [class^="dark:from-indigo-9"], [class*=" dark:from-indigo-9"]
-):not(.nst-isolated-modal):not(.nst-isolated-modal *) :is(.text-white, .dark\:text-white):not(.nst-isolated-modal):not(.nst-isolated-modal *) {
+):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *) :is(.text-white, .dark\:text-white):not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *) {
   color: #0f172a !important;
 }
 
-:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):is(.text-slate-100, .text-slate-200) {
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):is(.text-slate-100, .text-slate-200) {
   color: #0f172a !important;
 }
-:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *).text-slate-300 {
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *).text-slate-300 {
   color: #334155 !important;
 }
-:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *).text-slate-400 {
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *).text-slate-400 {
   color: #475569 !important;
 }
-:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *).text-slate-500 {
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *).text-slate-500 {
   color: #64748b !important;
 }
 
-/* Deep readable accent colors on light backgrounds in White Mode */
-:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):is(.text-emerald-200, .text-emerald-300, .text-emerald-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
+/* Deep readable accent colors on light backgrounds in White Mode (including -100 & /opacity variants) */
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):is([class*="text-emerald-100"], .text-emerald-200, .text-emerald-300, .text-emerald-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
   color: #047857 !important;
 }
-:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):is(.text-indigo-200, .text-indigo-300, .text-indigo-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):is([class*="text-indigo-100"], .text-indigo-200, .text-indigo-300, .text-indigo-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
   color: #3730a3 !important;
 }
-:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):is(.text-blue-200, .text-blue-300, .text-blue-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):is([class*="text-blue-100"], .text-blue-200, .text-blue-300, .text-blue-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
   color: #1d4ed8 !important;
 }
-:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):is(.text-sky-300, .text-sky-400, .text-cyan-300, .text-cyan-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):is([class*="text-sky-100"], [class*="text-cyan-100"], .text-sky-300, .text-sky-400, .text-cyan-300, .text-cyan-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
   color: #0369a1 !important;
 }
-:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):is(.text-teal-300, .text-teal-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):is([class*="text-teal-100"], .text-teal-300, .text-teal-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
   color: #0f766e !important;
 }
-:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):is(.text-amber-200, .text-amber-300, .text-amber-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):is([class*="text-amber-100"], .text-amber-200, .text-amber-300, .text-amber-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
   color: #b45309 !important;
 }
-:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):is(.text-rose-200, .text-rose-300, .text-rose-400, .text-red-300, .text-red-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):is([class*="text-rose-100"], [class*="text-red-100"], .text-rose-200, .text-rose-300, .text-rose-400, .text-red-300, .text-red-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
   color: #be123c !important;
 }
-:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):is(.text-purple-200, .text-purple-300, .text-purple-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :not(.nst-isolated-modal):not(.nst-isolated-modal *):not(.nst-doc-preview):not(.nst-doc-preview *):is([class*="text-purple-100"], .text-purple-200, .text-purple-300, .text-purple-400):not(.erp-menu-cat-title):not(.erp-menu-cat-badge) {
   color: #6b21a8 !important;
 }
 
@@ -4329,6 +4329,18 @@ select:focus {
   [class^="from-purple-6"], [class*=" from-purple-6"]
 ) :is(*, .text-white) {
   color: #ffffff !important;
+}
+
+/* Preserve crisp dark slate ink on amber/yellow buttons & badges (.text-slate-950 / .text-slate-900 / .bg-amber-400) */
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :is(button, a, span, [role="button"]):is(
+  .bg-amber-400, .bg-amber-300, .bg-yellow-400, .text-slate-950,
+  [class*="from-amber-4"], [class*="from-amber-3"]
+),
+:is(.student-theme-white, .admin-theme-white, .teacher-theme-white, .app-theme-white) :is(button, a, span, [role="button"]):is(
+  .bg-amber-400, .bg-amber-300, .bg-yellow-400, .text-slate-950,
+  [class*="from-amber-4"], [class*="from-amber-3"]
+) :is(*, span, svg) {
+  color: #0f172a !important;
 }
 
 /* Preserve crisp white text on solid dark buttons (bg-[#070D19], bg-black, bg-slate-900/800/700.text-white) in White Theme */
@@ -4764,5 +4776,176 @@ select,
 .cr80-id-card .text-white,
 .nst-isolated-print-light .text-white {
   color: #ffffff !important;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   AUTH SCREEN & AUTH MODALS — PURE WHITE PAGE + BLACK TEXT + PREMIUM BLACK ANIMATED BUTTONS
+   Completely immune to global .dark / .dark-mode / .dark-mode-blue / black-theme overrides
+   ══════════════════════════════════════════════════════════════ */
+@keyframes authBtnColorShift {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 240% 50%;
+  }
+}
+
+.nst-auth-shell,
+.nst-auth-sheet,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) .nst-auth-shell,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) .nst-auth-sheet {
+  color-scheme: light !important;
+  background-color: #ffffff !important;
+  color: #09090b !important;
+}
+
+.nst-auth-backdrop,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) .nst-auth-backdrop {
+  background-color: rgba(9, 9, 11, 0.42) !important;
+}
+
+:is(.nst-auth-shell, .nst-auth-sheet) .auth-surface-white,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) .auth-surface-white {
+  background-color: #ffffff !important;
+  box-shadow: none !important;
+}
+
+:is(.nst-auth-shell, .nst-auth-sheet) .auth-surface-soft,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) .auth-surface-soft {
+  background-color: #fafafa !important;
+  box-shadow: none !important;
+}
+
+:is(.nst-auth-shell, .nst-auth-sheet) .auth-ink-primary,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) .auth-ink-primary {
+  color: #09090b !important;
+}
+
+:is(.nst-auth-shell, .nst-auth-sheet) .auth-ink-secondary,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) .auth-ink-secondary {
+  color: #3f3f46 !important;
+}
+
+:is(.nst-auth-shell, .nst-auth-sheet) .auth-ink-muted,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) .auth-ink-muted {
+  color: #71717a !important;
+}
+
+:is(.nst-auth-shell, .nst-auth-sheet) .auth-border-hairline,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) .auth-border-hairline {
+  border-color: #e4e4e7 !important;
+}
+
+/* Force Auth inputs to stay crisp white + pure black ink even under .dark / .dark-mode-blue */
+:is(.nst-auth-shell, .nst-auth-sheet) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
+  background-color: #ffffff !important;
+  color: #09090b !important;
+  border-color: #d4d4d8 !important;
+  box-shadow: none !important;
+  caret-color: #09090b !important;
+}
+
+:is(.nst-auth-shell, .nst-auth-sheet) input:not([type="checkbox"]):not([type="radio"]):not([type="range"])::placeholder {
+  color: #71717a !important;
+  opacity: 1 !important;
+}
+
+:is(.nst-auth-shell, .nst-auth-sheet) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus {
+  background-color: #ffffff !important;
+  color: #09090b !important;
+  border-color: #09090b !important;
+  outline: none !important;
+  box-shadow: 0 0 0 3px rgba(9, 9, 11, 0.08) !important;
+}
+
+/* Premium Black Action Button + Animated Shifting White-to-Gray Text */
+:is(.nst-auth-shell, .nst-auth-sheet) .auth-btn-black,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) .auth-btn-black {
+  background: linear-gradient(135deg, #09090b 0%, #1c1c21 50%, #09090b 100%) !important;
+  background-color: #09090b !important;
+  border: 1px solid #09090b !important;
+  color: #ffffff !important;
+  box-shadow: 0 10px 24px -8px rgba(9, 9, 11, 0.34) !important;
+}
+
+:is(.nst-auth-shell, .nst-auth-sheet) .auth-btn-black:hover:not(:disabled) {
+  background: linear-gradient(135deg, #000000 0%, #27272a 50%, #000000 100%) !important;
+  box-shadow: 0 14px 28px -8px rgba(9, 9, 11, 0.44) !important;
+}
+
+:is(.nst-auth-shell, .nst-auth-sheet) .auth-btn-black svg {
+  color: #e4e4e7 !important;
+}
+
+:is(.nst-auth-shell, .nst-auth-sheet) .auth-btn-shimmer-text {
+  display: inline-block;
+  background-image: linear-gradient(
+    90deg,
+    #ffffff 0%,
+    #a1a1aa 26%,
+    #f4f4f5 50%,
+    #9ca3af 74%,
+    #ffffff 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text !important;
+  background-clip: text !important;
+  -webkit-text-fill-color: transparent !important;
+  color: transparent !important;
+  animation: authBtnColorShift 3.2s linear infinite;
+}
+
+/* Force Auth compact light buttons to stay clean white + dark ink */
+:is(.nst-auth-shell, .nst-auth-sheet) .auth-btn-compact,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) .auth-btn-compact {
+  background-color: #ffffff !important;
+  color: #18181b !important;
+  border-color: #e4e4e7 !important;
+  box-shadow: none !important;
+}
+:is(.nst-auth-shell, .nst-auth-sheet) .auth-btn-compact:hover {
+  background-color: #f4f4f5 !important;
+  border-color: #d4d4d8 !important;
+}
+
+/* Lock Auth status alerts (emerald / rose) and container shadows on pure white canvas */
+:is(.nst-auth-shell, .nst-auth-sheet) .bg-emerald-50,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) .bg-emerald-50 {
+  background-color: #ecfdf5 !important;
+}
+:is(.nst-auth-shell, .nst-auth-sheet) :is(.text-emerald-700, .text-emerald-800, .text-emerald-900),
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) :is(.text-emerald-700, .text-emerald-800, .text-emerald-900) {
+  color: #065f46 !important;
+}
+:is(.nst-auth-shell, .nst-auth-sheet) .bg-rose-50,
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) .bg-rose-50 {
+  background-color: #fff1f2 !important;
+}
+:is(.nst-auth-shell, .nst-auth-sheet) :is(.text-rose-600, .text-rose-700),
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) :is(.text-rose-600, .text-rose-700) {
+  color: #be123c !important;
+}
+:is(.nst-auth-shell, .nst-auth-sheet) .rounded-2xl:not(.auth-btn-black):not(.nst-auth-sheet),
+:is(.dark, .dark-mode, .dark-mode-blue, .dark-mode-black, .student-theme-black, .admin-theme-black, .teacher-theme-black, .app-theme-black, .student-theme-current, .admin-theme-current, .teacher-theme-current, .app-theme-current) :is(.nst-auth-shell, .nst-auth-sheet) .rounded-2xl:not(.auth-btn-black):not(.nst-auth-sheet) {
+  box-shadow: none !important;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   FULLSCREEN / SECTION LOADING ISOLATION — Hide all navigation bars & fixed chrome
+   ══════════════════════════════════════════════════════════════ */
+html.nst-loading-active nav[aria-label*="Navigation"],
+html.nst-loading-active nav[aria-label="Primary"],
+html.nst-loading-active nav.fixed,
+html.nst-loading-active .iic-bottom-nav,
+body.nst-loading-active nav[aria-label*="Navigation"],
+body.nst-loading-active nav[aria-label="Primary"],
+body.nst-loading-active nav.fixed,
+body.nst-loading-active .iic-bottom-nav {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 

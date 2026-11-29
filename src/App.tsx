@@ -13,7 +13,7 @@ import {
   Globe
 } from 'lucide-react';
 import { auth, logoutUser, getFreshUserData, getUserData, getUserByEmail, getUserByLinkedGoogleUid, saveUserToLive, ensureFirebaseAuthSession } from './firebase';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged, onIdTokenChanged } from 'firebase/auth';
 import { AppLoadingScreen } from './components/AppLoadingScreen';
 import { PremiumLoadingState } from './components/school/PremiumLoadingState';
 import { persistActiveSchoolBrand } from './utils/activeSchoolBrand';
@@ -885,29 +885,27 @@ export function App() {
 
   const [bootSplashMode, setBootSplashMode] = useState<'boot' | 'to_app' | 'to_website'>('boot');
   const [bootSplashKey, setBootSplashKey] = useState<number>(1);
-  // Show brief boot splash only on cold public launch; never block /login, /verify, Driver console, or returning users
+  // Show flagship boot splash on app launch (skipped only for public document verify / driver console / ?noSplash=1)
   const [showBootSplash, setShowBootSplash] = useState<boolean>(() => {
     try {
       const path = (window.location.pathname || '').toLowerCase();
       const params = new URLSearchParams(window.location.search);
       if (
-        path.startsWith('/login') ||
         path.startsWith('/verify') ||
         params.get('driverConsole') === '1' ||
-        params.get('driver') === '1'
+        params.get('driver') === '1' ||
+        params.get('noSplash') === '1'
       ) {
-        return false;
-      }
-      if (localStorage.getItem('nst_current_user') && localStorage.getItem('nst_logged_out') !== 'true') {
         return false;
       }
     } catch {}
     return true;
   });
 
-  const triggerSplash = (_mode: 'boot' | 'to_app' | 'to_website') => {
-    // Instant navigation without blocking overlay
-    setShowBootSplash(false);
+  const triggerSplash = (mode: 'boot' | 'to_app' | 'to_website') => {
+    setBootSplashMode(mode);
+    setBootSplashKey((k) => k + 1);
+    setShowBootSplash(true);
   };
 
   useEffect(() => {
@@ -1328,6 +1326,21 @@ export function App() {
     return () => unsubscribe();
   }, [user]);
 
+  // Keep native Android APK Firebase Auth ID token fresh so VoiceGuardService & FCM sync pass RTDB auth rules
+  useEffect(() => {
+    const unsubToken = onIdTokenChanged(auth, async (fbUser) => {
+      if (!fbUser) return;
+      try {
+        const idToken = await fbUser.getIdToken();
+        const bridge = (window as any).LifeMakerAndroid;
+        if (bridge && idToken && typeof bridge.setFirebaseAuthToken === 'function') {
+          bridge.setFirebaseAuthToken(idToken);
+        }
+      } catch {}
+    });
+    return () => unsubToken();
+  }, []);
+
   // Real-time Push & In-App Notification Listeners (Heads-Up Pop-Up Banner)
   useEffect(() => {
     let cancelled = false;
@@ -1405,11 +1418,12 @@ export function App() {
 
         import('./utils/voiceNotifyEngine').then(({ speakNotification }) => {
           const dedupeKey = speakId || `launch_${speakTitle}_${speakBody}`;
-          const spoke = speakNotification(speakTitle || 'स्कूल सूचना', speakBody, { dedupeKey });
+          const spoke = speakNotification(speakTitle || 'स्कूल सूचना', speakBody, { dedupeKey, force: true });
           if (!spoke) {
             const onFirstGesture = () => {
-              speakNotification(speakTitle || 'स्कूल सूचना', speakBody, { dedupeKey: `${dedupeKey}_tap` });
+              speakNotification(speakTitle || 'स्कूल सूचना', speakBody, { dedupeKey: `${dedupeKey}_tap`, force: true });
             };
+            window.addEventListener('pointerdown', onFirstGesture, { once: true, passive: true });
             window.addEventListener('click', onFirstGesture, { once: true, passive: true });
             window.addEventListener('touchstart', onFirstGesture, { once: true, passive: true });
           }
@@ -1419,8 +1433,27 @@ export function App() {
 
     const onSwNavigate = (event: MessageEvent) => {
       const data = event?.data;
-      if (data?.type === 'SCHOOL_PUSH_NAVIGATE' && user) {
-        setShowPublicWebsite(false);
+      if (data?.type === 'SCHOOL_PUSH_NAVIGATE') {
+        if (user) {
+          setShowPublicWebsite(false);
+        }
+        const suppressVoice =
+          data.voiceSpeak === false ||
+          data.voiceSpeak === '0' ||
+          String(data.voiceSpeak || '').toLowerCase() === 'false' ||
+          String(data.threadType || '').toUpperCase() === 'TEACHER_CHAT' ||
+          String(data.threadType || '').toUpperCase() === 'STUDENT_CHAT' ||
+          String(data.notifType || '').toUpperCase() === 'TEACHER_CHAT' ||
+          String(data.notifType || '').toUpperCase() === 'STUDENT_CHAT' ||
+          String(data.url || '').includes('subTab=teacher') ||
+          String(data.url || '').includes('subTab=friend');
+        if (!suppressVoice && (data.title || data.body)) {
+          import('./utils/voiceNotifyEngine').then(({ speakNotification }) => {
+            speakNotification(data.title || 'स्कूल सूचना', data.body || '', {
+              dedupeKey: data.id || `tap_${data.title || ''}_${data.body || ''}`,
+            });
+          }).catch(() => {});
+        }
       }
     };
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
@@ -1485,7 +1518,7 @@ export function App() {
         ? 'Switch to ERP Portal'
         : 'Switch to Student Portal';
     return (
-      <div className="min-h-screen min-h-[100dvh] w-full flex flex-col bg-slate-900">
+      <div className="min-h-screen min-h-[100dvh] w-full max-w-full flex flex-col bg-slate-900 overflow-x-clip">
         <PublicWebsiteTopBar
           school={activePublicSchool}
           schools={visiblePublicSchools}
@@ -1514,7 +1547,7 @@ export function App() {
             navigateToPath('/admission', { clearSearch: true });
           }}
         />
-        <div className="flex-1 flex flex-col">
+        <div className="flex-1 min-w-0 w-full flex flex-col">
           <ErrorBoundary fallbackLabel="Document Verification Portal">
             <Suspense
               fallback={
@@ -1704,7 +1737,7 @@ export function App() {
     });
     return (
       <>
-      <div className="min-h-screen min-h-[100dvh] bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+      <div className="min-h-screen min-h-[100dvh] w-full max-w-full bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col overflow-x-clip">
         <PublicWebsiteTopBar
           school={activePublicSchool}
           schools={visiblePublicSchools}
@@ -1733,7 +1766,7 @@ export function App() {
             } catch {}
           }}
         />
-        <div className="flex-1 flex flex-col">
+        <div className="flex-1 min-w-0 w-full flex flex-col">
           <ErrorBoundary fallbackLabel="Online Admission Form">
             <Suspense fallback={renderSchoolLoader(`Loading Online Admission ${nextYearNum}...`, true)}>
               <OnlineAdmissionManager
@@ -1928,7 +1961,7 @@ export function App() {
 
   return (
     <>
-    <div className={`min-h-screen min-h-[100dvh] w-full flex flex-col ${appBgClass}`}>
+    <div className={`min-h-screen min-h-[100dvh] w-full max-w-full flex flex-col overflow-x-clip ${appBgClass}`}>
       {gmpQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
@@ -1946,7 +1979,7 @@ export function App() {
         </div>
       )}
       {/* ── MAIN DASHBOARD VIEWPORT WITH SUSPENSE & ERROR ISOLATION ───────────────────────── */}
-      <div className="flex-1 flex flex-col">
+      <div className="flex-1 min-w-0 w-full flex flex-col">
         <ErrorBoundary fallbackLabel={view === 'DRIVER' || isDriverUser(user) ? 'Driver GPS Dashboard' : 'School ERP Portal'}>
           <Suspense fallback={renderSchoolLoader(`Loading ${view === 'DRIVER' || isDriverUser(user) ? 'Driver GPS' : 'School ERP'}...`)}>
             {view === 'DRIVER' || isDriverUser(user) ? (

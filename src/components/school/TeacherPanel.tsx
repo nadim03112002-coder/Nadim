@@ -1748,7 +1748,63 @@ export const TeacherPanel: React.FC<Props> = ({
     );
   };
 
-  // ── UNIFIED TOP BAR ────────────────────────────────────────────────────────
+  // ── PAGE-SPECIFIC COMPACT HEADER FOR INLINE SUB-PAGES ─────────────────────
+  const renderSubPageHeader = () => {
+    const viewTitleMap: Record<string, string> = {
+      classes: "My Classes & Sections",
+      all_students: "Students Directory",
+      subjects: selectedClass ? `${selectedClass.name} · Subjects` : "Subjects & Chapters",
+      lessons: selectedSubject ? `${selectedSubject.name} · Chapters` : "Chapter Lessons",
+      attendance: "Daily Attendance",
+      marks: "Marks & Exam Entry",
+      leaves_desk: "Student Leaves Desk",
+      question_paper_builder: "Question Paper Generator",
+      online_admission: "Online Student Admission",
+      upi_verification: "UPI Receipt Verification",
+      referrals: "10% Student Referral Incentive",
+      my_leaves: "My Leave Requests",
+      profile: "Teacher Profile & Recovery",
+    };
+    const backTarget: TeacherView =
+      view === "lessons" ? "subjects" : view === "subjects" ? "classes" : "dashboard";
+    const backText =
+      backTarget === "subjects" ? "Subjects" : backTarget === "classes" ? "Classes" : "Dashboard";
+
+    return (
+      <header className="sticky top-0 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 shadow-2xs">
+        <div className="flex items-center gap-2 min-w-0">
+          {!isEffectiveLandscape && (
+            <button
+              type="button"
+              onClick={() => setIsSidebarOpen(true)}
+              className="md:hidden min-w-[36px] min-h-[36px] rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0 cursor-pointer"
+              aria-label="Open Teacher Menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setView(backTarget)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            <span>{backText}</span>
+          </button>
+          <h1 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+            {viewTitleMap[view] || view.replace(/_/g, " ")}
+          </h1>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <LanguageToggleButton tone={appTheme} compact />
+          <ScreenInfoGuideButton portal="teacher" screenKey={view} tone={appTheme} />
+        </div>
+      </header>
+    );
+  };
+
+  // ── UNIFIED HOME DASHBOARD TOP BAR ─────────────────────────────────────────
   const renderTopHeader = () => {
     const isLightHeader = appTheme === "white";
     return (
@@ -2571,17 +2627,7 @@ export const TeacherPanel: React.FC<Props> = ({
     // 12. Student Leaves Desk
     if (view === "leaves_desk") {
       return (
-        <div className="space-y-4 max-w-5xl mx-auto">
-          <div className="flex items-center justify-between">
-            <button
-              type="button"
-              onClick={() => setView("dashboard")}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
-            >
-              <ChevronLeft className="w-4 h-4" />
-              <span>Back to Dashboard</span>
-            </button>
-          </div>
+        <div className="max-w-5xl mx-auto">
           <ParentLeaveManager school={school} mode="TEACHER_ADMIN" />
         </div>
       );
@@ -2590,17 +2636,7 @@ export const TeacherPanel: React.FC<Props> = ({
     // 13. Question Paper & Blueprint Builder
     if (view === "question_paper_builder") {
       return (
-        <div className="space-y-4 max-w-5xl mx-auto">
-          <div className="flex items-center justify-between">
-            <button
-              type="button"
-              onClick={() => setView("dashboard")}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
-            >
-              <ChevronLeft className="w-4 h-4" />
-              <span>Back to Dashboard</span>
-            </button>
-          </div>
+        <div className="max-w-5xl mx-auto">
           <LazyPanelBoundary title="Question Paper Builder">
             <QuestionPaperBuilder school={school} activeSession={activeSession} />
           </LazyPanelBoundary>
@@ -2613,6 +2649,8 @@ export const TeacherPanel: React.FC<Props> = ({
       return (
         <PtmSchedulerModal
           isOpen={true}
+          asPage={true}
+          showBackButton={true}
           onClose={() => setView("dashboard")}
           school={school}
           activeSession={activeSession}
@@ -4069,6 +4107,26 @@ export const TeacherPanel: React.FC<Props> = ({
 
   // ── MASTER TEACHER ERP SHELL (LEFT SIDEBAR & MOBILE DRAWER) ────────────────
   const renderTeacherShell = (content: React.ReactNode) => {
+    const hasScopedClass = scopedClasses.length > 0;
+    const hasEmbeddedSubHeader =
+      view === "absentee" ||
+      (view === "attendance" && hasScopedClass) ||
+      (view === "marks" && hasScopedClass) ||
+      (view === "content_manage" && Boolean(selectedClass && selectedSubject)) ||
+      view === "timetable" ||
+      view === "video_lectures" ||
+      view === "class_notes_manager" ||
+      view === "school_study_room" ||
+      view === "homework" ||
+      view === "library" ||
+      view === "parent_queries" ||
+      view === "messenger_broadcast" ||
+      view === "community" ||
+      view === "ptm_scheduler" ||
+      (view === "growth_diary" && Boolean(school)) ||
+      view === "rules_regulations" ||
+      (view === "online_admission" && Boolean(school));
+
     return (
       <div className={`h-screen h-[100dvh] max-h-screen overflow-hidden flex transition-colors duration-200 teacher-theme-${appTheme} app-theme-${appTheme} ${
         appTheme === "white"
@@ -4089,9 +4147,13 @@ export const TeacherPanel: React.FC<Props> = ({
           className={`flex-1 flex flex-col min-w-0 h-screen h-[100dvh] max-h-screen overflow-y-auto ${
           isEffectiveLandscape ? "overflow-x-auto" : "overflow-x-hidden"
         }`}>
-          {renderTopHeader()}
-          <main className={`flex-1 p-3 sm:p-4 lg:p-6 w-full mx-auto pb-20 md:pb-8 ${
-            isEffectiveLandscape ? "min-w-[980px] sm:min-w-0 max-w-7xl" : "max-w-7xl"
+          {view === "dashboard"
+            ? renderTopHeader()
+            : !hasEmbeddedSubHeader
+            ? renderSubPageHeader()
+            : null}
+          <main className={`flex-1 p-3 sm:p-4 lg:p-6 w-full max-w-full mx-auto pb-20 md:pb-8 ${
+            isEffectiveLandscape ? "min-w-[980px] sm:min-w-0 max-w-7xl" : "min-w-0 max-w-7xl overflow-x-hidden"
           }`}>
             {content}
           </main>

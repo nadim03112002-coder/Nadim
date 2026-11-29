@@ -4,6 +4,13 @@
 @source not "../.aistudio";
 
 @layer base {
+  html:not(.force-desktop-mode),
+  html:not(.force-desktop-mode) body,
+  html:not(.force-desktop-mode) #root {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
   body {
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   }
@@ -76,11 +83,13 @@
 
 /* Print Styles for Official School Documents & DPS Fee Receipts */
 @media print {
-  html, body {
+  html, body, #root {
     background: #ffffff !important;
     color: #000000 !important;
     padding: 0 !important;
     margin: 0 !important;
+    max-width: none !important;
+    overflow-x: visible !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }

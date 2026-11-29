@@ -30,7 +30,8 @@ import { DriverIdCardModal, type DriverIdCardData } from "./DriverIdCardModal";
 
 interface Props {
   school: School;
-  onClose: () => void;
+  onClose?: () => void;
+  asPage?: boolean;
 }
 
 const DEFAULT_FITNESS_RECORDS: VehicleFitnessRecord[] = [
@@ -129,7 +130,7 @@ const DEFAULT_FUEL_LOGS: VehicleFuelLog[] = [
   },
 ];
 
-export const BusFleetLogbookModal: React.FC<Props> = ({ school, onClose }) => {
+export const BusFleetLogbookModal: React.FC<Props> = ({ school, onClose, asPage = true }) => {
   const [activeTab, setActiveTab] = useState<"fitness" | "fuel">("fitness");
   const isDemo = Boolean(school?.id && (school.id === "demo_school" || school.id.startsWith("demo_")));
 
@@ -346,110 +347,116 @@ export const BusFleetLogbookModal: React.FC<Props> = ({ school, onClose }) => {
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-      <div className="w-full max-w-4xl bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl text-white space-y-6 my-auto max-h-[92vh] overflow-y-auto">
-        {/* Top Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-800">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-slate-950 font-black shadow-lg shadow-amber-500/20">
-              <Bus className="w-6 h-6" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-xl font-black text-white">
-                  Bus Fleet Fuel, Mileage &amp; Fitness Logbook
-                </h3>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                  RTO &amp; Fuel Compliance
-                </span>
-              </div>
-              <p className="text-xs text-slate-400 mt-0.5">
-                RTO Fitness &amp; Insurance expiry countdown, daily diesel/CNG mileage &amp; fuel costs
-              </p>
-            </div>
+  const innerContent = (
+    <div className={asPage ? "w-full min-w-0 max-w-6xl mx-auto space-y-4 sm:space-y-5" : "w-full max-w-4xl bg-slate-900 border border-slate-800 rounded-3xl p-4 sm:p-6 shadow-2xl text-white space-y-5 my-auto max-h-[92vh] overflow-y-auto"}>
+      {/* Top Header */}
+      <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 ${
+        asPage
+          ? "rounded-2xl bg-slate-900 border border-slate-800 p-4 sm:p-5 text-white shadow-xs"
+          : "pb-4 border-b border-slate-800"
+      }`}>
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-slate-950 font-black shadow-lg shadow-amber-500/20 shrink-0">
+            <Bus className="w-5 h-5 sm:w-6 sm:h-6" />
           </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="text-base sm:text-xl font-black text-white leading-snug">
+                Bus Fleet Fuel, Mileage &amp; Fitness Logbook
+              </h3>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/30 whitespace-nowrap">
+                RTO &amp; Fuel Compliance
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              RTO Fitness &amp; Insurance expiry countdown, daily diesel/CNG mileage &amp; fuel costs
+            </p>
+          </div>
+        </div>
 
-          <div className="flex items-center gap-2">
-            {activeTab === "fitness" && (
-              <button
-                type="button"
-                onClick={() => setShowAddBusModal(true)}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs transition cursor-pointer shadow active:scale-95"
-              >
-                <Plus className="w-4 h-4 stroke-[3]" />
-                <span>+ Add Bus / Driver</span>
-              </button>
-            )}
-            {activeTab === "fuel" && (
-              <button
-                type="button"
-                onClick={() => setShowAddFuelModal(true)}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition cursor-pointer shadow active:scale-95"
-              >
-                <Plus className="w-4 h-4 stroke-[3]" />
-                <span>+ Log Fuel Entry</span>
-              </button>
-            )}
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
+          {activeTab === "fitness" && (
+            <button
+              type="button"
+              onClick={() => setShowAddBusModal(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs transition cursor-pointer shadow active:scale-95 whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4 stroke-[2.75]" />
+              <span>Add Bus / Driver</span>
+            </button>
+          )}
+          {activeTab === "fuel" && (
+            <button
+              type="button"
+              onClick={() => setShowAddFuelModal(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition cursor-pointer shadow active:scale-95 whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4 stroke-[2.75]" />
+              <span>Log Fuel Entry</span>
+            </button>
+          )}
 
+          {!asPage && onClose && (
             <button
               type="button"
               onClick={onClose}
               className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition cursor-pointer"
+              aria-label="Close"
             >
               <X className="w-5 h-5" />
             </button>
-          </div>
+          )}
         </div>
+      </div>
 
-        {/* Fleet KPI Summary */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-          <div className="p-3 rounded-2xl bg-slate-950 border border-slate-800">
-            <span className="text-[10px] text-slate-400 uppercase font-bold block">Active Fleet</span>
-            <span className="text-xl font-black text-white">{fitnessRecords.length} Buses/Vans</span>
-          </div>
-          <div className="p-3 rounded-2xl bg-emerald-950/60 border border-emerald-500/30">
-            <span className="text-[10px] text-emerald-300 uppercase font-bold block">Total Fuel Expense</span>
-            <span className="text-xl font-black text-emerald-300">₹{totalFuelCost.toLocaleString("en-IN")}</span>
-          </div>
-          <div className="p-3 rounded-2xl bg-indigo-950/60 border border-indigo-500/30">
-            <span className="text-[10px] text-indigo-300 uppercase font-bold block">Total Distance Run</span>
-            <span className="text-xl font-black text-indigo-300">{totalKmDriven} KM</span>
-          </div>
-          <div className="p-3 rounded-2xl bg-amber-950/60 border border-amber-500/30">
-            <span className="text-[10px] text-amber-300 uppercase font-bold block">Average Mileage</span>
-            <span className="text-xl font-black text-amber-300">{avgMileage} KM / L</span>
-          </div>
+      {/* Fleet KPI Summary */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-center tabular-nums">
+        <div className="p-3.5 rounded-2xl bg-slate-900 border border-slate-800 min-w-0">
+          <span className="text-[10px] text-slate-400 uppercase font-bold block">Active Fleet</span>
+          <span className="text-lg sm:text-xl font-black text-white mt-0.5 block truncate">{fitnessRecords.length} Buses/Vans</span>
         </div>
-
-        {/* Tabs */}
-        <div className="flex items-center gap-2 border-b border-slate-800 pb-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab("fitness")}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer ${
-              activeTab === "fitness"
-                ? "bg-amber-500 text-slate-950 shadow-md shadow-amber-500/20"
-                : "bg-slate-800/80 text-slate-400 hover:text-white"
-            }`}
-          >
-            <ShieldAlert className="w-4 h-4" />
-            <span>RTO Fitness &amp; Document Expiry Alarms</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("fuel")}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer ${
-              activeTab === "fuel"
-                ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20"
-                : "bg-slate-800/80 text-slate-400 hover:text-white"
-            }`}
-          >
-            <Fuel className="w-4 h-4" />
-            <span>Daily Fuel &amp; Mileage Logbook ({fuelLogs.length})</span>
-          </button>
+        <div className="p-3.5 rounded-2xl bg-emerald-950/60 border border-emerald-500/30 min-w-0">
+          <span className="text-[10px] text-emerald-300 uppercase font-bold block">Total Fuel Expense</span>
+          <span className="text-lg sm:text-xl font-black text-emerald-300 mt-0.5 block truncate">₹{totalFuelCost.toLocaleString("en-IN")}</span>
         </div>
+        <div className="p-3.5 rounded-2xl bg-indigo-950/60 border border-indigo-500/30 min-w-0">
+          <span className="text-[10px] text-indigo-300 uppercase font-bold block">Total Distance Run</span>
+          <span className="text-lg sm:text-xl font-black text-indigo-300 mt-0.5 block truncate">{totalKmDriven} KM</span>
+        </div>
+        <div className="p-3.5 rounded-2xl bg-amber-950/60 border border-amber-500/30 min-w-0">
+          <span className="text-[10px] text-amber-300 uppercase font-bold block">Average Mileage</span>
+          <span className="text-lg sm:text-xl font-black text-amber-300 mt-0.5 block truncate">{avgMileage} KM / L</span>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex items-center gap-2 overflow-x-auto pb-2 border-b border-slate-800 no-scrollbar">
+        <button
+          type="button"
+          onClick={() => setActiveTab("fitness")}
+          className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === "fitness"
+              ? "bg-amber-500 text-slate-950 shadow-md shadow-amber-500/20"
+              : "bg-slate-800/80 text-slate-400 hover:text-white"
+          }`}
+        >
+          <ShieldAlert className="w-4 h-4 shrink-0" />
+          <span>RTO Fitness &amp; Expiry Alarms</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("fuel")}
+          className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer whitespace-nowrap shrink-0 ${
+            activeTab === "fuel"
+              ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20"
+              : "bg-slate-800/80 text-slate-400 hover:text-white"
+          }`}
+        >
+          <Fuel className="w-4 h-4 shrink-0" />
+          <span>Daily Fuel &amp; Mileage Logbook ({fuelLogs.length})</span>
+        </button>
+      </div>
 
         {/* TAB 1: RTO FITNESS & DOCUMENT EXPIRY */}
         {activeTab === "fitness" && (
@@ -646,8 +653,8 @@ export const BusFleetLogbookModal: React.FC<Props> = ({ school, onClose }) => {
 
         {/* ADD FUEL MODAL */}
         {showAddFuelModal && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl text-white space-y-4">
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+            <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl text-white space-y-4 my-auto max-h-[90dvh] overflow-y-auto">
               <div className="flex items-center justify-between pb-3 border-b border-slate-800">
                 <h3 className="text-base font-black text-white flex items-center gap-2">
                   <Fuel className="w-5 h-5 text-amber-400" />
@@ -777,8 +784,8 @@ export const BusFleetLogbookModal: React.FC<Props> = ({ school, onClose }) => {
 
         {/* ADD BUS & DRIVER MODAL */}
         {showAddBusModal && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl text-white space-y-4">
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+            <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl text-white space-y-4 my-auto max-h-[90dvh] overflow-y-auto">
               <div className="flex items-center justify-between pb-3 border-b border-slate-800">
                 <h3 className="text-base font-black text-white flex items-center gap-2">
                   <Bus className="w-5 h-5 text-emerald-400" />
@@ -878,7 +885,16 @@ export const BusFleetLogbookModal: React.FC<Props> = ({ school, onClose }) => {
           driver={selectedDriverForIdCard}
           school={school}
         />
-      </div>
+    </div>
+  );
+
+  if (asPage) {
+    return innerContent;
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+      {innerContent}
     </div>
   );
 };

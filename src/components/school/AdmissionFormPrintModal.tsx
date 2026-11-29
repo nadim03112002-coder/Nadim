@@ -34,7 +34,7 @@ import {
   BLOOD_GROUPS,
   resolveSchoolSignatory,
 } from "../../school-types";
-import { getLocalFees, getLocalStudents, updateStudent, saveAdmissionApplication, saveNstaMessage } from "../../school-firebase";
+import { getLocalClasses, getLocalFees, getLocalStudents, updateStudent, saveAdmissionApplication, saveNstaMessage } from "../../school-firebase";
 import { uploadToCloudinary } from "../../services/cloudinaryService";
 import { sendSchoolPushNotification } from "../../utils/schoolPushClient";
 import { getSavedSchoolLogo, getVisibleSchoolRegNo, numberToIndianWords, formatAcademicSession, maskSensitive2Chars } from "./feeReceiptUtils";
@@ -46,6 +46,7 @@ import {
 } from "./feeDocument";
 import { WhatsAppShareModal } from "./WhatsAppShareModal";
 import { sanitizeIndianPhoneInput } from "../../utils/schoolReferralSiblingEngine";
+import { canonicalizeFeeHeadKey } from "../../utils/feeTermScheduler";
 
 export type AdmissionPrintMode = "classic_box_grid" | "combined" | "form_only" | "receipt_only";
 export type AdmissionSignatoryMode = "both" | "cashier_only" | "principal_only";
@@ -324,12 +325,14 @@ export function printElementInIframe(
 }
 
 const ADMISSION_PRINT_CSS = `
-  @page { size: A4 portrait; margin: 6mm 7mm; }
+  @page { size: A4 portrait; margin: 5mm 6mm; }
   * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
   body { margin: 0; padding: 0; background: #ffffff; font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; }
   .a4-sheet {
     width: 196mm;
-    min-height: 281mm;
+    min-height: 279mm;
+    max-height: 285mm;
+    overflow: hidden;
     margin: 0 auto;
     background: #ffffff;
     color: #0f172a;
@@ -352,7 +355,10 @@ const ADMISSION_PRINT_CSS = `
     .a4-sheet {
       page-break-inside: avoid !important;
       break-inside: avoid !important;
-      min-height: 284mm !important;
+      height: 282mm !important;
+      min-height: 282mm !important;
+      max-height: 284mm !important;
+      overflow: hidden !important;
       margin: 0 auto !important;
     }
     .page-break {
@@ -364,20 +370,20 @@ const ADMISSION_PRINT_CSS = `
   .adm-box {
     border: 1.5px solid #1e3a8a;
     border-radius: 6px;
-    padding: 3.2mm 4mm;
+    padding: 2.5mm 3.4mm;
     background: #ffffff;
   }
   .inst-header {
     display: flex;
     align-items: center;
-    gap: 3.5mm;
-    border-bottom: 2px solid #1e3a8a;
-    padding-bottom: 2.2mm;
-    margin-bottom: 2.2mm;
+    gap: 3mm;
+    border-bottom: 1.8px solid #1e3a8a;
+    padding-bottom: 1.5mm;
+    margin-bottom: 1.5mm;
   }
   .inst-logo {
-    width: 15mm;
-    height: 15mm;
+    width: 13mm;
+    height: 13mm;
     border-radius: 4px;
     border: 1px solid #cbd5e1;
     display: flex;
@@ -387,48 +393,48 @@ const ADMISSION_PRINT_CSS = `
     flex-shrink: 0;
     background: #f8fafc;
     font-weight: 900;
-    font-size: 11pt;
+    font-size: 10pt;
     color: #1e3a8a;
   }
   .inst-logo img { width: 100%; height: 100%; object-fit: contain; }
   .inst-title-wrap { flex: 1; text-align: center; }
-  .inst-name { font-size: 13.5pt; font-weight: 900; text-transform: uppercase; color: #0f172a; letter-spacing: 0.3px; line-height: 1.15; }
-  .inst-sub { font-size: 7.5pt; color: #334155; font-weight: 600; margin-top: 1px; }
+  .inst-name { font-size: 12.5pt; font-weight: 900; text-transform: uppercase; color: #0f172a; letter-spacing: 0.3px; line-height: 1.12; }
+  .inst-sub { font-size: 7.1pt; color: #334155; font-weight: 600; margin-top: 0.5px; }
   .doc-badge-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     background: #1e3a8a;
     color: #ffffff;
-    padding: 1.4mm 3mm;
+    padding: 1.1mm 2.8mm;
     border-radius: 4px;
-    font-size: 8pt;
+    font-size: 7.6pt;
     font-weight: 800;
-    letter-spacing: 0.4px;
-    margin-bottom: 2.2mm;
+    letter-spacing: 0.35px;
+    margin-bottom: 1.5mm;
   }
   .meta-strip {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 2mm;
+    gap: 1.8mm;
     background: #f8fafc;
     border: 1px solid #cbd5e1;
     border-radius: 4px;
-    padding: 1.6mm 2.5mm;
-    margin-bottom: 2.2mm;
-    font-size: 7.5pt;
+    padding: 1.2mm 2.2mm;
+    margin-bottom: 1.5mm;
+    font-size: 7.2pt;
   }
   .meta-item { display: flex; flex-direction: column; }
-  .meta-lbl { font-size: 6.3pt; text-transform: uppercase; color: #64748b; font-weight: 700; }
-  .meta-val { font-size: 8pt; font-weight: 800; color: #0f172a; }
-  .bio-layout { display: flex; gap: 3mm; align-items: stretch; }
-  .bio-table { flex: 1; width: 100%; border-collapse: collapse; font-size: 7.5pt; }
-  .bio-table td { border: 1px solid #cbd5e1; padding: 1.2mm 2mm; vertical-align: top; }
-  .bio-table td.lbl { width: 22%; background: #f8fafc; color: #475569; font-weight: 700; font-size: 7pt; }
+  .meta-lbl { font-size: 6pt; text-transform: uppercase; color: #64748b; font-weight: 700; }
+  .meta-val { font-size: 7.7pt; font-weight: 800; color: #0f172a; }
+  .bio-layout { display: flex; gap: 2.5mm; align-items: stretch; }
+  .bio-table { flex: 1; width: 100%; border-collapse: collapse; font-size: 7.2pt; }
+  .bio-table td { border: 1px solid #cbd5e1; padding: 0.85mm 1.7mm; vertical-align: top; line-height: 1.24; }
+  .bio-table td.lbl { width: 22%; background: #f8fafc; color: #475569; font-weight: 700; font-size: 6.8pt; }
   .bio-table td.val { width: 28%; color: #0f172a; font-weight: 700; }
   .photo-frame {
-    width: 25mm;
-    height: 31mm;
+    width: 24mm;
+    height: 30mm;
     border: 1.5px solid #334155;
     border-radius: 4px;
     overflow: hidden;
@@ -444,24 +450,24 @@ const ADMISSION_PRINT_CSS = `
   .docs-grid {
     display: flex;
     flex-wrap: wrap;
-    gap: 1.2mm 3mm;
+    gap: 1mm 2.5mm;
     border: 1px solid #cbd5e1;
     background: #f8fafc;
     border-radius: 4px;
-    padding: 1.5mm 2.5mm;
-    margin-top: 2mm;
-    font-size: 6.8pt;
+    padding: 1.2mm 2.2mm;
+    margin-top: 1.5mm;
+    font-size: 6.6pt;
   }
   .doc-chip { display: inline-flex; align-items: center; gap: 1mm; font-weight: 700; color: #1e293b; }
   .chk-box {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 3.3mm;
-    height: 3.3mm;
+    width: 3.1mm;
+    height: 3.1mm;
     border: 1px solid #1e3a8a;
     border-radius: 2px;
-    font-size: 6.5pt;
+    font-size: 6.2pt;
     font-weight: 900;
     line-height: 1;
   }
@@ -470,49 +476,49 @@ const ADMISSION_PRINT_CSS = `
     display: flex;
     justify-content: space-between;
     align-items: flex-end;
-    margin-top: 4mm;
-    padding-top: 1.5mm;
-    font-size: 7pt;
+    margin-top: 3mm;
+    padding-top: 1.2mm;
+    font-size: 6.8pt;
   }
-  .sig-block { text-align: center; min-width: 36mm; }
-  .sig-line { border-top: 1px solid #334155; padding-top: 1mm; font-weight: 800; color: #1e293b; }
+  .sig-block { text-align: center; min-width: 34mm; }
+  .sig-line { border-top: 1px solid #334155; padding-top: 0.8mm; font-weight: 800; color: #1e293b; }
   .cut-divider {
     display: flex;
     align-items: center;
     gap: 2mm;
-    margin: 2.2mm 0;
+    margin: 2mm 0;
     color: #475569;
     font-size: 7pt;
     font-weight: 800;
     letter-spacing: 0.5px;
   }
   .cut-line { flex: 1; border-top: 1.5px dashed #64748b; }
-  .fee-table { width: 100%; border-collapse: collapse; font-size: 7.4pt; margin-top: 1.5mm; }
-  .fee-table th { background: #eff6ff; border: 1px solid #94a3b8; padding: 1.2mm 2mm; text-align: left; font-weight: 800; color: #1e3a8a; font-size: 7pt; }
-  .fee-table td { border: 1px solid #cbd5e1; padding: 1.1mm 2mm; font-weight: 600; }
+  .fee-table { width: 100%; border-collapse: collapse; font-size: 7.2pt; margin-top: 1.2mm; }
+  .fee-table th { background: #eff6ff; border: 1px solid #94a3b8; padding: 1mm 1.8mm; text-align: left; font-weight: 800; color: #1e3a8a; font-size: 6.8pt; }
+  .fee-table td { border: 1px solid #cbd5e1; padding: 0.95mm 1.8mm; font-weight: 600; }
   .fee-table th.num, .fee-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
-  .receipt-footer-grid { display: flex; justify-content: space-between; align-items: center; gap: 3mm; margin-top: 2mm; }
-  .totals-box { flex: 1; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 1.8mm 2.5mm; font-size: 7.4pt; }
-  .qr-mini { width: 19mm; height: 19mm; border: 1px solid #cbd5e1; padding: 1mm; border-radius: 4px; flex-shrink: 0; background: #fff; }
-  .qr-mini img { width: 100%; height: 100%; object-fit: contain; }
+  .receipt-footer-grid { display: flex; justify-content: space-between; align-items: center; gap: 3mm; margin-top: 1.8mm; }
+  .totals-box { flex: 1; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 1.5mm 2.2mm; font-size: 7.2pt; }
+  .qr-mini { width: 24mm; height: 24mm; border: 1px solid #cbd5e1; padding: 1mm; border-radius: 4px; flex-shrink: 0; background: #fff; }
+  .qr-mini img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
   .section-heading {
     background: #eff6ff;
     border-left: 3px solid #1e3a8a;
-    padding: 1.2mm 2.5mm;
-    font-size: 8pt;
+    padding: 0.9mm 2.2mm;
+    font-size: 7.5pt;
     font-weight: 800;
     color: #1e3a8a;
     text-transform: uppercase;
-    margin: 3mm 0 1.8mm 0;
+    margin: 1.8mm 0 1.1mm 0;
   }
   .c-char-box {
-    width: 5.6mm;
-    height: 5.6mm;
+    width: 5.1mm;
+    height: 5.1mm;
     border: 1px solid #000000;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 7.6pt;
+    font-size: 7.1pt;
     font-weight: 700;
     box-sizing: border-box;
     text-transform: uppercase;
@@ -521,13 +527,13 @@ const ADMISSION_PRINT_CSS = `
     flex-shrink: 0;
   }
   .c-check-box {
-    width: 4.8mm;
-    height: 4.8mm;
+    width: 4.4mm;
+    height: 4.4mm;
     border: 1.2px solid #000000;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 7.5pt;
+    font-size: 7pt;
     font-weight: 900;
     box-sizing: border-box;
     vertical-align: middle;
@@ -537,7 +543,7 @@ const ADMISSION_PRINT_CSS = `
   .c-dotted-line {
     border-bottom: 1px dotted #000000;
     display: inline-block;
-    min-height: 4.2mm;
+    min-height: 3.9mm;
     vertical-align: bottom;
     padding-left: 1mm;
     padding-right: 1mm;
@@ -548,11 +554,11 @@ const ADMISSION_PRINT_CSS = `
   .c-table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 7.6pt;
+    font-size: 7.2pt;
   }
   .c-table th, .c-table td {
     border: 1px solid #000000;
-    padding: 1.2mm 2mm;
+    padding: 0.9mm 1.8mm;
     text-align: left;
   }
   .c-table th {
@@ -630,10 +636,10 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
       return {
         schoolId: school.id,
         sessionId: sessionName || "2026-27",
-        studentId: student?.id || application.enrolledStudentId || application.id || "std",
-        studentName: student?.name || application.studentName || "Student",
-        rollNo: student?.rollNo || application.assignedRollNo || "—",
-        classId: student?.classId || application.classId || "",
+        studentId: effectiveStudent?.id || application.enrolledStudentId || application.id || "std",
+        studentName: effectiveStudent?.name || application.studentName || "Student",
+        rollNo: effectiveStudent?.rollNo || application.assignedRollNo || "—",
+        classId: effectiveStudent?.classId || application.classId || "",
         month: (d.paidDate || application.appliedAt || new Date().toISOString()).slice(0, 7),
         amount: d.totalPayable,
         paid: d.paidAmount >= d.totalPayable,
@@ -655,24 +661,24 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
     }
 
     // Default authentic Admission Fee structure so combined Form + Receipt is always complete
-    const tuitionVal = Number(student?.monthlyFee ?? application?.monthlyFee ?? 1000) || 1000;
+    const tuitionVal = Number(effectiveStudent?.monthlyFee ?? application?.monthlyFee ?? 1000) || 1000;
     const admPart = tuitionVal >= 2500 ? 3000 : 1500;
     const regPart = 500;
     const idPart = 300;
     const totalAdmissionBill = admPart + regPart + idPart + tuitionVal;
-    const generatedReceiptNo = student?.admissionReceiptNo || `ADM-${(sessionName || "2026-27").replace(/\D/g, "").slice(0, 4)}-${student?.admissionNo || application?.applicationNo || String(Math.floor(10000 + Math.random() * 90000))}`;
+    const generatedReceiptNo = effectiveStudent?.admissionReceiptNo || `ADM-${(sessionName || "2026-27").replace(/\D/g, "").slice(0, 4)}-${effectiveStudent?.admissionNo || application?.applicationNo || String(Math.floor(10000 + Math.random() * 90000))}`;
 
     return {
       schoolId: school?.id || "school_campus",
       sessionId: sessionName || "2026-27",
-      studentId: student?.id || application?.enrolledStudentId || application?.id || "std",
-      studentName: student?.name || application?.studentName || "Student",
-      rollNo: student?.rollNo || application?.assignedRollNo || "1",
-      classId: student?.classId || application?.classId || "",
+      studentId: effectiveStudent?.id || application?.enrolledStudentId || application?.id || "std",
+      studentName: effectiveStudent?.name || application?.studentName || "Student",
+      rollNo: effectiveStudent?.rollNo || application?.assignedRollNo || "1",
+      classId: effectiveStudent?.classId || application?.classId || "",
       month: new Date().toISOString().slice(0, 7),
       amount: totalAdmissionBill,
       paid: true,
-      paidDate: student?.joinDate || application?.appliedAt || new Date().toISOString(),
+      paidDate: effectiveStudent?.joinDate || application?.appliedAt || new Date().toISOString(),
       receiptNo: generatedReceiptNo,
       paidAmount: totalAdmissionBill,
       balanceDue: 0,
@@ -692,7 +698,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
         { id: "4", slNo: 4, description: "1st Month Tuition Fee (प्रथम माह शुल्क)", due: tuitionVal, con: 0, paid: tuitionVal },
       ],
     };
-  }, [feeRecord, school?.id, student, application, sessionName]);
+  }, [feeRecord, school?.id, effectiveStudent, application, sessionName, studentRefreshTick]);
 
   const [mode, setMode] = useState<AdmissionPrintMode>(() => {
     if (initialMode && initialMode !== "classic_box_grid") return initialMode;
@@ -966,15 +972,123 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
   const guardianRelation = (student as any)?.guardianRelation || (application as any)?.guardianRelation || "Father / Guardian";
   const fatherQualification = activeData.fatherQualification || (student as any)?.fatherQualification || (application as any)?.fatherQualification || "";
   const motherQualification = activeData.motherQualification || (student as any)?.motherQualification || (application as any)?.motherQualification || "";
-  const isOnlyChild = (student as any)?.isOnlyChild ?? (application as any)?.isOnlyChild ?? false;
-  const siblings: Array<{ name: string; relation: string; className: string }> = (student as any)?.siblingDetails || (application as any)?.siblingDetails || [];
-  const transportModeIfNo = (student as any)?.transportModeIfNo || (application as any)?.transportModeIfNo || "Walking";
-  const transportDistanceKm = (student as any)?.transportDistanceKm || (application as any)?.transportDistanceKm || "";
-  const busNumber = (student as any)?.busNumber || (application as any)?.busNumber || "";
-  const driverName = (student as any)?.driverName || (application as any)?.driverName || "";
-  const driverPhone = (student as any)?.driverPhone || (application as any)?.driverPhone || "";
-  const childSensitivity = (student as any)?.childSensitivity || (application as any)?.childSensitivity || false;
-  const childSensitivityRemarks = (student as any)?.childSensitivityRemarks || (application as any)?.childSensitivityRemarks || "";
+  // Auto-sync sibling accounts from school students list + manual siblingDetails
+  const resolvedSiblings = useMemo<Array<{ name: string; relation: string; className: string; rollNo?: string }>>(() => {
+    const manualList: any[] =
+      (effectiveStudent as any)?.siblingDetails ||
+      (application as any)?.siblingDetails ||
+      [];
+    const merged: Array<{ name: string; relation: string; className: string; rollNo?: string }> = [];
+    const seenKeys = new Set<string>();
+
+    const currentStudentId = effectiveStudent?.id || application?.enrolledStudentId;
+    const normFather = String(fatherName || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const normPhones = new Set(
+      [
+        phone,
+        fatherPhone,
+        whatsappNo,
+        fatherWhatsapp,
+        effectiveStudent?.phone,
+        effectiveStudent?.fatherPhone,
+        effectiveStudent?.whatsappNo,
+      ]
+        .map((p) => sanitizeIndianPhoneInput(String(p || "")))
+        .filter((p) => p.length === 10)
+    );
+
+    if (school?.id) {
+      try {
+        const allStudents = getLocalStudents(school.id) || [];
+        const allClasses = getLocalClasses(school.id) || [];
+        const clsNameMap = new Map(allClasses.map((c) => [c.id, c.name]));
+
+        allStudents.forEach((other) => {
+          if (!other || (currentStudentId && other.id === currentStudentId)) return;
+          const byIdLink =
+            (currentStudentId && other.siblingStudentIds?.includes(currentStudentId)) ||
+            Boolean(effectiveStudent?.siblingStudentIds?.includes(other.id));
+          const byFamilyGroup = Boolean(
+            effectiveStudent?.familyGroupId &&
+              other.familyGroupId &&
+              other.familyGroupId === effectiveStudent.familyGroupId
+          );
+          const otherFather = String(other.fatherName || "").trim().toLowerCase().replace(/\s+/g, " ");
+          const otherPhones = [
+            other.phone,
+            other.fatherPhone,
+            other.whatsappNo,
+            other.fatherWhatsapp,
+          ]
+            .map((p) => sanitizeIndianPhoneInput(String(p || "")))
+            .filter((p) => p.length === 10);
+          const byFatherPhone =
+            normFather.length >= 3 &&
+            normFather !== "—" &&
+            otherFather === normFather &&
+            otherPhones.some((op) => normPhones.has(op));
+
+          if (byIdLink || byFamilyGroup || byFatherPhone) {
+            const key = String(other.name || "").trim().toLowerCase();
+            if (key && !seenKeys.has(key)) {
+              seenKeys.add(key);
+              merged.push({
+                name: other.name || "Sibling",
+                relation:
+                  other.gender === "female"
+                    ? "Sister (बहन)"
+                    : other.gender === "male"
+                    ? "Brother (भाई)"
+                    : "Sibling",
+                className: clsNameMap.get(other.classId) || other.className || "—",
+                rollNo: other.rollNo || "—",
+              });
+            }
+          }
+        });
+      } catch {}
+    }
+
+    if (Array.isArray(manualList)) {
+      manualList.forEach((m) => {
+        const key = String(m?.name || "").trim().toLowerCase();
+        if (key && !seenKeys.has(key)) {
+          seenKeys.add(key);
+          merged.push({
+            name: m.name,
+            relation: m.relation || "Brother / Sister",
+            className: m.className || "—",
+            rollNo: m.rollNo || "—",
+          });
+        }
+      });
+    }
+
+    return merged;
+  }, [
+    school?.id,
+    effectiveStudent,
+    application,
+    fatherName,
+    phone,
+    fatherPhone,
+    whatsappNo,
+    fatherWhatsapp,
+    studentRefreshTick,
+  ]);
+
+  const isOnlyChild =
+    resolvedSiblings.length > 0
+      ? false
+      : (effectiveStudent as any)?.isOnlyChild ?? (application as any)?.isOnlyChild ?? false;
+  const siblings = resolvedSiblings;
+  const transportModeIfNo = (effectiveStudent as any)?.transportModeIfNo || (application as any)?.transportModeIfNo || "Walking";
+  const transportDistanceKm = (effectiveStudent as any)?.transportDistanceKm || (application as any)?.transportDistanceKm || "";
+  const busNumber = (effectiveStudent as any)?.busNumber || (application as any)?.busNumber || "";
+  const driverName = (effectiveStudent as any)?.driverName || (application as any)?.driverName || "";
+  const driverPhone = (effectiveStudent as any)?.driverPhone || (application as any)?.driverPhone || "";
+  const childSensitivity = (effectiveStudent as any)?.childSensitivity || (application as any)?.childSensitivity || false;
+  const childSensitivityRemarks = (effectiveStudent as any)?.childSensitivityRemarks || (application as any)?.childSensitivityRemarks || "";
   const sessionStartYear = parseInt((sessLabel || "2026").slice(0, 4), 10) || 2026;
   const calculatedAge = calculateAgeOnAprilFirst(dob, sessionStartYear);
   const ageDisplay = calculatedAge
@@ -996,7 +1110,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
   const dispEmergencyPhone = maskSensitiveData ? maskSensitive2Chars(emergencyPhone, true) : emergencyPhone;
   const dispGuardianName = maskSensitiveData ? maskSensitive2Chars(guardianName, true) : guardianName;
 
-  // Fee Calculations
+  // Fee Calculations + Live Date-Wise Settlement Merger
   const feeItems = resolvedFee?.items && resolvedFee.items.length > 0
     ? resolvedFee.items
     : resolvedFee
@@ -1017,7 +1131,6 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
   const netPayable = Math.max(0, totalDue - totalCon);
   const totalPaid = resolvedFee ? Number(resolvedFee.paidAmount ?? resolvedFee.amount ?? netPayable) : 0;
   const balanceDue = resolvedFee ? Math.max(0, resolvedFee.balanceDue ?? (netPayable - totalPaid)) : 0;
-  const paidWords = numberToIndianWords(totalPaid);
 
   const waivedEntries = Object.entries(effectiveStudent?.waivedFeeHeads || {})
     .filter(([, w]) => Number(w?.waivedAmount || 0) > 0)
@@ -1061,10 +1174,226 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
   const postPurchasesPaidSum = postPurchases.reduce((s, p) => s + Number(p.totalPaid || 0), 0);
   const postPurchasesDiscSum = postPurchases.reduce((s, p) => s + Number(p.totalDiscount || 0), 0);
 
+  // Merge initial Admission Receipt items with any date-wise post-admission Kit / Balance settlements
+  const liveReceiptData = useMemo(() => {
+    const admRcptNo = resolvedFee?.receiptNo || `ADM-${(sessLabel || "2026").replace(/\D/g, "").slice(0, 4)}-${admNo}`;
+    const admDateIso = resolvedFee?.paidDate || resolvedFee?.payModeInfo?.date || admDateRaw;
+    const formatDtShort = (raw?: string): string => {
+      if (!raw) return "—";
+      if (/^\d{2}\/\d{2}\/\d{4}$/.test(raw.trim())) return raw.trim();
+      const parsed = Date.parse(raw);
+      if (!isNaN(parsed)) return new Date(parsed).toLocaleDateString("en-IN");
+      return raw;
+    };
+    const admDateShort = formatDtShort(admDateIso);
+
+    // Collect subsequent payment events grouped by canonical headKey
+    const subEventsByHead = new Map<
+      string,
+      Array<{ date: string; receiptNo: string; paid: number; disc: number; gross: number; label: string }>
+    >();
+    const addSubEvent = (
+      hk: string,
+      ev: { date: string; receiptNo: string; paid: number; disc: number; gross: number; label: string }
+    ) => {
+      if (!hk) return;
+      const list = subEventsByHead.get(hk) || [];
+      // Deduplicate same receiptNo + headKey
+      if (ev.receiptNo && list.some((x) => x.receiptNo === ev.receiptNo && x.label === ev.label)) return;
+      list.push(ev);
+      subEventsByHead.set(hk, list);
+    };
+
+    postPurchases.forEach((p) => {
+      (p.items || []).forEach((it) => {
+        const hk = it.headKey || canonicalizeFeeHeadKey(it.name || "");
+        addSubEvent(hk, {
+          date: formatDtShort(p.date),
+          receiptNo: p.receiptNo || p.linkedFeeReceiptNo || "KIT",
+          paid: Number(it.paidAmount || 0),
+          disc: Number(it.discountAmount || 0),
+          gross: Number(it.grossAmount || 0),
+          label: it.name || hk,
+        });
+      });
+    });
+
+    // Also inspect live store_fee_sync records from local fees if not already in postPurchases
+    if (school?.id && (effectiveStudent?.id || application?.enrolledStudentId)) {
+      const targetStId = effectiveStudent?.id || application?.enrolledStudentId;
+      try {
+        const syncFees = (getLocalFees(school.id) || []).filter(
+          (f) =>
+            f.studentId === targetStId &&
+            (f.feeType === "store_fee_sync" || f.receiptCategory === "store_fee_sync")
+        );
+        syncFees.forEach((sf) => {
+          const sfDate = formatDtShort(sf.payModeInfo?.date || sf.paidDate);
+          const sfRcpt = sf.payModeInfo?.number || sf.receiptNo || "KIT";
+          (sf.items || []).forEach((it) => {
+            const hk = (it as any).headKey || canonicalizeFeeHeadKey(it.description || "");
+            const existing = subEventsByHead.get(hk) || [];
+            if (
+              !existing.some(
+                (x) =>
+                  x.receiptNo === sfRcpt ||
+                  (sf.payModeInfo?.number && x.receiptNo === sf.payModeInfo.number)
+              )
+            ) {
+              addSubEvent(hk, {
+                date: formatDtShort((it as any).paidDate) !== "—" ? formatDtShort((it as any).paidDate) : sfDate,
+                receiptNo: (it as any).receiptNo || sfRcpt,
+                paid: Number(it.paid || 0),
+                disc: Number(it.con || 0),
+                gross: Number(it.due || 0),
+                label: it.description || hk,
+              });
+            }
+          });
+        });
+      } catch {}
+    }
+
+    // Allocate initial totalPaid FIFO when item.paid is missing on older saved fees
+    const hasExplicitItemPaid = feeItems.some((it) => it.paid !== undefined);
+    let remInitPaid = totalPaid;
+
+    const usedHeadKeys = new Set<string>();
+    const rows = feeItems.map((item, idx) => {
+      const hk = (item as any).headKey || canonicalizeFeeHeadKey(item.description || "");
+      if (hk) usedHeadKeys.add(hk);
+      const dVal = Number(item.due || 0);
+      const initCon = Number(item.con || 0);
+      const initNet = Math.max(0, dVal - initCon);
+      let initPaid = 0;
+      if (hasExplicitItemPaid) {
+        initPaid = Math.max(0, Number(item.paid || 0));
+      } else {
+        initPaid = Math.min(initNet, Math.max(0, remInitPaid));
+        remInitPaid = Math.max(0, remInitPaid - initPaid);
+      }
+
+      const subList = hk ? subEventsByHead.get(hk) || [] : [];
+      const settledRec = hk ? effectiveStudent?.settledFeeHeads?.[hk] : undefined;
+      const waivedRec = hk ? effectiveStudent?.waivedFeeHeads?.[hk] : undefined;
+
+      const subPaidSum = subList.reduce((s, e) => s + e.paid, 0);
+      const subDiscSum = subList.reduce((s, e) => s + e.disc, 0);
+
+      // Combine initial + subsequent (or settledRec.totalPaid if it's larger and no postPurchases captured it)
+      const combinedPaid =
+        subPaidSum > 0
+          ? initPaid + subPaidSum
+          : settledRec && Number(settledRec.totalPaid || 0) > initPaid
+          ? Number(settledRec.totalPaid || 0)
+          : initPaid;
+
+      const waiveExtra =
+        waivedRec && Number(waivedRec.waivedAmount || 0) > initCon + subDiscSum
+          ? Number(waivedRec.waivedAmount || 0) - initCon
+          : subDiscSum;
+      const combinedCon = Math.min(dVal, initCon + waiveExtra);
+      const netAfterCon = Math.max(0, dVal - combinedCon);
+      const finalPaid = Math.min(netAfterCon, combinedPaid);
+      const rowBalance = Math.max(0, netAfterCon - finalPaid);
+
+      const dateTags: string[] = [];
+      if (initPaid > 0) {
+        dateTags.push(`${admDateShort} (${admRcptNo})`);
+      }
+      subList.forEach((ev) => {
+        if (ev.paid > 0 || ev.disc > 0) {
+          dateTags.push(`${ev.date} (${ev.receiptNo})`);
+        }
+      });
+      if (dateTags.length === 0 && settledRec?.fullPaid && settledRec.paidDate) {
+        dateTags.push(
+          `${formatDtShort(settledRec.paidDate)}${settledRec.receiptNo ? ` (${settledRec.receiptNo})` : ""}`
+        );
+      }
+      if (dateTags.length === 0 && waivedRec?.fullWaived) {
+        dateTags.push(`Waived ${waivedRec.date ? formatDtShort(waivedRec.date) : ""}`.trim());
+      }
+
+      const statusLabel: "PAID" | "PARTIAL" | "WAIVED" | "PENDING" =
+        rowBalance === 0
+          ? finalPaid === 0 && combinedCon > 0
+            ? "WAIVED"
+            : "PAID"
+          : finalPaid > 0
+          ? "PARTIAL"
+          : "PENDING";
+
+      return {
+        slNo: item.slNo || idx + 1,
+        description: item.description,
+        due: dVal,
+        con: combinedCon,
+        net: netAfterCon,
+        paid: finalPaid,
+        balance: rowBalance,
+        dateTags,
+        statusLabel,
+      };
+    });
+
+    // Append any subsequent kit/store/admission heads paid AFTER initial admission that weren't in initial rows
+    let nextSl = rows.length + 1;
+    subEventsByHead.forEach((evList, hk) => {
+      if (usedHeadKeys.has(hk)) return;
+      usedHeadKeys.add(hk);
+      const grossSum = evList.reduce((s, e) => s + e.gross, 0);
+      const discSum = evList.reduce((s, e) => s + e.disc, 0);
+      const paidSum = evList.reduce((s, e) => s + e.paid, 0);
+      rows.push({
+        slNo: nextSl++,
+        description: evList[0]?.label || hk,
+        due: grossSum || paidSum + discSum,
+        con: discSum,
+        net: Math.max(0, (grossSum || paidSum + discSum) - discSum),
+        paid: paidSum,
+        balance: 0,
+        dateTags: evList.map((e) => `${e.date} (${e.receiptNo})`),
+        statusLabel: "PAID",
+      });
+    });
+
+    const liveDue = rows.reduce((s, r) => s + r.due, 0);
+    const liveCon = Math.max(totalCon, rows.reduce((s, r) => s + r.con, 0));
+    const liveNet = Math.max(0, liveDue - liveCon);
+    const livePaid = rows.reduce((s, r) => s + r.paid, 0);
+    const liveBalance = Math.max(0, liveNet - livePaid);
+
+    return {
+      rows,
+      liveDue,
+      liveCon,
+      liveNet,
+      livePaid,
+      liveBalance,
+      admDateShort,
+      admRcptNo,
+    };
+  }, [
+    feeItems,
+    resolvedFee,
+    totalPaid,
+    totalCon,
+    effectiveStudent,
+    application,
+    postPurchases,
+    school?.id,
+    sessLabel,
+    admNo,
+    admDateRaw,
+  ]);
+
+  const paidWords = numberToIndianWords(liveReceiptData.livePaid);
+
   const qrVerifyUrl = buildAdmissionQrUrl({
     schoolId: school?.id || "",
     schoolName: school?.name || "",
-    studentId: student?.id || application?.id || "",
+    studentId: effectiveStudent?.id || application?.id || "",
     admNo,
     applicationNo: application?.applicationNo || admNo,
     studentName: fullName,
@@ -1076,16 +1405,21 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
     phone,
     admissionType,
     receiptNo: resolvedFee?.receiptNo || "NA",
-    totalDue,
-    totalCon,
-    totalPaid,
-    balanceDue,
+    totalDue: liveReceiptData.liveDue,
+    totalCon: liveReceiptData.liveCon,
+    totalPaid: liveReceiptData.livePaid,
+    balanceDue: liveReceiptData.liveBalance,
     paidDate: resolvedFee?.paidDate || "",
     paymentMode: resolvedFee?.paymentMode || "Cash / Counter",
     collectorName: resolvedFee?.collectedByName || "",
-    items: feeItems,
+    items: liveReceiptData.rows.map((r) => ({
+      description: r.description,
+      due: r.due,
+      con: r.con,
+      paid: r.paid,
+    })),
   });
-  const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&margin=2&data=${encodeURIComponent(qrVerifyUrl)}`;
+  const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=512x512&qzone=2&margin=2&data=${encodeURIComponent(qrVerifyUrl)}`;
 
   const buildSheetInnerHtmlPage = (targetMode: AdmissionPrintMode, pageNum: 1 | 2 | 3 = 1): string => {
     const renderReceiptSignatures = () => {
@@ -1278,9 +1612,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
       const isSt = !isBlankForm && catLower.includes("st");
       const isObc = !isBlankForm && catLower.includes("obc");
 
-      const rawSiblingList = (student as any)?.siblingDetails || (application as any)?.siblingDetails || [];
-      const siblings = Array.isArray(rawSiblingList) ? rawSiblingList : [];
-      const isOnlyChildVal = !isBlankForm ? ((student as any)?.isOnlyChild ?? (application as any)?.isOnlyChild ?? (siblings.length === 0 ? null : false)) : null;
+      const isOnlyChildVal = !isBlankForm ? (resolvedSiblings.length > 0 ? false : ((effectiveStudent as any)?.isOnlyChild ?? (application as any)?.isOnlyChild ?? null)) : null;
 
       const schoolDisplayName = school?.name || "School Administration";
       const schoolDisplayAddr = school?.address || "";
@@ -1288,7 +1620,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
       // PAGE 1 OF CLASSIC BOX GRID
       if (pageNum === 1) {
         return `
-          <div class="adm-box" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:3.5mm 4mm;font-family:Arial,Helvetica,sans-serif;color:#000;">
+          <div class="adm-box" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:2.6mm 3.4mm;font-family:Arial,Helvetica,sans-serif;color:#000;">
             <div>
               <!-- HEADER -->
               <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:1.5mm;">
@@ -1480,21 +1812,23 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                 <table class="c-table">
                   <thead>
                     <tr style="background:#f1f5f9;">
-                      <th style="width:14mm;">Sl. No.</th>
+                      <th style="width:12mm;text-align:center;">Sl. No.</th>
                       <th>Name</th>
-                      <th style="width:34mm;">Brother/Sister</th>
-                      <th style="width:24mm;">Class</th>
+                      <th style="width:32mm;">Brother/Sister</th>
+                      <th style="width:28mm;">Class</th>
+                      <th style="width:18mm;">Roll No.</th>
                     </tr>
                   </thead>
                   <tbody>
-                    ${[0, 1, 2].map((idx) => {
+                    ${Array.from({ length: isBlankForm ? 3 : Math.max(3, siblings.length) }, (_, idx) => {
                       const sib = !isBlankForm && siblings[idx] ? siblings[idx] : null;
                       return `
                         <tr>
                           <td style="text-align:center;">${idx + 1}.</td>
-                          <td>${sib ? escapeHtml(sib.name) : "&nbsp;"}</td>
-                          <td>${sib ? escapeHtml(sib.relation || "Brother") : "&nbsp;"}</td>
+                          <td style="font-weight:700;">${sib ? escapeHtml(sib.name) : "&nbsp;"}</td>
+                          <td>${sib ? escapeHtml(sib.relation || "Brother / Sister") : "&nbsp;"}</td>
                           <td>${sib ? escapeHtml(sib.className) : "&nbsp;"}</td>
+                          <td>${sib ? escapeHtml((sib as any).rollNo || "—") : "&nbsp;"}</td>
                         </tr>
                       `;
                     }).join("")}
@@ -1587,8 +1921,8 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                     <td class="val">₹${(feeItems.find(i => /admission/i.test(i.description))?.due || 0).toLocaleString("en-IN")}</td>
                     <td class="val">₹${(feeItems.find(i => /registration|form/i.test(i.description))?.due || 0).toLocaleString("en-IN")}</td>
                     <td class="val">₹${Number(monthlyFee || 0).toLocaleString("en-IN")} / mo</td>
-                    <td class="val" style="font-weight:900;color:${totalPaid > 0 ? "#166534" : "#92400e"};">
-                      ${totalPaid > 0 ? `₹${totalPaid.toLocaleString("en-IN")} (${resolvedFee?.payModeInfo?.payMode || "Cash"}) • Rcpt #${resolvedFee?.receiptNo || "ADM-01"}` : "Pending at Counter"}
+                    <td class="val" style="font-weight:900;color:${liveReceiptData.livePaid > 0 ? "#166534" : "#92400e"};">
+                      ${liveReceiptData.livePaid > 0 ? `₹${liveReceiptData.livePaid.toLocaleString("en-IN")} (${resolvedFee?.payModeInfo?.payMode || "Cash"}) • Rcpt #${resolvedFee?.receiptNo || "ADM-01"}${liveReceiptData.liveBalance > 0 ? ` • Due ₹${liveReceiptData.liveBalance.toLocaleString("en-IN")}` : ""}` : "Pending at Counter"}
                     </td>
                   </tr>
                   ${
@@ -1736,35 +2070,50 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
       const payRefLabel = resolvedFee?.payModeInfo?.number || "—";
       const splitOnlineAmt = Number(resolvedFee?.payModeInfo?.onlineAmount || 0);
       const splitOfflineAmt = Number(resolvedFee?.payModeInfo?.offlineAmount || 0);
-      const isFullPaidRcpt = totalPaid >= netPayable && netPayable > 0 && balanceDue === 0;
-      const isPartialRcpt = totalPaid > 0 && balanceDue > 0;
+      const liveDue = liveReceiptData.liveDue;
+      const liveCon = liveReceiptData.liveCon;
+      const liveNet = liveReceiptData.liveNet;
+      const livePaid = liveReceiptData.livePaid;
+      const liveBalance = liveReceiptData.liveBalance;
+      const isFullPaidRcpt = livePaid >= liveNet && liveNet > 0 && liveBalance === 0;
+      const isPartialRcpt = livePaid > 0 && liveBalance > 0;
       const deferredTuitionVal = Number(resolvedFee?.deferredTuitionAmount || application?.deferredTuitionAmount || 0);
       const isRegOnlyPlan = resolvedFee?.paymentPlan === "registration_only" || application?.paymentPlan === "registration_only";
       const statusBadgeHtml = isFullPaidRcpt
-        ? `<span style="display:inline-block;padding:0.8mm 2.5mm;border-radius:3px;background:#16a34a;color:#ffffff;font-weight:900;font-size:7.4pt;">✓ FULL PAID</span>`
+        ? `<span style="display:inline-block;padding:0.8mm 2.5mm;border-radius:3px;background:#16a34a;color:#ffffff;font-weight:900;font-size:7.4pt;">✓ FULL PAID${postPurchases.length > 0 ? " (UPDATED)" : ""}</span>`
         : isPartialRcpt
-        ? `<span style="display:inline-block;padding:0.8mm 2.5mm;border-radius:3px;background:#1d4ed8;color:#ffffff;font-weight:900;font-size:7.4pt;">${isRegOnlyPlan ? "✓ SEAT RESERVED • TERM 1 CONFIRMED" : "✓ 2-TERM PLAN • TERM 1 PAID"}</span>`
+        ? `<span style="display:inline-block;padding:0.8mm 2.5mm;border-radius:3px;background:#1d4ed8;color:#ffffff;font-weight:900;font-size:7.4pt;">${isRegOnlyPlan ? "✓ SEAT RESERVED • KIT/BAL SEPARATE" : "✓ PARTIAL PAID • BALANCE SEPARATE"}</span>`
         : `<span style="display:inline-block;padding:0.8mm 2.5mm;border-radius:3px;background:#475569;color:#ffffff;font-weight:900;font-size:7.4pt;">SCHEDULED ADMISSION</span>`;
 
-      const receiptItemsHtml = feeItems.length > 0
-        ? feeItems.map((item, idx) => {
-            const dVal = Number(item.due || 0);
-            const cVal = Number(item.con || 0);
-            const netItem = Math.max(0, dVal - cVal);
-            // Proportionally reflect paid if item.paid wasn't capped on partial payments
-            const pVal = Number(item.paid !== undefined ? item.paid : netItem);
-            const isMaafLine = cVal > 0 && netItem === 0;
+      const receiptItemsHtml = liveReceiptData.rows.length > 0
+        ? liveReceiptData.rows.map((row) => {
+            const isMaafLine = row.statusLabel === "WAIVED";
+            const statusPillHtml =
+              row.statusLabel === "PAID"
+                ? `<span style="display:inline-block;margin-left:1.2mm;padding:0.15mm 1mm;background:#dcfce7;border:0.5px solid #16a34a;color:#166534;font-size:5.8pt;font-weight:900;border-radius:2px;">PAID ✓</span>`
+                : row.statusLabel === "WAIVED"
+                ? `<span style="display:inline-block;margin-left:1.2mm;padding:0.15mm 1mm;background:#fef3c7;border:0.5px solid #d97706;color:#92400e;font-size:5.8pt;font-weight:900;border-radius:2px;">WAIVED</span>`
+                : row.statusLabel === "PARTIAL"
+                ? `<span style="display:inline-block;margin-left:1.2mm;padding:0.15mm 1mm;background:#dbeafe;border:0.5px solid #2563eb;color:#1e40af;font-size:5.8pt;font-weight:900;border-radius:2px;">PARTIAL</span>`
+                : `<span style="display:inline-block;margin-left:1.2mm;padding:0.15mm 1mm;background:#fef2f2;border:0.5px solid #dc2626;color:#991b1b;font-size:5.8pt;font-weight:900;border-radius:2px;">DUE</span>`;
+
+            const dateColHtml =
+              row.dateTags.length > 0
+                ? row.dateTags.map((dt) => `<div>${escapeHtml(dt)}</div>`).join("")
+                : `<span style="color:#b45309;font-weight:700;">Pending</span>`;
+
             return `
               <tr>
-                <td style="text-align:center;font-weight:700;">${item.slNo || idx + 1}</td>
+                <td style="text-align:center;font-weight:700;">${row.slNo}</td>
                 <td style="font-weight:700;color:#0f172a;">
-                  ${escapeHtml(item.description)}
-                  ${isMaafLine ? `<span style="display:inline-block;margin-left:1.5mm;padding:0.2mm 1.2mm;background:#fef3c7;border:0.5px solid #d97706;color:#92400e;font-size:6.2pt;font-weight:900;border-radius:2px;">MAFF / WAIVED</span>` : cVal > 0 ? `<span style="font-size:6.4pt;color:#b45309;font-weight:700;"> (Disc -₹${cVal.toLocaleString("en-IN")})</span>` : ""}
+                  ${escapeHtml(row.description)}
+                  ${statusPillHtml}
                 </td>
-                <td class="num">₹${dVal.toLocaleString("en-IN")}</td>
-                <td class="num" style="color:#b45309;font-weight:700;">${cVal > 0 ? `-₹${cVal.toLocaleString("en-IN")}${isMaafLine ? " (Maaf)" : ""}` : "₹0"}</td>
-                <td class="num" style="font-weight:800;">₹${netItem.toLocaleString("en-IN")}</td>
-                <td class="num" style="font-weight:800;color:#15803d;">₹${pVal.toLocaleString("en-IN")}</td>
+                <td style="font-size:6.4pt;line-height:1.25;color:#334155;font-family:monospace;">${dateColHtml}</td>
+                <td class="num">₹${row.due.toLocaleString("en-IN")}</td>
+                <td class="num" style="color:#b45309;font-weight:700;">${row.con > 0 ? `-₹${row.con.toLocaleString("en-IN")}${isMaafLine ? " (Maaf)" : ""}` : "₹0"}</td>
+                <td class="num" style="font-weight:800;color:#15803d;">₹${row.paid.toLocaleString("en-IN")}</td>
+                <td class="num" style="font-weight:800;color:${row.balance > 0 ? "#b45309" : "#64748b"};">${row.balance > 0 ? `₹${row.balance.toLocaleString("en-IN")}` : "₹0"}</td>
               </tr>
             `;
           }).join("")
@@ -1772,30 +2121,31 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
           <tr>
             <td style="text-align:center;">1</td>
             <td style="font-weight:700;">Admission &amp; Enrollment Fee (प्रवेश शुल्क)</td>
-            <td class="num">₹${totalDue.toLocaleString("en-IN")}</td>
-            <td class="num">₹${totalCon.toLocaleString("en-IN")}</td>
-            <td class="num">₹${netPayable.toLocaleString("en-IN")}</td>
-            <td class="num" style="font-weight:800;color:#15803d;">₹${totalPaid.toLocaleString("en-IN")}</td>
+            <td style="font-size:6.5pt;">${escapeHtml(rcptDate)}</td>
+            <td class="num">₹${liveDue.toLocaleString("en-IN")}</td>
+            <td class="num">₹${liveCon.toLocaleString("en-IN")}</td>
+            <td class="num" style="font-weight:800;color:#15803d;">₹${livePaid.toLocaleString("en-IN")}</td>
+            <td class="num">₹${liveBalance.toLocaleString("en-IN")}</td>
           </tr>
         `;
 
       return `
-        <div class="adm-box" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:4mm 4.5mm;border:2px solid #065f46;">
+        <div class="adm-box" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:3.5mm 4mm;border:2px solid #065f46;">
           <div>
             ${headerHtml}
-            <div class="doc-badge-bar" style="background:linear-gradient(90deg,#065f46,#047857);padding:1.8mm 3.2mm;font-size:8.6pt;margin-bottom:2.5mm;">
+            <div class="doc-badge-bar" style="background:linear-gradient(90deg,#065f46,#047857);padding:1.6mm 3mm;font-size:8.4pt;margin-bottom:2mm;">
               <span>${admissionType === "READMISSION" ? "🧾 OFFICIAL RE-ADMISSION &amp; FEE SLIP • आधिकारिक पुनः प्रवेश शुल्क रसीद" : "🧾 OFFICIAL ADMISSION FEE RECEIPT • आधिकारिक प्रवेश शुल्क रसीद"}</span>
               <span>RECEIPT NO: ${escapeHtml(receiptNoLabel)}</span>
             </div>
 
             <!-- Receipt Meta Strip -->
-            <div class="meta-strip" style="grid-template-columns:repeat(4,1fr);padding:2mm 2.8mm;margin-bottom:2.6mm;background:#f0fdf4;border-color:#86efac;">
+            <div class="meta-strip" style="grid-template-columns:repeat(4,1fr);padding:1.6mm 2.5mm;margin-bottom:2mm;background:#f0fdf4;border-color:#86efac;">
               <div class="meta-item">
                 <span class="meta-lbl">Receipt No. / रसीद संख्या</span>
                 <span class="meta-val" style="color:#065f46;">${escapeHtml(receiptNoLabel)}</span>
               </div>
               <div class="meta-item">
-                <span class="meta-lbl">Payment Date / तिथि</span>
+                <span class="meta-lbl">Admission Date / तिथि</span>
                 <span class="meta-val">${escapeHtml(rcptDate)}</span>
               </div>
               <div class="meta-item">
@@ -1803,21 +2153,21 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                 <span class="meta-val">${admissionType === "READMISSION" ? "RE-ADMISSION" : "NEW ADMISSION"}</span>
               </div>
               <div class="meta-item" style="align-items:flex-end;">
-                <span class="meta-lbl">Payment Status / स्थिति</span>
+                <span class="meta-lbl">Live Payment Status / स्थिति</span>
                 <div style="margin-top:0.5mm;">${statusBadgeHtml}</div>
               </div>
             </div>
 
             <!-- Complete Student Profile Card with Photo -->
-            <div class="section-heading" style="background:#ecfdf5;border-left-color:#059669;color:#065f46;margin-top:1mm;">
+            <div class="section-heading" style="background:#ecfdf5;border-left-color:#059669;color:#065f46;margin-top:0.8mm;">
               1. Student &amp; Admission Identification Details (छात्र एवं प्रवेश विवरण)
             </div>
-            <div class="bio-layout" style="margin-bottom:2.8mm;">
-              <table class="bio-table" style="font-size:7.9pt;">
+            <div class="bio-layout" style="margin-bottom:2mm;">
+              <table class="bio-table" style="font-size:7.6pt;">
                 <tbody>
                   <tr>
                     <td class="lbl">Student Name</td>
-                    <td class="val" colspan="3" style="font-size:9.5pt;font-weight:900;text-transform:uppercase;color:#0f172a;">${escapeHtml(fullName)}</td>
+                    <td class="val" colspan="3" style="font-size:9.2pt;font-weight:900;text-transform:uppercase;color:#0f172a;">${escapeHtml(fullName)}</td>
                   </tr>
                   <tr>
                     <td class="lbl">Admission / Reg No.</td>
@@ -1850,7 +2200,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                 </tbody>
               </table>
 
-              <div class="photo-frame" style="width:27mm;height:33mm;border-color:#065f46;">
+              <div class="photo-frame" style="width:25mm;height:31mm;border-color:#065f46;">
                 ${
                   photoUrl
                     ? `<img src="${escapeHtml(photoUrl)}" alt="${escapeHtml(fullName)}" crossorigin="anonymous" />`
@@ -1859,106 +2209,121 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
               </div>
             </div>
 
-            <!-- Itemized Admission Fee Table -->
+            <!-- Itemized Admission Fee Table (With Live Paid Date & Slip No.) -->
             <div class="section-heading" style="background:#ecfdf5;border-left-color:#059669;color:#065f46;">
-              2. Itemized Admission Fee Breakdown (प्रवेश शुल्क विवरण तालिका)
+              2. Itemized Admission &amp; Kit Fee Ledger (तिथि व मद अनुसार लाइव शुल्क विवरण)
             </div>
-            <table class="fee-table" style="font-size:8pt;">
+            <table class="fee-table" style="font-size:7.4pt;">
               <thead>
                 <tr>
-                  <th style="width:10mm;text-align:center;background:#ecfdf5;color:#065f46;">Sl.</th>
+                  <th style="width:8mm;text-align:center;background:#ecfdf5;color:#065f46;">Sl.</th>
                   <th style="background:#ecfdf5;color:#065f46;">Fee Particulars / शुल्क का मद</th>
-                  <th class="num" style="width:26mm;background:#ecfdf5;color:#065f46;">Gross Fee (₹)</th>
-                  <th class="num" style="width:24mm;background:#ecfdf5;color:#065f46;">Discount (₹)</th>
-                  <th class="num" style="width:26mm;background:#ecfdf5;color:#065f46;">Net Bill (₹)</th>
-                  <th class="num" style="width:26mm;background:#ecfdf5;color:#065f46;">Amount (₹)</th>
+                  <th style="width:36mm;background:#ecfdf5;color:#065f46;">Paid Date &amp; Slip No.</th>
+                  <th class="num" style="width:20mm;background:#ecfdf5;color:#065f46;">Gross (₹)</th>
+                  <th class="num" style="width:19mm;background:#ecfdf5;color:#065f46;">Disc (₹)</th>
+                  <th class="num" style="width:21mm;background:#ecfdf5;color:#065f46;">Paid (₹)</th>
+                  <th class="num" style="width:20mm;background:#ecfdf5;color:#065f46;">Balance (₹)</th>
                 </tr>
               </thead>
               <tbody>
                 ${receiptItemsHtml}
                 <tr style="background:#f8fafc;font-weight:900;border-top:1.8px solid #065f46;">
-                  <td colspan="2" style="text-align:right;color:#0f172a;padding:1.6mm 2.2mm;">TOTAL / कुल योग :</td>
-                  <td class="num">₹${totalDue.toLocaleString("en-IN")}</td>
-                  <td class="num" style="color:#b45309;">${totalCon > 0 ? `-₹${totalCon.toLocaleString("en-IN")}` : "₹0"}</td>
-                  <td class="num" style="color:#1e3a8a;">₹${netPayable.toLocaleString("en-IN")}</td>
-                  <td class="num" style="color:#15803d;font-size:8.6pt;">₹${totalPaid.toLocaleString("en-IN")}</td>
+                  <td colspan="3" style="text-align:right;color:#0f172a;padding:1.3mm 2mm;">TOTAL / कुल लाइव योग :</td>
+                  <td class="num">₹${liveDue.toLocaleString("en-IN")}</td>
+                  <td class="num" style="color:#b45309;">${liveCon > 0 ? `-₹${liveCon.toLocaleString("en-IN")}` : "₹0"}</td>
+                  <td class="num" style="color:#15803d;font-size:8.2pt;">₹${livePaid.toLocaleString("en-IN")}</td>
+                  <td class="num" style="color:${liveBalance > 0 ? "#b45309" : "#15803d"};font-size:8pt;">₹${liveBalance.toLocaleString("en-IN")}</td>
                 </tr>
               </tbody>
             </table>
 
+            ${
+              postPurchases.length > 0
+                ? `<div style="margin-top:1.5mm;border:1px solid #a7f3d0;background:#ecfdf5;border-radius:4px;padding:1.2mm 2mm;font-size:6.8pt;color:#065f46;">
+                    <strong>📅 Subsequent Kit / Balance Payments Synced:</strong>
+                    ${postPurchases
+                      .map(
+                        (p) =>
+                          `${escapeHtml(p.date ? new Date(p.date).toLocaleDateString("en-IN") : "—")} • #${escapeHtml(p.receiptNo)} (₹${Number(p.totalPaid || 0).toLocaleString("en-IN")} via ${escapeHtml(p.paymentMode || "Cash")})`
+                      )
+                      .join(" | ")}
+                  </div>`
+                : ""
+            }
+
             <!-- Payment Summary, Split Info, Words & QR Code -->
-            <div class="section-heading" style="background:#ecfdf5;border-left-color:#059669;color:#065f46;margin-top:3mm;">
+            <div class="section-heading" style="background:#ecfdf5;border-left-color:#059669;color:#065f46;margin-top:2mm;">
               3. Payment Mode &amp; Final Settlement Summary (भुगतान एवं शेष बकाया विवरण)
             </div>
-            <div class="receipt-footer-grid" style="align-items:stretch;gap:3.5mm;">
-              <div class="totals-box" style="background:#f8fafc;border:1.2px solid #cbd5e1;padding:2.5mm 3mm;font-size:8pt;display:flex;flex-direction:column;justify-content:space-between;gap:1.6mm;">
-                <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #cbd5e1;padding-bottom:1.2mm;">
+            <div class="receipt-footer-grid" style="align-items:stretch;gap:3mm;">
+              <div class="totals-box" style="background:#f8fafc;border:1.2px solid #cbd5e1;padding:2mm 2.6mm;font-size:7.6pt;display:flex;flex-direction:column;justify-content:space-between;gap:1.2mm;">
+                <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #cbd5e1;padding-bottom:1mm;">
                   <span style="color:#475569;font-weight:700;">Payment Mode / माध्यम:</span>
                   <strong style="color:#0f172a;">${escapeHtml(payModeLabel)}${splitOnlineAmt > 0 || splitOfflineAmt > 0 ? ` (Online: ₹${splitOnlineAmt.toLocaleString("en-IN")} + Cash: ₹${splitOfflineAmt.toLocaleString("en-IN")})` : ""}</strong>
                 </div>
-                <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #cbd5e1;padding-bottom:1.2mm;">
+                <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #cbd5e1;padding-bottom:1mm;">
                   <span style="color:#475569;font-weight:700;">Counter / Bank &amp; Ref No.:</span>
                   <strong style="color:#0f172a;">${escapeHtml(payBankLabel)} • Ref: ${escapeHtml(payRefLabel)}</strong>
                 </div>
-                <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #cbd5e1;padding-bottom:1.2mm;">
-                  <span style="color:#475569;font-weight:700;">Total Net Admission Bill:</span>
-                  <strong style="color:#1e3a8a;">₹${netPayable.toLocaleString("en-IN")} ${totalCon > 0 ? `(Concession Waived: ₹${totalCon.toLocaleString("en-IN")})` : ""}</strong>
+                <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #cbd5e1;padding-bottom:1mm;">
+                  <span style="color:#475569;font-weight:700;">Total Net Admission &amp; Kit Bill:</span>
+                  <strong style="color:#1e3a8a;">₹${liveNet.toLocaleString("en-IN")} ${liveCon > 0 ? `(Concession Waived: ₹${liveCon.toLocaleString("en-IN")})` : ""}</strong>
                 </div>
-                <div style="display:flex;justify-content:space-between;background:#dcfce7;border:1px solid #86efac;border-radius:4px;padding:1.4mm 2.2mm;">
+                <div style="display:flex;justify-content:space-between;background:#dcfce7;border:1px solid #86efac;border-radius:4px;padding:1.2mm 2mm;">
                   <span style="color:#166534;font-weight:900;">कुल जमा राशि • TOTAL PAID AMOUNT :</span>
-                  <strong style="color:#15803d;font-size:10pt;font-weight:900;">₹${totalPaid.toLocaleString("en-IN")}</strong>
+                  <strong style="color:#15803d;font-size:9.6pt;font-weight:900;">₹${livePaid.toLocaleString("en-IN")}</strong>
                 </div>
                 ${
-                  balanceDue > 0
-                    ? `<div style="display:flex;justify-content:space-between;background:#eff6ff;border:1px solid #93c5fd;border-radius:4px;padding:1.4mm 2.2mm;">
-                        <span style="color:#1e3a8a;font-weight:900;">SCHEDULED TERM 2 BALANCE (प्रवेश सत्यापन पर देय):</span>
-                        <strong style="color:#1d4ed8;font-size:9.5pt;font-weight:900;">₹${balanceDue.toLocaleString("en-IN")}</strong>
+                  liveBalance > 0
+                    ? `<div style="display:flex;justify-content:space-between;background:#fffbeb;border:1px solid #fcd34d;border-radius:4px;padding:1.2mm 2mm;">
+                        <span style="color:#92400e;font-weight:900;">REMAINING KIT / ADMISSION BALANCE (अलग से देय):</span>
+                        <strong style="color:#b45309;font-size:9pt;font-weight:900;">₹${liveBalance.toLocaleString("en-IN")}</strong>
                       </div>`
-                    : `<div style="display:flex;justify-content:space-between;background:#eff6ff;border:1px solid #bfdbfe;border-radius:4px;padding:1.2mm 2.2mm;">
-                        <span style="color:#1e40af;font-weight:800;">Remaining Term 2 Balance / शेष किस्त:</span>
+                    : `<div style="display:flex;justify-content:space-between;background:#eff6ff;border:1px solid #bfdbfe;border-radius:4px;padding:1mm 2mm;">
+                        <span style="color:#1e40af;font-weight:800;">Remaining Admission / Kit Balance:</span>
                         <strong style="color:#15803d;font-weight:900;">₹0 (NIL / पूर्ण जमा)</strong>
                       </div>`
                 }
                 ${
                   deferredTuitionVal > 0 || resolvedFee?.includeAdvanceTuition === false || application?.includeAdvanceTuition === false
-                    ? `<div style="display:flex;justify-content:space-between;background:#f8fafc;border:1px dashed #94a3b8;border-radius:4px;padding:1mm 2.2mm;font-size:7.4pt;">
+                    ? `<div style="display:flex;justify-content:space-between;background:#f8fafc;border:1px dashed #94a3b8;border-radius:4px;padding:0.9mm 2mm;font-size:7.1pt;">
                         <span style="color:#334155;font-weight:700;">1st Month Tuition Fee (प्रथम सक्रिय स्कूल माह से देय):</span>
                         <strong style="color:#0f172a;">${deferredTuitionVal > 0 ? `₹${deferredTuitionVal.toLocaleString("en-IN")} (Deferred)` : "Deferred to 1st Active Month"}</strong>
                       </div>`
                     : ""
                 }
-                <div style="font-size:7.6pt;color:#1e293b;padding-top:0.5mm;">
+                <div style="font-size:7.3pt;color:#1e293b;padding-top:0.4mm;">
                   <strong>Amount in Words:</strong> <span style="font-weight:700;text-transform:capitalize;">${escapeHtml(paidWords)}</span>
                 </div>
               </div>
 
-              <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;border:1.2px solid #cbd5e1;border-radius:4px;padding:2mm;background:#ffffff;min-width:30mm;">
-                <img src="${qrImgUrl}" alt="Verification QR" crossorigin="anonymous" style="width:23mm;height:23mm;object-fit:contain;" />
-                <span style="font-size:6.4pt;font-weight:800;color:#065f46;margin-top:1mm;text-align:center;">SCAN TO VERIFY<br/>OFFICIAL RECEIPT</span>
+              <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;border:1.2px solid #cbd5e1;border-radius:4px;padding:2mm;background:#ffffff;min-width:32mm;">
+                <img src="${qrImgUrl}" alt="Verification QR" crossorigin="anonymous" style="width:26mm;height:26mm;object-fit:contain;image-rendering:pixelated;" />
+                <span style="font-size:6.2pt;font-weight:800;color:#065f46;margin-top:0.8mm;text-align:center;">SCAN TO VERIFY<br/>OFFICIAL RECEIPT</span>
               </div>
             </div>
 
             <!-- Important Instructions & Declaration -->
-            <div style="margin-top:3mm;border:1px solid #cbd5e1;border-radius:4px;padding:2mm 2.8mm;background:#f8fafc;font-size:7.1pt;color:#334155;line-height:1.45;">
+            <div style="margin-top:2mm;border:1px solid #cbd5e1;border-radius:4px;padding:1.6mm 2.4mm;background:#f8fafc;font-size:6.8pt;color:#334155;line-height:1.38;">
               <strong style="color:#065f46;">नोट व नियम (Terms &amp; Note):</strong><br/>
               1. Admission, Registration &amp; Annual Charges once paid are non-refundable &amp; non-transferable.<br/>
-              2. ${balanceDue > 0 ? `Term 2 शेष प्रवेश राशि ₹${balanceDue.toLocaleString("en-IN")} विद्यालय में प्रवेश जुड़ते समय (या प्रथम मासिक शुल्क रसीद के साथ) सहजता से जमा की जा सकती है।` : "प्रवेश शुल्क पूर्णतः जमा हो चुका है। कृपया भविष्य के संदर्भ हेतु यह रसीद सुरक्षित रखें।"}<br/>
+              2. ${liveBalance > 0 ? `शेष प्रवेश/किट राशि ₹${liveBalance.toLocaleString("en-IN")} मासिक फीस में नहीं जोड़ी जाती है — अभिभावक Admission Kit काउंटर पर अपनी सुविधानुसार आइटम चुनकर अलग से जमा कर सकते हैं।` : "प्रवेश व किट शुल्क पूर्णतः जमा हो चुका है। प्रत्येक आइटम की भुगतान तिथि ऊपर रसीद में अंकित है।"}<br/>
               3. Regular monthly tuition fee is payable from the 1st active school month by the 10th of each month.
             </div>
           </div>
 
           <div>
             <!-- Signature Row -->
-            <div class="sig-row" style="margin-top:6mm;padding-top:2mm;border-top:1px dashed #cbd5e1;">
-              <div class="sig-block" style="min-width:36mm;">
-                <div style="height:7mm;"></div>
-                <div class="sig-line" style="font-size:6.8pt;">Parent / Guardian Sign</div>
+            <div class="sig-row" style="margin-top:4mm;padding-top:1.5mm;border-top:1px dashed #cbd5e1;">
+              <div class="sig-block" style="min-width:34mm;">
+                <div style="height:6mm;"></div>
+                <div class="sig-line" style="font-size:6.6pt;">Parent / Guardian Sign</div>
               </div>
               ${renderReceiptSignatures()}
             </div>
 
             <!-- Official Receipt Footer -->
-            <div style="display:flex;justify-content:space-between;align-items:center;border-top:1.4px solid #065f46;padding-top:1.8mm;margin-top:2.5mm;font-size:7pt;color:#475569;font-weight:700;">
+            <div style="display:flex;justify-content:space-between;align-items:center;border-top:1.4px solid #065f46;padding-top:1.4mm;margin-top:2mm;font-size:6.8pt;color:#475569;font-weight:700;">
               <span>${pageFooterText}</span>
               <span style="color:#065f46;font-weight:900;">✓ Computer Verified Admission Receipt</span>
               <span>${escapeHtml(school?.name || "School Campus")}</span>
@@ -1984,16 +2349,16 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
     // -------------------------------------------------------------
     if (pageNum === 1) {
       return `
-        <div class="adm-box" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:3.5mm 4mm;">
+        <div class="adm-box" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:3mm 3.6mm;">
           <div>
             ${headerHtml}
             ${admissionTypeBarHtml}
-            <div class="doc-badge-bar" style="padding:1.6mm 3mm;font-size:8.2pt;">
-              <span>OFFICIAL STUDENT ADMISSION &amp; REGISTRATION FORM • पृष्ठ 1/2 (छात्र व परिवार विवरण)</span>
+            <div class="doc-badge-bar" style="padding:1.2mm 2.8mm;font-size:7.6pt;">
+              <span>OFFICIAL STUDENT ADMISSION &amp; REGISTRATION FORM • पृष्ठ 1/2 (छात्र, परिवार, पता एवं शैक्षणिक विवरण)</span>
               <span>FORM NO: ${escapeHtml(admNo)}</span>
             </div>
 
-            <div class="meta-strip" style="padding:1.8mm 2.6mm;margin-bottom:2mm;">
+            <div class="meta-strip" style="padding:1.2mm 2.2mm;margin-bottom:1.4mm;">
               <div class="meta-item">
                 <span class="meta-lbl">Admission / Reg No.</span>
                 <span class="meta-val">${escapeHtml(admNo)}</span>
@@ -2014,11 +2379,11 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
 
             <div class="section-heading">1. Student Personal &amp; Identification Details (छात्र का व्यक्तिगत विवरण)</div>
             <div class="bio-layout">
-              <table class="bio-table" style="font-size:7.7pt;">
+              <table class="bio-table" style="font-size:7.2pt;">
                 <tbody>
                   <tr>
                     <td class="lbl">Full Name of Student</td>
-                    <td class="val" colspan="3" style="font-size:9.2pt;text-transform:uppercase;color:#0f172a;font-weight:900;">${!isBlankForm ? escapeHtml(fullName) : "&nbsp;"}</td>
+                    <td class="val" colspan="3" style="font-size:8.6pt;text-transform:uppercase;color:#0f172a;font-weight:900;">${!isBlankForm ? escapeHtml(fullName) : "&nbsp;"}</td>
                   </tr>
                   <tr>
                     <td class="lbl">Date of Birth</td>
@@ -2042,11 +2407,11 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                     <td class="lbl">Student Aadhaar (UIDAI)</td>
                     <td class="val" style="font-family:monospace;">${!isBlankForm ? escapeHtml(dispStudentAadhaar) : "&nbsp;"}</td>
                     <td class="lbl">Primary Mobile (कॉलिंग)</td>
-                    <td class="val" style="font-weight:900;color:#1e3a8a;font-size:8.8pt;">${!isBlankForm && dispPhone !== "—" ? `📞 ${escapeHtml(dispPhone)}` : "&nbsp;"}</td>
+                    <td class="val" style="font-weight:900;color:#1e3a8a;font-size:8.2pt;">${!isBlankForm && dispPhone !== "—" ? `📞 ${escapeHtml(dispPhone)}` : "&nbsp;"}</td>
                   </tr>
                   <tr>
                     <td class="lbl">WhatsApp Contact (व्हाट्सएप)</td>
-                    <td class="val" style="font-weight:900;color:#047857;font-size:8.8pt;">${!isBlankForm && (dispWhatsappNo || dispPhone !== "—") ? `💬 ${escapeHtml(dispWhatsappNo || dispPhone)}` : "&nbsp;"}</td>
+                    <td class="val" style="font-weight:900;color:#047857;font-size:8.2pt;">${!isBlankForm && (dispWhatsappNo || dispPhone !== "—") ? `💬 ${escapeHtml(dispWhatsappNo || dispPhone)}` : "&nbsp;"}</td>
                     <td class="lbl">Identification Mark</td>
                     <td class="val">${!isBlankForm ? escapeHtml(identificationMark) : "&nbsp;"}</td>
                   </tr>
@@ -2054,28 +2419,28 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                     <td class="lbl">Emergency Contact Person</td>
                     <td class="val">${!isBlankForm ? `${escapeHtml(emergencyPerson || "Parent")} (${escapeHtml(emergencyRelation || "Guardian")})` : "&nbsp;"}</td>
                     <td class="lbl">Emergency Calling Phone</td>
-                    <td class="val" style="font-weight:900;color:#b91c1c;font-size:8.8pt;">${!isBlankForm && dispEmergencyPhone !== "—" ? `🚨 ${escapeHtml(dispEmergencyPhone)}` : "&nbsp;"}</td>
+                    <td class="val" style="font-weight:900;color:#b91c1c;font-size:8.2pt;">${!isBlankForm && dispEmergencyPhone !== "—" ? `🚨 ${escapeHtml(dispEmergencyPhone)}` : "&nbsp;"}</td>
                   </tr>
                 </tbody>
               </table>
 
-              <div class="photo-frame" style="width:28mm;height:35mm;">
+              <div class="photo-frame" style="width:24mm;height:30mm;">
                 ${
                   !isBlankForm && photoUrl
                     ? `<img src="${escapeHtml(photoUrl)}" alt="${escapeHtml(fullName)}" crossorigin="anonymous" />`
-                    : `<div style="font-size:6.5pt;color:#64748b;padding:2mm;">AFFIX<br/>PASSPORT<br/>PHOTO<br/><strong style="font-size:13pt;color:#1e3a8a;">${!isBlankForm && fullName !== "—" ? escapeHtml(fullName.charAt(0).toUpperCase()) : ""}</strong></div>`
+                    : `<div style="font-size:6.2pt;color:#64748b;padding:1.5mm;">AFFIX<br/>PASSPORT<br/>PHOTO<br/><strong style="font-size:12pt;color:#1e3a8a;">${!isBlankForm && fullName !== "—" ? escapeHtml(fullName.charAt(0).toUpperCase()) : ""}</strong></div>`
                 }
               </div>
             </div>
 
             <div class="section-heading">2. Parents &amp; Guardian Information (माता-पिता / अभिभावक का विवरण)</div>
-            <table class="bio-table" style="font-size:7.7pt;">
+            <table class="bio-table" style="font-size:7.2pt;">
               <tbody>
                 <tr>
                   <td class="lbl">Father's Name &amp; Phone</td>
-                  <td class="val" style="font-weight:bold;">${!isBlankForm ? `${escapeHtml(dispFatherName)} ${dispFatherPhone ? `<br/><span style="font-size:7.2pt;color:#1e3a8a;">📞 ${escapeHtml(dispFatherPhone)}</span>` : ""}` : "&nbsp;"}</td>
+                  <td class="val" style="font-weight:bold;">${!isBlankForm ? `${escapeHtml(dispFatherName)}${dispFatherPhone ? ` • 📞 ${escapeHtml(dispFatherPhone)}` : ""}` : "&nbsp;"}</td>
                   <td class="lbl">Father Edu. &amp; WhatsApp</td>
-                  <td class="val">${!isBlankForm ? `${escapeHtml(fatherQualification || "Matric / Graduate")} ${dispFatherWhatsapp ? `<br/><span style="font-size:7.2pt;color:#047857;">💬 WA: ${escapeHtml(dispFatherWhatsapp)}</span>` : ""}` : "&nbsp;"}</td>
+                  <td class="val">${!isBlankForm ? `${escapeHtml(fatherQualification || "Matric / Graduate")}${dispFatherWhatsapp ? ` • 💬 ${escapeHtml(dispFatherWhatsapp)}` : ""}` : "&nbsp;"}</td>
                 </tr>
                 <tr>
                   <td class="lbl">Father Occupation &amp; Income</td>
@@ -2085,13 +2450,13 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                 </tr>
                 <tr>
                   <td class="lbl">Mother's Name &amp; Phone</td>
-                  <td class="val" style="font-weight:bold;">${!isBlankForm ? `${escapeHtml(dispMotherName)} ${dispMotherPhone ? `<br/><span style="font-size:7.2pt;color:#be185d;">📱 ${escapeHtml(dispMotherPhone)}</span>` : ""}` : "&nbsp;"}</td>
+                  <td class="val" style="font-weight:bold;">${!isBlankForm ? `${escapeHtml(dispMotherName)}${dispMotherPhone ? ` • 📱 ${escapeHtml(dispMotherPhone)}` : ""}` : "&nbsp;"}</td>
                   <td class="lbl">Mother Edu. &amp; WhatsApp</td>
-                  <td class="val">${!isBlankForm ? `${escapeHtml(motherQualification || "Matric / Intermediate")} ${dispMotherWhatsapp ? `<br/><span style="font-size:7.2pt;color:#047857;">💬 WA: ${escapeHtml(dispMotherWhatsapp)}</span>` : ""}` : "&nbsp;"}</td>
+                  <td class="val">${!isBlankForm ? `${escapeHtml(motherQualification || "Matric / Intermediate")}${dispMotherWhatsapp ? ` • 💬 ${escapeHtml(dispMotherWhatsapp)}` : ""}` : "&nbsp;"}</td>
                 </tr>
                 <tr>
                   <td class="lbl">Mother Occupation &amp; Calling</td>
-                  <td class="val">${!isBlankForm ? `${escapeHtml(motherOcc || "—")} | Primary: 📞 ${escapeHtml(dispPhone)} | WA: 💬 ${escapeHtml(dispWhatsappNo || dispPhone)}` : "&nbsp;"}</td>
+                  <td class="val">${!isBlankForm ? `${escapeHtml(motherOcc || "—")} | Primary: 📞 ${escapeHtml(dispPhone)}` : "&nbsp;"}</td>
                   <td class="lbl">${maskSensitiveData ? "Mother's Aadhaar (Masked)" : "Mother's Aadhaar (UIDAI)"}</td>
                   <td class="val" style="font-family:monospace;">${!isBlankForm ? escapeHtml(dispMotherAadhaar) : "&nbsp;"}</td>
                 </tr>
@@ -2103,27 +2468,28 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
             </table>
 
             <div class="section-heading">3. Family Status &amp; Sibling Profile (सहोदर विवरण - यदि इसी विद्यालय में पढ़ते हों)</div>
-            <div style="font-size:7.5pt;margin-bottom:1.5mm;font-weight:700;">
-              Only Child of Parents (इकलौती संतान): <span style="color:#1e3a8a;">${isOnlyChild ? "YES (हाँ)" : "NO (नहीं)"}</span>
+            <div style="font-size:7.1pt;margin-bottom:1mm;font-weight:700;display:flex;justify-content:space-between;align-items:center;">
+              <span>Only Child of Parents (इकलौती संतान): <span style="color:#1e3a8a;">${isOnlyChild ? "YES (हाँ)" : "NO (नहीं)"}</span></span>
+              ${!isBlankForm && siblings.length > 0 ? `<span style="color:#047857;font-size:6.7pt;">✓ ${siblings.length} Sibling Account(s) Auto-Linked</span>` : ""}
             </div>
-            <table class="bio-table" style="font-size:7.5pt;">
+            <table class="bio-table" style="font-size:7.1pt;">
               <thead>
                 <tr style="background:#f1f5f9;font-weight:800;color:#1e3a8a;">
-                  <td style="width:12mm;text-align:center;">Sl.</td>
+                  <td style="width:10mm;text-align:center;">Sl.</td>
                   <td>Sibling Name (भाई/बहन का नाम)</td>
-                  <td style="width:32mm;">Relation (भाई / बहन)</td>
-                  <td style="width:30mm;">Class &amp; Section</td>
-                  <td style="width:25mm;">Roll Number</td>
+                  <td style="width:28mm;">Relation (भाई / बहन)</td>
+                  <td style="width:28mm;">Class &amp; Section</td>
+                  <td style="width:20mm;">Roll Number</td>
                 </tr>
               </thead>
               <tbody>
-                ${[0, 1, 2].map((idx) => {
+                ${Array.from({ length: isBlankForm ? 3 : Math.max(3, Math.min(5, siblings.length)) }, (_, idx) => {
                   const sib = !isBlankForm && siblings[idx] ? siblings[idx] : null;
                   return `
                     <tr>
                       <td style="text-align:center;">${idx + 1}.</td>
                       <td style="font-weight:700;">${sib ? escapeHtml(sib.name) : "&nbsp;"}</td>
-                      <td>${sib ? escapeHtml(sib.relation || "Brother") : "&nbsp;"}</td>
+                      <td>${sib ? escapeHtml(sib.relation || "Brother / Sister") : "&nbsp;"}</td>
                       <td>${sib ? escapeHtml(sib.className) : "&nbsp;"}</td>
                       <td>${sib ? escapeHtml((sib as any).rollNo || "—") : "&nbsp;"}</td>
                     </tr>
@@ -2131,12 +2497,46 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                 }).join("")}
               </tbody>
             </table>
+
+            <div class="section-heading">4. Residential Address &amp; Communication (स्थायी एवं वर्तमान पता)</div>
+            <table class="bio-table" style="font-size:7.2pt;">
+              <tbody>
+                <tr>
+                  <td class="lbl" style="width:24%;">Present / Local Address</td>
+                  <td class="val" style="width:76%;">${!isBlankForm ? escapeHtml(fullAddress) : "&nbsp;"}</td>
+                </tr>
+                <tr>
+                  <td class="lbl">Permanent Native Address</td>
+                  <td class="val">${!isBlankForm ? escapeHtml(permanentAddress) : "&nbsp;"}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div class="section-heading">5. Previous Academic Record &amp; Last School (पूर्व विद्यालय का विवरण)</div>
+            <table class="bio-table" style="font-size:7.2pt;">
+              <tbody>
+                <tr>
+                  <td class="lbl" style="width:24%;">Name of School Last Attended</td>
+                  <td class="val" colspan="3">${!isBlankForm ? escapeHtml(prevSchool !== "—" ? prevSchool : (admissionType === "READMISSION" ? (school?.name || "Same School (Internal Promotion / Re-Admission)") : "")) || "&nbsp;" : "&nbsp;"}</td>
+                </tr>
+                <tr>
+                  <td class="lbl">Board / Affiliation</td>
+                  <td class="val">${!isBlankForm ? escapeHtml((student as any)?.previousBoard || "CBSE / State Board") : "&nbsp;"}</td>
+                  <td class="lbl">Last Class &amp; Session / Marks</td>
+                  <td class="val">${!isBlankForm ? `${escapeHtml((student as any)?.previousClass || (student as any)?.previousClassName || "Previous Class")}${(student as any)?.previousSessionName ? ` (${escapeHtml((student as any)?.previousSessionName)})` : ""} • ${escapeHtml(prevMarks || "Promoted")}` : "&nbsp;"}</td>
+                </tr>
+                <tr>
+                  <td class="lbl">Transfer Certificate (TC No.)</td>
+                  <td class="val" colspan="3">${!isBlankForm ? escapeHtml((student as any)?.tcNumber || (admissionType === "READMISSION" ? "Internal Re-Admission (Not Required)" : "Submitted / Attached")) : "&nbsp;"}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
 
-          <!-- Page 1 Bottom Note -->
-          <div style="display:flex;justify-content:space-between;align-items:center;border-top:1.2px solid #cbd5e1;padding-top:1.8mm;margin-top:auto;font-size:6.8pt;color:#64748b;font-weight:700;">
+          <!-- Page 1 Footer -->
+          <div style="display:flex;justify-content:space-between;align-items:center;border-top:1.2px solid #cbd5e1;padding-top:1.2mm;margin-top:auto;font-size:6.6pt;color:#64748b;font-weight:700;">
             <span>📄 पृष्ठ 1 / 2 (Page 1 of 2)</span>
-            <span style="color:#1e3a8a;">* कृपया स्थायी पता, अकादमिक, परिवहन, शुल्क, घोषणा व हस्ताक्षर हेतु पृष्ठ 2 देखें</span>
+            <span style="color:#1e3a8a;">* परिवहन, स्वास्थ्य, दस्तावेज़ सूची, घोषणा, सत्यापन व हस्ताक्षर हेतु पृष्ठ 2 देखें</span>
             <span>${escapeHtml(school?.name || "School Campus")}</span>
           </div>
         </div>
@@ -2145,210 +2545,144 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
 
     // PAGE 2 OF STANDALONE ADMISSION FORM
     return `
-      <div class="adm-box" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:3.5mm 4mm;">
-        <div>
+      <div class="adm-box" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:4mm 4.5mm;">
+        <div style="display:flex;flex-direction:column;gap:2.6mm;">
           ${page2CompactHeaderHtml}
 
-          <div class="section-heading" style="margin-top:1.5mm;">4. Residential Address &amp; Communication (स्थायी एवं वर्तमान पता)</div>
-          <table class="bio-table" style="font-size:7.7pt;">
-            <tbody>
-              <tr>
-                <td class="lbl" style="width:25%;">Present / Local Address</td>
-                <td class="val">${!isBlankForm ? escapeHtml(fullAddress) : "&nbsp;"}</td>
-              </tr>
-              <tr>
-                <td class="lbl">Permanent Native Address</td>
-                <td class="val">${!isBlankForm ? escapeHtml(permanentAddress) : "&nbsp;"}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="doc-badge-bar" style="padding:1.2mm 2.8mm;font-size:7.6pt;margin-bottom:0.4mm;">
+            <span>OFFICIAL STUDENT ADMISSION &amp; REGISTRATION FORM • पृष्ठ 2/2 (परिवहन, स्वास्थ्य, दस्तावेज़ एवं घोषणा)</span>
+            <span>FORM NO: ${escapeHtml(admNo)}</span>
+          </div>
 
-          <div class="section-heading">5. Previous Academic Record &amp; Last School (पूर्व विद्यालय का विवरण)</div>
-          <table class="bio-table" style="font-size:7.7pt;">
-            <tbody>
-              <tr>
-                <td class="lbl" style="width:25%;">Name of School Last Attended</td>
-                <td class="val" colspan="3">${!isBlankForm ? escapeHtml(prevSchool !== "—" ? prevSchool : (admissionType === "READMISSION" ? (school?.name || "Same School (Internal Promotion / Re-Admission)") : "")) || "&nbsp;" : "&nbsp;"}</td>
-              </tr>
-              <tr>
-                <td class="lbl">Board / Affiliation</td>
-                <td class="val">${!isBlankForm ? escapeHtml((student as any)?.previousBoard || "CBSE / State Board") : "&nbsp;"}</td>
-                <td class="lbl">Last Class &amp; Session / Marks</td>
-                <td class="val">${!isBlankForm ? `${escapeHtml((student as any)?.previousClass || (student as any)?.previousClassName || "Previous Class")}${(student as any)?.previousSessionName ? ` (${escapeHtml((student as any)?.previousSessionName)})` : ""} • ${escapeHtml(prevMarks || "Promoted")}` : "&nbsp;"}</td>
-              </tr>
-              <tr>
-                <td class="lbl">Transfer Certificate (TC No.)</td>
-                <td class="val" colspan="3">${!isBlankForm ? escapeHtml((student as any)?.tcNumber || (admissionType === "READMISSION" ? "Internal Re-Admission (Not Required)" : "Submitted / Attached")) : "&nbsp;"}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div>
+            <div class="section-heading" style="margin-top:0.5mm;padding:1.2mm 2.4mm;font-size:7.8pt;">6. School Bus / Transport Facility (स्कूल बस / परिवहन सेवा)</div>
+            <table class="bio-table" style="font-size:7.9pt;">
+              <tbody>
+                <tr>
+                  <td class="lbl" style="width:26%;padding:1.35mm 2mm;">Transport Opted</td>
+                  <td class="val" style="padding:1.35mm 2mm;">
+                    ${!isBlankForm ? (
+                      usesBus
+                        ? `<strong>YES (बस/वैन उपलब्ध)</strong> — Route: ${escapeHtml(busRoute || "Main Route")} | Pickup Stop: ${escapeHtml(student?.busStop || busRoute || "Assigned Stop")} | Distance: ${escapeHtml(transportDistanceKm || "—")} Km | Vehicle: ${escapeHtml(busNumber || "School Bus")} | Bus Fee: ₹${busFee}/mo ${driverName ? `| Driver: ${escapeHtml(driverName)} (📞 ${escapeHtml(driverPhone || "—")})` : ""}`
+                        : `<strong>NO</strong> — Mode: ${transportModeIfNo === "Walking" ? "Walking (पैदल)" : "Guardian / Own Arrangement (अभिभावक स्वयं)"}`
+                    ) : "&nbsp;"}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
 
-          <div class="section-heading">6. School Bus / Transport Facility (स्कूल बस / परिवहन सेवा)</div>
-          <table class="bio-table" style="font-size:7.7pt;">
-            <tbody>
-              <tr>
-                <td class="lbl" style="width:25%;">Transport Opted</td>
-                <td class="val" colspan="3">
-                  ${!isBlankForm ? (
-                    usesBus
-                      ? `<strong>YES (बस/वैन उपलब्ध)</strong> — Route: ${escapeHtml(busRoute || "Main Route")} | Pickup Stop: ${escapeHtml(student?.busStop || busRoute || "Assigned Stop")} | Distance: ${escapeHtml(transportDistanceKm || "—")} Km | Vehicle: ${escapeHtml(busNumber || "School Bus")} | Bus Fee: ₹${busFee}/mo ${driverName ? `| Driver: ${escapeHtml(driverName)} (📞 ${escapeHtml(driverPhone || "—")})` : ""}`
-                      : `<strong>NO</strong> — Mode: ${transportModeIfNo === "Walking" ? "Walking (पैदल)" : "Guardian / Own Arrangement (अभिभावक स्वयं)"}`
-                  ) : "&nbsp;"}
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <div>
+            <div class="section-heading" style="padding:1.2mm 2.4mm;font-size:7.8pt;">7. Health, Child Sensitivity &amp; Medical Emergency (स्वास्थ्य व विशेष देखभाल)</div>
+            <table class="bio-table" style="font-size:7.9pt;">
+              <tbody>
+                <tr>
+                  <td class="lbl" style="width:26%;padding:1.35mm 2mm;">Child Sensitivity / Health</td>
+                  <td class="val" style="width:30%;padding:1.35mm 2mm;">${!isBlankForm ? escapeHtml(childSensitivityRemarks || medicalCondition || "Normal / Fit") : "&nbsp;"}</td>
+                  <td class="lbl" style="width:18%;padding:1.35mm 2mm;">Emergency Calling</td>
+                  <td class="val" style="width:26%;padding:1.35mm 2mm;font-weight:900;color:#b91c1c;">${!isBlankForm && dispEmergencyPhone !== "—" ? `🚨 ${escapeHtml(dispEmergencyPhone)} (${escapeHtml(emergencyPerson)})` : "&nbsp;"}</td>
+                </tr>
+                <tr>
+                  <td class="lbl" style="padding:1.35mm 2mm;">Blood Group &amp; Allergies</td>
+                  <td class="val" style="padding:1.35mm 2mm;">${!isBlankForm ? escapeHtml(bloodGroup || "—") : "&nbsp;"}</td>
+                  <td class="lbl" style="padding:1.35mm 2mm;">Medical Note / Doctor</td>
+                  <td class="val" style="padding:1.35mm 2mm;">${!isBlankForm ? escapeHtml(medicalCondition || "No Known Chronic Condition") : "&nbsp;"}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
 
-          <div class="section-heading">7. Health, Child Sensitivity &amp; Medical Emergency (स्वास्थ्य व विशेष देखभाल)</div>
-          <table class="bio-table" style="font-size:7.7pt;">
-            <tbody>
-              <tr>
-                <td class="lbl" style="width:25%;">Child Sensitivity / Health</td>
-                <td class="val">${!isBlankForm ? escapeHtml(childSensitivityRemarks || medicalCondition || "Normal / Fit") : "&nbsp;"}</td>
-                  <td class="lbl">Emergency Calling</td>
-                  <td class="val" style="font-weight:900;color:#b91c1c;">${!isBlankForm && dispEmergencyPhone !== "—" ? `🚨 ${escapeHtml(dispEmergencyPhone)} (${escapeHtml(emergencyPerson)})` : "&nbsp;"}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div>
+            <div class="section-heading" style="padding:1.2mm 2.4mm;font-size:7.8pt;">8. Submitted Documents Checklist (संलग्न दस्तावेजों की सूची)</div>
+            <div class="docs-grid" style="padding:2.2mm 2.8mm;gap:2mm 3.5mm;font-size:7.4pt;margin-top:0;">
+              <span style="font-weight:900;color:#1e3a8a;width:100%;font-size:7.3pt;margin-bottom:0.6mm;">
+                DOCUMENTS SUBMITTED / संलग्न दस्तावेज (कृपया सही का निशान लगाएं):
+              </span>
+              ${ADMISSION_DOCUMENT_OPTIONS.map((docLabel) => {
+                const checked = submittedDocs.includes(docLabel);
+                return `
+                  <span class="doc-chip" style="min-width:44%;">
+                    <span class="chk-box ${checked ? "chk-on" : ""}" style="width:3.6mm;height:3.6mm;font-size:6.8pt;">${checked ? "✓" : ""}</span>
+                    <span>${escapeHtml(docLabel)}</span>
+                  </span>
+                `;
+              }).join("")}
+            </div>
+          </div>
 
-          <div class="section-heading">8. Admission Fee Structure &amp; Initial Payment Record (प्रारंभिक शुल्क एवं रसीद विवरण)</div>
-          <table class="bio-table" style="font-size:7.7pt;">
-            <thead>
-              <tr style="background:#f1f5f9;font-weight:800;color:#1e3a8a;">
-                <td style="width:25%;">Admission Fee (प्रवेश शुल्क)</td>
-                <td style="width:25%;">Registration / Form Fee</td>
-                <td style="width:25%;">Monthly Tuition Fee</td>
-                <td style="width:25%;">Total Paid at Admission</td>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td class="val">₹${(feeItems.find(i => /admission/i.test(i.description))?.due || 0).toLocaleString("en-IN")}</td>
-                <td class="val">₹${(feeItems.find(i => /registration|form/i.test(i.description))?.due || 0).toLocaleString("en-IN")}</td>
-                <td class="val">₹${Number(monthlyFee || 0).toLocaleString("en-IN")} / mo</td>
-                <td class="val" style="font-weight:900;color:${totalPaid > 0 ? "#166534" : "#92400e"};">
-                  ${totalPaid > 0 ? `₹${totalPaid.toLocaleString("en-IN")} (${resolvedFee?.payModeInfo?.payMode || "Cash"}) • Rcpt #${resolvedFee?.receiptNo || "ADM-01"}` : "Pending at Counter"}
-                </td>
-              </tr>
-              ${
-                !isBlankForm && (allWaivedRows.length > 0 || effectiveTotalConcession > 0)
-                  ? `
-                  <tr>
-                    <td colspan="4" style="background:#fef3c7;color:#92400e;font-size:7.1pt;font-weight:700;padding:1.2mm 2mm;">
-                      <strong>✓ Discount / Fee Maaf Applied (छूट / माफ़ शुल्क):</strong> ₹${effectiveTotalConcession.toLocaleString("en-IN")}
-                      ${
-                        allWaivedRows.length > 0
-                          ? ` — ${allWaivedRows
-                              .map(
-                                (w) =>
-                                  `${escapeHtml(w.label)} [${w.isFullMaaf ? `MAAF ₹${w.waivedAmount.toLocaleString("en-IN")}` : `Disc -₹${w.waivedAmount.toLocaleString("en-IN")}`}]`
-                              )
-                              .join(" • ")}`
-                          : ""
-                      }
-                    </td>
-                  </tr>
-                `
-                  : ""
-              }
-            </tbody>
-          </table>
+          <div>
+            <div class="section-heading" style="padding:1.2mm 2.4mm;font-size:7.8pt;">9. Legal Declaration by Parent / Guardian (अभिभावक द्वारा घोषणा एवं वचन पत्र)</div>
+            <div style="font-size:7.5pt;color:#334155;line-height:1.55;border:1px solid #cbd5e1;border-radius:4px;padding:2.6mm 3.2mm;background:#f8fafc;">
+              <p style="margin:0 0 1.4mm 0;">
+                मैं प्रमाणित करता/करती हूँ कि ऊपर दिया गया छात्र/छात्रा का नाम, जन्मतिथि, पता एवं अन्य सभी विवरण पूर्णतः सत्य एवं सही हैं। यदि कोई विवरण असत्य पाया जाता है तो विद्यालय द्वारा प्रवेश निरस्त किया जा सकता है। मैं विद्यालय के अनुशासन, नियमित उपस्थिति, यूनिफॉर्म एवं शुल्क संबंधी सभी नियमों का पालन करने के लिए सहमत हूँ।
+              </p>
+              <p style="margin:0;color:#475569;">
+                <em>I hereby declare that the particulars furnished above are true and correct to the best of my knowledge and belief. I understand that any incorrect information may lead to cancellation of admission, and I agree to abide by the rules, attendance policy, fee schedule, and discipline regulations of the institution.</em>
+              </p>
+            </div>
+          </div>
 
-          ${
-            !isBlankForm
-              ? `
-              <div class="section-heading" style="background:#fff7ed;border-left-color:#ea580c;color:#9a3412;">
-                8B. Post-Admission Store Purchases, Kit &amp; Fee Payments (दिनांक अनुसार लाइव रिकॉर्ड)
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:3mm;border:1.4px solid #1e3a8a;border-radius:5px;padding:2.4mm 3mm;background:#eff6ff;font-size:7.5pt;">
+            <div style="line-height:1.5;">
+              <div style="font-weight:900;color:#1e3a8a;font-size:7.8pt;margin-bottom:0.6mm;">
+                10. FOR OFFICE USE ONLY (कार्यालय उपयोग एवं सत्यापन)
               </div>
               ${
-                postPurchases.length > 0
+                isBlankForm
                   ? `
-                  <table class="bio-table" style="font-size:7.2pt;">
-                    <thead>
-                      <tr style="background:#ffedd5;font-weight:800;color:#7c2d12;">
-                        <td style="width:14%;">Date (दिनांक)</td>
-                        <td style="width:17%;">Receipt #</td>
-                        <td>Items / Kit / Fee Heads Purchased</td>
-                        <td style="width:12%;text-align:right;">Maaf/Disc</td>
-                        <td style="width:13%;text-align:right;">Paid (₹)</td>
-                        <td style="width:11%;">Mode</td>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${postPurchases
-                        .map((p) => {
-                          const itemsText = (p.items || [])
-                            .map((it) => `${escapeHtml(it.name)}${it.quantity > 1 ? ` ×${it.quantity}` : ""} (₹${Number(it.paidAmount || 0).toLocaleString("en-IN")}${Number(it.discountAmount || 0) > 0 ? `, Disc -₹${Number(it.discountAmount).toLocaleString("en-IN")}` : ""})`)
-                            .join(" • ");
-                          return `
-                            <tr>
-                              <td>${escapeHtml(p.date ? new Date(p.date).toLocaleDateString("en-IN") : "—")}</td>
-                              <td style="font-family:monospace;font-weight:700;">${escapeHtml(p.receiptNo)}</td>
-                              <td>${itemsText}</td>
-                              <td style="text-align:right;color:#b45309;font-weight:700;">${Number(p.totalDiscount || 0) > 0 ? `-₹${Number(p.totalDiscount).toLocaleString("en-IN")}` : "₹0"}</td>
-                              <td style="text-align:right;font-weight:900;color:#15803d;">₹${Number(p.totalPaid || 0).toLocaleString("en-IN")}</td>
-                              <td>${escapeHtml(p.paymentMode || "Cash")}</td>
-                            </tr>
-                          `;
-                        })
-                        .join("")}
-                      <tr style="background:#fff7ed;font-weight:800;">
-                        <td colspan="3" style="text-align:right;color:#7c2d12;">Total Store / Subsequent Purchases:</td>
-                        <td style="text-align:right;color:#b45309;">${postPurchasesDiscSum > 0 ? `-₹${postPurchasesDiscSum.toLocaleString("en-IN")}` : "₹0"}</td>
-                        <td style="text-align:right;color:#15803d;">₹${postPurchasesPaidSum.toLocaleString("en-IN")}</td>
-                        <td>—</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                  <div>
+                    Enrollment Status: <strong>[ ] Approved &nbsp; [ ] Pending</strong> • Class Allotted: <strong>__________</strong> • Roll No: <strong>________</strong>
+                  </div>
+                  <div style="color:#334155;margin-top:0.5mm;">
+                    Admission Receipt Ref: <strong>____________________</strong> • Remarks: <strong>________________________________________</strong>
+                  </div>
                 `
-                  : `<div style="font-size:7pt;color:#64748b;border:1px dashed #cbd5e1;border-radius:3px;padding:1.2mm 2mm;background:#f8fafc;">No post-admission store purchases (Books / Dress / Kit / Exam Fee) recorded yet. Any future Store or Fee counter transaction automatically updates here with date &amp; amount.</div>`
+                  : `
+                  <div>
+                    Enrollment Status: <strong style="color:#166534;">CONFIRMED &amp; APPROVED BY AUTHORITY</strong> • Class: <strong>${escapeHtml(clsLabel)}</strong> • Roll No: <strong>${escapeHtml(rollNo)}</strong>
+                  </div>
+                  <div style="color:#334155;margin-top:0.5mm;">
+                    ${resolvedFee ? `Fee Receipt Ref: <strong>#${escapeHtml(resolvedFee.receiptNo)}</strong> • Paid: <strong style="color:#166534;">₹${liveReceiptData.livePaid.toLocaleString("en-IN")}</strong>${liveReceiptData.liveBalance > 0 ? ` • Balance: <strong style="color:#b45309;">₹${liveReceiptData.liveBalance.toLocaleString("en-IN")}</strong>` : " • Status: <strong style='color:#166534;'>Settled ✓</strong>"} <em>(Detailed breakdown on Official Fee Receipt)</em>` : "Fee Receipt: Issued separately on Official Fee Receipt (Page 3)"}
+                  </div>
+                `
               }
-            `
-              : ""
-          }
-
-          <div class="section-heading">9. Submitted Documents Checklist (संलग्न दस्तावेजों की सूची)</div>
-          ${docsChecklistHtml}
-
-          <div class="section-heading">10. Legal Declaration by Parent / Guardian (अभिभावक द्वारा घोषणा पत्र)</div>
-          <div style="font-size:7pt;color:#334155;line-height:1.4;border:1px solid #cbd5e1;border-radius:4px;padding:2mm 2.8mm;background:#f8fafc;">
-            मैं प्रमाणित करता/करती हूँ कि ऊपर दिया गया छात्र का नाम, जन्मतिथि एवं अन्य सभी विवरण पूर्णतः सत्य हैं। मैं विद्यालय के अनुशासन, उपस्थिति एवं शुल्क संबंधी सभी नियमों का पालन करने के लिए सहमत हूँ।<br/>
-            <em>I hereby declare that the particulars furnished above are true and correct to the best of my knowledge, and I agree to abide by the rules, fee schedule, and discipline regulations of the institution.</em>
-          </div>
-
-          <div style="display:flex;justify-content:space-between;align-items:center;border:1.2px solid #1e3a8a;border-radius:4px;padding:1.6mm 2.5mm;margin-top:2mm;background:#f8fafc;font-size:7.2pt;">
-            <div>
-              <strong style="color:#1e3a8a;">FOR OFFICE USE ONLY:</strong> Enrollment Status: <strong style="color:#166534;">CONFIRMED &amp; APPROVED BY AUTHORITY</strong> • Class: <strong>${escapeHtml(clsLabel)}</strong> • Roll No: <strong>${escapeHtml(rollNo)}</strong>
-              ${resolvedFee ? ` • Adm. Receipt: <strong>${escapeHtml(resolvedFee.receiptNo)} (Paid ₹${totalPaid.toLocaleString("en-IN")})</strong>` : ""}
             </div>
-            <img src="${qrImgUrl}" alt="QR" crossorigin="anonymous" style="width:12mm;height:12mm;object-fit:contain;" />
-          </div>
-
-          <div class="sig-row" style="margin-top:4mm;">
-            <div class="sig-block">
-              <div style="font-size:6.2pt;color:#64748b;margin-bottom:0.8mm;">Date: ____/____/20__</div>
-              <div class="sig-line">Signature of Student</div>
-            </div>
-            <div class="sig-block">
-              <div style="font-size:6.2pt;color:#64748b;margin-bottom:0.8mm;">Date: ____/____/20__</div>
-              <div class="sig-line">Signature of Parent / Guardian</div>
-            </div>
-            <div class="sig-block">
-              <div style="font-size:6.2pt;color:#64748b;margin-bottom:0.8mm;">Date: ____/____/20__</div>
-              <div class="sig-line">Admission Clerk / Accounts</div>
-            </div>
-            <div class="sig-block">
-              ${school?.principalSignatureUrl ? `<img src="${escapeHtml(school.principalSignatureUrl)}" alt="Sign" crossorigin="anonymous" style="height:9mm;max-width:32mm;object-fit:contain;display:block;margin:0 auto 0.5mm;" />` : `<div style="height:7mm;"></div>`}
-              <div class="sig-line">${escapeHtml(school?.principalName || "Principal")} (Seal &amp; Sign)</div>
+            <div style="text-align:center;flex-shrink:0;">
+              <img src="${qrImgUrl}" alt="QR" crossorigin="anonymous" style="width:24mm;height:24mm;object-fit:contain;image-rendering:pixelated;border:1px solid #cbd5e1;border-radius:4px;background:#fff;padding:0.8mm;" />
+              <div style="font-size:6pt;font-weight:800;color:#1e3a8a;margin-top:0.5mm;">SCAN TO VERIFY</div>
             </div>
           </div>
         </div>
 
-        <!-- Page 2 Footer -->
-        <div style="display:flex;justify-content:space-between;align-items:center;border-top:1.2px solid #cbd5e1;padding-top:1.8mm;margin-top:auto;font-size:6.8pt;color:#64748b;font-weight:700;">
-          <span>📄 पृष्ठ 2 / 2 (Page 2 of 2)</span>
-          <span style="color:#15803d;font-weight:800;">✓ आधिकारिक विद्यालय दस्तावेज (Official School Record)</span>
-          <span>NSTA School ERP</span>
+        <div style="margin-top:auto;padding-top:4mm;">
+          <div class="sig-row" style="margin-top:4mm;padding-top:2mm;font-size:7.2pt;">
+            <div class="sig-block" style="min-width:38mm;">
+              <div style="height:8mm;"></div>
+              <div style="font-size:6.4pt;color:#64748b;margin-bottom:1mm;">Date: ____/____/20__</div>
+              <div class="sig-line">Signature of Student</div>
+            </div>
+            <div class="sig-block" style="min-width:40mm;">
+              <div style="height:8mm;"></div>
+              <div style="font-size:6.4pt;color:#64748b;margin-bottom:1mm;">Date: ____/____/20__</div>
+              <div class="sig-line">Signature of Parent / Guardian</div>
+            </div>
+            <div class="sig-block" style="min-width:38mm;">
+              <div style="height:8mm;"></div>
+              <div style="font-size:6.4pt;color:#64748b;margin-bottom:1mm;">Date: ____/____/20__</div>
+              <div class="sig-line">Admission Clerk / Accounts</div>
+            </div>
+            <div class="sig-block" style="min-width:42mm;">
+              ${school?.principalSignatureUrl ? `<img src="${escapeHtml(school.principalSignatureUrl)}" alt="Sign" crossorigin="anonymous" style="height:10mm;max-width:34mm;object-fit:contain;display:block;margin:0 auto 0.6mm;" />` : `<div style="height:10.6mm;"></div>`}
+              <div class="sig-line">${escapeHtml(school?.principalName || "Principal")} (Seal &amp; Sign)</div>
+            </div>
+          </div>
+
+          <!-- Page 2 Footer -->
+          <div style="display:flex;justify-content:space-between;align-items:center;border-top:1.2px solid #cbd5e1;padding-top:1.8mm;margin-top:3.5mm;font-size:6.8pt;color:#64748b;font-weight:700;">
+            <span>📄 पृष्ठ 2 / 2 (Page 2 of 2)</span>
+            <span style="color:#15803d;font-weight:800;">✓ आधिकारिक विद्यालय दस्तावेज (Official School Record)</span>
+            <span>${escapeHtml(school?.name || "School Campus")}</span>
+          </div>
         </div>
       </div>
     `;

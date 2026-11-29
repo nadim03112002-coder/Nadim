@@ -10,7 +10,15 @@ import type {
   SettledFeeHeadRecord,
   WaivedFeeHeadRecord,
 } from "../school-types";
-import { getDevelopmentFeeBreakup, getPosterFeeRowForClass } from "./schoolFeeChart2027";
+import {
+  getDevelopmentFeeBreakup,
+  getExamDiscountMeta,
+  getPosterFeeRowForClass,
+  getRegistrationDiscountMeta,
+  resolveEffectiveClassForAdmission,
+  type DevelopmentBreakupItem,
+} from "./schoolFeeChart2027";
+import { computeClassAdmissionOfferBreakdown } from "./admissionOfferUtils";
 import { getGroupNetItems, inferLegacyKeyFromFeeHeadName } from "./feeStructureUtils";
 
 export const stripUndefinedDeep = <T,>(value: T): T => {
@@ -262,18 +270,22 @@ const legacyKeyToCanonicalHeadKey = (legacyKey?: string): string | null => {
 };
 
 export const getConfiguredHeadAmountForClass = (
-  cls: Pick<SchoolClass, "name" | "defaultFee" | "feeStructure"> | undefined | null,
-  headKey: string
+  rawCls: Pick<SchoolClass, "name" | "defaultFee" | "feeStructure"> | undefined | null,
+  headKey: string,
+  school?: Partial<Pick<School, "id" | "name" | "code">> | null
 ): number => {
+  const cls = rawCls
+    ? resolveEffectiveClassForAdmission(rawCls as SchoolClass, school as any)
+    : rawCls;
   const fs = cls?.feeStructure;
   const poster = getPosterFeeRowForClass(cls?.name);
 
   if (headKey === "kit") {
     const kitSum =
-      getConfiguredHeadAmountForClass(cls, "smart_id_card") +
-      getConfiguredHeadAmountForClass(cls, "school_diary") +
-      getConfiguredHeadAmountForClass(cls, "tie_belt_set") +
-      getConfiguredHeadAmountForClass(cls, "progress_folder");
+      getConfiguredHeadAmountForClass(cls, "smart_id_card", school) +
+      getConfiguredHeadAmountForClass(cls, "school_diary", school) +
+      getConfiguredHeadAmountForClass(cls, "tie_belt_set", school) +
+      getConfiguredHeadAmountForClass(cls, "progress_folder", school);
     if (kitSum > 0) return kitSum;
     return Number(poster?.diaryKitTotal ?? 0);
   }
@@ -417,7 +429,10 @@ export const computeStudentHeadSettlement = (params: {
   classObj?: Pick<SchoolClass, "name" | "defaultFee" | "feeStructure"> | null;
   feeHistory: MonthlyFee[];
 }): StudentHeadSettlementSummary => {
-  const { student, classObj, feeHistory } = params;
+  const { student, classObj: rawClassObj, feeHistory } = params;
+  const classObj = rawClassObj
+    ? resolveEffectiveClassForAdmission(rawClassObj as SchoolClass)
+    : rawClassObj;
   const studentFees = (feeHistory || []).filter(
     (f) => f && f.studentId === student.id && !f.cancelled
   );
@@ -453,6 +468,7 @@ export const computeStudentHeadSettlement = (params: {
   }
 
   const paidByHistoryHead = new Map<string, number>();
+  const latestPaidMetaByHead = new Map<string, { paidDate?: string; receiptNo?: string }>();
   const waivedByRecordHead = new Map<string, number>();
   const fullWaivedHeads = new Set<string>();
   const paidCampaignIds = new Set<string>(student.paidCampaignIds || []);
@@ -472,6 +488,8 @@ export const computeStudentHeadSettlement = (params: {
 
   studentFees.forEach((f) => {
     const isFeePaid = Boolean(f.paid && Number(f.balanceDue || 0) === 0);
+    const recDate = (f.paidDate || f.payModeInfo?.date || "").slice(0, 10) || undefined;
+    const recReceipt = f.receiptNo || undefined;
 
     if (Array.isArray(f.appliedTermFees) && (isFeePaid || Number(f.paidAmount || 0) > 0)) {
       f.appliedTermFees.forEach((tf) => {
@@ -481,6 +499,9 @@ export const computeStudentHeadSettlement = (params: {
             tf.headKey,
             (paidByHistoryHead.get(tf.headKey) || 0) + Number(tf.amount || 0)
           );
+          if (recDate || recReceipt) {
+            latestPaidMetaByHead.set(tf.headKey, { paidDate: recDate, receiptNo: recReceipt });
+          }
         }
       });
     }
@@ -494,6 +515,11 @@ export const computeStudentHeadSettlement = (params: {
           : Number(it.paid || 0) + Number(it.con || 0);
         if (effectiveSettledAmt > 0) {
           paidByHistoryHead.set(key, (paidByHistoryHead.get(key) || 0) + effectiveSettledAmt);
+          const itemDate = (it.paidDate || recDate || "").slice(0, 10) || undefined;
+          const itemRcpt = it.receiptNo || recReceipt;
+          if (itemDate || itemRcpt) {
+            latestPaidMetaByHead.set(key, { paidDate: itemDate, receiptNo: itemRcpt });
+          }
         }
       });
     } else if (isFeePaid) {
@@ -511,6 +537,23 @@ export const computeStudentHeadSettlement = (params: {
       }
     }
   });
+
+  // Backfill registration head settlement for registration_only admissions where admissionPaidAmount >= registrationFee
+  const regConfigAmt = getConfiguredHeadAmountForClass(classObj, "registration");
+  if (
+    regConfigAmt > 0 &&
+    !settledByHead["registration"]?.fullPaid &&
+    (paidByHistoryHead.get("registration") || 0) < regConfigAmt &&
+    Number(student.admissionPaidAmount || 0) >= regConfigAmt &&
+    (student.admissionPaymentPlan === "registration_only" || admRecords.length > 0)
+  ) {
+    paidByHistoryHead.set("registration", regConfigAmt);
+    const admRec = admRecords[0];
+    latestPaidMetaByHead.set("registration", {
+      paidDate: (admRec?.paidDate || student.createdAt || student.reAdmissionDate || "").slice(0, 10) || undefined,
+      receiptNo: admRec?.receiptNo || undefined,
+    });
+  }
 
   // Merge history & waivers into settledByHead
   const allHeadKeys = new Set<string>([
@@ -560,6 +603,15 @@ export const computeStudentHeadSettlement = (params: {
       }
     }
 
+    const meta = latestPaidMetaByHead.get(key);
+    const finalPaidDate =
+      explicit?.paidDate ||
+      meta?.paidDate ||
+      (fullPaid && (student.createdAt || student.reAdmissionDate)
+        ? String(student.createdAt || student.reAdmissionDate).slice(0, 10)
+        : undefined);
+    const finalReceiptNo = explicit?.receiptNo || meta?.receiptNo;
+
     settledByHead[key] = {
       fullPaid,
       totalPaid,
@@ -567,6 +619,8 @@ export const computeStudentHeadSettlement = (params: {
       ...(targetCap !== undefined ? { targetCap } : {}),
       ...(explicit?.source ? { source: explicit.source } : {}),
       ...(explicit?.updatedAt ? { updatedAt: explicit.updatedAt } : {}),
+      ...(finalPaidDate ? { paidDate: finalPaidDate } : {}),
+      ...(finalReceiptNo ? { receiptNo: finalReceiptNo } : {}),
     };
   });
 
@@ -612,12 +666,13 @@ export const buildSettledHeadsFromAdmission = (params: {
   classObj?: Pick<SchoolClass, "name" | "defaultFee" | "feeStructure"> | null;
   nowIso?: string;
   actorName?: string;
+  receiptNo?: string;
 }): {
   settledFeeHeads: Record<string, SettledFeeHeadRecord>;
   deferredScheduledHeads: DeferredScheduledFeeHead[];
   waivedFeeHeads: Record<string, WaivedFeeHeadRecord>;
 } => {
-  const { allDraftLines, paidById, conById, paymentPlan, balanceDue, classObj, nowIso, actorName } = params;
+  const { allDraftLines, paidById, conById, paymentPlan, balanceDue, classObj, nowIso, actorName, receiptNo } = params;
   const stamp = nowIso || new Date().toISOString();
   const dateOnly = stamp.slice(0, 10);
   const settledFeeHeads: Record<string, SettledFeeHeadRecord> = {};
@@ -678,6 +733,8 @@ export const buildSettledHeadsFromAdmission = (params: {
       ...(totalWaived > 0 ? { waivedAmount: totalWaived } : {}),
       targetCap,
       updatedAt: stamp,
+      ...(paidVal > 0 ? { paidDate: dateOnly } : {}),
+      ...(paidVal > 0 && receiptNo ? { receiptNo } : {}),
     };
 
     if (conVal > 0) {
@@ -703,14 +760,33 @@ export interface ScheduledMonthFeesResult {
   exemptedReasons: string[];
 }
 
+export const ADMISSION_KIT_AND_ONE_TIME_HEADS = new Set<string>([
+  "admission",
+  "registration",
+  "kit",
+  "smart_id_card",
+  "school_diary",
+  "tie_belt_set",
+  "progress_folder",
+  "development",
+  "annual",
+  "caution",
+  "campus_smart",
+  "sports_cultural",
+  "independence_day",
+  "republic_day",
+  "tuition_first_month",
+]);
+
 export const resolveScheduledFeesForStudentMonth = (params: {
   student: SchoolStudent;
   month: string; // "YYYY-MM"
   classObj?: SchoolClass | null;
   campaigns: FeeTermCampaign[];
   feeHistory: MonthlyFee[];
+  excludeAdmissionKitFromMonthly?: boolean;
 }): ScheduledMonthFeesResult => {
-  const { student, month, classObj, campaigns, feeHistory } = params;
+  const { student, month, classObj, campaigns, feeHistory, excludeAdmissionKitFromMonthly = false } = params;
   const items: AppliedTermFeeItem[] = [];
   const exemptedReasons: string[] = [];
 
@@ -720,8 +796,8 @@ export const resolveScheduledFeesForStudentMonth = (params: {
     feeHistory,
   });
 
-  // 1. Student-specific Deferred Admission Heads scheduled for this month
-  if (Array.isArray(student.deferredScheduledHeads)) {
+  // 1. Student-specific Deferred Admission Heads scheduled for this month (excluded when Monthly Tuition stays separate)
+  if (!excludeAdmissionKitFromMonthly && Array.isArray(student.deferredScheduledHeads)) {
     student.deferredScheduledHeads.forEach((defHead) => {
       if (!defHead || defHead.settled) return;
       if (defHead.targetMonth !== month) return;
@@ -740,6 +816,9 @@ export const resolveScheduledFeesForStudentMonth = (params: {
   // 2. School-wide / Class-wide Term Fee Campaigns scheduled for this month
   const activeCampaigns = (campaigns || []).filter((c) => {
     if (!c || c.active === false || c.targetMonth !== month) return false;
+    if (excludeAdmissionKitFromMonthly && ADMISSION_KIT_AND_ONE_TIME_HEADS.has(c.headKey)) {
+      return false;
+    }
     const hasPositiveClassAmt =
       c.classAmounts && Object.values(c.classAmounts).some((v) => Number(v) > 0);
     return Number(c.amount) > 0 || Boolean(hasPositiveClassAmt);
@@ -1231,22 +1310,35 @@ export interface StorePendingFeeHead {
   campaignId?: string;
   targetMonth?: string;
   sourceLabel?: string;
+  orderNumber?: number;
+  hint?: string;
+  strikeOriginalAmount?: number;
+  discountBadge?: string;
+  developmentBreakup?: DevelopmentBreakupItem[];
+  paidDate?: string;
+  receiptNo?: string;
 }
 
 export const getStudentStorePendingBreakdown = (params: {
   student: SchoolStudent;
   classObj?: Pick<SchoolClass, "id" | "name" | "defaultFee" | "feeStructure"> | null;
-  school?: Pick<School, "feeTermCampaigns" | "feeTypeSchedulePlans"> | null;
+  school?: Pick<School, "id" | "name" | "code" | "feeTermCampaigns" | "feeTypeSchedulePlans" | "admissionKitRates" | "websiteConfig"> | null;
   feeHistory: MonthlyFee[];
 }): {
   kitItems: StorePendingFeeHead[];
   feeHeads: StorePendingFeeHead[];
   examTerms: StorePendingFeeHead[];
+  packageItems: StorePendingFeeHead[];
   allCollectible: StorePendingFeeHead[];
+  packageTotal: number;
   isRegOnly: boolean;
   settlement: StudentHeadSettlementSummary;
 } => {
-  const { student, classObj, school, feeHistory } = params;
+  const { student, classObj: rawClassObj, school, feeHistory } = params;
+  const classObj = rawClassObj
+    ? resolveEffectiveClassForAdmission(rawClassObj as SchoolClass, school as any)
+    : rawClassObj;
+
   const settlement = computeStudentHeadSettlement({
     student,
     classObj,
@@ -1259,16 +1351,26 @@ export const getStudentStorePendingBreakdown = (params: {
     label: string,
     hindiLabel: string,
     categoryType: "fee_head" | "kit_item" | "exam_term",
-    explicitAmount?: number
+    explicitAmount?: number,
+    metaExtras?: {
+      orderNumber?: number;
+      hint?: string;
+      strikeOriginalAmount?: number;
+      discountBadge?: string;
+      developmentBreakup?: DevelopmentBreakupItem[];
+    }
   ): StorePendingFeeHead | null => {
     const kitOverride =
       classObj?.id && school && "admissionKitRates" in school && (school as any).admissionKitRates?.[headKey]?.[classObj.id];
+    const kitOverridePositive = kitOverride !== undefined && Number(kitOverride) > 0 ? Math.round(Number(kitOverride)) : 0;
     const baseAmt =
-      explicitAmount !== undefined
+      kitOverridePositive > 0 && categoryType === "kit_item"
+        ? kitOverridePositive
+        : explicitAmount !== undefined
         ? Math.max(0, Math.round(explicitAmount))
-        : kitOverride !== undefined && Number(kitOverride) > 0
-        ? Math.max(0, Math.round(Number(kitOverride)))
-        : Math.max(0, Math.round(getConfiguredHeadAmountForClass(classObj, headKey)));
+        : kitOverridePositive > 0
+        ? kitOverridePositive
+        : Math.max(0, Math.round(getConfiguredHeadAmountForClass(classObj, headKey, school)));
     if (baseAmt <= 0) return null;
     const rec = settlement.settledByHead[headKey];
     const paidSoFar = Math.max(0, Math.round(Number(rec?.totalPaid || 0)));
@@ -1290,35 +1392,114 @@ export const getStudentStorePendingBreakdown = (params: {
       sourceLabel: isSettled
         ? waivedSoFar >= cap
           ? "Maaf / Waived"
+          : rec?.paidDate
+          ? `Paid · ${rec.paidDate}`
           : "Paid"
         : remainingAmount < cap
         ? `Partial (₹${paidSoFar + waivedSoFar} settled)`
         : "Pending",
+      ...(rec?.paidDate ? { paidDate: rec.paidDate } : {}),
+      ...(rec?.receiptNo ? { receiptNo: rec.receiptNo } : {}),
+      ...metaExtras,
     };
   };
 
+  // Build exact Website-ordered Complete Admission Package items (01..08)
+  const websitePkg = classObj
+    ? computeClassAdmissionOfferBreakdown(classObj as SchoolClass, null, { excludeTuition: false })
+    : null;
+
+  const KIT_HEAD_SET = new Set(["smart_id_card", "school_diary", "tie_belt_set", "progress_folder"]);
+  const packageItems: StorePendingFeeHead[] = [];
+  const seenPackageHeads = new Set<string>();
+
+  if (websitePkg && websitePkg.items.length > 0) {
+    websitePkg.items.forEach((wItem, idx) => {
+      const hKey = canonicalizeFeeHeadKey(wItem.key === "tuitionFee" ? "tuition_first_month" : wItem.key || wItem.label);
+      if (seenPackageHeads.has(hKey) || hKey === "bus" || hKey === "back_due") return;
+      seenPackageHeads.add(hKey);
+
+      const categoryType: "fee_head" | "kit_item" | "exam_term" = KIT_HEAD_SET.has(hKey)
+        ? "kit_item"
+        : "fee_head";
+
+      let explicitAmt = Math.round(Number(wItem.finalAmount || wItem.originalAmount || 0));
+      if (hKey === "tuition_first_month" && Number(student.monthlyFee || 0) > 0) {
+        explicitAmt = Math.round(Number(student.monthlyFee));
+      }
+
+      const discPct = wItem.registrationDiscountPct || wItem.prePrimaryExamDiscountPct || 0;
+      const origFee = wItem.registrationOriginalFee || wItem.prePrimaryExamOriginalFee || 0;
+
+      const entry = makeEntry(hKey, wItem.label, wItem.label, categoryType, explicitAmt, {
+        orderNumber: idx + 1,
+        hint: wItem.hint,
+        ...(origFee > explicitAmt ? { strikeOriginalAmount: origFee } : {}),
+        ...(discPct > 0 ? { discountBadge: `${discPct}% OFF` } : {}),
+        ...(wItem.developmentBreakup && wItem.developmentBreakup.length > 0
+          ? { developmentBreakup: wItem.developmentBreakup }
+          : {}),
+      });
+      if (entry) packageItems.push(entry);
+    });
+  }
+
+  // Ensure standard kit & fee heads are present even if websitePkg omitted any
   const kitItems: StorePendingFeeHead[] = [
-    makeEntry("smart_id_card", "Smart QR ID Card", "स्मार्ट QR आई-कार्ड", "kit_item"),
-    makeEntry("school_diary", "School Diary", "स्कूल डायरी", "kit_item"),
-    makeEntry("tie_belt_set", "Tie & Belt Set", "टाई व बेल्ट सेट", "kit_item"),
-    makeEntry("progress_folder", "Report Card, Badge & Folder", "रिपोर्ट कार्ड, बैज व फोल्डर", "kit_item"),
+    packageItems.find((p) => p.headKey === "school_diary") ||
+      makeEntry("school_diary", "School Diary (स्कूल डायरी)", "स्कूल डायरी", "kit_item"),
+    packageItems.find((p) => p.headKey === "smart_id_card") ||
+      makeEntry("smart_id_card", "Smart QR ID Card (पहचान पत्र)", "स्मार्ट QR आई-कार्ड", "kit_item"),
+    packageItems.find((p) => p.headKey === "tie_belt_set") ||
+      makeEntry("tie_belt_set", "Tie & Belt Set (टाई व बेल्ट)", "टाई व बेल्ट सेट", "kit_item"),
+    packageItems.find((p) => p.headKey === "progress_folder") ||
+      makeEntry("progress_folder", "Report Card, Badge & Folder", "रिपोर्ट कार्ड, बैज व फोल्डर", "kit_item"),
   ].filter((x): x is StorePendingFeeHead => Boolean(x));
 
   const tuitionBase = Math.max(
     0,
-    Number(student.monthlyFee || 0) || getConfiguredHeadAmountForClass(classObj, "tuition_first_month")
+    Number(student.monthlyFee || 0) || getConfiguredHeadAmountForClass(classObj, "tuition_first_month", school)
   );
-  const feeHeads: StorePendingFeeHead[] = [
-    makeEntry("development", "Development Fee", "विकास शुल्क (Development Fee)", "fee_head"),
-    makeEntry("tuition_first_month", "1st Month Tuition Fee", "प्रथम माह ट्यूशन शुल्क", "fee_head", tuitionBase),
+  const regMeta = getRegistrationDiscountMeta(classObj?.name, getConfiguredHeadAmountForClass(classObj, "registration", school));
+  const examAmt = getConfiguredHeadAmountForClass(classObj, "exam", school);
+  const examMeta = getExamDiscountMeta(classObj?.name, examAmt, classObj?.feeStructure);
+  const devAmt = getConfiguredHeadAmountForClass(classObj, "development", school);
+  const devBreakup = devAmt > 0 ? getDevelopmentFeeBreakup(classObj?.name, devAmt) : [];
+
+  const fallbackHeads: Array<StorePendingFeeHead | null> = [
+    makeEntry("registration", "Registration Fee (पंजीकरण शुल्क)", "पंजीकरण / फॉर्म शुल्क", "fee_head", undefined, {
+      ...(regMeta.hasDiscount ? { strikeOriginalAmount: regMeta.originalAmount, discountBadge: `${regMeta.discountPct}% OFF` } : {}),
+    }),
     makeEntry("admission", "Admission Fee", "प्रवेश शुल्क (Admission Fee)", "fee_head"),
+    makeEntry("exam", "Examination Fee (वार्षिक 6 परीक्षा शुल्क)", "परीक्षा शुल्क", "fee_head", undefined, {
+      ...(examMeta.hasDiscount ? { strikeOriginalAmount: examMeta.originalAmount, discountBadge: `${examMeta.discountPct}% OFF` } : {}),
+    }),
+    makeEntry("development", "Development Fee (विकास एवं गतिविधि कोष)", "विकास शुल्क", "fee_head", undefined, {
+      ...(devBreakup.length > 0 ? { developmentBreakup: devBreakup } : {}),
+    }),
+    makeEntry("tuition_first_month", "1st Month Tuition Fee (प्रथम माह शिक्षण शुल्क)", "प्रथम माह ट्यूशन शुल्क", "fee_head", tuitionBase),
     makeEntry("campus_smart", "Campus Maintenance & Smart Facility", "कैंपस रखरखाव व स्मार्ट सुविधा", "fee_head"),
     makeEntry("sports_cultural", "Annual Sports & Cultural Events", "वार्षिक खेलकूद व सांस्कृतिक कार्यक्रम", "fee_head"),
     makeEntry("independence_day", "Independence Day (15 Aug) Celebration", "15 अगस्त स्वतंत्रता दिवस", "fee_head"),
     makeEntry("republic_day", "Republic Day (26 Jan) Celebration", "26 जनवरी गणतंत्र दिवस", "fee_head"),
     makeEntry("annual", "Annual Charges", "वार्षिक शुल्क", "fee_head"),
     makeEntry("caution", "Caution Money", "कॉशन मनी", "fee_head"),
-  ].filter((x): x is StorePendingFeeHead => Boolean(x));
+  ];
+
+  fallbackHeads.forEach((entry) => {
+    if (entry && !packageItems.some((p) => p.headKey === entry.headKey)) {
+      // Only add campus/sports/ind/rep separately if combined development is NOT already covering them
+      if (
+        ["campus_smart", "sports_cultural", "independence_day", "republic_day"].includes(entry.headKey) &&
+        packageItems.some((p) => p.headKey === "development")
+      ) {
+        return;
+      }
+      packageItems.push({ ...entry, orderNumber: packageItems.length + 1 });
+    }
+  });
+
+  const feeHeads: StorePendingFeeHead[] = packageItems.filter((p) => !KIT_HEAD_SET.has(p.headKey));
 
   // Include any additional active non-bus, non-exam, non-monthly heads defined in feeGroups/customHeads
   const coveredHeadKeys = new Set<string>([
@@ -1375,16 +1556,21 @@ export const getStudentStorePendingBreakdown = (params: {
   }
 
   extraCustomTotals.forEach((val, hKey) => {
-    const entry = makeEntry(hKey, val.label, val.label, "fee_head", val.amount);
-    if (entry) feeHeads.push(entry);
+    if (!packageItems.some((p) => p.headKey === hKey)) {
+      const entry = makeEntry(hKey, val.label, val.label, "fee_head", val.amount, {
+        orderNumber: packageItems.length + 1,
+      });
+      if (entry) {
+        feeHeads.push(entry);
+        packageItems.push(entry);
+      }
+    }
   });
 
-  // Build Scheduled Examination Fee Terms (from saved Campaigns & Plans)
+  // Build Scheduled Examination Fee Terms ONLY if school actually configured exam campaigns
   const examTerms: StorePendingFeeHead[] = [];
   const seenCampaignIds = new Set<string>();
   const rawCampaigns: FeeTermCampaign[] = [...(school?.feeTermCampaigns || [])];
-
-  // Also ensure any enabled Exam Plan terms from school.feeTypeSchedulePlans?.exam appear cleanly
   const examPlan = school?.feeTypeSchedulePlans?.exam;
   if (examPlan?.enabled && Array.isArray(examPlan.terms)) {
     const generated = buildCampaignsFromSchedulePlan({
@@ -1437,19 +1623,45 @@ export const getStudentStorePendingBreakdown = (params: {
       });
     });
 
-  // Fallback generic Examination Fee if no term campaign/plan exists yet
-  if (examTerms.length === 0) {
-    const fallbackExam = makeEntry("exam", "Examination Fee (Term 1)", "परीक्षा शुल्क", "exam_term");
-    if (fallbackExam) {
-      examTerms.push(fallbackExam);
-    }
+  // Surface any residual unitemized admissionDueBalance gap if student had extra carried balance
+  const itemizedPendingSum = packageItems.reduce(
+    (s, it) => s + (it.isSettled ? 0 : Number(it.remainingAmount || 0)),
+    0
+  );
+  const rawAdmDueBal = Math.max(0, Math.round(Number(student.admissionDueBalance || 0)));
+  if (rawAdmDueBal > itemizedPendingSum) {
+    const gap = rawAdmDueBal - itemizedPendingSum;
+    const gapEntry: StorePendingFeeHead = {
+      id: "store_head_adm_balance_gap",
+      headKey: "admission_balance_remainder",
+      label: "Remaining Admission Balance",
+      hindiLabel: "शेष प्रवेश शुल्क बकाया",
+      amount: gap,
+      paidSoFar: 0,
+      waivedSoFar: 0,
+      remainingAmount: gap,
+      isSettled: false,
+      categoryType: "fee_head",
+      sourceLabel: "Admission Balance",
+      orderNumber: packageItems.length + 1,
+    };
+    feeHeads.push(gapEntry);
+    packageItems.push(gapEntry);
   }
+
+  const orderedPackageItems = packageItems.map((it, i) => ({
+    ...it,
+    orderNumber: i + 1,
+  }));
+  const packageTotal = orderedPackageItems.reduce((s, it) => s + Number(it.amount || 0), 0);
 
   return {
     kitItems,
     feeHeads,
     examTerms,
-    allCollectible: [...kitItems, ...feeHeads, ...examTerms],
+    packageItems: orderedPackageItems,
+    allCollectible: [...orderedPackageItems, ...examTerms],
+    packageTotal,
     isRegOnly,
     settlement,
   };
@@ -1502,14 +1714,18 @@ export const ADMISSION_KIT_ITEMS: Array<{
 ];
 
 export const getOneTimeKitRateForClass = (
-  cls: Pick<SchoolClass, "id" | "name" | "defaultFee" | "feeStructure"> | undefined | null,
+  rawCls: Pick<SchoolClass, "id" | "name" | "defaultFee" | "feeStructure"> | undefined | null,
   headKey: string,
-  school?: Pick<School, "admissionKitRates"> | null
+  school?: Partial<Pick<School, "id" | "name" | "code" | "admissionKitRates">> | null
 ): number => {
-  if (cls?.id && school?.admissionKitRates?.[headKey]?.[cls.id] !== undefined) {
-    return Math.max(0, Math.round(Number(school.admissionKitRates[headKey][cls.id]) || 0));
+  const effectiveCls = rawCls
+    ? resolveEffectiveClassForAdmission(rawCls as SchoolClass, school as any)
+    : rawCls;
+  if (rawCls?.id && school?.admissionKitRates?.[headKey]?.[rawCls.id] !== undefined) {
+    const saved = Math.max(0, Math.round(Number(school.admissionKitRates[headKey][rawCls.id]) || 0));
+    if (saved > 0) return saved;
   }
-  return Math.max(0, Math.round(getConfiguredHeadAmountForClass(cls, headKey)));
+  return Math.max(0, Math.round(getConfiguredHeadAmountForClass(effectiveCls, headKey, school)));
 };
 
 const normalizeTokenForClassMatch = (str: string): string => {

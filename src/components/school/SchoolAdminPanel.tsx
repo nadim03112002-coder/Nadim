@@ -2218,9 +2218,12 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   const addStudent = async () => {
     if (!studentForm.name.trim() || !selectedClass || !activeSession) return;
     const maxStudents = getSchoolMaxStudents(school);
-    if (displayedStudents.length >= maxStudents) {
-      const tierName = TIER_CONFIG[school?.subscription?.tier || 'starter_200']?.name || 'Starter Plan';
-      toast.error(`Student Limit Reached (${displayedStudents.length}/${maxStudents})! Plan (${tierName}) upgrade karwayen.`);
+    const isUnlimitedCap = maxStudents >= 5000 || school?.subscription?.tier === "whitelabel_5000";
+    if (!isUnlimitedCap && displayedStudents.length >= maxStudents) {
+      const tierName = TIER_CONFIG[school?.subscription?.tier || "starter_200"]?.name || "Current Plan";
+      toast.error(
+        `Combined Student Limit Reached (${displayedStudents.length}/${maxStudents} total across branches)! 2,000+ ke liye Unlimited plan upgrade karwayen (${tierName}).`
+      );
       return;
     }
     setSaving(true);
@@ -3407,8 +3410,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         { id: "fees" as AdminView, label: "Fee Collection & Ledger (फीस लेजर)", icon: IndianRupee, desc: "मासिक शुल्क वसूली, चालान व छात्र लेजर" },
         { id: "fee_tagada" as AdminView, label: "Fee Tagada • Offline Caller", icon: PhoneCall, desc: "SIM कॉल रिकॉर्ड, Promise Date सेट करें व न जमा होने पर अगले दिन ऑटो लिस्ट" },
         { id: "fee_structure" as AdminView, label: "Fee Structure & Admission Heads", icon: Sparkles, desc: "कक्षा-वार मासिक, वार्षिक व Online Admission शुल्क सेट-अप" },
-        { id: "term_scheduler" as AdminView, label: "Term / Exam Fee & Month Add", icon: CalendarClock, desc: "2-Monthly / कम दाम Exam Fee, Reg-Only छात्र के महीने में फीस जोड़ें व Full-Paid छूट" },
-        { id: "admission_kit" as AdminView, label: "Admission Kit & Term Control", icon: Package, desc: "One-Time किट रेट + 12-Month JSON सेटअप व छात्र-वार Kit/बाकी लिस्ट" },
+        { id: "term_scheduler" as AdminView, label: "Exam & Event Term Fees (Monthly)", icon: CalendarClock, desc: "2-Monthly Exam Fee, 15 Aug / 26 Jan / Sports व Monthly Events शेड्यूल करें" },
+        { id: "admission_kit" as AdminView, label: "Admission & Kit Counter (Slip & Rates)", icon: Package, desc: "बकाया Admission/Kit आइटम चुनकर जमा करें, अलग Pending Slip निकालें व Kit Delivery देखें" },
         { id: "discount_list" as AdminView, label: "Fee Discount List (छूट सूची)", icon: Award, desc: "किसको कितना व कहाँ डिस्काउंट मिला" },
         { id: "expenses" as AdminView, label: "Expense & Daily Cashbook", icon: Receipt, desc: "दैनिक खर्च, पेटी कैश व नेट क्लोजिंग बैलेंस" },
         { id: "qr_pay" as AdminView, label: "Scan QR to Pay (फास्ट पे)", icon: QrCode, desc: "स्मार्ट आईडी कार्ड क्यूआर स्कैनर से फीस" },
@@ -4172,7 +4175,69 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     );
   };
 
-  // ── UNIFIED TOP BAR (DESKTOP & MOBILE) ─────────────────────────────────
+  const renderSubPageHeader = (
+    title: string,
+    backTarget: any = "dashboard",
+    backLabel?: string,
+    rightSlot?: React.ReactNode
+  ) => {
+    const isWhite = appTheme === "white";
+    const isBlack = appTheme === "black";
+    const resolvedBackLabel =
+      backLabel ||
+      (backTarget === "classes"
+        ? "Classes"
+        : backTarget === "subjects"
+        ? "Subjects"
+        : backTarget === "fees"
+        ? "Fees"
+        : "Back");
+    return (
+      <div
+        className={`sticky top-0 z-20 print:hidden px-3 sm:px-5 py-2.5 rounded-2xl mb-3 border flex items-center justify-between gap-2.5 shadow-2xs ${
+          isWhite
+            ? "bg-white/95 border-slate-200 text-slate-900"
+            : isBlack
+            ? "bg-neutral-950/95 border-neutral-800 text-white"
+            : "bg-[#0d1d3c]/95 border-[#1f3b6e] text-white"
+        }`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          {!isEffectiveLandscape && (
+            <button
+              type="button"
+              onClick={() => setIsSidebarOpen(true)}
+              className={`md:hidden inline-flex items-center justify-center min-w-[34px] min-h-[34px] p-1.5 rounded-xl border transition cursor-pointer shrink-0 ${
+                isWhite
+                  ? "bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700"
+                  : "bg-white/10 hover:bg-white/15 border-white/15 text-slate-200"
+              }`}
+              aria-label="Open Navigation Menu"
+              title="मेनू खोलें"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setView(backTarget)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 whitespace-nowrap ${
+              isWhite
+                ? "bg-slate-100 hover:bg-slate-200 text-slate-700"
+                : "bg-white/10 hover:bg-white/15 text-slate-200"
+            }`}
+          >
+            <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+            <span>{resolvedBackLabel}</span>
+          </button>
+          <h2 className="text-xs sm:text-sm font-black truncate">{title}</h2>
+        </div>
+        {rightSlot && <div className="flex items-center gap-1.5 shrink-0">{rightSlot}</div>}
+      </div>
+    );
+  };
+
+  // ── UNIFIED TOP BAR (HOME DASHBOARD) ─────────────────────────────────
   const renderTopHeader = () => {
     const isWhite = appTheme === "white";
     const isBlack = appTheme === "black";
@@ -8105,31 +8170,25 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     });
 
     return (
-      <div className="space-y-6 max-w-6xl mx-auto animate-in fade-in duration-200">
-        <div className="flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => setView("dashboard")}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer shadow-xs"
-          >
-            <ChevronLeft className="w-4 h-4" />
-            <span>Back to Dashboard</span>
-          </button>
-        </div>
+      <div className="w-full min-w-0 space-y-4 sm:space-y-6 max-w-6xl mx-auto animate-in fade-in duration-200">
+        {renderSubPageHeader("School Memories & Events (स्कूल की यादें)", "dashboard", "Home")}
+
         {/* Header */}
-        <div className="bg-gradient-to-r from-purple-950 via-slate-900 to-indigo-950 rounded-3xl p-6 text-white border border-purple-500/30 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-purple-600/40 ring-2 ring-purple-400/50">
-              <Camera className="w-6 h-6" />
+        <div className="w-full min-w-0 overflow-hidden bg-gradient-to-r from-purple-950 via-slate-900 to-indigo-950 rounded-2xl sm:rounded-3xl p-4 sm:p-6 text-white border border-purple-500/30 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 sm:gap-4">
+          <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-purple-600/40 ring-2 ring-purple-400/50">
+              <Camera className="w-5 h-5 sm:w-6 sm:h-6" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-xl font-black text-white">School Memories &amp; Events (स्कूल की यादें)</h2>
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-purple-500 text-white">
-                  STUDENT APP SYNCED
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <h2 className="text-base sm:text-xl font-black text-white break-words">
+                  School Memories &amp; Events (स्कूल की यादें)
+                </h2>
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-purple-600 text-white shrink-0">
+                  Student App Synced
                 </span>
               </div>
-              <p className="text-xs text-purple-200 mt-1">
+              <p className="text-xs text-purple-200 mt-1 break-words leading-relaxed">
                 यहाँ अपलोड की गई फोटो व वीडियो सीधे स्टूडेंट पोर्टल के "Memories" सेक्शन में कैटेगरी-अनुसार दिखती हैं।
               </p>
             </div>
@@ -8138,15 +8197,15 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setShowAddMemoryModal(true)}
-            className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 font-black text-xs hover:from-amber-300 hover:to-orange-400 transition shadow-lg active:scale-95 flex items-center justify-center gap-2 cursor-pointer shrink-0"
+            className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs transition shadow-md active:scale-95 flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap"
           >
-            <Plus className="w-4 h-4" />
-            <span>+ Add New Memory (नई याद जोड़ें)</span>
+            <Plus className="w-4 h-4 shrink-0" />
+            <span>Add New Memory (नई याद जोड़ें)</span>
           </button>
         </div>
 
         {/* Category Tabs (matching Student Side sub-pages) */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none">
+        <div className="w-full max-w-full min-w-0 flex items-center gap-2 overflow-x-auto pb-2 no-scrollbar">
           {memoryCategories.map(cat => {
             const isActive = memoriesFilter === cat.id;
             const count = cat.id === "ALL" ? memoriesList.length : memoriesList.filter(m => m.category === cat.id).length;
@@ -8155,14 +8214,14 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 key={`mem-tab-${cat.id}`}
                 type="button"
                 onClick={() => setMemoriesFilter(cat.id)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all whitespace-nowrap cursor-pointer flex items-center gap-1.5 ${
+                className={`px-3.5 py-2 rounded-xl text-xs font-black transition-all whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
                   isActive
-                    ? "bg-purple-600 text-white shadow-md shadow-purple-600/30 scale-105"
+                    ? "bg-purple-600 text-white shadow-md shadow-purple-600/30"
                     : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100"
                 }`}
               >
                 <span>{cat.label}</span>
-                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${isActive ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-500'}`}>
+                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono tabular-nums ${isActive ? "bg-white/20 text-white" : "bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300"}`}>
                   {count}
                 </span>
               </button>
@@ -8171,20 +8230,31 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         </div>
 
         {/* Memories Gallery Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 w-full min-w-0">
           {filtered.map(mem => (
             <div
               key={mem.id}
-              className="bg-white dark:bg-slate-800 rounded-3xl overflow-hidden border border-slate-200/80 dark:border-slate-700 shadow-sm hover:shadow-md transition-all flex flex-col justify-between group"
+              className="bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl overflow-hidden border border-slate-200/80 dark:border-slate-700 shadow-sm hover:shadow-md transition-all flex flex-col justify-between group min-w-0"
             >
               <div>
                 {/* Media preview */}
-                <div className="relative aspect-video bg-slate-950 overflow-hidden cursor-pointer" onClick={() => setActiveMemoryPreview(mem)}>
-                  <img
-                    src={mem.url || "https://images.unsplash.com/photo-1577495508048-b635879837f1?auto=format&fit=crop&w=800&q=80"}
-                    alt={mem.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
+                <div className="relative aspect-video bg-gradient-to-br from-slate-900 via-indigo-950 to-purple-950 overflow-hidden cursor-pointer flex items-center justify-center" onClick={() => setActiveMemoryPreview(mem)}>
+                  {mem.url ? (
+                    <img
+                      src={mem.url}
+                      alt={mem.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      onError={(e) => {
+                        (e.target as HTMLElement).style.display = "none";
+                      }}
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center justify-center gap-1.5 text-purple-200/80 p-4 text-center">
+                      <Camera className="w-8 h-8" />
+                      <span className="text-[11px] font-bold line-clamp-1">{mem.title}</span>
+                    </div>
+                  )}
                   <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
                     <span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-black/60 text-white backdrop-blur-xs border border-white/20">
                       {mem.category}
@@ -8239,10 +8309,12 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         </div>
 
         {filtered.length === 0 && (
-          <div className="text-center py-16 bg-white dark:bg-slate-800 rounded-3xl border border-slate-200 dark:border-slate-700">
-            <Camera className="w-12 h-12 text-slate-400 mx-auto mb-2 opacity-30" />
+          <div className="w-full min-w-0 text-center px-4 py-12 sm:py-16 bg-white dark:bg-slate-800 rounded-2xl sm:rounded-3xl border border-slate-200 dark:border-slate-700 space-y-2">
+            <Camera className="w-10 h-10 sm:w-12 sm:h-12 text-slate-400 mx-auto mb-1 opacity-40" />
             <h4 className="font-bold text-sm text-slate-700 dark:text-slate-300">Is category me abhi koi memory nahi hai</h4>
-            <p className="text-xs text-slate-400 mt-1">Upar diye gaye "+ Add New Memory" button se nayi yaadein jodein!</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto leading-relaxed">
+              Upar diye gaye "Add New Memory" button se nayi yaadein jodein!
+            </p>
           </div>
         )}
       </div>
@@ -9885,26 +9957,30 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           className={`flex-1 flex flex-col min-w-0 h-screen h-[100dvh] max-h-screen overflow-y-auto print:h-auto print:min-h-0 print:max-h-none print:overflow-visible print:block ${
           isEffectiveLandscape ? "overflow-x-auto" : "overflow-x-hidden"
         }`}>
-          {renderTopHeader()}
-          <main className={`flex-1 flex flex-col px-2 py-2.5 sm:p-4 lg:p-6 w-full mx-auto pb-20 md:pb-8 print:p-0 print:m-0 print:max-w-none print:min-w-0 ${
-            isEffectiveLandscape ? "min-w-[980px] sm:min-w-0 max-w-7xl" : "max-w-7xl"
+              {view === "dashboard" && renderTopHeader()}
+          <main className={`flex-1 flex flex-col w-full max-w-full mx-auto pb-20 md:pb-8 print:p-0 print:m-0 print:max-w-none print:min-w-0 ${
+            view === "subscription" ? "px-1.5 py-2 sm:p-4 lg:p-6" : "px-2 py-2.5 sm:p-4 lg:p-6"
+          } ${
+            isEffectiveLandscape ? "min-w-[980px] sm:min-w-0 max-w-7xl" : "min-w-0 max-w-7xl overflow-x-hidden"
           }`}>
-            <Suspense
-              fallback={
-                <PremiumLoadingState
-                  title="Loading module..."
-                  subtitle="Preparing school workspace"
-                  tone="auto"
-                  variant="section"
-                  accent="emerald"
-                  schoolId={school?.id || schoolId}
-                  schoolName={school?.name}
-                  schoolLogoUrl={school?.logoUrl}
-                />
-              }
-            >
-              {resolvedMainContent}
-            </Suspense>
+            <div className="w-full min-w-0 max-w-full flex-1 flex flex-col [&>*]:min-w-0">
+              <Suspense
+                fallback={
+                  <PremiumLoadingState
+                    title="Loading module..."
+                    subtitle="Preparing school workspace"
+                    tone="auto"
+                    variant="section"
+                    accent="emerald"
+                    schoolId={school?.id || schoolId}
+                    schoolName={school?.name}
+                    schoolLogoUrl={school?.logoUrl}
+                  />
+                }
+              >
+                {resolvedMainContent}
+              </Suspense>
+            </div>
           </main>
         </div>
 
@@ -11015,6 +11091,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
     return renderErpShell(
       <div className="space-y-3 w-full max-w-6xl mx-auto">
+        {renderSubPageHeader("Daily Attendance (छात्र व स्टाफ उपस्थिति)", "dashboard", "Home")}
         {/* Unified Top Switcher: Students vs Teachers & Staff (date shown only on Teachers tab to eliminate duplicate date boxes) */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xs">
           <div className="grid grid-cols-2 sm:inline-flex items-center gap-1.5 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 w-full sm:w-auto">
@@ -11222,16 +11299,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   if (view === "live_bus_map") {
     return renderErpShell(
       <div className="w-full space-y-2.5">
-        <div className="flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => setView("dashboard")}
-            className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer shadow-xs transition"
-          >
-            <ChevronLeft className="w-4 h-4" />
-            <span>← Back to Dashboard</span>
-          </button>
-        </div>
+        {renderSubPageHeader("Live Bus Radar Map", "dashboard", "Home")}
         <BusTransportModal
           isOpen={true}
           onClose={() => setView("dashboard")}
@@ -11252,16 +11320,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   if (view === "bus_transport") {
     return renderErpShell(
       <div className="w-full space-y-2.5">
-        <div className="flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => setView("fees")}
-            className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer shadow-xs transition"
-          >
-            <ChevronLeft className="w-4 h-4" />
-            <span>← Back to Fee Collection &amp; Ledger</span>
-          </button>
-        </div>
+        {renderSubPageHeader("Bus & Transport Dues", "fees", "Fees")}
         <BusTransportModal
           isOpen={true}
           onClose={() => setView("fees")}
@@ -11477,9 +11536,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   if (view === "results") {
     const activeClass = selectedClass || (displayedClasses.length > 0 ? displayedClasses[0] : null);
     return renderErpShell(
-      <div className="space-y-3">
+      <div className="space-y-3 min-w-0 w-full max-w-full">
         {displayedClasses.length > 1 && (
-          <div className="bg-slate-900 border-b border-slate-800 p-2.5 px-4 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar">
+          <div className="bg-slate-900 border-b border-slate-800 p-2.5 px-4 w-full max-w-full min-w-0 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar">
             <div className="flex items-center gap-1.5 shrink-0">
               <Award className="w-4 h-4 text-amber-400" />
               <span className="text-xs font-black text-white">कक्षा चुनें (Class):</span>
@@ -11525,9 +11584,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   if (view === "report_card") {
     const activeClass = selectedClass || (displayedClasses.length > 0 ? displayedClasses[0] : null);
     return renderErpShell(
-      <div className="space-y-3">
+      <div className="space-y-3 min-w-0 w-full max-w-full">
         {displayedClasses.length > 1 && (
-          <div className="bg-slate-900 border-b border-slate-800 p-2.5 px-4 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar">
+          <div className="bg-slate-900 border-b border-slate-800 p-2.5 px-4 w-full max-w-full min-w-0 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar">
             <div className="flex items-center gap-1.5 shrink-0">
               <FileText className="w-4 h-4 text-blue-400" />
               <span className="text-xs font-black text-white">कक्षा चुनें (Class):</span>
@@ -11570,9 +11629,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   if (view === "marks") {
     const activeClass = selectedClass || (displayedClasses.length > 0 ? displayedClasses[0] : null);
     return renderErpShell(
-      <div className="space-y-3">
+      <div className="space-y-3 min-w-0 w-full max-w-full">
         {displayedClasses.length > 1 && (
-          <div className="bg-slate-900 border-b border-slate-800 p-2.5 px-4 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar">
+          <div className="bg-slate-900 border-b border-slate-800 p-2.5 px-4 w-full max-w-full min-w-0 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar">
             <div className="flex items-center gap-1.5 shrink-0">
               <Edit3 className="w-4 h-4 text-orange-400" />
               <span className="text-xs font-black text-white">कक्षा चुनें (Class):</span>
@@ -11616,7 +11675,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   if (view === "class_qr") {
     return renderErpShell(
-      <div className="space-y-3.5 w-full max-w-5xl mx-auto">
+      <div className="space-y-3.5 min-w-0 w-full max-w-5xl mx-auto">
+        {renderSubPageHeader("Class & Student Attendance QR Codes", "dashboard", "Home")}
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 p-4 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-400 flex items-center justify-center font-bold text-xl shrink-0">
@@ -11783,7 +11843,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   }
   if (view === "roles_permissions" && school) {
     return renderErpShell(
-      <div className="w-full">
+      <div className="w-full max-w-full min-w-0">
         <RolesPermissionsManager
           school={school}
           teachers={displayedTeachers}
@@ -11898,7 +11958,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   if (view === "community") {
     return renderErpShell(
-      <div className="max-w-3xl mx-auto">
+      <div className="w-full max-w-3xl mx-auto min-w-0">
         <SchoolCommunityFeed
           schoolId={schoolId}
           schoolName={school?.name || "School"}
@@ -12079,29 +12139,25 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   if (view === "backup_recovery") {
     return renderErpShell(
-      <LazyPanelBoundary title="Backup & Recovery">
-        <SchoolBackupManager
-          school={school}
-          activeSession={activeSession}
-          onRefreshData={() => {
-            try { window.location.reload(); } catch {}
-          }}
-        />
-      </LazyPanelBoundary>
+      <div className="space-y-3 min-w-0 w-full max-w-full">
+        {renderSubPageHeader("Backup & Disaster Recovery", "dashboard", "Home")}
+        <LazyPanelBoundary title="Backup & Recovery">
+          <SchoolBackupManager
+            school={school}
+            activeSession={activeSession}
+            onRefreshData={() => {
+              try { window.location.reload(); } catch {}
+            }}
+          />
+        </LazyPanelBoundary>
+      </div>
     );
   }
 
   if (view === "expenses") {
     return renderErpShell(
-      <div className="space-y-3">
-        <button
-          type="button"
-          onClick={() => setView("dashboard")}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer shadow-xs"
-        >
-          <ChevronLeft className="w-4 h-4" />
-          <span>Back to Dashboard</span>
-        </button>
+      <div className="space-y-3 min-w-0 w-full max-w-full">
+        {renderSubPageHeader("Expenses & Daily Vouchers", "dashboard", "Home")}
         <SchoolExpenseManager
           school={school}
           activeSession={activeSession}
@@ -12112,15 +12168,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   if (view === "leaves_desk") {
     return renderErpShell(
-      <div className="max-w-4xl mx-auto space-y-3">
-        <button
-          type="button"
-          onClick={() => setView("dashboard")}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer shadow-xs"
-        >
-          <ChevronLeft className="w-4 h-4" />
-          <span>Back to Dashboard</span>
-        </button>
+      <div className="w-full max-w-4xl mx-auto min-w-0 space-y-3">
+        {renderSubPageHeader("Student Leaves Desk", "dashboard", "Home")}
         <ParentLeaveManager
           school={school}
           mode="TEACHER_ADMIN"
@@ -12132,27 +12181,25 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   if (view === "ptm_scheduler") {
     return renderErpShell(
-      <PtmSchedulerModal
-        school={school}
-        activeSession={activeSession}
-        mode="ADMIN_TEACHER"
-        isOpen={true}
-        onClose={() => setView("dashboard")}
-      />
+      <div className="space-y-3 min-w-0 w-full max-w-full">
+        {renderSubPageHeader("PTM Slot Scheduler & Booking", "dashboard", "Home")}
+        <PtmSchedulerModal
+          school={school}
+          activeSession={activeSession}
+          mode="ADMIN_TEACHER"
+          isOpen={true}
+          asPage={true}
+          showBackButton={false}
+          onClose={() => setView("dashboard")}
+        />
+      </div>
     );
   }
 
   if (view === "staff_payroll") {
     return renderErpShell(
-      <div className="space-y-3">
-        <button
-          type="button"
-          onClick={() => setView("dashboard")}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer shadow-xs"
-        >
-          <ChevronLeft className="w-4 h-4" />
-          <span>Back to Dashboard</span>
-        </button>
+      <div className="space-y-3 min-w-0 w-full max-w-full">
+        {renderSubPageHeader("Staff Payroll & Salary Ledger", "dashboard", "Home")}
         <StaffPayrollManager
           school={school}
           activeSession={activeSession}
@@ -12165,15 +12212,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   if (view === "question_paper_builder") {
     return renderErpShell(
-      <div className="space-y-3">
-        <button
-          type="button"
-          onClick={() => setView("dashboard")}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer shadow-xs"
-        >
-          <ChevronLeft className="w-4 h-4" />
-          <span>Back to Dashboard</span>
-        </button>
+      <div className="space-y-3 min-w-0 w-full max-w-full">
+        {renderSubPageHeader("Question Paper & Blueprint Builder", "dashboard", "Home")}
         <LazyPanelBoundary title="Question Paper Builder">
           <QuestionPaperBuilder
             school={school}
@@ -12315,10 +12355,14 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   if (view === "bus_logbook") {
     return renderErpShell(
-      <BusFleetLogbookModal
-        school={school!}
-        onClose={() => setView("dashboard")}
-      />
+      <div className="space-y-3 min-w-0 w-full max-w-full">
+        {renderSubPageHeader("Bus Fleet Fuel & Fitness Logbook", "dashboard", "Home")}
+        <BusFleetLogbookModal
+          school={school!}
+          asPage={true}
+          onClose={() => setView("dashboard")}
+        />
+      </div>
     );
   }
 
@@ -12346,17 +12390,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   if (view === "admission_crm") {
     return renderErpShell(
-      <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => setView("dashboard")}
-            className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 flex items-center gap-1.5 cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back to Dashboard</span>
-          </button>
-        </div>
+      <div className="space-y-3">
+        {renderSubPageHeader("Admission Enquiry CRM", "dashboard", "Home")}
         <AdmissionEnquiryCrm
           school={school!}
           classes={displayedClasses}
@@ -16491,76 +16526,84 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     return null;
   };
 
+  const subViewTitleMap: Record<string, string> = {
+    classes: "Classes & Sections",
+    subjects: "Subjects & Syllabus",
+    teachers: "Teachers & Staff Hub",
+    students: "Students Directory",
+    fees: "Fee Collection & Ledger",
+    accounts_directory: "Total Accounts Directory",
+    sessions: "Academic Sessions",
+    face_id_studio: "Live Face ID Studio",
+    discount_list: "Discounts & Concessions",
+    content: "Chapter Content",
+  };
+  const listBackTarget =
+    view === "subjects" || view === "students" || view === "attendance" || view === "marks" || view === "report_card"
+      ? "classes"
+      : view === "content"
+      ? "subjects"
+      : "dashboard";
+
   return renderErpShell(
     view === "dashboard" ? (
       renderHomeDashboard()
     ) : view === "account_hub" ? (
       renderAccountHubPage()
+    ) : view === "sessions" ? (
+      <div className="min-w-0 w-full max-w-full">{renderListView()}</div>
     ) : (
-      <div>
-        <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 sm:px-4 py-2.5 rounded-xl mb-3 flex items-center justify-between gap-2 shadow-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            <p className="text-sm font-black text-slate-700 dark:text-slate-200 capitalize truncate">
-              {view.replace(/_/g, " ")}
-            </p>
-            {view === "teachers" && (
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const isOpening = !(teachersHubTab === "directory" && showForm === "teacher");
-                    setTeachersHubTab("directory");
-                    setEditingTeacherId(null);
-                    setShowForm(isOpening ? "teacher" : null);
-                  }}
-                  title="Add Faculty Member"
-                  aria-label="Add Faculty Member"
-                  className={`w-8 h-8 rounded-xl flex items-center justify-center transition active:scale-95 cursor-pointer shadow-xs ${
-                    teachersHubTab === "directory" && showForm === "teacher"
-                      ? "bg-indigo-700 text-white ring-2 ring-indigo-300 dark:ring-indigo-500"
-                      : "bg-indigo-600 hover:bg-indigo-700 text-white"
-                  }`}
-                >
-                  <Plus className="w-4 h-4 stroke-[2.5]" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowTeacherRulesModal(true)}
-                  title="Rules & Regulations for Teachers"
-                  aria-label="Teacher Rules"
-                  className="h-8 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold inline-flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5 shrink-0" />
-                  <span>Rules</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowTeacherReferralModal(true)}
-                  title="10% Referral Bonus (किसे देना है)"
-                  aria-label="10% Referral Bonus"
-                  className={`w-8 h-8 rounded-xl border flex items-center justify-center transition active:scale-95 cursor-pointer ${
-                    showTeacherReferralModal
-                      ? "bg-purple-600 text-white border-purple-600 shadow-xs"
-                      : "bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/40 dark:hover:bg-purple-900/50 border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300"
-                  }`}
-                >
-                  <Award className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              if (view === "subjects" || view === "students" || view === "attendance" || view === "marks" || view === "report_card") setView("classes");
-              else if (view === "content") setView("subjects");
-              else setView("dashboard");
-            }}
-            className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer shrink-0"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" /> Back to {view === "subjects" || view === "students" ? "Classes" : "Dashboard"}
-          </button>
-        </div>
+      <div className="min-w-0 w-full max-w-full">
+        {renderSubPageHeader(
+          subViewTitleMap[view] || view.replace(/_/g, " "),
+          listBackTarget,
+          listBackTarget === "classes" ? "Classes" : listBackTarget === "subjects" ? "Subjects" : "Home",
+          view === "teachers" ? (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const isOpening = !(teachersHubTab === "directory" && showForm === "teacher");
+                  setTeachersHubTab("directory");
+                  setEditingTeacherId(null);
+                  setShowForm(isOpening ? "teacher" : null);
+                }}
+                title="Add Faculty Member"
+                aria-label="Add Faculty Member"
+                className={`w-8 h-8 rounded-xl flex items-center justify-center transition active:scale-95 cursor-pointer shadow-xs ${
+                  teachersHubTab === "directory" && showForm === "teacher"
+                    ? "bg-indigo-700 text-white ring-2 ring-indigo-300 dark:ring-indigo-500"
+                    : "bg-indigo-600 hover:bg-indigo-700 text-white"
+                }`}
+              >
+                <Plus className="w-4 h-4 stroke-[2.5]" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowTeacherRulesModal(true)}
+                title="Rules & Regulations for Teachers"
+                aria-label="Teacher Rules"
+                className="h-8 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold inline-flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5 shrink-0" />
+                <span>Rules</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowTeacherReferralModal(true)}
+                title="10% Referral Bonus (किसे देना है)"
+                aria-label="10% Referral Bonus"
+                className={`w-8 h-8 rounded-xl border flex items-center justify-center transition active:scale-95 cursor-pointer ${
+                  showTeacherReferralModal
+                    ? "bg-purple-600 text-white border-purple-600 shadow-xs"
+                    : "bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/40 dark:hover:bg-purple-900/50 border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300"
+                }`}
+              >
+                <Award className="w-4 h-4" />
+              </button>
+            </div>
+          ) : undefined
+        )}
         {renderListView()}
       </div>
     )

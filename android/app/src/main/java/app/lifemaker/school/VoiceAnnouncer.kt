@@ -266,7 +266,7 @@ object VoiceAnnouncer {
         engine.setPitch(1.0f)
 
         val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+            .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
         engine.setAudioAttributes(attrs)
@@ -307,7 +307,7 @@ object VoiceAnnouncer {
             val usage = if (isIncomingCall) {
                 AudioAttributes.USAGE_NOTIFICATION_RINGTONE
             } else {
-                AudioAttributes.USAGE_NOTIFICATION_EVENT
+                AudioAttributes.USAGE_MEDIA
             }
             val attrs = AudioAttributes.Builder()
                 .setUsage(usage)
@@ -355,7 +355,7 @@ object VoiceAnnouncer {
                 } else {
                     if (notifAudioFocusRequest == null) {
                         val attrs = AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                         notifAudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
@@ -369,7 +369,7 @@ object VoiceAnnouncer {
                 @Suppress("DEPRECATION")
                 am.requestAudioFocus(
                     null,
-                    if (isIncomingCall) AudioManager.STREAM_RING else AudioManager.STREAM_NOTIFICATION,
+                    if (isIncomingCall) AudioManager.STREAM_RING else AudioManager.STREAM_MUSIC,
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
                 )
             }

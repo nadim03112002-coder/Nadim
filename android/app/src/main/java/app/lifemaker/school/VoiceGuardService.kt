@@ -91,7 +91,9 @@ class VoiceGuardService : Service() {
                 var conn: HttpURLConnection? = null
                 try {
                     val encodedOwner = URLEncoder.encode(inboxKey, "UTF-8")
-                    val streamUrl = URL("${BuildConfig.RTDB_BASE_URL.trimEnd('/')}/user_notifications/$encodedOwner.json")
+                    val authToken = AppPrefs.getFirebaseAuthToken(applicationContext)
+                    val authQuery = if (authToken.isNotEmpty()) "?auth=${URLEncoder.encode(authToken, "UTF-8")}" else ""
+                    val streamUrl = URL("${BuildConfig.RTDB_BASE_URL.trimEnd('/')}/user_notifications/$encodedOwner.json$authQuery")
                     conn = (streamUrl.openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
                         setRequestProperty("Accept", "text/event-stream")
@@ -288,7 +290,9 @@ class VoiceGuardService : Service() {
         try {
             val encodedOwner = URLEncoder.encode(inboxKey, "UTF-8")
             val encodedKey = URLEncoder.encode(notifKey, "UTF-8")
-            val url = URL("${BuildConfig.RTDB_BASE_URL.trimEnd('/')}/user_notifications/$encodedOwner/$encodedKey.json")
+            val authToken = AppPrefs.getFirebaseAuthToken(applicationContext)
+            val authQuery = if (authToken.isNotEmpty()) "?auth=${URLEncoder.encode(authToken, "UTF-8")}" else ""
+            val url = URL("${BuildConfig.RTDB_BASE_URL.trimEnd('/')}/user_notifications/$encodedOwner/$encodedKey.json$authQuery")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "DELETE"
                 connectTimeout = 5000

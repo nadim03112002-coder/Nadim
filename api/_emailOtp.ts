@@ -1,16 +1,19 @@
 import crypto from "crypto";
+import fs from "fs";
+import path from "path";
 import nodemailer from "nodemailer";
-import { escapeHtml, resolveSchoolBranding } from "./_schoolBranding.js";
+import { resolveSchoolAssetPayload, resolveSchoolBranding } from "./_schoolBranding.js";
 
 const RTDB_BASE_URL =
   process.env.FIREBASE_DATABASE_URL ||
   "https://nst2512-6a2e4-default-rtdb.asia-southeast1.firebasedatabase.app";
 
-const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const OTP_RESEND_COOLDOWN_MS = 45 * 1000; // 45 seconds
-const OTP_MAX_ATTEMPTS = 5;
-
-const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32).toString("hex");
+const EPHEMERAL_OTP_SECRET = crypto.randomBytes(32).toString("hex");
+const OTP_EXPIRY_MS = 10 * 60 * 1000;
+const OTP_RESEND_WAIT_STEPS_SEC = [10 * 60, 60 * 60, 24 * 60 * 60] as const; // 10 min -> 1 hour -> 24 hours
+const OTP_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MAX_OTP_SENDS_PER_DAY = OTP_RESEND_WAIT_STEPS_SEC.length;
+const MAX_VERIFY_ATTEMPTS = 5;
 
 const BLOCKED_DISPOSABLE_DOMAINS = new Set([
   "tempmail.com",
@@ -21,150 +24,192 @@ const BLOCKED_DISPOSABLE_DOMAINS = new Set([
   "guerrillamail.com",
   "sharklasers.com",
   "getairmail.com",
+  "example.com",
+  "demo-school.example",
 ]);
 
-interface EmailOtpRecord {
-  challengeId: string;
+type OtpPurpose = "login" | "signup" | "recovery";
+
+interface OtpChallengeRecord {
+  cid: string;
   email: string;
-  purpose: string;
-  schoolId: string;
-  salt: string;
+  purpose: OtpPurpose;
   otpHash: string;
-  createdAt: number;
   expiresAt: number;
   attempts: number;
   used: boolean;
+  createdAt: number;
 }
 
-const memoryChallenges = new Map<string, EmailOtpRecord>();
-const memoryEmailCooldowns = new Map<string, number>();
-
-function pruneMemoryCaches(now = Date.now()) {
-  if (memoryChallenges.size > 300) {
-    for (const [key, rec] of memoryChallenges.entries()) {
-      if (rec.expiresAt <= now || rec.used) memoryChallenges.delete(key);
-    }
-  }
-  if (memoryEmailCooldowns.size > 300) {
-    for (const [key, nextAllowedAt] of memoryEmailCooldowns.entries()) {
-      if (nextAllowedAt <= now) memoryEmailCooldowns.delete(key);
-    }
-  }
+interface OtpCooldownState {
+  count: number;
+  until: number;
+  windowResetAt: number;
+  lastSentAt: number;
 }
 
-function stripWrappingQuotes(val: string): string {
-  const s = val.trim();
-  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
-    return s.slice(1, -1).trim();
-  }
-  return s;
-}
+const memoryChallenges = new Map<string, OtpChallengeRecord>();
+const memoryCooldowns = new Map<string, OtpCooldownState>();
 
-function getSmtpConfig() {
-  const rawUser = String(process.env.SMTP_USER || "").replace(/[\r\n\u200B-\u200D\uFEFF]+/g, "");
-  const user = stripWrappingQuotes(rawUser).replace(/\s+/g, "").trim();
-  const rawPass = String(process.env.SMTP_PASS || "").replace(/[\r\n\u200B-\u200D\uFEFF]+/g, "");
-  const pass = stripWrappingQuotes(rawPass).replace(/[\s\u00A0]+/g, "").trim();
-  const rawFrom = String(process.env.SMTP_FROM_NAME || "").replace(/[\r\n]+/g, "");
-  const fromName = stripWrappingQuotes(rawFrom).trim();
-  const rawHost = String(process.env.SMTP_HOST || "smtp.gmail.com").replace(/[\r\n]+/g, "");
-  const host = stripWrappingQuotes(rawHost).trim() || "smtp.gmail.com";
-  const rawPort = Number(stripWrappingQuotes(String(process.env.SMTP_PORT || "465")));
-  const port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 465;
-  return {
-    user,
-    pass,
-    fromName,
-    host,
-    port,
-    secure: port === 465,
-    configured: Boolean(user && pass),
-  };
-}
-
-function getOtpSigningKey(): string {
+function getOtpSigningSecret(): string {
   return (
-    process.env.OTP_SIGNING_SECRET ||
+    process.env.OTP_SECRET ||
     process.env.QR_TOKEN_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SMTP_PASS ||
-    EPHEMERAL_FALLBACK_KEY
+    process.env.SESSION_SECRET ||
+    EPHEMERAL_OTP_SECRET
   );
 }
 
+function getSmtpConfig() {
+  const user = String(process.env.SMTP_USER || process.env.GMAIL_USER || "").trim();
+  const pass = String(process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || "")
+    .replace(/\s+/g, "")
+    .trim();
+  const fromName = String(process.env.SMTP_FROM_NAME || "SCHOOL+ Digital Campus").trim();
+  return { user, pass, fromName };
+}
+
+export function maskEmailAddress(email?: string | null): string {
+  const clean = String(email || "").trim();
+  const atIdx = clean.indexOf("@");
+  if (atIdx <= 0) return "";
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  const visiblePrefix = local.slice(0, Math.min(2, local.length));
+  return `${visiblePrefix}${"*".repeat(Math.max(4, Math.min(8, local.length - visiblePrefix.length + 4)))}@${domain}`;
+}
+
 function normalizeEmail(raw: unknown): string {
-  return String(raw || "").replace(/[\r\n]+/g, "").trim().toLowerCase();
+  return String(raw ?? "")
+    .trim()
+    .toLowerCase();
 }
 
-function isValidEmailAddress(email: string): boolean {
-  if (!email || email.length > 254) return false;
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return false;
-  const domain = email.split("@")[1] || "";
-  if (BLOCKED_DISPOSABLE_DOMAINS.has(domain)) return false;
-  return true;
-}
-
-function maskEmailAddress(email: string): string {
-  const [local = "", domain = ""] = email.split("@");
-  if (!domain) return "";
-  if (local.length <= 2) return `${local[0] || "*"}***@${domain}`;
-  return `${local.slice(0, 2)}${"*".repeat(Math.min(6, Math.max(2, local.length - 2)))}@${domain}`;
-}
-
-function hashValue(input: string): string {
-  return crypto.createHmac("sha256", getOtpSigningKey()).update(input).digest("hex");
-}
-
-function hashOtpCode(challengeId: string, email: string, salt: string, otp: string): string {
-  return hashValue(`otp|${challengeId}|${email}|${salt}|${otp}`);
-}
-
-function safeEqualHex(a: string, b: string): boolean {
-  if (!a || !b || a.length !== b.length) return false;
-  try {
-    return crypto.timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
-  } catch {
-    return false;
+function normalizePurpose(raw: unknown): OtpPurpose {
+  const val = String(raw ?? "").trim().toLowerCase();
+  if (val === "signup") return "signup";
+  if (val === "recovery" || val === "forgot_password" || val === "forgot-password" || val === "reset") {
+    return "recovery";
   }
+  return "login";
 }
 
-function signChallengeToken(payload: { cid: string; email: string; exp: number }): string {
+function formatOtpWaitHinglish(totalSeconds: number): string {
+  const sec = Math.max(1, Math.ceil(totalSeconds));
+  if (sec >= 3600) {
+    const hrs = Math.floor(sec / 3600);
+    const mins = Math.floor((sec % 3600) / 60);
+    return mins > 0 ? `${hrs}h ${mins}m` : `${hrs} hour${hrs > 1 ? "s" : ""}`;
+  }
+  if (sec >= 60) {
+    const mins = Math.floor(sec / 60);
+    const remSec = sec % 60;
+    return remSec > 0 ? `${mins}m ${remSec}s` : `${mins} minute${mins > 1 ? "s" : ""}`;
+  }
+  return `${sec} second${sec > 1 ? "s" : ""}`;
+}
+
+function validateDeliverableEmail(email: string): { ok: true } | { ok: false; error: string } {
+  if (!email || email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    return { ok: false, error: "Kripya valid Email / Gmail address daalein." };
+  }
+  const domain = email.split("@")[1] || "";
+  if (
+    BLOCKED_DISPOSABLE_DOMAINS.has(domain) ||
+    domain.endsWith(".internal") ||
+    domain.endsWith(".example") ||
+    domain === "nsta.app" ||
+    domain === "school.edu.in"
+  ) {
+    return { ok: false, error: "Yeh temporary ya internal email hai. Kripya apna real Gmail / Email ID daalein." };
+  }
+  return { ok: true };
+}
+
+function escapeHtml(text: string): string {
+  return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function hashOtpCode(cid: string, email: string, purpose: OtpPurpose, otp: string): string {
+  return crypto
+    .createHmac("sha256", getOtpSigningSecret())
+    .update(`${cid}|${email}|${purpose}|${otp}`)
+    .digest("hex");
+}
+
+function signChallengePayload(payload: {
+  cid: string;
+  email: string;
+  purpose: OtpPurpose;
+  otpHash: string;
+  exp: number;
+}): string {
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const sig = crypto.createHmac("sha256", getOtpSigningKey()).update(encoded).digest("base64url");
+  const sig = crypto
+    .createHmac("sha256", getOtpSigningSecret())
+    .update(encoded)
+    .digest("base64url");
   return `${encoded}.${sig}`;
 }
 
 function verifyChallengeToken(
   token: string
-): { cid: string; email: string; exp: number } | null {
-  const clean = String(token || "").trim();
-  const dotIdx = clean.indexOf(".");
-  if (dotIdx <= 0) return null;
-  const encoded = clean.slice(0, dotIdx);
-  const sig = clean.slice(dotIdx + 1);
-  if (!encoded || !sig) return null;
-  const expectedSig = crypto.createHmac("sha256", getOtpSigningKey()).update(encoded).digest("base64url");
-  if (sig.length !== expectedSig.length) return null;
+): { cid: string; email: string; purpose: OtpPurpose; otpHash: string; exp: number } | null {
   try {
-    if (!crypto.timingSafeEqual(Buffer.from(sig, "utf8"), Buffer.from(expectedSig, "utf8"))) {
+    const [encoded, sig] = String(token || "").split(".");
+    if (!encoded || !sig) return null;
+    const expectedSig = crypto
+      .createHmac("sha256", getOtpSigningSecret())
+      .update(encoded)
+      .digest("base64url");
+    const sigBuf = Buffer.from(sig, "utf8");
+    const expectedBuf = Buffer.from(expectedSig, "utf8");
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
       return null;
     }
     const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
-    if (!parsed || typeof parsed !== "object") return null;
-    const cid = String(parsed.cid || "").trim();
-    const email = normalizeEmail(parsed.email);
-    const exp = Number(parsed.exp || 0);
-    if (!cid || !email || !Number.isFinite(exp)) return null;
-    return { cid, email, exp };
+    if (!parsed?.cid || !parsed?.email || !parsed?.otpHash || !parsed?.exp) return null;
+    return parsed;
   } catch {
     return null;
+  }
+}
+
+function safeEqualHex(a: string, b: string): boolean {
+  try {
+    const bufA = Buffer.from(a, "hex");
+    const bufB = Buffer.from(b, "hex");
+    if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+  } catch {
+    return false;
+  }
+}
+
+function pruneExpiredMemoryState(now = Date.now()): void {
+  if (memoryChallenges.size > 300) {
+    for (const [key, rec] of memoryChallenges.entries()) {
+      if (rec.expiresAt <= now || rec.used) memoryChallenges.delete(key);
+    }
+  }
+  if (memoryCooldowns.size > 300) {
+    for (const [key, state] of memoryCooldowns.entries()) {
+      if ((state.until || 0) <= now && (state.windowResetAt || 0) <= now) {
+        memoryCooldowns.delete(key);
+      }
+    }
   }
 }
 
 async function rtdbGetJson<T = any>(rtdbPath: string): Promise<T | null> {
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
+    const timer = setTimeout(() => controller.abort(), 3000);
     const res = await fetch(`${RTDB_BASE_URL}/${rtdbPath}.json`, { signal: controller.signal });
     clearTimeout(timer);
     if (!res.ok) return null;
@@ -177,7 +222,7 @@ async function rtdbGetJson<T = any>(rtdbPath: string): Promise<T | null> {
 async function rtdbPutJson(rtdbPath: string, payload: unknown): Promise<void> {
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
+    const timer = setTimeout(() => controller.abort(), 3000);
     await fetch(`${RTDB_BASE_URL}/${rtdbPath}.json`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -188,505 +233,560 @@ async function rtdbPutJson(rtdbPath: string, payload: unknown): Promise<void> {
   } catch {}
 }
 
-function resolveEmailLogoUrl(origin: string, schoolId: string, directLogoUrl?: string): string {
-  const cleanOrigin = String(origin || "").replace(/\/+$/, "");
-  const cleanSchoolId = String(schoolId || "").trim();
-  const schoolParam = cleanSchoolId ? `&school=${encodeURIComponent(cleanSchoolId)}` : "";
-
-  if (cleanOrigin.startsWith("https://")) {
-    return `${cleanOrigin}/api/school-asset?type=icon${schoolParam}`;
-  }
-  if (
-    directLogoUrl &&
-    directLogoUrl.startsWith("https://") &&
-    !directLogoUrl.includes("api.telegram.org/file/bot")
-  ) {
-    return directLogoUrl;
-  }
-  return `https://lmps27.vercel.app/api/school-asset?type=icon${schoolParam}`;
-}
-
-function buildSchoolOtpEmailHtml(params: {
-  otp: string;
-  schoolName: string;
-  schoolCode: string;
-  schoolTagline: string;
-  schoolAddress: string;
-  schoolPhone: string;
-  accentColor: string;
-  logoUrl: string;
-  recipientName?: string;
-  purpose: string;
-}): string {
-  const safeSchoolName = escapeHtml(params.schoolName || "SCHOOL+ Digital Campus");
-  const safeTagline = escapeHtml(params.schoolTagline || "Official Smart School Portal");
-  const safeAddress = escapeHtml(params.schoolAddress || "");
-  const safePhone = escapeHtml(params.schoolPhone || "");
-  const safeRecipient = escapeHtml(params.recipientName || "Student / Parent");
-  const safeLogoUrl = escapeHtml(params.logoUrl);
-  const safeOtp = escapeHtml(params.otp);
-  const safeAccent = /^#[0-9a-fA-F]{6}$/.test(params.accentColor) ? params.accentColor : "#1e3a8a";
-  const purposeLabel =
-    params.purpose === "SIGNUP"
-      ? "New Account Verification OTP"
-      : params.purpose === "RECOVERY"
-      ? "Account Recovery Verification OTP"
-      : "Secure Login Verification OTP";
-
-  const otpDigitsHtml = safeOtp
-    .split("")
-    .map(
-      (digit) =>
-        `<td align="center" style="width:42px;height:52px;background-color:#f8fafc;border:1.5px solid #cbd5e1;border-radius:10px;font-family:'Courier New',Courier,monospace;font-size:26px;font-weight:800;color:#0f172a;letter-spacing:1px;">${digit}</td>`
-    )
-    .join(`<td style="width:8px;"></td>`);
-
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${safeSchoolName} - Verification OTP</title>
-</head>
-<body style="margin:0;padding:0;background-color:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
-  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color:#eef2f7;padding:28px 14px;">
-    <tr>
-      <td align="center">
-        <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:560px;background-color:#ffffff;border-radius:20px;overflow:hidden;border:1px solid #dbe3ef;box-shadow:0 12px 32px rgba(15,23,42,0.08);">
-          <!-- Premium School Branded Header -->
-          <tr>
-            <td style="background:linear-gradient(135deg,#070B14 0%,${safeAccent} 100%);padding:28px 24px;text-align:center;">
-              <table role="presentation" cellpadding="0" cellspacing="0" align="center">
-                <tr>
-                  <td align="center" style="background-color:#ffffff;padding:8px;border-radius:18px;box-shadow:0 6px 18px rgba(0,0,0,0.28);">
-                    <img src="${safeLogoUrl}" alt="${safeSchoolName}" width="64" height="64" style="display:block;width:64px;height:64px;object-fit:contain;border-radius:12px;" />
-                  </td>
-                </tr>
-              </table>
-              <h1 style="margin:14px 0 4px 0;font-size:20px;line-height:1.3;font-weight:800;color:#ffffff;letter-spacing:0.3px;">
-                ${safeSchoolName}
-              </h1>
-              <p style="margin:0;font-size:12px;line-height:1.4;color:#cbd5e1;font-weight:500;">
-                ${safeTagline}
-              </p>
-            </td>
-          </tr>
-
-          <!-- Main Body -->
-          <tr>
-            <td style="padding:30px 26px 24px 26px;">
-              <p style="margin:0 0 8px 0;font-size:11px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase;color:${safeAccent};">
-                ${escapeHtml(purposeLabel)}
-              </p>
-              <h2 style="margin:0 0 12px 0;font-size:21px;font-weight:800;color:#0f172a;">
-                Namaste ${safeRecipient},
-              </h2>
-              <p style="margin:0 0 22px 0;font-size:14px;line-height:1.6;color:#475569;">
-                Aapke <strong>${safeSchoolName}</strong> portal login ko surakshit tarike se verify karne ke liye neeche diya gaya 6-digit One-Time Password (OTP) darj karein:
-              </p>
-
-              <!-- 6-Digit OTP Box -->
-              <table role="presentation" cellpadding="0" cellspacing="0" align="center" style="margin:0 auto 20px auto;">
-                <tr>
-                  ${otpDigitsHtml}
-                </tr>
-              </table>
-
-              <p style="margin:0 0 20px 0;text-align:center;font-size:12px;color:#64748b;font-weight:600;">
-                Yeh OTP <strong style="color:#0f172a;">10 minutes</strong> ke liye valid hai.
-              </p>
-
-              <!-- Security Notice -->
-              <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color:#fffbeb;border:1px solid #fde68a;border-radius:12px;">
-                <tr>
-                  <td style="padding:12px 14px;font-size:12px;line-height:1.5;color:#92400e;">
-                    <strong>Suraksha Suchna:</strong> Apna OTP kisi bhi anjaan vyakti ya caller ke saath share na karein. Agar aapne yeh login request nahi bheji hai, to is email ko ignore karein.
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-
-          <!-- Footer -->
-          <tr>
-            <td style="background-color:#f8fafc;border-top:1px solid #e2e8f0;padding:18px 24px;text-align:center;">
-              <p style="margin:0 0 4px 0;font-size:12px;font-weight:700;color:#334155;">
-                ${safeSchoolName}
-              </p>
-              ${
-                safeAddress
-                  ? `<p style="margin:0 0 3px 0;font-size:11px;color:#64748b;">${safeAddress}</p>`
-                  : ""
-              }
-              ${
-                safePhone
-                  ? `<p style="margin:0;font-size:11px;color:#64748b;">Helpline: ${safePhone}</p>`
-                  : ""
-              }
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
-}
-
 export function getEmailOtpStatus(): {
   ok: true;
   configured: boolean;
-  fromName: string | null;
-  maskedUser: string | null;
-  passLength: number;
+  enabled: boolean;
+  maskedSender: string;
+  fromName: string;
+  cooldownSeconds: number;
+  resendLadderSeconds: number[];
+  expiryMinutes: number;
 } {
-  const cfg = getSmtpConfig();
+  const { user, pass, fromName } = getSmtpConfig();
+  const configured = Boolean(user && pass);
   return {
     ok: true,
-    configured: cfg.configured,
-    fromName: cfg.fromName || null,
-    maskedUser: cfg.user ? maskEmailAddress(cfg.user) : null,
-    passLength: cfg.pass ? cfg.pass.length : 0,
+    configured,
+    enabled: configured,
+    maskedSender: configured ? maskEmailAddress(user) : "",
+    fromName,
+    cooldownSeconds: OTP_RESEND_WAIT_STEPS_SEC[0],
+    resendLadderSeconds: [...OTP_RESEND_WAIT_STEPS_SEC],
+    expiryMinutes: Math.round(OTP_EXPIRY_MS / 60000),
   };
 }
 
-export async function sendSchoolEmailOtpServer(input: {
-  email?: unknown;
-  schoolId?: unknown;
-  schoolCode?: unknown;
-  purpose?: unknown;
-  userName?: unknown;
-  origin?: string;
-}): Promise<{ status: number; body: Record<string, any> }> {
-  const smtp = getSmtpConfig();
-  if (!smtp.configured) {
+export async function sendEmailOtpHandler(rawBody: any): Promise<{ status: number; body: any }> {
+  pruneExpiredMemoryState();
+  const email = normalizeEmail(rawBody?.email);
+  const purpose = normalizePurpose(rawBody?.purpose);
+
+  if (purpose === "login") {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: "OTP login band kar diya gaya hai. Kripya Email aur Password se login karein. OTP sirf Create Account aur Forgot Password par available hai.",
+      },
+    };
+  }
+
+  const validEmail = validateDeliverableEmail(email);
+  if (!validEmail.ok) {
+    return { status: 400, body: { ok: false, error: validEmail.error } };
+  }
+
+  const { user, pass, fromName } = getSmtpConfig();
+  if (!user || !pass) {
     return {
       status: 503,
       body: {
         ok: false,
         configured: false,
-        error:
-          "Email OTP abhi server par configured nahi hai. Admin ko SMTP_USER aur SMTP_PASS environment variables set karne honge.",
+        error: "Email OTP service abhi server par configure nahi hai. Kripya admin se sampark karein.",
       },
     };
   }
 
-  const email = normalizeEmail(input?.email);
-  if (!isValidEmailAddress(email)) {
-    return {
-      status: 400,
-      body: {
-        ok: false,
-        error: "Kripya ek valid Gmail / Email address darj karein.",
-      },
-    };
-  }
-
+  const emailHash = crypto.createHash("sha256").update(email).digest("hex").slice(0, 24);
   const now = Date.now();
-  pruneMemoryCaches(now);
+  const memState = memoryCooldowns.get(emailHash) || null;
+  const remoteState = await rtdbGetJson<OtpCooldownState>(`system_otp_cooldowns/${emailHash}`);
+  let cooldownState: OtpCooldownState | null = null;
+  if (memState && remoteState) {
+    cooldownState = (remoteState.lastSentAt || 0) > (memState.lastSentAt || 0) ? remoteState : memState;
+  } else {
+    cooldownState = remoteState || memState;
+  }
 
-  const emailKey = hashValue(`cooldown|${email}`).slice(0, 32);
-  const memCooldownUntil = memoryEmailCooldowns.get(emailKey) || 0;
-  if (memCooldownUntil > now) {
-    const waitSec = Math.max(1, Math.ceil((memCooldownUntil - now) / 1000));
+  if (
+    cooldownState &&
+    (now >= Number(cooldownState.windowResetAt || 0) ||
+      (Number(cooldownState.count || 0) >= MAX_OTP_SENDS_PER_DAY && now >= Number(cooldownState.until || 0)))
+  ) {
+    cooldownState = null;
+  }
+
+  if (cooldownState && Number(cooldownState.until || 0) > now) {
+    const retryAfter = Math.max(1, Math.ceil((Number(cooldownState.until) - now) / 1000));
+    const sendCount = Math.max(1, Number(cooldownState.count || 1));
+    const waitLabel = formatOtpWaitHinglish(retryAfter);
     return {
       status: 429,
       body: {
         ok: false,
-        retryAfterSeconds: waitSec,
-        error: `Naya OTP bhejne ke liye ${waitSec} seconds intezaar karein.`,
+        retryAfter,
+        sendCount,
+        maxSends: MAX_OTP_SENDS_PER_DAY,
+        cooldownUntil: Number(cooldownState.until),
+        error:
+          sendCount >= MAX_OTP_SENDS_PER_DAY
+            ? `Aaj ke ${MAX_OTP_SENDS_PER_DAY} OTP bheje ja chuke hain. Suraksha ke liye agla OTP ${waitLabel} baad bhej sakte hain.`
+            : `Kripya ${waitLabel} baad dubara OTP bhejein.`,
       },
     };
   }
 
-  const remoteCooldown = await rtdbGetJson<{ nextAllowedAt?: number }>(
-    `auth_email_otp_cooldowns/${emailKey}`
-  );
-  if (remoteCooldown && Number(remoteCooldown.nextAllowedAt || 0) > now) {
-    const waitSec = Math.max(1, Math.ceil((Number(remoteCooldown.nextAllowedAt) - now) / 1000));
-    memoryEmailCooldowns.set(emailKey, Number(remoteCooldown.nextAllowedAt));
-    return {
-      status: 429,
-      body: {
-        ok: false,
-        retryAfterSeconds: waitSec,
-        error: `Naya OTP bhejne ke liye ${waitSec} seconds intezaar karein.`,
-      },
-    };
-  }
-
-  const schoolQuery = String(input?.schoolId || input?.schoolCode || "")
-    .replace(/[\r\n]+/g, "")
-    .trim();
-  const origin = String(input?.origin || "https://lmps27.vercel.app").trim();
-  const branding = await resolveSchoolBranding({ origin, schoolQuery });
-  const school = branding.school;
-  const schoolName = school.name || "Life Maker Public School";
-  const fromDisplayName = (smtp.fromName || schoolName).replace(/["<>]/g, "");
-
-  const purpose = String(input?.purpose || "LOGIN")
-    .replace(/[^A-Za-z_]/g, "")
-    .toUpperCase()
-    .slice(0, 24) || "LOGIN";
-  const recipientName = String(input?.userName || "")
-    .replace(/[\r\n<>]+/g, " ")
-    .trim()
-    .slice(0, 80);
-
-  const otp = crypto.randomInt(100000, 1000000).toString();
-  const challengeId = `eotp_${crypto.randomBytes(12).toString("hex")}`;
-  const salt = crypto.randomBytes(16).toString("hex");
-  const expiresAt = now + OTP_TTL_MS;
-  const otpHash = hashOtpCode(challengeId, email, salt, otp);
-
-  const record: EmailOtpRecord = {
-    challengeId,
+  const otp = String(crypto.randomInt(100000, 1000000));
+  const cid = crypto.randomBytes(12).toString("hex");
+  const expiresAt = now + OTP_EXPIRY_MS;
+  const otpHash = hashOtpCode(cid, email, purpose, otp);
+  const challengeToken = signChallengePayload({
+    cid,
     email,
     purpose,
-    schoolId: school.id,
-    salt,
     otpHash,
-    createdAt: now,
+    exp: expiresAt,
+  });
+
+  const record: OtpChallengeRecord = {
+    cid,
+    email,
+    purpose,
+    otpHash,
     expiresAt,
     attempts: 0,
     used: false,
+    createdAt: now,
   };
 
-  const nextAllowedAt = now + OTP_RESEND_COOLDOWN_MS;
-  memoryChallenges.set(challengeId, record);
-  memoryEmailCooldowns.set(emailKey, nextAllowedAt);
+  const normalizeSocialUrlServer = (
+    raw: unknown,
+    platform: "facebook" | "instagram" | "youtube"
+  ): string => {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed || /^(javascript|data|vbscript):/i.test(trimmed)) return "";
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (trimmed.startsWith("@")) {
+      const handle = trimmed.slice(1).trim();
+      if (!handle) return "";
+      if (platform === "instagram") return `https://instagram.com/${handle}`;
+      if (platform === "youtube") return `https://youtube.com/@${handle}`;
+      return `https://facebook.com/${handle}`;
+    }
+    return `https://${trimmed.replace(/^\/+/, "")}`;
+  };
 
-  const logoUrl = resolveEmailLogoUrl(origin, school.id, school.logoUrl);
-  const html = buildSchoolOtpEmailHtml({
-    otp,
-    schoolName,
-    schoolCode: school.code || "LMPS",
-    schoolTagline: school.tagline || "Bright Future... Together",
-    schoolAddress: school.address || "",
-    schoolPhone: school.phone || "",
-    accentColor: school.bannerColor || "#1e3a8a",
-    logoUrl,
-    recipientName,
-    purpose,
+  const publicOrigin = (process.env.PUBLIC_APP_ORIGIN || "https://lmps27.vercel.app").replace(/\/+$/, "");
+  const schoolQuery = String(rawBody?.schoolId || rawBody?.school || "").trim();
+  const [branding, logoAsset] = await Promise.all([
+    resolveSchoolBranding({
+      origin: publicOrigin,
+      schoolQuery,
+      forceRefresh: Boolean(schoolQuery),
+    }).catch(() => null),
+    resolveSchoolAssetPayload({
+      schoolQuery,
+      type: "icon",
+    }).catch(() => null),
+  ]);
+
+  const schoolMeta = branding?.school;
+  const displaySchoolName = String(schoolMeta?.name || fromName || "LIFE MAKER PUBLIC SCHOOL").trim();
+  const displayTagline = String(schoolMeta?.tagline || "Bright Future... Together").trim();
+  const displayAddress = String(schoolMeta?.address || "DHARAKA MARKET AFFOUR NAGRA SARAN").trim();
+  const displayHelpline = String(schoolMeta?.phone || "9525400122,9835763641").trim();
+
+  const websiteUrl =
+    branding?.matchedByQuery && branding?.queryKey
+      ? `${publicOrigin}/?school=${encodeURIComponent(branding.queryKey)}`
+      : publicOrigin;
+  const websiteDisplayLabel = websiteUrl.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+
+  const isDefaultSchool =
+    !schoolMeta ||
+    schoolMeta.isDefaultPublicWebsite === true ||
+    schoolMeta.id === "MySyHGP5AguNdisdPKRu" ||
+    (schoolMeta.code || "").toUpperCase() === "LMPS" ||
+    displaySchoolName.toLowerCase().includes("life maker");
+
+  const facebookUrl =
+    normalizeSocialUrlServer(schoolMeta?.websiteConfig?.facebookUrl, "facebook") ||
+    (isDefaultSchool ? "https://www.facebook.com/share/1CJQaSqUYB/" : "");
+  const instagramUrl =
+    normalizeSocialUrlServer(schoolMeta?.websiteConfig?.instagramUrl, "instagram") ||
+    (isDefaultSchool ? "https://www.instagram.com/lmpsaffour?obrf=Z3hxbXE2dnZ3c3g3" : "");
+  const youtubeUrl =
+    normalizeSocialUrlServer(schoolMeta?.websiteConfig?.youtubeUrl, "youtube") ||
+    (isDefaultSchool ? "https://youtube.com/@lmps_affour?si=s7uW_2wSYdZO2tIx" : "");
+
+  let logoBuffer: Buffer | null = null;
+  let logoContentType = "image/png";
+  if (logoAsset && "buffer" in logoAsset && logoAsset.buffer?.length) {
+    logoBuffer = logoAsset.buffer;
+    logoContentType = logoAsset.contentType || "image/png";
+  } else {
+    try {
+      const fallbackPath = path.resolve(process.cwd(), "public", "icons", "icon-512.png");
+      if (fs.existsSync(fallbackPath)) {
+        logoBuffer = fs.readFileSync(fallbackPath);
+        logoContentType = "image/png";
+      }
+    } catch {}
+  }
+  const logoExt = logoContentType.includes("jpeg") || logoContentType.includes("jpg")
+    ? "jpg"
+    : logoContentType.includes("webp")
+    ? "webp"
+    : "png";
+  const logoCid = "school-logo@lifemaker";
+
+  const purposeTitle =
+    purpose === "signup"
+      ? "ACCOUNT REGISTRATION OTP"
+      : purpose === "recovery"
+      ? "ACCOUNT RECOVERY OTP"
+      : "SECURE LOGIN VERIFICATION OTP";
+
+  const safeSchoolName = escapeHtml(displaySchoolName);
+  const safeTagline = escapeHtml(displayTagline);
+  const safeAddress = escapeHtml(displayAddress);
+  const safeHelpline = escapeHtml(displayHelpline);
+  const safePurposeTitle = escapeHtml(purposeTitle);
+  const safeWebsiteUrl = escapeHtml(websiteUrl);
+  const safeWebsiteLabel = escapeHtml(websiteDisplayLabel);
+
+  const purposeMessageHtml =
+    purpose === "signup"
+      ? `Aapke <strong style="color: #ffffff;">${safeSchoolName}</strong> me naye account registration ko surakshit tarike se verify karne ke liye neeche diya gaya 6-digit One-Time Password (OTP) darj karein:`
+      : purpose === "recovery"
+      ? `Aapke <strong style="color: #ffffff;">${safeSchoolName}</strong> portal password reset ko surakshit tarike se verify karne ke liye neeche diya gaya 6-digit One-Time Password (OTP) darj karein:`
+      : `Aapke <strong style="color: #ffffff;">${safeSchoolName}</strong> portal ko surakshit tarike se verify karne ke liye neeche diya gaya 6-digit One-Time Password (OTP) darj karein:`;
+
+  const otpDigitsHtml = otp
+    .split("")
+    .map(
+      (d) =>
+        `<td style="padding: 0 3px;"><div style="width: 42px; height: 52px; line-height: 52px; text-align: center; background: #131b2e; border: 1px solid #334155; border-bottom: 2.5px solid #60a5fa; border-radius: 12px; font-size: 23px; font-weight: 800; color: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, monospace;">${d}</div></td>`
+    )
+    .join("");
+
+  const socialButtonsList: Array<{ label: string; url: string; badgeBgCss: string; badgeGlyph: string }> = [
+    ...(facebookUrl
+      ? [{ label: "Facebook", url: facebookUrl, badgeBgCss: "background-color: #1877F2;", badgeGlyph: "f" }]
+      : []),
+    ...(instagramUrl
+      ? [
+          {
+            label: "Instagram",
+            url: instagramUrl,
+            badgeBgCss:
+              "background-color: #E1306C; background-image: linear-gradient(135deg, #f59e0b 0%, #ec4899 55%, #8b5cf6 100%);",
+            badgeGlyph: "IG",
+          },
+        ]
+      : []),
+    ...(youtubeUrl
+      ? [{ label: "YouTube", url: youtubeUrl, badgeBgCss: "background-color: #FF0000;", badgeGlyph: "&#9654;" }]
+      : []),
+  ];
+
+  const socialButtonsHtml =
+    socialButtonsList.length > 0
+      ? `
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 14px auto 0;">
+                <tr>
+                  ${socialButtonsList
+                    .map(
+                      (item) => `
+                  <td style="padding: 0 4px;">
+                    <a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; text-decoration: none; background-color: #111827; border: 1px solid #2b3548; border-radius: 10px; padding: 8px 11px; color: #f8fafc; font-size: 11.5px; font-weight: 700; white-space: nowrap;">
+                      <span style="display: inline-block; width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 5px; ${item.badgeBgCss} color: #ffffff; font-size: 9.5px; font-weight: 800; vertical-align: middle; margin-right: 5px;">${item.badgeGlyph}</span><span style="vertical-align: middle; color: #f1f5f9;">${item.label}</span>
+                    </a>
+                  </td>`
+                    )
+                    .join("")}
+                </tr>
+              </table>`
+      : "";
+
+  const transporter = nodemailer.createTransport({
+    host: "smtp.gmail.com",
+    port: 465,
+    secure: true,
+    auth: {
+      user,
+      pass,
+    },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 12000,
   });
 
-  const text = `${schoolName}\n\nNamaste${recipientName ? ` ${recipientName}` : ""},\nAapka portal verification OTP hai: ${otp}\nYeh OTP 10 minutes ke liye valid hai. Kisi ke saath share na karein.\n`;
-
   try {
-    const transporter = nodemailer.createTransport({
-      host: smtp.host,
-      port: smtp.port,
-      secure: smtp.secure,
-      requireTLS: !smtp.secure,
-      auth: {
-        user: smtp.user,
-        pass: smtp.pass,
-      },
-      connectionTimeout: 8000,
-      greetingTimeout: 8000,
-      socketTimeout: 10000,
-    });
-
     await transporter.sendMail({
-      from: `"${fromDisplayName}" <${smtp.user}>`,
+      from: `"${fromName.replace(/["\r\n]/g, "")}" <${user}>`,
       to: email,
-      subject: `${otp} - ${schoolName} Verification OTP`,
-      text,
-      html,
+      subject: `${otp} - ${displaySchoolName} Verification OTP`,
+      text: `${displaySchoolName} (${displayTagline})\n${purposeTitle}\n\nDear Student / Parent,\n\nYour 6-digit verification OTP is: ${otp}\n\nYeh OTP 10 minutes ke liye valid hai. Apna OTP kisi ke saath share na karein.\n\nOfficial Website: ${websiteUrl}${facebookUrl ? `\nFacebook: ${facebookUrl}` : ""}${instagramUrl ? `\nInstagram: ${instagramUrl}` : ""}${youtubeUrl ? `\nYouTube: ${youtubeUrl}` : ""}${displayAddress ? `\nAddress: ${displayAddress}` : ""}${displayHelpline ? `\nHelpline: ${displayHelpline}` : ""}`,
+      attachments: logoBuffer
+        ? [
+            {
+              filename: `school-logo.${logoExt}`,
+              content: logoBuffer,
+              contentType: logoContentType,
+              cid: logoCid,
+            },
+          ]
+        : [],
+      html: `
+        <div style="background: #070b14; padding: 26px 12px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+          <div style="max-width: 500px; margin: 0 auto; background: #0f1420; border-radius: 22px; overflow: hidden; border: 1px solid #1e293b; box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55);">
+            <div style="height: 4px; background: linear-gradient(90deg, #2563eb 0%, #f59e0b 52%, #10b981 100%);"></div>
+
+            <div style="background: linear-gradient(180deg, #081229 0%, #102454 100%); padding: 28px 20px 24px; text-align: center; border-bottom: 1px solid rgba(148, 163, 184, 0.16);">
+              ${
+                logoBuffer
+                  ? `<div style="margin: 0 auto 14px; width: 78px; height: 78px; border-radius: 20px; background: #091020; padding: 6px; display: inline-block; border: 1.5px solid rgba(255,255,255,0.22);"><img src="cid:${logoCid}" alt="${safeSchoolName}" width="64" height="64" style="display: block; width: 64px; height: 64px; border-radius: 14px; object-fit: cover;" /></div>`
+                  : ""
+              }
+              <div style="font-size: 10px; font-weight: 800; letter-spacing: 2.2px; color: #fbbf24; text-transform: uppercase; margin-bottom: 5px;">OFFICIAL DIGITAL CAMPUS</div>
+              <div style="font-size: 20px; font-weight: 800; color: #ffffff; letter-spacing: 0.4px; line-height: 1.25;">${safeSchoolName}</div>
+              ${safeTagline ? `<div style="font-size: 12.5px; color: #cbd5e1; margin-top: 5px; letter-spacing: 0.2px;">${safeTagline}</div>` : ""}
+            </div>
+
+            <div style="padding: 26px 20px 22px; background: #0f1420; color: #e2e8f0;">
+              <div style="display: inline-block; padding: 4px 10px; border-radius: 999px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.28); font-size: 10px; font-weight: 800; letter-spacing: 1.3px; color: #34d399; text-transform: uppercase;">&#9679;&nbsp; ${safePurposeTitle}</div>
+
+              <div style="font-size: 21px; font-weight: 800; color: #ffffff; margin: 12px 0 10px; letter-spacing: -0.2px;">Dear Student / Parent,</div>
+
+              <p style="margin: 0 0 22px; font-size: 13.5px; line-height: 1.65; color: #cbd5e1;">
+                ${purposeMessageHtml}
+              </p>
+
+              <div style="background: #090e18; border: 1px solid #1e293b; border-radius: 16px; padding: 18px 10px 16px; margin-bottom: 18px; text-align: center;">
+                <div style="font-size: 10px; font-weight: 700; letter-spacing: 1.8px; color: #94a3b8; text-transform: uppercase; margin-bottom: 12px;">6-Digit One-Time Password</div>
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 0 auto;">
+                  <tr>${otpDigitsHtml}</tr>
+                </table>
+                <div style="font-size: 12px; color: #94a3b8; margin-top: 14px;">
+                  Valid for <strong style="color: #f8fafc;">10 minutes</strong> only &nbsp;&bull;&nbsp; Single-use code
+                </div>
+              </div>
+
+              <div style="background: rgba(245, 158, 11, 0.09); border: 1px solid rgba(245, 158, 11, 0.28); border-left: 3px solid #f59e0b; border-radius: 12px; padding: 12px 14px; font-size: 12px; line-height: 1.6; color: #fcd34d;">
+                <strong style="color: #fde68a;">Suraksha Suchna:</strong> Apna OTP kisi bhi anjaan vyakti ya caller ke saath share na karein. Agar aapne yeh request nahi bheji hai, to is email ko ignore karein.
+              </div>
+            </div>
+
+            <div style="padding: 20px 20px 22px; border-top: 1px solid #1e293b; text-align: center; background: #0b101b;">
+              <div style="font-size: 10px; font-weight: 800; letter-spacing: 1.7px; color: #94a3b8; text-transform: uppercase; margin-bottom: 12px;">School Portal &amp; Social Connect</div>
+
+              <a href="${safeWebsiteUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #1d4ed8; border: 1px solid #3b82f6; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 800; letter-spacing: 0.3px; padding: 11px 24px; border-radius: 12px;">
+                Visit Official Website &nbsp;&rarr;
+              </a>
+              <div style="margin-top: 8px; font-size: 11.5px;">
+                <a href="${safeWebsiteUrl}" target="_blank" rel="noopener noreferrer" style="color: #93c5fd; text-decoration: underline;">${safeWebsiteLabel}</a>
+              </div>
+
+              ${socialButtonsHtml}
+
+              <div style="margin-top: 18px; padding-top: 16px; border-top: 1px solid #1a2334;">
+                <div style="font-size: 12.5px; font-weight: 800; color: #f8fafc; letter-spacing: 0.2px;">${safeSchoolName}</div>
+                ${safeAddress ? `<div style="font-size: 11px; color: #94a3b8; margin-top: 4px; line-height: 1.45;">${safeAddress}</div>` : ""}
+                ${safeHelpline ? `<div style="font-size: 11px; color: #cbd5e1; margin-top: 4px;">Helpline: <strong style="color: #ffffff;">${safeHelpline}</strong></div>` : ""}
+                <div style="font-size: 10px; color: #64748b; margin-top: 8px;">Automated Security Mail &bull; Please do not reply to this email</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `,
     });
   } catch (err: any) {
-    memoryChallenges.delete(challengeId);
-    memoryEmailCooldowns.delete(emailKey);
-    const errMsg = String(err?.message || "");
-    const smtpResponse = String(err?.response || "");
-    console.error("[EmailOTP] SMTP send error:", errMsg);
-    const isAuthError =
+    const rawMsg = String(err?.message || "");
+    const isAuthFail =
       err?.code === "EAUTH" ||
       err?.responseCode === 535 ||
-      errMsg.includes("535") ||
-      smtpResponse.includes("535") ||
-      errMsg.toLowerCase().includes("invalid login") ||
-      errMsg.toLowerCase().includes("username and password not accepted");
-    const maskedSender = maskEmailAddress(smtp.user);
-    const passLen = smtp.pass.length;
+      rawMsg.includes("535") ||
+      rawMsg.toLowerCase().includes("username and password not accepted") ||
+      rawMsg.toLowerCase().includes("invalid login");
+
+    if (isAuthFail) {
+      return {
+        status: 502,
+        body: {
+          ok: false,
+          error: `Gmail App Password reject ho gaya (${maskEmailAddress(user)}, ${pass.length} chars). Check karein ki 16-digit App Password usi Gmail account (${maskEmailAddress(user)}) ka ho jisme 2-Step Verification ON ho, aur change karne ke baad server/Vercel Redeploy karein.`,
+        },
+      };
+    }
+
     return {
-      status: isAuthError ? 502 : 500,
+      status: 502,
       body: {
         ok: false,
-        configured: true,
-        maskedUser: maskedSender,
-        passLength: passLen,
-        error: isAuthError
-          ? `Gmail App Password reject ho gaya (${maskedSender}, ${passLen} chars). Check karein ki 16-digit App Password usi Gmail account (${maskedSender}) ka ho jisme 2-Step Verification ON ho, aur change karne ke baad server/Vercel Redeploy karein.`
-          : "OTP email bhejne me problem aayi. Kripya kuch der baad dubara koshish karein.",
+        error: "Email OTP bhejne me network/SMTP samasya aayi. Kripya kuch der baad dubara koshish karein.",
       },
     };
   }
 
-  await Promise.all([
-    rtdbPutJson(`auth_email_otps/${challengeId}`, record),
-    rtdbPutJson(`auth_email_otp_cooldowns/${emailKey}`, { nextAllowedAt }),
-  ]);
+  const prevCount =
+    cooldownState && now < Number(cooldownState.windowResetAt || 0)
+      ? Math.max(0, Number(cooldownState.count || 0))
+      : 0;
+  const nextCount = Math.min(MAX_OTP_SENDS_PER_DAY, prevCount + 1);
+  const nextCooldownSec =
+    OTP_RESEND_WAIT_STEPS_SEC[Math.min(prevCount, OTP_RESEND_WAIT_STEPS_SEC.length - 1)];
+  const nextCooldownUntil = now + nextCooldownSec * 1000;
+  const nextWindowResetAt =
+    prevCount === 0 || !cooldownState?.windowResetAt || now >= Number(cooldownState.windowResetAt)
+      ? Math.max(now + OTP_WINDOW_MS, nextCooldownUntil)
+      : Math.max(Number(cooldownState.windowResetAt), nextCooldownUntil);
 
-  const challengeToken = signChallengeToken({
-    cid: challengeId,
-    email,
-    exp: expiresAt,
-  });
+  const nextCooldownState: OtpCooldownState = {
+    count: nextCount,
+    until: nextCooldownUntil,
+    windowResetAt: nextWindowResetAt,
+    lastSentAt: now,
+  };
+
+  memoryChallenges.set(cid, record);
+  memoryCooldowns.set(emailHash, nextCooldownState);
+
+  await Promise.allSettled([
+    rtdbPutJson(`system_email_otps/${cid}`, record),
+    rtdbPutJson(`system_otp_cooldowns/${emailHash}`, nextCooldownState),
+  ]);
 
   return {
     status: 200,
     body: {
       ok: true,
-      configured: true,
-      challengeToken,
+      email,
       maskedEmail: maskEmailAddress(email),
-      expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
-      resendCooldownSeconds: Math.floor(OTP_RESEND_COOLDOWN_MS / 1000),
-      schoolName,
+      purpose,
+      challengeToken,
+      cooldownSeconds: nextCooldownSec,
+      cooldownUntil: nextCooldownUntil,
+      sendCount: nextCount,
+      maxSends: MAX_OTP_SENDS_PER_DAY,
+      nextWaitLabel: formatOtpWaitHinglish(nextCooldownSec),
+      expiresAt,
     },
   };
 }
 
-export async function verifySchoolEmailOtpServer(input: {
-  email?: unknown;
-  otp?: unknown;
-  challengeToken?: unknown;
-}): Promise<{ status: number; body: Record<string, any> }> {
-  const email = normalizeEmail(input?.email);
-  const otp = String(input?.otp || "").replace(/\D/g, "").trim();
-  const challengeToken = String(input?.challengeToken || "").trim();
+export async function verifyEmailOtpHandler(rawBody: any): Promise<{ status: number; body: any }> {
+  pruneExpiredMemoryState();
+  const email = normalizeEmail(rawBody?.email);
+  const purpose = normalizePurpose(rawBody?.purpose);
+  const otp = String(rawBody?.otp ?? "")
+    .replace(/\D/g, "")
+    .trim();
+  const challengeToken = String(rawBody?.challengeToken ?? "").trim();
 
-  if (!isValidEmailAddress(email) || !/^\d{6}$/.test(otp) || !challengeToken) {
+  if (purpose === "login") {
     return {
       status: 400,
-      body: {
-        ok: false,
-        verified: false,
-        error: "Valid Email, 6-digit OTP aur verification token zaroori hain.",
-      },
+      body: { ok: false, verified: false, error: "OTP sirf Create Account aur Forgot Password ke liye hai." },
     };
   }
 
-  const verifiedToken = verifyChallengeToken(challengeToken);
-  if (!verifiedToken) {
+  const validEmail = validateDeliverableEmail(email);
+  if (!validEmail.ok) {
+    return { status: 400, body: { ok: false, verified: false, error: validEmail.error } };
+  }
+
+  if (otp.length !== 6) {
+    return { status: 400, body: { ok: false, verified: false, error: "Kripya 6-digit OTP daalein." } };
+  }
+
+  const tokenPayload = verifyChallengeToken(challengeToken);
+  if (!tokenPayload) {
     return {
       status: 400,
-      body: {
-        ok: false,
-        verified: false,
-        error: "OTP session invalid ya tampered hai. Naya OTP mangwayein.",
-      },
+      body: { ok: false, verified: false, error: "OTP session expire ya invalid ho gaya hai. Kripya naya OTP mangwayein." },
     };
   }
 
-  if (verifiedToken.email !== email) {
+  if (tokenPayload.email !== email || tokenPayload.purpose !== purpose) {
     return {
       status: 400,
-      body: {
-        ok: false,
-        verified: false,
-        error: "Email address OTP session se match nahi ho raha.",
-      },
+      body: { ok: false, verified: false, error: "Email ya OTP session match nahi kar raha. Naya OTP bhejein." },
     };
   }
 
   const now = Date.now();
-  if (now > verifiedToken.exp) {
+  if (now > Number(tokenPayload.exp)) {
     return {
-      status: 410,
-      body: {
-        ok: false,
-        verified: false,
-        error: "Yeh OTP expire ho chuka hai. Kripya naya OTP mangwayein.",
-      },
+      status: 400,
+      body: { ok: false, verified: false, error: "OTP expire ho chuka hai. Kripya naya OTP mangwayein." },
     };
   }
 
-  const memRec = memoryChallenges.get(verifiedToken.cid) || null;
-  const remoteRec = await rtdbGetJson<EmailOtpRecord>(`auth_email_otps/${verifiedToken.cid}`);
-  const record = remoteRec && Number(remoteRec.attempts || 0) >= Number(memRec?.attempts || 0)
-    ? remoteRec
-    : memRec || remoteRec;
+  let stored = memoryChallenges.get(tokenPayload.cid) || null;
+  if (!stored) {
+    stored = await rtdbGetJson<OtpChallengeRecord>(`system_email_otps/${tokenPayload.cid}`);
+  }
 
-  if (!record) {
+  if (stored?.used) {
     return {
-      status: 410,
-      body: {
-        ok: false,
-        verified: false,
-        error: "OTP record expire ho chuka hai. Kripya naya OTP mangwayein.",
-      },
+      status: 400,
+      body: { ok: false, verified: false, error: "Yeh OTP pehle hi use ho chuka hai. Naya OTP bhejein." },
     };
   }
 
-  if (record.used || memRec?.used || remoteRec?.used) {
-    return {
-      status: 409,
-      body: {
-        ok: false,
-        verified: false,
-        error: "Yeh OTP pehle hi use ho chuka hai. Naya OTP mangwayein.",
-      },
-    };
-  }
-
-  if (now > Number(record.expiresAt || 0)) {
-    return {
-      status: 410,
-      body: {
-        ok: false,
-        verified: false,
-        error: "Yeh OTP expire ho chuka hai. Kripya naya OTP mangwayein.",
-      },
-    };
-  }
-
-  const currentAttempts = Math.max(Number(record.attempts || 0), Number(memRec?.attempts || 0));
-  if (currentAttempts >= OTP_MAX_ATTEMPTS) {
+  const currentAttempts = Number(stored?.attempts || 0);
+  if (currentAttempts >= MAX_VERIFY_ATTEMPTS) {
     return {
       status: 429,
-      body: {
-        ok: false,
-        verified: false,
-        error: "Bahut baar galat OTP dala gaya. Suraksha ke liye naya OTP mangwayein.",
-      },
+      body: { ok: false, verified: false, error: "Bahut baar galat OTP daala gaya. Kripya naya OTP bhejein." },
     };
   }
 
-  const candidateHash = hashOtpCode(record.challengeId, email, record.salt, otp);
-  if (!safeEqualHex(candidateHash, record.otpHash)) {
-    const nextAttempts = currentAttempts + 1;
-    const updated: EmailOtpRecord = { ...record, attempts: nextAttempts };
-    memoryChallenges.set(record.challengeId, updated);
-    await rtdbPutJson(`auth_email_otps/${record.challengeId}`, updated);
-    const remaining = Math.max(0, OTP_MAX_ATTEMPTS - nextAttempts);
+  const candidateHash = hashOtpCode(tokenPayload.cid, email, purpose, otp);
+  const expectedHash = stored?.otpHash || tokenPayload.otpHash;
+  const matches = safeEqualHex(candidateHash, expectedHash);
+
+  if (!matches) {
+    const updatedRecord: OtpChallengeRecord = stored
+      ? { ...stored, attempts: currentAttempts + 1 }
+      : {
+          cid: tokenPayload.cid,
+          email,
+          purpose,
+          otpHash: tokenPayload.otpHash,
+          expiresAt: tokenPayload.exp,
+          attempts: currentAttempts + 1,
+          used: false,
+          createdAt: now,
+        };
+    memoryChallenges.set(tokenPayload.cid, updatedRecord);
+    void rtdbPutJson(`system_email_otps/${tokenPayload.cid}`, updatedRecord);
+    const remaining = Math.max(0, MAX_VERIFY_ATTEMPTS - updatedRecord.attempts);
     return {
-      status: 401,
+      status: 400,
       body: {
         ok: false,
         verified: false,
-        remainingAttempts: remaining,
         error:
           remaining > 0
-            ? `Galat OTP hai. ${remaining} koshish bachi hai.`
-            : "Bahut baar galat OTP dala gaya. Naya OTP mangwayein.",
+            ? `OTP galat hai. (${remaining} chance bacha hai)`
+            : "Bahut baar galat OTP daala gaya. Kripya naya OTP bhejein.",
       },
     };
   }
 
-  const completed: EmailOtpRecord = {
-    ...record,
-    used: true,
-    attempts: currentAttempts + 1,
-  };
-  memoryChallenges.set(record.challengeId, completed);
-  await rtdbPutJson(`auth_email_otps/${record.challengeId}`, completed);
-
-  const verificationProof = signChallengeToken({
-    cid: `verified:${record.challengeId}`,
+  const consumedRecord: OtpChallengeRecord = {
+    cid: tokenPayload.cid,
     email,
-    exp: now + OTP_TTL_MS,
+    purpose,
+    otpHash: expectedHash,
+    expiresAt: tokenPayload.exp,
+    attempts: currentAttempts,
+    used: true,
+    createdAt: stored?.createdAt || now,
+  };
+  memoryChallenges.set(tokenPayload.cid, consumedRecord);
+  await rtdbPutJson(`system_email_otps/${tokenPayload.cid}`, consumedRecord);
+
+  const verificationToken = signChallengePayload({
+    cid: `verified_${tokenPayload.cid}`,
+    email,
+    purpose,
+    otpHash: expectedHash,
+    exp: now + 15 * 60 * 1000,
   });
 
   return {
@@ -695,7 +795,9 @@ export async function verifySchoolEmailOtpServer(input: {
       ok: true,
       verified: true,
       email,
-      verificationProof,
+      maskedEmail: maskEmailAddress(email),
+      purpose,
+      verificationToken,
     },
   };
 }

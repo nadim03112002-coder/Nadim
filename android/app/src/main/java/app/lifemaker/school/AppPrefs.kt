@@ -111,6 +111,7 @@ object AppPrefs {
     private const val KEY_BUS_GPS_ACTIVE = "bus_gps_active_v1"
     private const val KEY_BUS_GPS_CONFIG_JSON = "bus_gps_config_json_v1"
     private const val KEY_BUS_GPS_AUTH_TOKEN = "bus_gps_auth_token_v1"
+    private const val KEY_FIREBASE_AUTH_TOKEN = "firebase_auth_token_v1"
     private const val KEY_PENDING_UPI_PROOFS = "pending_upi_proofs_v1"
 
     private val SAFE_KEY_REGEX = Regex("[.#$\\[\\]/\\s]")
@@ -200,6 +201,14 @@ object AppPrefs {
 
     fun getFcmToken(context: Context): String =
         prefs(context).getString(KEY_FCM_TOKEN, "")?.trim() ?: ""
+
+    fun setFirebaseAuthToken(context: Context, token: String?) {
+        val clean = token?.trim().orEmpty()
+        prefs(context).edit().putString(KEY_FIREBASE_AUTH_TOKEN, clean).apply()
+    }
+
+    fun getFirebaseAuthToken(context: Context): String =
+        prefs(context).getString(KEY_FIREBASE_AUTH_TOKEN, "")?.trim() ?: ""
 
     fun isVoiceGuardEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_VOICE_GUARD_ENABLED, true)

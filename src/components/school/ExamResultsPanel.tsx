@@ -60,8 +60,10 @@ const COMMON_PRESETS = [
   { name: "Final Annual Examination", max: "100", date: "2027-03-15" },
 ];
 
+const EMPTY_SUBJECTS: SchoolSubject[] = [];
+
 export const ExamResultsPanel: React.FC<Props> = ({
-  schoolId, classId, className, sessionId, subjects: initialSubjects = [], adminId, schoolName, school: initialSchool, teachers: initialTeachers, onBack
+  schoolId, classId, className, sessionId, subjects: initialSubjects = EMPTY_SUBJECTS, adminId, schoolName, school: initialSchool, teachers: initialTeachers, onBack
 }) => {
   const [students, setStudents] = useState<SchoolStudent[]>([]);
   const [exams, setExams] = useState<ExamEntry[]>([]);

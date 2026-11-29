@@ -899,166 +899,252 @@ export const AccountantPanel: React.FC<Props> = ({
   const mobileNavInactiveCls = isWhite ? "text-slate-700 hover:bg-slate-100" : "text-slate-300";
 
   return (
-    <div className={`min-h-screen flex flex-col font-sans app-theme-${appTheme} ${
+    <div className={`min-h-screen w-full max-w-full overflow-x-clip flex flex-col font-sans app-theme-${appTheme} ${
       isWhite ? "bg-[#eef2f7] text-slate-900" : isBlack ? "dark bg-black text-white" : "dark bg-[#08142c] text-slate-100"
     }`}>
-      {/* ── TOP NAV HEADER ── */}
-      <header className={`sticky top-0 z-40 border-b backdrop-blur-md px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 shadow-2xs ${
-        isWhite
-          ? "bg-white/95 border-slate-200 text-slate-900"
-          : isBlack
-          ? "bg-black/95 border-neutral-800 text-white"
-          : "bg-[#0a1935]/95 border-[#1b3564] text-white"
-      }`}>
-        <div className="flex items-center gap-2.5 min-w-0">
-          {!isEffectiveLandscape && (
-            <button
-              type="button"
-              onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-              className={`md:hidden min-w-[40px] min-h-[40px] rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
-                isWhite
-                  ? "bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200"
-                  : "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
-              }`}
-              aria-label="Open Accountant Menu"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-          )}
+      {/* ── TOP NAV HEADER (Home header ONLY on Home; inline sub-pages get page-specific bar; standalone modules use their own top bar) ── */}
+      {(() => {
+        const hasStandaloneHeader =
+          (activeTab === "absentee" && permissions.canManageAbsentee !== false) ||
+          (activeTab === "fee_collection" && permissions.canCollectFee) ||
+          (activeTab === "admissions" && permissions.canAdmitStudents) ||
+          activeTab === "sibling_profiles" ||
+          activeTab === "readmission" ||
+          activeTab === "qr_pay" ||
+          activeTab === "fee_alerts" ||
+          activeTab === "class_rates" ||
+          activeTab === "term_scheduler" ||
+          activeTab === "fee_tagada" ||
+          activeTab === "receipt_header" ||
+          activeTab === "receipt_cancellation" ||
+          activeTab === "admission_kit" ||
+          activeTab === "razorpay_setup" ||
+          activeTab === "messenger" ||
+          activeTab === "rules_regulations";
 
-          {/* School Badge & Logo */}
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+        if (activeTab !== "home" && hasStandaloneHeader) {
+          return null;
+        }
+
+        if (activeTab !== "home") {
+          const tabTitleMap: Record<string, string> = {
+            counter: "Accountant Counter (Accounts Desk)",
+            dues_defaulters: "Fee Dues & Defaulters",
+            daybook: "Daily Cashbook & Settlement",
+            expenses: "School Expense Vouchers",
+            bus_fees: "Bus & Transport Dues",
+            absentee: "Absentee Desk",
+            fee_collection: "Fee Collection",
+            admissions: "Online & Direct Admission",
+          };
+          const pageTitle = tabTitleMap[activeTab] || String(activeTab).replace(/_/g, " ");
+          return (
+            <header className={`sticky top-0 z-40 border-b backdrop-blur-md px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 shadow-2xs ${
               isWhite
-                ? "bg-amber-50 border-amber-200 text-amber-700"
-                : "bg-amber-500/15 border-amber-500/30 text-amber-400"
+                ? "bg-white/95 border-slate-200 text-slate-900"
+                : isBlack
+                ? "bg-black/95 border-neutral-800 text-white"
+                : "bg-[#0a1935]/95 border-[#1b3564] text-white"
             }`}>
-              <Briefcase className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className={`font-bold text-sm md:text-base truncate max-w-[180px] sm:max-w-md ${isWhite ? "text-slate-900" : "text-white"}`}>
-                  {school?.name || "School ERP"}
+              <div className="flex items-center gap-2 min-w-0">
+                {!isEffectiveLandscape && (
+                  <button
+                    type="button"
+                    onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+                    className={`md:hidden min-w-[36px] min-h-[36px] rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                      isWhite
+                        ? "bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200"
+                        : "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
+                    }`}
+                    aria-label="Open Accountant Menu"
+                  >
+                    <Menu className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("home")}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 whitespace-nowrap ${
+                    isWhite
+                      ? "bg-slate-100 hover:bg-slate-200 text-slate-700"
+                      : "bg-white/10 hover:bg-white/15 text-slate-200"
+                  }`}
+                >
+                  <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                  <span>Home</span>
+                </button>
+                <h1 className={`text-xs sm:text-sm font-bold truncate ${isWhite ? "text-slate-900" : "text-white"}`}>
+                  {pageTitle}
                 </h1>
-                <span className={`hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap ${
-                  isWhite
-                    ? "bg-amber-50 text-amber-800 border-amber-200"
-                    : "bg-amber-500/15 text-amber-300 border-amber-500/30"
-                }`}>
-                  Accountant
-                </span>
               </div>
-              <div className={`flex items-center gap-1.5 text-[11px] ${isWhite ? "text-slate-600" : "text-slate-400"}`}>
-                <span className={`font-semibold truncate ${isWhite ? "text-amber-700" : "text-amber-400"}`}>{activeSession.name}</span>
-                <span>•</span>
-                <span className={`font-medium truncate max-w-[140px] ${isWhite ? "text-slate-700" : "text-slate-300"}`}>
-                  {activeAccountant?.name || "Accountant"}
-                </span>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <LanguageToggleButton tone={appTheme} compact />
+                <ScreenInfoGuideButton portal="accountant" screenKey={activeTab} tone={appTheme} />
+              </div>
+            </header>
+          );
+        }
+
+        return (
+          <header className={`sticky top-0 z-40 border-b backdrop-blur-md px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 shadow-2xs ${
+            isWhite
+              ? "bg-white/95 border-slate-200 text-slate-900"
+              : isBlack
+              ? "bg-black/95 border-neutral-800 text-white"
+              : "bg-[#0a1935]/95 border-[#1b3564] text-white"
+          }`}>
+            <div className="flex items-center gap-2.5 min-w-0">
+              {!isEffectiveLandscape && (
+                <button
+                  type="button"
+                  onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+                  className={`md:hidden min-w-[40px] min-h-[40px] rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                    isWhite
+                      ? "bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200"
+                      : "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
+                  }`}
+                  aria-label="Open Accountant Menu"
+                >
+                  <Menu className="w-5 h-5" />
+                </button>
+              )}
+
+              {/* School Badge & Logo */}
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                  isWhite
+                    ? "bg-amber-50 border-amber-200 text-amber-700"
+                    : "bg-amber-500/15 border-amber-500/30 text-amber-400"
+                }`}>
+                  <Briefcase className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h1 className={`font-bold text-sm md:text-base truncate max-w-[180px] sm:max-w-md ${isWhite ? "text-slate-900" : "text-white"}`}>
+                      {school?.name || "School ERP"}
+                    </h1>
+                    <span className={`hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap ${
+                      isWhite
+                        ? "bg-amber-50 text-amber-800 border-amber-200"
+                        : "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                    }`}>
+                      Accountant
+                    </span>
+                  </div>
+                  <div className={`flex items-center gap-1.5 text-[11px] ${isWhite ? "text-slate-600" : "text-slate-400"}`}>
+                    <span className={`font-semibold truncate ${isWhite ? "text-amber-700" : "text-amber-400"}`}>{activeSession.name}</span>
+                    <span>•</span>
+                    <span className={`font-medium truncate max-w-[140px] ${isWhite ? "text-slate-700" : "text-slate-300"}`}>
+                      {activeAccountant?.name || "Accountant"}
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
 
-        {/* Action Controls */}
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowWalkieModal(true)}
-            className={`px-2.5 py-2 rounded-xl border transition text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              !hasEliteWalkieAccess(school)
-                ? isWhite
-                  ? "bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800"
-                  : "bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/30 text-amber-300"
-                : isWalkieSchoolHoursNow
-                ? "bg-emerald-600 hover:bg-emerald-500 border-emerald-500 text-white"
-                : isWhite
-                ? "bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700"
-                : "bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-300"
-            }`}
-            title={
-              hasEliteWalkieAccess(school)
-                ? "School-Hour Live Walkie-Talkie"
-                : "Elite Plan Only: School-Hour Walkie-Talkie"
-            }
-          >
-            <Radio className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline">Walkie</span>
-            {!hasEliteWalkieAccess(school) && <Lock className="w-3 h-3 shrink-0" />}
-          </button>
+            {/* Action Controls */}
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowWalkieModal(true)}
+                className={`px-2.5 py-2 rounded-xl border transition text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  !hasEliteWalkieAccess(school)
+                    ? isWhite
+                      ? "bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800"
+                      : "bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/30 text-amber-300"
+                    : isWalkieSchoolHoursNow
+                    ? "bg-emerald-600 hover:bg-emerald-500 border-emerald-500 text-white"
+                    : isWhite
+                    ? "bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700"
+                    : "bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-300"
+                }`}
+                title={
+                  hasEliteWalkieAccess(school)
+                    ? "School-Hour Live Walkie-Talkie"
+                    : "Elite Plan Only: School-Hour Walkie-Talkie"
+                }
+              >
+                <Radio className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Walkie</span>
+                {!hasEliteWalkieAccess(school) && <Lock className="w-3 h-3 shrink-0" />}
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setRefreshTrigger(prev => prev + 1)}
-            className={`px-2.5 py-2 rounded-xl border transition text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-              isWhite
-                ? "bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700"
-                : "bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-300 hover:text-white"
-            }`}
-            title="Refresh Data"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-amber-500" : ""}`} />
-            <span className="hidden sm:inline">रीफ्रेश</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setRefreshTrigger(prev => prev + 1)}
+                className={`px-2.5 py-2 rounded-xl border transition text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  isWhite
+                    ? "bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700"
+                    : "bg-slate-800/80 hover:bg-slate-800 border-slate-700 text-slate-300 hover:text-white"
+                }`}
+                title="Refresh Data"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-amber-500" : ""}`} />
+                <span className="hidden sm:inline">रीफ्रेश</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={handleToggleOrientation}
-            className={`inline-flex items-center justify-center p-2 rounded-xl transition cursor-pointer border shrink-0 ${
-              isEffectiveLandscape
-                ? "bg-indigo-600 text-white border-indigo-500"
-                : isWhite
-                ? "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200"
-                : "bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700"
-            }`}
-            title={
-              isEffectiveLandscape
-                ? "Mobile (Portrait) Mode me wapas layein"
-                : "Laptop (Desktop) Mode me badlein"
-            }
-            aria-label={
-              isEffectiveLandscape
-                ? "Switch to Mobile Mode"
-                : "Switch to Desktop Mode"
-            }
-          >
-            {isEffectiveLandscape ? (
-              <Laptop className="w-4 h-4" />
-            ) : (
-              <Smartphone className="w-4 h-4" />
-            )}
-          </button>
+              <button
+                type="button"
+                onClick={handleToggleOrientation}
+                className={`inline-flex items-center justify-center p-2 rounded-xl transition cursor-pointer border shrink-0 ${
+                  isEffectiveLandscape
+                    ? "bg-indigo-600 text-white border-indigo-500"
+                    : isWhite
+                    ? "bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200"
+                    : "bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700"
+                }`}
+                title={
+                  isEffectiveLandscape
+                    ? "Mobile (Portrait) Mode me wapas layein"
+                    : "Laptop (Desktop) Mode me badlein"
+                }
+                aria-label={
+                  isEffectiveLandscape
+                    ? "Switch to Mobile Mode"
+                    : "Switch to Desktop Mode"
+                }
+              >
+                {isEffectiveLandscape ? (
+                  <Laptop className="w-4 h-4" />
+                ) : (
+                  <Smartphone className="w-4 h-4" />
+                )}
+              </button>
 
-          <LanguageToggleButton tone={appTheme} compact />
-          <ScreenInfoGuideButton portal="accountant" screenKey={activeTab} tone={appTheme} />
+              <LanguageToggleButton tone={appTheme} compact />
+              <ScreenInfoGuideButton portal="accountant" screenKey={activeTab} tone={appTheme} />
 
-          {onBack && (
-            <button
-              type="button"
-              onClick={onBack}
-              className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-            >
-              <ShieldCheck className="w-4 h-4" />
-              <span className="hidden xs:inline">Back to Admin ERP</span>
-              <span className="xs:hidden">Admin</span>
-            </button>
-          )}
+              {onBack && (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span className="hidden xs:inline">Back to Admin ERP</span>
+                  <span className="xs:hidden">Admin</span>
+                </button>
+              )}
 
-          {onLogout && (
-            <button
-              type="button"
-              onClick={onLogout}
-              className={`p-2 rounded-xl border transition cursor-pointer ${
-                isWhite
-                  ? "bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100"
-                  : "bg-rose-500/15 border-rose-500/30 text-rose-300 hover:bg-rose-500/25"
-              }`}
-              title="Logout"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-      </header>
+              {onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className={`p-2 rounded-xl border transition cursor-pointer ${
+                    isWhite
+                      ? "bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100"
+                      : "bg-rose-500/15 border-rose-500/30 text-rose-300 hover:bg-rose-500/25"
+                  }`}
+                  title="Logout"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </header>
+        );
+      })()}
 
       {/* ── MAIN WORKSPACE WITH SIDEBAR ── */}
       <div className="flex-1 flex overflow-hidden">
@@ -1311,7 +1397,7 @@ export const AccountantPanel: React.FC<Props> = ({
                   }`}
                 >
                   <CalendarClock className={`w-4 h-4 shrink-0 ${activeTab === "term_scheduler" ? "text-white" : "text-emerald-400"}`} />
-                  <span className="flex-1 truncate">Term / Exam Fee &amp; Month Add</span>
+                  <span className="flex-1 truncate">Exam &amp; Event Term Fees</span>
                   <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[8px] font-black uppercase">NEW</span>
                 </button>
               </>
@@ -1326,7 +1412,7 @@ export const AccountantPanel: React.FC<Props> = ({
               }`}
             >
               <Package className={`w-4 h-4 shrink-0 ${activeTab === "admission_kit" ? "text-white" : "text-amber-400"}`} />
-              <span className="flex-1 truncate">Admission Kit Control</span>
+              <span className="flex-1 truncate">Admission &amp; Kit Counter</span>
             </button>
 
             <button
@@ -1877,7 +1963,7 @@ export const AccountantPanel: React.FC<Props> = ({
         )}
 
         {/* MAIN WORKSPACE CONTENT */}
-        <main className={`flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 pb-20 md:pb-8 ${
+        <main className={`flex-1 min-w-0 w-full max-w-full overflow-y-auto ${isEffectiveLandscape ? "overflow-x-auto" : "overflow-x-hidden"} p-4 sm:p-6 lg:p-8 pb-20 md:pb-8 ${
           isWhite ? "bg-[#eef2f7] text-slate-900" : isBlack ? "bg-black text-white" : "bg-[#08142c] text-slate-100"
         }`}>
           {/* TAB 0: HOME DASHBOARD (मुख्य विद्यालय व वित्तीय अवलोकन) */}
@@ -3052,6 +3138,13 @@ export const AccountantPanel: React.FC<Props> = ({
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Admin ने आपके लिए Fee Collection की अनुमति बंद रखी है।
                 </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("home")}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Home पर लौटें
+                </button>
               </div>
             )
           )}
@@ -3237,6 +3330,13 @@ export const AccountantPanel: React.FC<Props> = ({
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Admin ने आपके अकाउंट के लिए Admission अनुमति बंद रखी है।
                 </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("home")}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Home पर लौटें
+                </button>
               </div>
             )
           )}

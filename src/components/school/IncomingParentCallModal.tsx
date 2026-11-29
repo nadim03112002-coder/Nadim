@@ -164,6 +164,13 @@ function toFeeCallOutcome(value?: string): FeeCallOutcome {
   return "PROMISED_DATE";
 }
 
+const EMPTY_STUDENTS: NonNullable<IncomingParentCallModalProps["students"]> = [];
+const EMPTY_CLASSES: NonNullable<IncomingParentCallModalProps["classes"]> = [];
+const EMPTY_FEES: NonNullable<IncomingParentCallModalProps["fees"]> = [];
+const EMPTY_FOLLOWUPS: FeeCallFollowUpRecord[] = [];
+const EMPTY_STRINGS: string[] = [];
+const EMPTY_INQUIRIES: SchoolPublicInquiry[] = [];
+
 export const IncomingParentCallModal: React.FC<IncomingParentCallModalProps> = ({
   schoolId,
   schoolName,
@@ -171,12 +178,12 @@ export const IncomingParentCallModal: React.FC<IncomingParentCallModalProps> = (
   callerUserId,
   callerUserName,
   callerUserRole,
-  students = [],
-  classes = [],
-  fees = [],
-  feeCallFollowUps = [],
-  absentStudentIds = [],
-  inquiries = [],
+  students = EMPTY_STUDENTS,
+  classes = EMPTY_CLASSES,
+  fees = EMPTY_FEES,
+  feeCallFollowUps = EMPTY_FOLLOWUPS,
+  absentStudentIds = EMPTY_STRINGS,
+  inquiries = EMPTY_INQUIRIES,
   onCollectFee,
   onUpdateFee,
 }) => {

@@ -257,32 +257,15 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
     if (!name) return;
     const spokenText = action === "out" ? `${name} प्रस्थान OUT` : action === "in" ? `${name} उपस्थित IN` : name;
     try {
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(spokenText);
-        utterance.lang = "hi-IN";
-        utterance.rate = 1.0;
-        utterance.pitch = 1.0;
-
-        const voices = window.speechSynthesis.getVoices();
-        const preferredVoice =
-          voices.find((v) => v.lang.includes("hi") || v.lang.includes("HI")) ||
-          voices.find((v) => v.lang.includes("en-IN") || v.lang.includes("hi_IN")) ||
-          voices.find((v) => v.lang.includes("en-GB") || v.lang.includes("en-US"));
-          if (preferredVoice) {
-            utterance.voice = preferredVoice;
-          }
-          if (window.speechSynthesis.paused) {
-            window.speechSynthesis.resume();
-          }
-          window.speechSynthesis.speak(utterance);
-        } else {
-          speakNotification(spokenText, undefined, { force: true, playTone: false });
-        }
-      } catch (err) {
-        console.warn("Speech synthesis error:", err);
-      }
-    }, []);
+      speakNotification(spokenText, undefined, {
+        force: true,
+        playTone: false,
+        dedupeKey: `kiosk_test_voice_${name}_${count}_${Date.now()}`,
+      });
+    } catch (err) {
+      console.warn("Speech synthesis error:", err);
+    }
+  }, []);
 
   const isProcessingRef = useRef<boolean>(false);
   const streamRef = useRef<MediaStream | null>(null);
@@ -934,16 +917,11 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
               ? `${match.name} लेट आगमन दर्ज`
               : `${match.name} उपस्थित`;
           try {
-            if (typeof window !== "undefined" && "speechSynthesis" in window) {
-              window.speechSynthesis.cancel();
-              if (window.speechSynthesis.paused) window.speechSynthesis.resume();
-              const utt = new SpeechSynthesisUtterance(teacherVoice);
-              utt.lang = "hi-IN";
-              utt.rate = 1.0;
-              window.speechSynthesis.speak(utt);
-            } else {
-              speakNotification("हाजिरी", teacherVoice);
-            }
+            speakNotification(teacherVoice, undefined, {
+              force: true,
+              playTone: false,
+              dedupeKey: `kiosk_staff_voice_${match.studentId}_${Date.now()}`,
+            });
           } catch {}
 
           if (onAttendanceUpdatedRef.current) onAttendanceUpdatedRef.current();
@@ -1113,6 +1091,8 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
           icon: match.photoUrl || undefined,
           senderPhoto: match.photoUrl || undefined,
           type: "SCHOOL_NOTICE",
+          threadType: "SCHOOL_DESK",
+          voiceSpeak: true,
           url: `/?schoolPortal=1&studentId=${encodeURIComponent(match.studentId)}&schoolTab=messenger&subTab=school`,
           urgent: true,
         }).catch(() => {});
@@ -1149,22 +1129,11 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
         // Exact requested voice confirmation: In पर "{Name} उपस्थित", Exit पर "{Name} प्रस्थान"
         try {
           const speechVoiceText = action === "out" ? `${match.name} प्रस्थान` : `${match.name} उपस्थित`;
-          if (typeof window !== "undefined" && "speechSynthesis" in window) {
-            window.speechSynthesis.cancel();
-            if (window.speechSynthesis.paused) window.speechSynthesis.resume();
-            const utt = new SpeechSynthesisUtterance(speechVoiceText);
-            utt.lang = "hi-IN";
-            utt.rate = 1.0;
-            const voices = window.speechSynthesis.getVoices();
-            const preferredVoice =
-              voices.find((v) => v.lang.includes("hi") || v.lang.includes("HI")) ||
-              voices.find((v) => v.lang.includes("en-IN") || v.lang.includes("hi_IN")) ||
-              voices.find((v) => v.lang.includes("en-GB") || v.lang.includes("en-US"));
-            if (preferredVoice) utt.voice = preferredVoice;
-            window.speechSynthesis.speak(utt);
-          } else {
-            speakNotification("हाजिरी", speechVoiceText);
-          }
+          speakNotification(speechVoiceText, undefined, {
+            force: true,
+            playTone: false,
+            dedupeKey: `kiosk_att_voice_${match.studentId}_${Date.now()}`,
+          });
         } catch {}
 
         if (onAttendanceUpdatedRef.current) {
@@ -1441,6 +1410,8 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
                       icon: testPhoto,
                       senderPhoto: testPhoto,
                       type: "SCHOOL_NOTICE",
+                      threadType: "SCHOOL_DESK",
+                      voiceSpeak: true,
                       url: `/?schoolPortal=1&studentId=${encodeURIComponent(matchedStudent.studentId)}&schoolTab=messenger&subTab=school`,
                       urgent: true,
                     }).catch(() => {});
@@ -2544,40 +2515,99 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
                       type="button"
                       onClick={() => {
                         if (isFaceTestMode) {
-                          const newCount = (testMatchCounts[st.id] || 0) + 1;
+                          const now = Date.now();
+                          const newCount = (testMatchCountsRef.current[st.id] || 0) + 1;
+                          testMatchCountsRef.current[st.id] = newCount;
+                          const testAction: "in" | "out" = newCount % 2 === 1 ? "in" : "out";
                           setTestMatchCounts((prev) => ({ ...prev, [st.id]: newCount }));
-                          const timeFormatted = new Date().toLocaleTimeString("en-IN", {
+                          const timeFormatted = new Date(now).toLocaleTimeString("en-IN", {
                             hour: "2-digit",
                             minute: "2-digit",
                             second: "2-digit",
                             hour12: true
                           });
+                          const resolvedRole = st.role || (st.isTeacher ? "TEACHER" : "STUDENT");
+                          const resolvedClassId = st.classId || classId || "";
+                          const resolvedClassName = st.className || (st.isTeacher ? "शिक्षक (Faculty)" : className || "Class");
+                          const testPhoto = st.photoUrl || enrolledMap[st.id]?.photoUrl || undefined;
                           const act = {
                             studentId: st.id,
                             name: st.name,
-                            role: st.role || (st.isTeacher ? "TEACHER" : "STUDENT"),
-                            className: st.className || (st.isTeacher ? "शिक्षक (Faculty)" : className),
+                            role: resolvedRole,
+                            className: resolvedClassName,
                             rollNo: st.rollNo,
-                            photoUrl: st.photoUrl || enrolledMap[st.id]?.photoUrl,
+                            photoUrl: testPhoto,
                             similarityPercent: 100,
                             matchCount: newCount,
+                            action: testAction,
                             lastTime: timeFormatted
                           };
                           setTestActiveMatch(act);
+                          if (testActiveMatchTimeoutRef.current) clearTimeout(testActiveMatchTimeoutRef.current);
+                          testActiveMatchTimeoutRef.current = setTimeout(() => {
+                            setTestActiveMatch(null);
+                          }, 2200);
                           setTestSessionLog((prev) => [
                             {
-                              id: `${st.id}_${Date.now()}`,
+                              id: `${st.id}_${now}_${newCount}`,
                               name: st.name,
                               role: act.role,
                               className: act.className,
                               time: timeFormatted,
                               similarityPercent: 100,
-                              matchNumber: newCount
+                              matchNumber: newCount,
+                              action: testAction,
                             },
                             ...prev
                           ].slice(0, 30));
                           playAttendanceSuccessChime();
-                          announceFaceTestMatch(st.name, newCount, act.role);
+                          announceFaceTestMatch(st.name, newCount, act.role, testAction);
+
+                          const pushTitle = testAction === "in"
+                            ? `🟢 [TEST #${newCount} • IN] ${st.name} प्रवेश`
+                            : `🔴 [TEST #${newCount} • OUT] ${st.name} प्रस्थान`;
+                          const pushBody = testAction === "in"
+                            ? `टेस्ट मोड: ${st.name} (${resolvedClassName}) का प्रवेश समय ${timeFormatted} पर दर्ज हुआ।`
+                            : `टेस्ट मोड: ${st.name} (${resolvedClassName}) का प्रस्थान समय ${timeFormatted} पर दर्ज हुआ।`;
+
+                          void sendSchoolPushNotification({
+                            schoolId,
+                            classId: resolvedClassId,
+                            className: resolvedClassName,
+                            studentIds: [st.id],
+                            ...(resolvedRole === "TEACHER" ? { userId: st.id } : {}),
+                            senderId: "school_kiosk_test",
+                            senderName: `${schoolName || "विद्यालय"} टेस्ट डेस्क`,
+                            title: pushTitle,
+                            body: pushBody,
+                            icon: testPhoto,
+                            senderPhoto: testPhoto,
+                            type: "SCHOOL_NOTICE",
+                            threadType: "SCHOOL_DESK",
+                            voiceSpeak: true,
+                            url: `/?schoolPortal=1&studentId=${encodeURIComponent(st.id)}&schoolTab=messenger&subTab=school`,
+                            urgent: true,
+                          }).catch(() => {});
+
+                          if (resolvedRole !== "TEACHER") {
+                            const testMsgText = testAction === "in"
+                              ? `🟢 [TEST MODE #${newCount} — Check-IN]\nनमस्ते! ${st.name} (${resolvedClassName}${st.rollNo ? `, Roll #${st.rollNo}` : ""}) का टेस्ट प्रवेश (IN) समय ${timeFormatted} पर दर्ज हुआ।`
+                              : `🔴 [TEST MODE #${newCount} — Check-OUT]\nनमस्ते! ${st.name} (${resolvedClassName}${st.rollNo ? `, Roll #${st.rollNo}` : ""}) का टेस्ट प्रस्थान (OUT) समय ${timeFormatted} पर दर्ज हुआ।`;
+                            void saveNstaMessage({
+                              id: `msg_test_tap_${now}_${newCount}_${st.id}`,
+                              schoolId,
+                              threadType: "SCHOOL_DESK",
+                              classId: resolvedClassId,
+                              studentId: st.id,
+                              studentName: st.name,
+                              senderId: "school_kiosk_test",
+                              senderName: `${schoolName || "विद्यालय"} टेस्ट डेस्क`,
+                              senderRole: "ADMIN",
+                              text: testMsgText,
+                              createdAt: new Date(now).toISOString(),
+                              status: "delivered",
+                            }).catch(() => {});
+                          }
                         } else {
                           handleManualMark(st);
                         }

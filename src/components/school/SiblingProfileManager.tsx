@@ -159,7 +159,6 @@ export const SiblingProfileManager: React.FC<Props> = ({
         .map((h) => h.month);
       const mSet = new Set<string>([...(mf?.arrearsMonths || []), ...arrearsMonthsFromHist]);
       if (Number(st.previousSessionDue || 0) > 0) mSet.add("0000-BACK-DUE");
-      if (Number(st.admissionDueBalance || 0) > 0) mSet.add("0001-ADM-DUE");
 
       const currentDue = mf
         ? mf.paid && (!mf.balanceDue || mf.balanceDue <= 0)
@@ -167,10 +166,9 @@ export const SiblingProfileManager: React.FC<Props> = ({
           : Math.max(0, Number(mf.balanceDue ?? Math.max(0, Number(mf.amount || netRate) - Number(mf.arrearsAmount || 0))))
         : netRate;
 
-      const sortedPrior = Array.from(mSet).filter((m) => m !== activeMonth).sort();
+      const sortedPrior = Array.from(mSet).filter((m) => m !== activeMonth && m !== "0001-ADM-DUE").sort();
       const priorDueSum = sortedPrior.reduce((s, m) => {
         if (m === "0000-BACK-DUE") return s + Math.max(0, Number(st.previousSessionDue || 0));
-        if (m === "0001-ADM-DUE") return s + Math.max(0, Number(st.admissionDueBalance || 0));
         const h = liveHistory.find((x) => x.studentId === st.id && x.month === m);
         if (h) return s + Math.max(0, Number(h.balanceDue !== undefined ? h.balanceDue : h.paid ? 0 : netRate));
         return s + netRate;
@@ -241,10 +239,6 @@ export const SiblingProfileManager: React.FC<Props> = ({
               }
               if (m === "0000-BACK-DUE") {
                 const v = Math.max(0, Number(st.previousSessionDue || 0));
-                return { month: m, label: formatMonthLabel(m), monthlyAmount: v, totalDue: v, alreadyPaid: 0, totalBill: v };
-              }
-              if (m === "0001-ADM-DUE") {
-                const v = Math.max(0, Number(st.admissionDueBalance || 0));
                 return { month: m, label: formatMonthLabel(m), monthlyAmount: v, totalDue: v, alreadyPaid: 0, totalBill: v };
               }
               const h = liveHistory.find((x) => x.studentId === st.id && x.month === m);
@@ -513,8 +507,6 @@ export const SiblingProfileManager: React.FC<Props> = ({
         const sp: Partial<SchoolStudent> = {};
         const backAlloc = childRes.allocations.find((a) => a.month === "0000-BACK-DUE");
         if (backAlloc) sp.previousSessionDue = Math.max(0, Number(backAlloc.balanceDueAfter || 0));
-        const admAlloc = childRes.allocations.find((a) => a.month === "0001-ADM-DUE");
-        if (admAlloc) sp.admissionDueBalance = Math.max(0, Number(admAlloc.balanceDueAfter || 0));
         if (Object.keys(sp).length > 0) {
           await updateStudent(school.id, sibStudent.id, sp).catch(() => {});
           if (onUpdateStudent) onUpdateStudent({ ...sibStudent, ...sp });

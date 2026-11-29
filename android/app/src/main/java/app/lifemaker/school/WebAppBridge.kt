@@ -393,12 +393,31 @@ class WebAppBridge(private val activity: MainActivity) {
     }
 
     @JavascriptInterface
+    fun setFirebaseAuthToken(token: String?) {
+        if (!isTrustedHostActive) return
+        val clean = token?.trim().orEmpty()
+        if (clean.isEmpty()) return
+        val prev = AppPrefs.getFirebaseAuthToken(activity.applicationContext)
+        if (prev == clean) return
+        AppPrefs.setFirebaseAuthToken(activity.applicationContext, clean)
+        activity.runOnUiThread {
+            if (AppPrefs.isVoiceGuardEnabled(activity.applicationContext)) {
+                VoiceGuardService.startOrUpdate(activity.applicationContext)
+            }
+        }
+    }
+
+    @JavascriptInterface
     fun syncIdentity(jsonStr: String) {
         if (!isTrustedHostActive) return
         try {
             val obj = JSONObject(jsonStr)
             val userId = obj.optString("userId", "").trim()
             val schoolId = obj.optString("schoolId", "").trim()
+            val authToken = obj.optString("authToken", "").trim()
+            if (authToken.isNotEmpty()) {
+                AppPrefs.setFirebaseAuthToken(activity.applicationContext, authToken)
+            }
             val arr = obj.optJSONArray("studentIds")
             val studentIds = buildList {
                 if (arr != null) {

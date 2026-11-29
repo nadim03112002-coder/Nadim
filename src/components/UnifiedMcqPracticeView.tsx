@@ -11,6 +11,8 @@ import { hapticLight, hapticMedium, hapticStrong } from '../utils/haptic';
 import McqQuestionDisplay from './McqQuestionDisplay';
 import { getSkipDurationSeconds, getQuestionTimerDurationSeconds, formatDurationLabel, SkipEntry } from '../utils/officialMcqBank';
 
+const EMPTY_MCQ_QUESTION: any = {};
+
 export interface UnifiedMcqPracticeProps {
   questions: any[];
   title: string;
@@ -297,7 +299,7 @@ export const UnifiedMcqPracticeView: React.FC<UnifiedMcqPracticeProps> = ({
     return roundInitialCount || activeUnsolvedIndices.length || 1;
   }, [isReattemptPhase, roundInitialCount, activeUnsolvedIndices]);
 
-  const currentQ = safeQuestions[currentIndex] || safeQuestions[0] || {};
+  const currentQ = safeQuestions[currentIndex] || safeQuestions[0] || EMPTY_MCQ_QUESTION;
   const isCurrentAnswered = answers[currentIndex] !== undefined;
   const isCurrentMarked = bookmarked.has(currentIndex);
 
