@@ -802,7 +802,7 @@ export const listenToForegroundMessages = async (onMessageReceived?: (payload: a
               reg.showNotification(title, {
                 body,
                 icon,
-                badge: '/icons/badge-monochrome.png?v=4',
+                badge: '/icons/badge-monochrome.png?v=5',
                 tag: 'fcm-foreground-' + Date.now(),
                 data: payload.data,
               });
@@ -865,7 +865,7 @@ export const dispatchSmartNotification = async (payload: SmartNotificationPayloa
         showNotification(reg, {
           body,
           icon: '/icons/icon-512.png?v=4',
-          badge: '/icons/badge-monochrome.png?v=4',
+          badge: '/icons/badge-monochrome.png?v=5',
           tag: 'community-silent',
           silent: true,
           data: { url, category }
@@ -891,7 +891,7 @@ export const dispatchSmartNotification = async (payload: SmartNotificationPayloa
         showNotification(reg, {
           body,
           icon: '/icons/icon-512.png?v=4',
-          badge: '/icons/badge-monochrome.png?v=4',
+          badge: '/icons/badge-monochrome.png?v=5',
           tag: senderId ? `req-${senderId}` : 'friend-request',
           vibrate: [200, 100, 200],
           data: { url, category, senderId }
@@ -913,7 +913,7 @@ export const dispatchSmartNotification = async (payload: SmartNotificationPayloa
         showNotification(reg, {
           body,
           icon: '/icons/icon-512.png?v=4',
-          badge: '/icons/badge-monochrome.png?v=4',
+          badge: '/icons/badge-monochrome.png?v=5',
           tag: 'streak-reminder',
           vibrate: [80],
           renotify: false,
@@ -974,7 +974,7 @@ export const testDelayedBackgroundNotification = async (delaySeconds = 5): Promi
         reg.showNotification('🎉 Background Notification Test!', {
           body: 'Aapki app band hone par bhi notification bilkul sahi kaam kar raha hai! (Lock Screen Test Successful)',
           icon: '/icons/icon-512.png?v=4',
-          badge: '/icons/badge-monochrome.png?v=4',
+          badge: '/icons/badge-monochrome.png?v=5',
           tag: 'bg-test-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
           renotify: true,
           requireInteraction: true,
@@ -1585,7 +1585,7 @@ export const subscribeToUserNotifications = (
           };
           const rawIcon = item.icon || item.senderPhoto || '/icons/icon-512.png?v=4';
           const resolvedIcon = rawIcon.endsWith('.svg') ? getAbsoluteUrl('/icons/icon-512.png?v=4') : getAbsoluteUrl(rawIcon);
-          const resolvedBadge = getAbsoluteUrl('/icons/badge-monochrome.png?v=4');
+          const resolvedBadge = getAbsoluteUrl('/icons/badge-monochrome.png?v=5');
 
           const reg = await getFcmServiceWorkerRegistration();
           const swOptions = {

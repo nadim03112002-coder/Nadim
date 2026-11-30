@@ -27,6 +27,7 @@ import {
   getClasses,
   getLocalClasses,
   getSessions,
+  getSchoolUserProfile,
   isDemoDataEnabled,
   isDemoRecord,
   shouldUseDemoForSchool,
@@ -1146,6 +1147,11 @@ export function App() {
 
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser && !firebaseUser.isAnonymous) {
+        try {
+          if (sessionStorage.getItem('nst_auth_in_progress') === '1') {
+            return;
+          }
+        } catch {}
         // If explicitly logged out recently, don't auto re-login unless actively on /login
         const isLoginRoute = normalizeRoutePath(window.location.pathname) === '/login';
         const sp = new URLSearchParams(window.location.search);
@@ -1173,10 +1179,22 @@ export function App() {
           return;
         }
 
-        // Query Supabase / Firestore for fresh user data including role & isAdmin flags (bounded & parallel)
+        const verifiedFbEmail = (firebaseUser.email || '').toLowerCase().trim();
+        if (isSuperAdminEmail(verifiedFbEmail) && !firebaseUser.emailVerified) {
+          // Do not auto-downgrade SuperAdmin email to STUDENT before Gmail OTP verification
+          return;
+        }
+
+        // Query Supabase / Firestore / School Users for fresh user data & school membership
         let fresh: any = null;
+        let schoolProf: any = null;
         try {
-          fresh = await getFreshUserData(firebaseUser.uid).catch(() => null);
+          const [freshPrimary, schoolProfPrimary] = await Promise.all([
+            getFreshUserData(firebaseUser.uid).catch(() => null),
+            getSchoolUserProfile(firebaseUser.uid, verifiedFbEmail).catch(() => null),
+          ]);
+          fresh = freshPrimary;
+          schoolProf = schoolProfPrimary;
           if (!fresh) {
             const [u1, u2, u3] = await Promise.race([
               Promise.all([
@@ -1192,14 +1210,14 @@ export function App() {
           console.warn('[App] Error getting fresh user data on auth change:', e);
         }
 
-        const verifiedFbEmail = (firebaseUser.email || '').toLowerCase().trim();
         const cleanEmail = (firebaseUser.email || parsedCached?.email || fresh?.email || '').toLowerCase().trim();
         const isSuperAdm = Boolean(firebaseUser.emailVerified && isSuperAdminEmail(verifiedFbEmail));
         const isFbAdmin =
-          fresh?.role === 'ADMIN' ||
-          (fresh?.role === 'SUPERADMIN' && isSuperAdm) ||
-          fresh?.isAdmin === true ||
-          fresh?.userType === 'ADMIN';
+          !isSuperAdm &&
+          !schoolProf?.role &&
+          (fresh?.role === 'ADMIN' ||
+            fresh?.isAdmin === true ||
+            fresh?.userType === 'ADMIN');
 
         if (isSuperAdm || isFbAdmin) {
           const resolvedAdminId = fresh?.id || fresh?.uid || firebaseUser.uid;
@@ -1238,7 +1256,10 @@ export function App() {
           handleLogin(parsedCached, { keepWebsiteOpen: !shouldOpenPortal });
         } else {
           const resolvedId = fresh?.id || fresh?.uid || firebaseUser.uid;
-          const resolvedRole = fresh?.role || 'STUDENT';
+          const resolvedRole = schoolProf?.role || fresh?.role || 'STUDENT';
+          const resolvedSchoolId = fresh?.schoolId === 'dps_gurgaon_sector45'
+            ? DEFAULT_SCHOOL_ID
+            : (fresh?.schoolId || schoolProf?.schoolId || '');
           const isSchoolAdm = resolvedRole === 'SCHOOL_ADMIN' || resolvedRole === 'PRINCIPAL' || resolvedRole === 'SCHOOL_SUB_ADMIN';
           const resolvedUser = {
             ...(fresh || {}),
@@ -1246,11 +1267,12 @@ export function App() {
             uid: resolvedId,
             linkedGoogleUid: fresh?.linkedGoogleUid || firebaseUser.uid,
             displayId: isSuperAdm ? 'SUPERADMIN' : isSchoolAdm ? (fresh?.displayId || 'SCHOOL-ADMIN') : (fresh?.displayId || `NSTA-${resolvedId.slice(-6).toUpperCase()}`),
-            name: fresh?.name || firebaseUser.displayName || (isSuperAdm ? 'Super Admin' : 'Student'),
+            name: fresh?.name || schoolProf?.name || firebaseUser.displayName || (isSuperAdm ? 'Super Admin' : 'Student'),
             email: fresh?.email || firebaseUser.email || '',
             photoURL: fresh?.photoURL || firebaseUser.photoURL || '',
             role: resolvedRole,
-            schoolId: isSuperAdm ? '' : (fresh?.schoolId === 'dps_gurgaon_sector45' ? DEFAULT_SCHOOL_ID : (fresh?.schoolId || '')),
+            ...(isSchoolAdm ? { schoolRole: 'SCHOOL_ADMIN' } : {}),
+            schoolId: isSuperAdm ? '' : resolvedSchoolId,
             isGuest: false,
             provider: isSuperAdm ? 'superadmin_login' : (fresh?.provider || 'google'),
             credits: isSuperAdm ? 99999 : isSchoolAdm ? 10000 : (fresh?.credits || 50),

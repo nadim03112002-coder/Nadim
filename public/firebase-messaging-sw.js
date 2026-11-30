@@ -70,7 +70,7 @@ function displayPushNotification(title, body, data, iconUrl) {
   const candidateIcon = (data && (data.senderPhoto || data.icon)) || iconUrl;
   const rawIcon = (candidateIcon && !candidateIcon.endsWith('.svg')) ? candidateIcon : '/icons/icon-512.png?v=4';
   const icon = toAbsoluteUrl(rawIcon);
-  const badge = toAbsoluteUrl('/icons/badge-monochrome.png?v=4');
+  const badge = toAbsoluteUrl('/icons/badge-monochrome.png?v=5');
   // Use deterministic tag for incoming calls so cancellation/answer dismisses cleanly; fresh tag otherwise
   const tagKey =
     notifType === 'CALL_INCOMING' && callId

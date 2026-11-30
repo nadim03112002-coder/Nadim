@@ -80,7 +80,10 @@ import {
   fetchSafeRemoteImage,
 } from "./_qrSecurity.js";
 import {
+  checkRecoveryAccountHandler,
+  completePasswordResetHandler,
   getEmailOtpStatus,
+  legacyEmailLoginHandler,
   sendEmailOtpHandler,
   verifyEmailOtpHandler,
 } from "./_emailOtp.js";
@@ -359,7 +362,7 @@ async function dispatchWebPush(
           title: payload.title,
           body: payload.body,
           icon: effectiveIcon,
-          badge: "/icons/badge-monochrome.png?v=4",
+          badge: "/icons/badge-monochrome.png?v=5",
           silent: false,
           renotify: true,
           requireInteraction: true,
@@ -639,7 +642,7 @@ async function dispatchFcmToUsers(
                 title: payload.title,
                 body: payload.body,
                 icon: payload.icon || "/icons/icon-512.png?v=4",
-                badge: "/icons/badge-monochrome.png?v=4",
+                badge: "/icons/badge-monochrome.png?v=5",
                 requireInteraction: true,
                 silent: false,
                 vibrate: [300, 150, 300, 150, 300],
@@ -1904,6 +1907,25 @@ export default async function handler(req: any, res: any) {
     if (method === "POST" && rawPath === "auth/verify-email-otp") {
       res.setHeader("Cache-Control", "no-store");
       const result = await verifyEmailOtpHandler(req.body || {});
+      return res.status(result.status).json(result.body);
+    }
+
+    if (method === "POST" && rawPath === "auth/check-recovery-account") {
+      res.setHeader("Cache-Control", "no-store");
+      const result = await checkRecoveryAccountHandler(req.body || {});
+      return res.status(result.status).json(result.body);
+    }
+
+    if (method === "POST" && rawPath === "auth/complete-password-reset") {
+      res.setHeader("Cache-Control", "no-store");
+      const result = await completePasswordResetHandler(req.body || {});
+      return res.status(result.status).json(result.body);
+    }
+
+    if (method === "POST" && rawPath === "auth/legacy-email-login") {
+      res.setHeader("Cache-Control", "no-store");
+      const clientIp = String(req.headers?.["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
+      const result = await legacyEmailLoginHandler(req.body || {}, clientIp);
       return res.status(result.status).json(result.body);
     }
 

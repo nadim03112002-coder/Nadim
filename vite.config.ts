@@ -48,7 +48,7 @@ export default defineConfig(async ({ command }) => {
             { src: '/icons/icon-192.png?v=4', sizes: '192x192', type: 'image/png', purpose: 'any' },
             { src: '/icons/icon-512.png?v=4', sizes: '512x512', type: 'image/png', purpose: 'any' },
             { src: '/icons/icon-maskable-512.png?v=4', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
-            { src: '/icons/badge-monochrome.png?v=4', sizes: '192x192', type: 'image/png', purpose: 'monochrome' },
+            { src: '/icons/badge-monochrome.png?v=5', sizes: '192x192', type: 'image/png', purpose: 'monochrome' },
             { src: '/icons/apple-touch-icon.png?v=4', sizes: '180x180', type: 'image/png', purpose: 'any' },
           ],
         },

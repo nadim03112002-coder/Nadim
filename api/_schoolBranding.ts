@@ -501,7 +501,7 @@ export function buildSchoolWebManifest(branding: ResolvedSchoolBranding) {
   if (!branding.icon512Url.startsWith("/api/school-asset")) {
     icons.push(
       { src: "/icons/icon-maskable-512.png?v=4", sizes: "512x512", type: "image/png", purpose: "maskable" },
-      { src: "/icons/badge-monochrome.png?v=4", sizes: "192x192", type: "image/png", purpose: "monochrome" }
+      { src: "/icons/badge-monochrome.png?v=5", sizes: "192x192", type: "image/png", purpose: "monochrome" }
     );
   }
   return {

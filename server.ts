@@ -84,7 +84,10 @@ import {
   fetchSafeRemoteImage,
 } from "./api/_qrSecurity.js";
 import {
+  checkRecoveryAccountHandler,
+  completePasswordResetHandler,
   getEmailOtpStatus,
+  legacyEmailLoginHandler,
   sendEmailOtpHandler,
   verifyEmailOtpHandler,
 } from "./api/_emailOtp.js";
@@ -451,7 +454,7 @@ async function dispatchFcmToUsers(
                 title: payload.title,
                 body: payload.body,
                 icon: payload.icon || "/icons/icon-512.png?v=4",
-                badge: "/icons/badge-monochrome.png?v=4",
+                badge: "/icons/badge-monochrome.png?v=5",
                 requireInteraction: true,
                 silent: false,
                 vibrate: [500, 200, 500, 200, 500],
@@ -821,7 +824,7 @@ async function dispatchWebPush(
           title: payload.title,
           body: payload.body,
           icon: effectiveIcon,
-          badge: "/icons/badge-monochrome.png?v=4",
+          badge: "/icons/badge-monochrome.png?v=5",
           silent: false,
           renotify: true,
           requireInteraction: true,
@@ -2686,6 +2689,37 @@ async function startServer() {
       return res.status(result.status).json(result.body);
     } catch (err: any) {
       return res.status(500).json({ ok: false, verified: false, error: err?.message || "Email OTP verification error" });
+    }
+  });
+
+  app.post("/api/auth/check-recovery-account", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const result = await checkRecoveryAccountHandler(req.body || {});
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, exists: false, error: err?.message || "Account check error" });
+    }
+  });
+
+  app.post("/api/auth/complete-password-reset", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const result = await completePasswordResetHandler(req.body || {});
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Password reset error" });
+    }
+  });
+
+  app.post("/api/auth/legacy-email-login", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const clientIp = String(req.headers?.["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
+      const result = await legacyEmailLoginHandler(req.body || {}, clientIp);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Login error" });
     }
   });
 

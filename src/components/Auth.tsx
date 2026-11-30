@@ -17,6 +17,7 @@ import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signInWithCustomToken,
+  sendEmailVerification,
   setPersistence,
   browserLocalPersistence,
   updatePassword
@@ -247,6 +248,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
   const [recoveryOtpChallengeToken, setRecoveryOtpChallengeToken] = useState('');
   const [recoveryOtpCode, setRecoveryOtpCode] = useState('');
   const [recoveryOtpSentToMasked, setRecoveryOtpSentToMasked] = useState('');
+  const [recoveryResetProofToken, setRecoveryResetProofToken] = useState('');
   const [recoveryOtpSending, setRecoveryOtpSending] = useState(false);
   const [recoveryOtpVerifying, setRecoveryOtpVerifying] = useState(false);
 
@@ -2230,100 +2232,168 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
     let verifiedByFirebaseAuth = false;
 
     if (cleanId.includes('@')) {
-      let fbAuthErrorCode = '';
+      try { sessionStorage.setItem('nst_auth_in_progress', '1'); } catch {}
       try {
-        const userCredential = await Promise.race([
-          signInWithEmailAndPassword(auth, cleanId, cleanPassword),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('auth_timeout')), 8000)),
-        ]);
-        if (userCredential?.user) {
-          verifiedByFirebaseAuth = true;
-          const fbUser = userCredential.user;
-          let fresh = await getFreshUserData(fbUser.uid).catch(() => null);
-          if (!fresh) fresh = await getUserData(fbUser.uid).catch(() => null);
-          if (!fresh && fbUser.email) fresh = await getUserByEmail(fbUser.email).catch(() => null);
-
-          let schoolProfile: any = null;
-          if (!fresh?.role || fresh.role === 'STUDENT') {
-            schoolProfile = await getSchoolUserProfile(fbUser.uid, fbUser.email || cleanId).catch(() => null);
-          }
-
-          const isSuperAdm = isSuperAdminEmailClean(fbUser.email);
-          const isFbAdmin =
-            fresh?.role === 'ADMIN' ||
-            (fresh?.role === 'SUPERADMIN' && isSuperAdm) ||
-            fresh?.isAdmin === true ||
-            fresh?.userType === 'ADMIN';
-
-          const resolvedRole = isSuperAdm
-            ? 'SUPERADMIN'
-            : isFbAdmin
-            ? 'ADMIN'
-            : schoolProfile?.role || fresh?.role || 'STUDENT';
-          const resolvedSchoolId = isSuperAdm
-            ? ''
-            : schoolProfile?.schoolId || fresh?.schoolId || '';
-
-          matchedUser = fresh
-            ? {
-                ...fresh,
-                uid: fbUser.uid,
-                id: fresh.id || fbUser.uid,
-                email: fbUser.email || fresh.email || cleanId,
-                role: resolvedRole,
-                schoolId: resolvedSchoolId,
-                ...(isSuperAdm ? { isAdmin: true, isSuperAdmin: true } : {}),
-              }
-            : {
-                id: fbUser.uid,
-                uid: fbUser.uid,
-                name: fbUser.displayName || schoolProfile?.name || (isSuperAdm ? 'Nadim Anwar (Super Admin)' : cleanId.split('@')[0]),
-                email: fbUser.email || cleanId,
-                role: resolvedRole,
-                schoolId: resolvedSchoolId,
-                classLevel: '10',
-                credits: isSuperAdm || isFbAdmin ? 99999 : resolvedRole === 'SCHOOL_ADMIN' ? 10000 : 50,
-                streak: 1,
-                profileCompleted: true,
-                provider: isSuperAdm ? 'superadmin_login' : isFbAdmin ? 'firebase_admin_login' : 'firebase_auth',
-                ...(isSuperAdm ? { isAdmin: true, isSuperAdmin: true } : {}),
+        let fbAuthErrorCode = '';
+        try {
+          const userCredential = await Promise.race([
+            signInWithEmailAndPassword(auth, cleanId, cleanPassword),
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('auth_timeout')), 8000)),
+          ]);
+          if (userCredential?.user) {
+            const fbUser = userCredential.user;
+            const isSuperAdm = isSuperAdminEmailClean(fbUser.email || cleanId);
+            if (isSuperAdm && !fbUser.emailVerified) {
+              await sendEmailVerification(fbUser).catch(() => {});
+              return {
+                ok: false,
+                error:
+                  'SuperAdmin email (nadimanwar794@gmail.com) abhi Firebase me verify nahi hai. Humne verification link aapke Gmail par bhej diya hai — link par click karke dubara login karein (ya "Forgot Password?" se OTP verify karein).',
               };
-        }
-      } catch (err: any) {
-        fbAuthErrorCode = String(err?.code || err?.message || '');
-      }
+            }
+            verifiedByFirebaseAuth = true;
+            let fresh = await getFreshUserData(fbUser.uid).catch(() => null);
+            if (!fresh) fresh = await getUserData(fbUser.uid).catch(() => null);
+            if (!fresh && fbUser.email) fresh = await getUserByEmail(fbUser.email).catch(() => null);
 
-      if (!matchedUser) {
-        if (
-          fbAuthErrorCode === 'auth/too-many-requests' ||
-          fbAuthErrorCode === 'auth/user-disabled'
-        ) {
-          return { ok: false, error: 'Bahut zyada galat koshish ya account disabled hai. Kuch der baad try karein.' };
-        }
+            let schoolProfile: any = null;
+            if (!isSuperAdm && (!fresh?.role || fresh.role === 'STUDENT' || !fresh?.schoolId)) {
+              schoolProfile = await getSchoolUserProfile(fbUser.uid, fbUser.email || cleanId).catch(() => null);
+            }
 
-        const dbFallbackUser = await getUserByEmail(cleanId).catch(() => null);
-        if (dbFallbackUser) {
-          const savedPass = String(dbFallbackUser.password || '').trim();
-          const savedRecoveryPass = String(dbFallbackUser.recoveryPassword || '').trim();
-          const hasStoredPassMatch =
-            Boolean(savedPass && savedPass === cleanPassword) ||
-            Boolean(savedRecoveryPass && savedRecoveryPass === cleanPassword);
+            const isFbAdmin =
+              !isSuperAdm &&
+              (fresh?.role === 'ADMIN' ||
+                fresh?.isAdmin === true ||
+                fresh?.userType === 'ADMIN') &&
+              !schoolProfile?.role;
 
-          const isWrongFbPassword =
-            fbAuthErrorCode === 'auth/wrong-password' ||
-            fbAuthErrorCode === 'auth/invalid-credential';
+            const resolvedRole = isSuperAdm
+              ? 'SUPERADMIN'
+              : schoolProfile?.role || (isFbAdmin ? 'ADMIN' : fresh?.role || 'STUDENT');
+            const resolvedSchoolId = isSuperAdm
+              ? ''
+              : fresh?.schoolId || schoolProfile?.schoolId || '';
 
-          if (!hasStoredPassMatch || (isWrongFbPassword && !dbFallbackUser.passwordUpdatedAt)) {
-            return { ok: false, error: 'Email ya Password galat hai. Kripya sahi password daalein.' };
+            matchedUser = fresh
+              ? {
+                  ...fresh,
+                  uid: fbUser.uid,
+                  id: fresh.id || fbUser.uid,
+                  email: fbUser.email || fresh.email || cleanId,
+                  role: resolvedRole,
+                  schoolId: resolvedSchoolId,
+                  ...(resolvedRole === 'SCHOOL_ADMIN' ? { schoolRole: 'SCHOOL_ADMIN' } : {}),
+                  ...(isSuperAdm ? { isAdmin: true, isSuperAdmin: true } : {}),
+                }
+              : {
+                  id: fbUser.uid,
+                  uid: fbUser.uid,
+                  name: fbUser.displayName || schoolProfile?.name || (isSuperAdm ? 'Nadim Anwar (Super Admin)' : cleanId.split('@')[0]),
+                  email: fbUser.email || cleanId,
+                  role: resolvedRole,
+                  schoolId: resolvedSchoolId,
+                  ...(resolvedRole === 'SCHOOL_ADMIN' ? { schoolRole: 'SCHOOL_ADMIN' } : {}),
+                  classLevel: '10',
+                  credits: isSuperAdm || isFbAdmin ? 99999 : resolvedRole === 'SCHOOL_ADMIN' ? 10000 : 50,
+                  streak: 1,
+                  profileCompleted: true,
+                  provider: isSuperAdm ? 'superadmin_login' : isFbAdmin ? 'firebase_admin_login' : 'firebase_auth',
+                  ...(isSuperAdm ? { isAdmin: true, isSuperAdmin: true } : {}),
+                };
           }
-          matchedUser = dbFallbackUser;
-        } else if (
-          fbAuthErrorCode === 'auth/wrong-password' ||
-          fbAuthErrorCode === 'auth/invalid-credential' ||
-          fbAuthErrorCode === 'auth/user-not-found'
-        ) {
-          return { ok: false, error: 'Email ya Password galat hai. Kripya check karke dobara try karein.' };
+        } catch (err: any) {
+          fbAuthErrorCode = String(err?.code || err?.message || '');
         }
+
+        if (!matchedUser) {
+          if (
+            fbAuthErrorCode === 'auth/too-many-requests' ||
+            fbAuthErrorCode === 'auth/user-disabled'
+          ) {
+            return { ok: false, error: 'Bahut zyada galat koshish ya account disabled hai. Kuch der baad try karein.' };
+          }
+
+          // Try server-side verified legacy email/password check (preserves non-OTP DB accounts without weakening SuperAdmin)
+          if (!isSuperAdmin) {
+            try {
+              const legacyRes = await fetch('/api/auth/legacy-email-login', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: cleanId.toLowerCase(), password: cleanPassword }),
+              });
+              const legacyData = await legacyRes.json().catch(() => ({}));
+              if (legacyRes.status === 401 || legacyRes.status === 429) {
+                return { ok: false, error: legacyData?.error || 'Email ya Password galat hai.' };
+              }
+              if (legacyRes.ok && legacyData?.ok && legacyData?.userProfile) {
+                if (legacyData.firebaseCustomToken) {
+                  await signInWithCustomToken(auth, legacyData.firebaseCustomToken).catch(() => null);
+                  verifiedByFirebaseAuth = true;
+                }
+                const lp = legacyData.userProfile;
+                let schoolProf: any = null;
+                if (!lp.role || lp.role === 'STUDENT' || !lp.schoolId) {
+                  schoolProf = await getSchoolUserProfile(lp.uid || lp.id, lp.email || cleanId).catch(() => null);
+                }
+                matchedUser = {
+                  ...lp,
+                  role: schoolProf?.role || lp.role || 'STUDENT',
+                  schoolId: lp.schoolId || schoolProf?.schoolId || '',
+                  ...(schoolProf?.role === 'SCHOOL_ADMIN' || lp.role === 'SCHOOL_ADMIN'
+                    ? { schoolRole: 'SCHOOL_ADMIN' }
+                    : {}),
+                };
+              }
+            } catch {}
+          }
+
+          if (!matchedUser && !isSuperAdmin) {
+            await ensureFirebaseAuthSession().catch(() => null);
+            const dbFallbackUser = await getUserByEmail(cleanId).catch(() => null);
+            if (dbFallbackUser) {
+              const savedPass = String(dbFallbackUser.password || '').trim();
+              const savedRecoveryPass = String(dbFallbackUser.recoveryPassword || '').trim();
+              const hasStoredPassMatch =
+                Boolean(savedPass && savedPass === cleanPassword) ||
+                Boolean(savedRecoveryPass && savedRecoveryPass === cleanPassword);
+
+              if (!hasStoredPassMatch) {
+                return { ok: false, error: 'Email ya Password galat hai. Kripya sahi password daalein.' };
+              }
+
+              let schoolProf: any = null;
+              if (!dbFallbackUser.role || dbFallbackUser.role === 'STUDENT' || !dbFallbackUser.schoolId) {
+                schoolProf = await getSchoolUserProfile(
+                  dbFallbackUser.uid || dbFallbackUser.id,
+                  dbFallbackUser.email || cleanId
+                ).catch(() => null);
+              }
+              matchedUser = {
+                ...dbFallbackUser,
+                role: schoolProf?.role || dbFallbackUser.role || 'STUDENT',
+                schoolId: dbFallbackUser.schoolId || schoolProf?.schoolId || '',
+                ...(schoolProf?.role === 'SCHOOL_ADMIN' || dbFallbackUser.role === 'SCHOOL_ADMIN'
+                  ? { schoolRole: 'SCHOOL_ADMIN' }
+                  : {}),
+              };
+            } else if (
+              fbAuthErrorCode === 'auth/wrong-password' ||
+              fbAuthErrorCode === 'auth/invalid-credential' ||
+              fbAuthErrorCode === 'auth/user-not-found'
+            ) {
+              return { ok: false, error: 'Email ya Password galat hai. Kripya check karke dobara try karein.' };
+            }
+          } else if (!matchedUser && isSuperAdmin) {
+            return {
+              ok: false,
+              error:
+                'SuperAdmin Email ya Password galat hai. Agar password bhool gaye hain to "Forgot Password?" se Gmail OTP reset karein.',
+            };
+          }
+        }
+      } finally {
+        try { sessionStorage.removeItem('nst_auth_in_progress'); } catch {}
       }
     } else {
       const [foundDriverFirst, foundUser] = await Promise.all([
@@ -2723,6 +2793,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
     const cleanEmail = rawEmail.trim().toLowerCase();
     if (!cleanEmail) return null;
 
+    await ensureFirebaseAuthSession().catch(() => null);
     let matched: any = await getUserByEmail(cleanEmail).catch(() => null);
 
     if (!matched) {
@@ -2787,6 +2858,24 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
           schoolId: foundStudent.schoolId || DEFAULT_SCHOOL_ID,
         };
       }
+    }
+
+    if (!matched) {
+      try {
+        const res = await fetch('/api/auth/check-recovery-account', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.ok && data?.exists) {
+          matched = {
+            email: cleanEmail,
+            name: cleanEmail.split('@')[0],
+            provider: 'firebase_auth',
+          };
+        }
+      } catch {}
     }
 
     return matched;
@@ -3007,6 +3096,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         return;
       }
       triggerAuthHaptic('success');
+      setRecoveryResetProofToken(data.verificationToken || '');
       setRecoveryOtpChallengeToken('');
       setRecoveryOtpCode('');
       setRecoveryNotice('OTP verify ho gaya! Ab apna naya password set karein.');
@@ -3107,23 +3197,57 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
     }
 
     setLoading(true);
+    try { sessionStorage.setItem('nst_auth_in_progress', '1'); } catch {}
     try {
-      const updatedUser: any = {
-        ...recoveryUserObj,
-        password: newPass,
-        recoveryPassword: newPass,
-        passwordUpdatedAt: new Date().toISOString(),
-        emailVerified: true,
-        provider: recoveryUserObj.provider || 'email_password',
-      };
+      const cleanRecoveryEmail = (recoveryEmailInput || recoveryUserObj.email || '').trim().toLowerCase();
+      let updatedUser: any = null;
 
-      await saveUserToLive(updatedUser, { immediate: true });
-
-      try {
-        if (auth.currentUser && (auth.currentUser.uid === updatedUser.uid || auth.currentUser.email === updatedUser.email)) {
-          await updatePassword(auth.currentUser, newPass).catch(() => {});
+      if (recoveryResetProofToken && cleanRecoveryEmail) {
+        const resetRes = await fetch('/api/auth/complete-password-reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: cleanRecoveryEmail,
+            newPassword: newPass,
+            verificationToken: recoveryResetProofToken,
+          }),
+        });
+        const resetData = await resetRes.json().catch(() => ({}));
+        if (!resetRes.ok || !resetData?.ok || !resetData?.userProfile) {
+          throw new Error(resetData?.error || 'Password reset server par save nahi ho saka.');
         }
-      } catch {}
+        setRecoveryResetProofToken('');
+        if (resetData.firebaseCustomToken) {
+          await signInWithCustomToken(auth, resetData.firebaseCustomToken).catch(() => null);
+        }
+        updatedUser = resetData.userProfile;
+        if (!isSuperAdminEmailClean(updatedUser.email) && (!updatedUser.schoolId || updatedUser.role === 'STUDENT')) {
+          const schoolProf = await getSchoolUserProfile(updatedUser.uid || updatedUser.id, updatedUser.email).catch(() => null);
+          if (schoolProf) {
+            updatedUser = {
+              ...updatedUser,
+              role: schoolProf.role || updatedUser.role,
+              schoolId: updatedUser.schoolId || schoolProf.schoolId || '',
+              ...(schoolProf.role === 'SCHOOL_ADMIN' ? { schoolRole: 'SCHOOL_ADMIN' } : {}),
+            };
+          }
+        }
+      } else {
+        updatedUser = {
+          ...recoveryUserObj,
+          password: newPass,
+          recoveryPassword: newPass,
+          passwordUpdatedAt: new Date().toISOString(),
+          emailVerified: true,
+          provider: recoveryUserObj.provider || 'email_password',
+        };
+        await saveUserToLive(updatedUser, { immediate: true });
+        try {
+          if (auth.currentUser && (auth.currentUser.uid === updatedUser.uid || auth.currentUser.email === updatedUser.email)) {
+            await updatePassword(auth.currentUser, newPass).catch(() => {});
+          }
+        } catch {}
+      }
 
       try {
         if (updatedUser.id) {
@@ -3150,6 +3274,8 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
     } catch (err: any) {
       setError(err?.message || 'Naya password save karne me samasya aayi.');
       setLoading(false);
+    } finally {
+      try { sessionStorage.removeItem('nst_auth_in_progress'); } catch {}
     }
   };
 

@@ -149,7 +149,7 @@ const showNstaNotification = (payload: NstaPushPayload) => {
 
   const rawIcon = notification.icon || data.icon || data.senderPhoto;
   const icon = toAbsoluteUrl((rawIcon && !rawIcon.endsWith('.svg')) ? rawIcon : '/icons/icon-512.png?v=4');
-  const badge = toAbsoluteUrl('/icons/badge-monochrome.png?v=4');
+  const badge = toAbsoluteUrl('/icons/badge-monochrome.png?v=5');
 
   // Use deterministic tag for incoming calls so cancellation/answer dismisses cleanly
   const tagKey =

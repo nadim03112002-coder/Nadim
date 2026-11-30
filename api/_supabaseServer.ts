@@ -129,6 +129,66 @@ export async function supabaseServerKeepalive(): Promise<{ ok: boolean; status: 
   return { ok: Boolean(res?.ok), status: res?.status || 500, usingServiceRole: isServiceRole };
 }
 
+export async function findSupabaseUserByEmailServer<T = Record<string, any>>(
+  email: string,
+  timeoutMs = 4500
+): Promise<T | null> {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail) return null;
+  const res = await sbRestFetch(
+    `users?email=eq.${encodeURIComponent(cleanEmail)}&select=id,email,school_id,role,data&limit=1`,
+    { method: "GET" },
+    timeoutMs
+  );
+  if (res?.ok) {
+    const rows = (await res.json().catch(() => null)) as any[];
+    if (Array.isArray(rows) && rows[0]?.data) {
+      return rows[0].data as T;
+    }
+  }
+  const recRes = await sbRestFetch(
+    `users?data->>recoveryEmail=eq.${encodeURIComponent(cleanEmail)}&select=id,email,school_id,role,data&limit=1`,
+    { method: "GET" },
+    timeoutMs
+  );
+  if (recRes?.ok) {
+    const rows = (await recRes.json().catch(() => null)) as any[];
+    if (Array.isArray(rows) && rows[0]?.data) {
+      return rows[0].data as T;
+    }
+  }
+  return null;
+}
+
+export async function upsertSupabaseUserServer(
+  user: Record<string, any>,
+  timeoutMs = 4500
+): Promise<boolean> {
+  const id = String(user?.id || user?.uid || "").trim();
+  if (!id) return false;
+  const res = await sbRestFetch(
+    "users?on_conflict=id",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Prefer: "resolution=merge-duplicates,return=minimal",
+      },
+      body: JSON.stringify({
+        id,
+        email: String(user?.email || "").trim().toLowerCase(),
+        mobile: String(user?.mobile || user?.phone || "").trim(),
+        school_id: String(user?.schoolId || "").trim(),
+        role: String(user?.role || "STUDENT").trim().toUpperCase(),
+        data: user,
+        updated_at: new Date().toISOString(),
+      }),
+    },
+    timeoutMs
+  );
+  return Boolean(res?.ok);
+}
+
 // ── FCM TOKENS ───────────────────────────────────────────────────────────────
 
 export async function fetchFcmTokensFromSupabase(): Promise<Record<string, any> | null> {

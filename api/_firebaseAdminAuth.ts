@@ -193,6 +193,192 @@ export async function rtdbAdminDelete(rtdbPath: string): Promise<boolean> {
   }
 }
 
+export async function rtdbAdminFindUserByEmail<T = any>(email: string): Promise<T | null> {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail) return null;
+  const token = await getFirebaseAdminRtdbToken();
+  const authPrefix = token ? `access_token=${encodeURIComponent(token)}&` : "";
+  for (const field of ["email", "recoveryEmail"]) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
+      const q = `${authPrefix}orderBy=${encodeURIComponent(JSON.stringify(field))}&equalTo=${encodeURIComponent(JSON.stringify(cleanEmail))}&limitToFirst=1`;
+      const res = await fetch(`${RTDB_BASE_URL}/users.json?${q}`, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      const val = (await res.json().catch(() => null)) as Record<string, any> | null;
+      if (val && typeof val === "object") {
+        const entries = Object.values(val);
+        if (entries.length > 0 && entries[0]) return entries[0] as T;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+let cachedIdentityAccessToken: { token: string; expiresAt: number } | null = null;
+
+export async function getFirebaseIdentityAdminToken(): Promise<string | null> {
+  if (cachedIdentityAccessToken && Date.now() < cachedIdentityAccessToken.expiresAt - 60_000) {
+    return cachedIdentityAccessToken.token;
+  }
+  const sa = normalizeFirebaseServiceAccount();
+  if (!sa) return null;
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const header = b64urlEncode(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+    const claim = b64urlEncode(
+      JSON.stringify({
+        iss: sa.clientEmail,
+        scope:
+          "https://www.googleapis.com/auth/identitytoolkit https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/firebase.database",
+        aud: "https://oauth2.googleapis.com/token",
+        iat: nowSec,
+        exp: nowSec + 3600,
+      })
+    );
+    const unsignedJwt = `${header}.${claim}`;
+    const signer = crypto.createSign("RSA-SHA256");
+    signer.update(unsignedJwt);
+    signer.end();
+    const signature = b64urlEncode(signer.sign(sa.privateKey));
+    const assertion = `${unsignedJwt}.${signature}`;
+
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        assertion,
+      }).toString(),
+    });
+    if (!tokenRes.ok) return null;
+    const tokenJson = (await tokenRes.json()) as { access_token?: string; expires_in?: number };
+    if (!tokenJson.access_token) return null;
+    cachedIdentityAccessToken = {
+      token: tokenJson.access_token,
+      expiresAt: Date.now() + Number(tokenJson.expires_in || 3600) * 1000,
+    };
+    return tokenJson.access_token;
+  } catch {
+    return null;
+  }
+}
+
+export interface FirebaseAuthUserSummary {
+  localId: string;
+  email: string;
+  emailVerified: boolean;
+  displayName?: string;
+  disabled?: boolean;
+}
+
+export async function lookupFirebaseAuthUserByEmail(
+  email: string
+): Promise<FirebaseAuthUserSummary | null> {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail) return null;
+  const token = await getFirebaseIdentityAdminToken();
+  if (!token) return null;
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/accounts:lookup`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ email: [cleanEmail] }),
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as { users?: any[] } | null;
+    const u = Array.isArray(data?.users) ? data!.users[0] : null;
+    if (!u?.localId) return null;
+    return {
+      localId: String(u.localId),
+      email: String(u.email || cleanEmail).trim().toLowerCase(),
+      emailVerified: Boolean(u.emailVerified),
+      displayName: u.displayName ? String(u.displayName) : undefined,
+      disabled: Boolean(u.disabled),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function updateFirebaseAuthUser(
+  uid: string,
+  updates: { password?: string; emailVerified?: boolean; displayName?: string }
+): Promise<boolean> {
+  const cleanUid = String(uid || "").trim();
+  if (!cleanUid) return false;
+  const token = await getFirebaseIdentityAdminToken();
+  if (!token) return false;
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/accounts:update`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          localId: cleanUid,
+          ...(updates.password ? { password: updates.password } : {}),
+          ...(typeof updates.emailVerified === "boolean" ? { emailVerified: updates.emailVerified } : {}),
+          ...(updates.displayName ? { displayName: updates.displayName } : {}),
+        }),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function createFirebaseAuthUser(
+  email: string,
+  password: string,
+  displayName?: string
+): Promise<FirebaseAuthUserSummary | null> {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail || !password) return null;
+  const token = await getFirebaseIdentityAdminToken();
+  if (!token) return null;
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/accounts`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          email: cleanEmail,
+          password,
+          emailVerified: true,
+          ...(displayName ? { displayName } : {}),
+        }),
+      }
+    );
+    if (!res.ok) return null;
+    const u = (await res.json().catch(() => null)) as any;
+    if (!u?.localId) return null;
+    return {
+      localId: String(u.localId),
+      email: cleanEmail,
+      emailVerified: Boolean(u.emailVerified ?? true),
+      displayName: u.displayName ? String(u.displayName) : displayName,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function mintFirebaseCustomToken(
   uid: string,
   claims: Record<string, any> = {}

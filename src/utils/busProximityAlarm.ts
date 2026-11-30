@@ -102,7 +102,7 @@ export function checkAndTriggerBusProximity(
                 reg.showNotification(title, {
                   body,
                   icon: "/icons/icon-512.png?v=4",
-                  badge: "/icons/badge-monochrome.png?v=4",
+                  badge: "/icons/badge-monochrome.png?v=5",
                   tag: `bus-proximity-${stopName}`,
                   data: { url: "/" },
                 })
