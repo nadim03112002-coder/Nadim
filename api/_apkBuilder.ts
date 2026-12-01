@@ -7,6 +7,7 @@ import {
   upsertServerSecretDoc,
 } from "./_supabaseServer.js";
 import { buildAndroidPackageId, normalizeSchoolDomain } from "../src/utils/schoolDomainUtils.js";
+import { getLatestApkWorkflowYaml } from "./_apkWorkflowTemplate.js";
 
 const WORKFLOW_FILE = "build-android-apk.yml";
 const SECRET_DOC_KEY = "apk_builder_config/global";
@@ -349,19 +350,28 @@ export async function saveApkBuilderConfig(input: {
   const defaultBranch = String(repoMeta?.default_branch || "main").trim() || "main";
   if (!nextBranch) {
     nextBranch = defaultBranch;
+  } else if (nextBranch !== defaultBranch) {
+    const brRes = await githubFetch(
+      testCfg,
+      `/repos/${nextRepo}/branches/${encodeURIComponent(nextBranch)}`
+    ).catch(() => null);
+    if (brRes && brRes.status === 404) {
+      nextBranch = defaultBranch;
+    }
   }
 
-  // 2. Verify build-android-apk.yml workflow exists in that repo
-  const wfRes = await githubFetch(
-    testCfg,
-    `/repos/${nextRepo}/actions/workflows/${WORKFLOW_FILE}`
-  ).catch(() => null);
-  if (wfRes && wfRes.status === 404) {
+  // 2. Verify/auto-sync .github/workflows/build-android-apk.yml on target branch and verify android/ exists
+  const wfCheck = await ensureGithubWorkflowReady(
+    { ...testCfg, branch: nextBranch },
+    nextBranch
+  );
+
+  if (wfCheck.syncError && wfCheck.needsWorkflowSync) {
     return {
       status: 400,
       body: {
         ok: false,
-        error: `Repo "${nextRepo}" me .github/workflows/${WORKFLOW_FILE} file nahi mili. Pehle latest code GitHub par push karein.`,
+        error: `Repo "${nextRepo}" (${nextBranch}) me .github/workflows/${WORKFLOW_FILE} update nahi ho payi: ${wfCheck.syncError}`,
       },
     };
   }
@@ -370,7 +380,7 @@ export async function saveApkBuilderConfig(input: {
   const stored: StoredApkBuilderConfig = {
     token: nextToken,
     repo: nextRepo,
-    branch: nextBranch,
+    branch: wfCheck.branch || nextBranch,
     updatedAt: nowIso,
     updatedBy: input.updatedBy,
   };
@@ -385,7 +395,7 @@ export async function saveApkBuilderConfig(input: {
       rtdbAdminPut(RTDB_ENC_PATH, {
         v: 1,
         repo: nextRepo,
-        branch: nextBranch,
+        branch: stored.branch,
         iv: enc.iv,
         tag: enc.tag,
         ciphertext: enc.ciphertext,
@@ -396,6 +406,14 @@ export async function saveApkBuilderConfig(input: {
   }
   await Promise.allSettled(writes);
 
+  const extraNote = wfCheck.syncedWorkflow
+    ? " (.github/workflows/build-android-apk.yml auto-synced!)"
+    : "";
+  const androidWarn =
+    wfCheck.hasAndroidDir === false
+      ? ` Note: Repo me 'android/' folder abhi nahi mila — APK build chalane se pehle Developer tab se Full Project ZIP upload karein.`
+      : "";
+
   return {
     status: 200,
     body: {
@@ -405,11 +423,170 @@ export async function saveApkBuilderConfig(input: {
       hasRepo: true,
       maskedToken: maskTokenSafe(nextToken),
       repo: nextRepo,
-      branch: nextBranch,
+      branch: stored.branch,
       workflow: WORKFLOW_FILE,
       source: "saved",
-      message: `GitHub APK Builder (${nextRepo} @ ${nextBranch}) verified & connected! Ab 1-click APK build chalega.`,
+      syncedWorkflow: wfCheck.syncedWorkflow,
+      hasAndroidDir: wfCheck.hasAndroidDir,
+      message: `GitHub APK Builder (${nextRepo} @ ${stored.branch}) verified & connected!${extraNote}${androidWarn}`,
     },
+  };
+}
+
+function extractWorkflowDispatchInputs(yamlText: string): Set<string> | null {
+  try {
+    const idx = yamlText.indexOf("workflow_dispatch:");
+    if (idx === -1) return null;
+    const after = yamlText.slice(idx);
+    const jobsIdx = after.search(/\njobs:/);
+    const section = jobsIdx === -1 ? after : after.slice(0, jobsIdx);
+    const matches = [...section.matchAll(/^\s{6}([a-zA-Z0-9_]+):\s*$/gm)].map((m) => m[1]);
+    return matches.length > 0 ? new Set(matches) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function ensureGithubWorkflowReady(
+  cfg: GithubConfig,
+  preferredBranch: string,
+  forceSyncOnDiff = false
+): Promise<{
+  branch: string;
+  syncedWorkflow: boolean;
+  needsWorkflowSync: boolean;
+  syncError?: string;
+  supportedInputs: Set<string> | null;
+  hasAndroidDir: boolean | null;
+}> {
+  let targetBranch = String(preferredBranch || cfg.branch || "main").trim() || "main";
+  let syncedWorkflow = false;
+  let needsWorkflowSync = false;
+  let syncError: string | undefined;
+  let remoteYaml = "";
+
+  // Check branch existence & fallback to repo default branch if preferredBranch doesn't exist
+  try {
+    const repoRes = await githubFetch(cfg, `/repos/${cfg.repo}`);
+    if (repoRes.ok) {
+      const repoMeta = await repoRes.json().catch(() => null);
+      const defaultBranch = String(repoMeta?.default_branch || "main").trim() || "main";
+      const brRes = await githubFetch(
+        cfg,
+        `/repos/${cfg.repo}/branches/${encodeURIComponent(targetBranch)}`
+      );
+      if (brRes.status === 404 && defaultBranch && defaultBranch !== targetBranch) {
+        targetBranch = defaultBranch;
+      }
+    }
+  } catch {}
+
+  // Check android/ project directory presence
+  let hasAndroidDir: boolean | null = null;
+  try {
+    const ktsRes = await githubFetch(
+      cfg,
+      `/repos/${cfg.repo}/contents/android/app/build.gradle.kts?ref=${encodeURIComponent(targetBranch)}`
+    );
+    if (ktsRes.ok) {
+      hasAndroidDir = true;
+    } else if (ktsRes.status === 404) {
+      const grRes = await githubFetch(
+        cfg,
+        `/repos/${cfg.repo}/contents/android/app/build.gradle?ref=${encodeURIComponent(targetBranch)}`
+      );
+      hasAndroidDir = grRes.ok;
+    }
+  } catch {}
+
+  // Read existing workflow file on targetBranch
+  let remoteSha: string | undefined;
+  try {
+    const wfFileRes = await githubFetch(
+      cfg,
+      `/repos/${cfg.repo}/contents/.github/workflows/${WORKFLOW_FILE}?ref=${encodeURIComponent(
+        targetBranch
+      )}`
+    );
+    if (wfFileRes.ok) {
+      const wfFileJson = await wfFileRes.json().catch(() => null);
+      remoteSha = wfFileJson?.sha ? String(wfFileJson.sha) : undefined;
+      if (wfFileJson?.content) {
+        remoteYaml = Buffer.from(String(wfFileJson.content), "base64").toString("utf8");
+      }
+    }
+  } catch {}
+
+  const desiredYaml = getLatestApkWorkflowYaml();
+  const hasDispatch = /(?:^|\n)\s*workflow_dispatch\s*:/m.test(remoteYaml);
+  const hasLatestInputs =
+    remoteYaml.includes("developer_name:") && remoteYaml.includes("callback_url:");
+  const differsFromDesired = remoteYaml.trim() !== desiredYaml.trim();
+  needsWorkflowSync =
+    !remoteYaml || !hasDispatch || !hasLatestInputs || (forceSyncOnDiff && differsFromDesired);
+
+  if (needsWorkflowSync) {
+    try {
+      const putRes = await githubFetch(
+        cfg,
+        `/repos/${cfg.repo}/contents/.github/workflows/${WORKFLOW_FILE}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message: "chore: sync SCHOOL+ Android APK builder workflow (workflow_dispatch)",
+            content: Buffer.from(desiredYaml, "utf8").toString("base64"),
+            branch: targetBranch,
+            ...(remoteSha ? { sha: remoteSha } : {}),
+          }),
+        }
+      );
+      if (putRes.ok) {
+        syncedWorkflow = true;
+        needsWorkflowSync = false;
+        remoteYaml = desiredYaml;
+        await new Promise((r) => setTimeout(r, 2000));
+      } else {
+        const errBody = await putRes.text().catch(() => "");
+        let msg = errBody.slice(0, 140);
+        try {
+          const parsed = JSON.parse(errBody);
+          if (parsed?.message) msg = String(parsed.message);
+        } catch {}
+        syncError = `GitHub status ${putRes.status} (${msg}) — Token me 'workflow' permission zaroori hai.`;
+      }
+    } catch (e: any) {
+      syncError = e?.message || "Workflow auto-sync failed";
+    }
+  }
+
+  // Re-enable workflow if GitHub disabled it due to inactivity
+  try {
+    const wfMetaRes = await githubFetch(
+      cfg,
+      `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}`
+    );
+    if (wfMetaRes.ok) {
+      const wfMeta = await wfMetaRes.json().catch(() => null);
+      if (wfMeta?.state && wfMeta.state !== "active") {
+        await githubFetch(
+          cfg,
+          `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/enable`,
+          { method: "PUT" }
+        );
+        await new Promise((r) => setTimeout(r, 800));
+      }
+    }
+  } catch {}
+
+  const supportedInputs = remoteYaml ? extractWorkflowDispatchInputs(remoteYaml) : null;
+  return {
+    branch: targetBranch,
+    syncedWorkflow,
+    needsWorkflowSync,
+    syncError,
+    supportedInputs,
+    hasAndroidDir,
   };
 }
 
@@ -601,6 +778,15 @@ export async function triggerSchoolApkBuild(input: {
     developer_name: resolvedDeveloperName || "",
   };
 
+  const filterInputs = (supported: Set<string> | null) => {
+    if (!supported || supported.size === 0) return dispatchInputs;
+    const filtered: Record<string, string> = {};
+    for (const [k, v] of Object.entries(dispatchInputs)) {
+      if (supported.has(k)) filtered[k] = v;
+    }
+    return filtered;
+  };
+
   let targetBranch = cfg.branch;
   let dispatchRes = await githubFetch(
     cfg,
@@ -615,30 +801,67 @@ export async function triggerSchoolApkBuild(input: {
     }
   );
 
-  // If branch wasn't explicitly pinned and default branch on GitHub differs (e.g. master vs main), auto-detect and retry
-  if (!dispatchRes.ok && dispatchRes.status === 422 && !cfg.branchExplicit) {
-    try {
-      const repoRes = await githubFetch(cfg, `/repos/${cfg.repo}`);
-      if (repoRes.ok) {
-        const repoMeta = await repoRes.json().catch(() => null);
-        const detectedBranch = String(repoMeta?.default_branch || "").trim();
-        if (detectedBranch && detectedBranch !== targetBranch) {
-          targetBranch = detectedBranch;
-          dispatchRes = await githubFetch(
-            cfg,
-            `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                ref: targetBranch,
-                inputs: dispatchInputs,
-              }),
-            }
-          );
+  // Recover automatically on 404 or 422 (missing workflow_dispatch, outdated workflow, wrong branch, disabled workflow)
+  let workflowSyncNote = "";
+  let androidDirMissing = false;
+  if (!dispatchRes.ok && (dispatchRes.status === 422 || dispatchRes.status === 404)) {
+    const syncState = await ensureGithubWorkflowReady(cfg, targetBranch, true);
+    targetBranch = syncState.branch || targetBranch;
+    if (inMemorySavedBuilderConfig && targetBranch && inMemorySavedBuilderConfig.branch !== targetBranch) {
+      inMemorySavedBuilderConfig = { ...inMemorySavedBuilderConfig, branch: targetBranch };
+    }
+    if (syncState.hasAndroidDir === false) {
+      androidDirMissing = true;
+    }
+    if (syncState.syncError && syncState.needsWorkflowSync) {
+      workflowSyncNote = syncState.syncError;
+    }
+
+    if (!androidDirMissing) {
+      const safeInputs = filterInputs(syncState.supportedInputs);
+      dispatchRes = await githubFetch(
+        cfg,
+        `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ref: targetBranch,
+            inputs: safeInputs,
+          }),
         }
+      );
+
+      // GitHub occasionally needs ~2s extra after pushing a workflow file before dispatches stops returning 422
+      if (!dispatchRes.ok && (dispatchRes.status === 422 || dispatchRes.status === 404) && syncState.syncedWorkflow) {
+        await new Promise((r) => setTimeout(r, 2500));
+        dispatchRes = await githubFetch(
+          cfg,
+          `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ref: targetBranch,
+              inputs: safeInputs,
+            }),
+          }
+        );
       }
-    } catch {}
+    }
+  }
+
+  if (androidDirMissing) {
+    const msg = `GitHub repo (${cfg.repo} @ ${targetBranch}) me 'android/' folder nahi mila. Pehle Developer tab se Full Project ZIP (~33 MB) download karke apne GitHub repo me push karein, phir Build dabayein.`;
+    await persistSchoolApkBuildPatch(schoolId, {
+      apkBuildStatus: "failed",
+      apkBuildError: msg,
+      apkBuildUpdatedAt: new Date().toISOString(),
+    });
+    return {
+      status: 400,
+      body: { ok: false, error: msg },
+    };
   }
 
   if (!dispatchRes.ok) {
@@ -648,14 +871,15 @@ export async function triggerSchoolApkBuild(input: {
       const parsedErr = JSON.parse(errText);
       if (parsedErr?.message) ghMessage = String(parsedErr.message);
     } catch {}
-    const hint =
-      dispatchRes.status === 401 || dispatchRes.status === 403
-        ? " — Check karein ki GITHUB_TOKEN valid hai aur usme 'repo' + 'workflow' permission hai."
-        : dispatchRes.status === 404
-        ? ` — Check karein ki GITHUB_REPO (${cfg.repo}) sahi hai aur .github/workflows/${WORKFLOW_FILE} repo me pushed hai.`
-        : dispatchRes.status === 422
-        ? ` — Branch '${targetBranch}' ya workflow inputs check karein.`
-        : "";
+    const hint = workflowSyncNote
+      ? ` — ${workflowSyncNote}`
+      : dispatchRes.status === 401 || dispatchRes.status === 403
+      ? " — Check karein ki GITHUB_TOKEN valid hai aur usme 'repo' + 'workflow' permission hai."
+      : dispatchRes.status === 404
+      ? ` — Check karein ki GITHUB_REPO (${cfg.repo}) sahi hai aur .github/workflows/${WORKFLOW_FILE} repo me pushed hai.`
+      : dispatchRes.status === 422
+      ? ` — Branch '${targetBranch}' par .github/workflows/${WORKFLOW_FILE} me 'workflow_dispatch:' check karein.`
+      : "";
     await persistSchoolApkBuildPatch(schoolId, {
       apkBuildStatus: "failed",
       apkBuildError: `GitHub dispatch failed (${dispatchRes.status}): ${ghMessage}`,
