@@ -1,21 +1,167 @@
 import crypto from "crypto";
 import { rtdbAdminFetch, rtdbAdminPut } from "./_firebaseAdminAuth.js";
-import { fetchAllSchoolsFromSupabase, upsertSchoolInSupabase } from "./_supabaseServer.js";
+import {
+  fetchAllSchoolsFromSupabase,
+  getServerSecretDoc,
+  upsertSchoolInSupabase,
+  upsertServerSecretDoc,
+} from "./_supabaseServer.js";
 import { buildAndroidPackageId, normalizeSchoolDomain } from "../src/utils/schoolDomainUtils.js";
 
 const WORKFLOW_FILE = "build-android-apk.yml";
+const SECRET_DOC_KEY = "apk_builder_config/global";
+const RTDB_ENC_PATH = "system_config/apk_builder_enc";
+const EPHEMERAL_ENC_FALLBACK = crypto.randomBytes(32).toString("hex");
 
 interface GithubConfig {
   token: string;
   repo: string;
   branch: string;
+  branchExplicit?: boolean;
+  source?: "saved" | "env" | "none";
 }
 
-function getGithubBuilderConfig(): GithubConfig {
+interface StoredApkBuilderConfig {
+  token?: string;
+  repo?: string;
+  branch?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+interface EncryptedBuilderEnvelope {
+  v: 1;
+  repo: string;
+  branch: string;
+  iv: string;
+  tag: string;
+  ciphertext: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+let inMemorySavedBuilderConfig: StoredApkBuilderConfig | null = null;
+
+function getBuilderCipherKey(): { key: Buffer; persistent: boolean } {
+  const base =
+    process.env.OTP_SECRET ||
+    process.env.SESSION_SECRET ||
+    process.env.QR_TOKEN_SECRET ||
+    process.env.FIREBASE_PRIVATE_KEY ||
+    "";
+  return {
+    key: crypto.createHash("sha256").update(`apk_builder_v1:${base || EPHEMERAL_ENC_FALLBACK}`).digest(),
+    persistent: Boolean(base),
+  };
+}
+
+function encryptToken(plain: string): { iv: string; tag: string; ciphertext: string; persistent: boolean } {
+  const { key, persistent } = getBuilderCipherKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    iv: iv.toString("base64url"),
+    tag: tag.toString("base64url"),
+    ciphertext: enc.toString("base64url"),
+    persistent,
+  };
+}
+
+function decryptToken(env?: EncryptedBuilderEnvelope | null): string {
+  try {
+    if (!env?.iv || !env?.tag || !env?.ciphertext) return "";
+    const { key } = getBuilderCipherKey();
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(env.iv, "base64url"));
+    decipher.setAuthTag(Buffer.from(env.tag, "base64url"));
+    return Buffer.concat([
+      decipher.update(Buffer.from(env.ciphertext, "base64url")),
+      decipher.final(),
+    ]).toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
+function maskTokenSafe(token?: string): string {
+  const t = String(token || "").trim();
+  if (!t) return "";
+  if (t.length <= 8) return "••••••••";
+  return `${t.slice(0, 4)}••••${t.slice(-4)}`;
+}
+
+function normalizeGithubRepoSlug(raw: string): string {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  s = s
+    .replace(/^https?:\/\/(www\.)?github\.com\//i, "")
+    .replace(/^git@github\.com:/i, "")
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "");
+  const parts = s.split("/").filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]}/${parts[1]}`;
+  }
+  return s;
+}
+
+function getEnvGithubBuilderConfig(): GithubConfig {
   const token = String(process.env.GITHUB_TOKEN || process.env.GH_ACTIONS_TOKEN || "").trim();
-  const repo = String(process.env.GITHUB_REPO || process.env.GITHUB_REPOSITORY || "").trim();
-  const branch = String(process.env.GITHUB_BRANCH || "main").trim() || "main";
-  return { token, repo, branch };
+  const rawRepo = String(process.env.GITHUB_REPO || process.env.GITHUB_REPOSITORY || "").trim();
+  const repo = normalizeGithubRepoSlug(rawRepo);
+  const explicitBranch = String(process.env.GITHUB_BRANCH || "").trim();
+  return {
+    token,
+    repo,
+    branch: explicitBranch || "main",
+    branchExplicit: Boolean(explicitBranch),
+    source: token && repo ? "env" : "none",
+  };
+}
+
+async function readSavedGithubBuilderConfig(): Promise<StoredApkBuilderConfig | null> {
+  if (inMemorySavedBuilderConfig?.token && inMemorySavedBuilderConfig?.repo) {
+    return inMemorySavedBuilderConfig;
+  }
+  const sbDoc = await getServerSecretDoc<StoredApkBuilderConfig>(SECRET_DOC_KEY).catch(() => null);
+  if (sbDoc && (sbDoc.token || sbDoc.repo)) {
+    inMemorySavedBuilderConfig = sbDoc;
+    return sbDoc;
+  }
+  const rtdbEnc = await rtdbAdminFetch<EncryptedBuilderEnvelope>(RTDB_ENC_PATH).catch(() => null);
+  if (rtdbEnc && rtdbEnc.ciphertext) {
+    const plain = decryptToken(rtdbEnc);
+    if (plain || rtdbEnc.repo) {
+      const resolved: StoredApkBuilderConfig = {
+        token: plain,
+        repo: rtdbEnc.repo || "",
+        branch: rtdbEnc.branch || "",
+        updatedAt: rtdbEnc.updatedAt,
+        updatedBy: rtdbEnc.updatedBy,
+      };
+      inMemorySavedBuilderConfig = resolved;
+      return resolved;
+    }
+  }
+  return inMemorySavedBuilderConfig;
+}
+
+async function resolveGithubBuilderConfig(): Promise<GithubConfig> {
+  const envCfg = getEnvGithubBuilderConfig();
+  const saved = await readSavedGithubBuilderConfig().catch(() => null);
+  const savedToken = String(saved?.token || "").trim();
+  const savedRepo = normalizeGithubRepoSlug(String(saved?.repo || ""));
+  const savedBranch = String(saved?.branch || "").trim();
+
+  const token = savedToken || envCfg.token;
+  const repo = savedRepo || envCfg.repo;
+  const branch = savedBranch || envCfg.branch || "main";
+  const branchExplicit = Boolean(savedBranch || envCfg.branchExplicit);
+  const source: "saved" | "env" | "none" =
+    savedToken || savedRepo ? "saved" : envCfg.token || envCfg.repo ? "env" : "none";
+
+  return { token, repo, branch, branchExplicit, source };
 }
 
 function validateGithubRepoSlug(repo: string): boolean {
@@ -110,17 +256,160 @@ async function persistSchoolApkBuildPatch(schoolId: string, patch: Record<string
   await Promise.allSettled(writes);
 }
 
-export function getApkBuilderStatus() {
-  const cfg = getGithubBuilderConfig();
+export async function getApkBuilderStatus() {
+  const cfg = await resolveGithubBuilderConfig();
   const repoValid = validateGithubRepoSlug(cfg.repo);
-  const configured = Boolean(cfg.token && repoValid);
+  const hasToken = Boolean(cfg.token);
+  const configured = Boolean(hasToken && repoValid);
   return {
     ok: true,
     configured,
-    hasToken: Boolean(cfg.token),
+    hasToken,
+    hasRepo: repoValid,
+    maskedToken: maskTokenSafe(cfg.token),
     repo: repoValid ? cfg.repo : "",
     branch: cfg.branch,
     workflow: WORKFLOW_FILE,
+    source: cfg.source || "none",
+  };
+}
+
+export async function saveApkBuilderConfig(input: {
+  token?: string;
+  repo?: string;
+  branch?: string;
+  updatedBy?: string;
+}) {
+  const existing = await resolveGithubBuilderConfig();
+  const nextToken = String(input.token || "").trim() || existing.token;
+  const nextRepo = normalizeGithubRepoSlug(String(input.repo || "").trim() || existing.repo);
+  let nextBranch = String(input.branch || "").trim();
+
+  if (!nextRepo || !validateGithubRepoSlug(nextRepo)) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: "Valid GitHub Repository likhein (jaise: username/repo-name ya full GitHub URL).",
+      },
+    };
+  }
+  if (!nextToken) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: "GitHub Personal Access Token (workflow permission ke saath) daalein.",
+      },
+    };
+  }
+
+  const testCfg: GithubConfig = {
+    token: nextToken,
+    repo: nextRepo,
+    branch: nextBranch || "main",
+  };
+
+  // 1. Verify token & repository access on GitHub
+  const repoRes = await githubFetch(testCfg, `/repos/${nextRepo}`).catch(() => null);
+  if (!repoRes) {
+    return {
+      status: 502,
+      body: { ok: false, error: "GitHub API se connection nahi ho paya. Internet/network check karein." },
+    };
+  }
+  if (repoRes.status === 401) {
+    return {
+      status: 400,
+      body: { ok: false, error: "GitHub Token invalid ya expired hai. Naya token generate karke daalein." },
+    };
+  }
+  if (repoRes.status === 403 || repoRes.status === 404) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: `Repository "${nextRepo}" accessible nahi hai (${repoRes.status}). Repo ka naam aur token ki 'workflow'/'repo' permission check karein.`,
+      },
+    };
+  }
+
+  const oauthScopes = String(repoRes.headers.get("x-oauth-scopes") || "").toLowerCase();
+  if (oauthScopes && !oauthScopes.includes("workflow")) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: `Is GitHub Token me 'workflow' scope nahi hai (current scopes: ${oauthScopes}). Token banate waqt 'workflow' box zaroor tick karein.`,
+      },
+    };
+  }
+
+  const repoMeta = await repoRes.json().catch(() => null);
+  const defaultBranch = String(repoMeta?.default_branch || "main").trim() || "main";
+  if (!nextBranch) {
+    nextBranch = defaultBranch;
+  }
+
+  // 2. Verify build-android-apk.yml workflow exists in that repo
+  const wfRes = await githubFetch(
+    testCfg,
+    `/repos/${nextRepo}/actions/workflows/${WORKFLOW_FILE}`
+  ).catch(() => null);
+  if (wfRes && wfRes.status === 404) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: `Repo "${nextRepo}" me .github/workflows/${WORKFLOW_FILE} file nahi mili. Pehle latest code GitHub par push karein.`,
+      },
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const stored: StoredApkBuilderConfig = {
+    token: nextToken,
+    repo: nextRepo,
+    branch: nextBranch,
+    updatedAt: nowIso,
+    updatedBy: input.updatedBy,
+  };
+  inMemorySavedBuilderConfig = stored;
+
+  const writes: Promise<any>[] = [
+    upsertServerSecretDoc(SECRET_DOC_KEY, stored).catch(() => false),
+  ];
+  const enc = encryptToken(nextToken);
+  if (enc.persistent) {
+    writes.push(
+      rtdbAdminPut(RTDB_ENC_PATH, {
+        v: 1,
+        repo: nextRepo,
+        branch: nextBranch,
+        iv: enc.iv,
+        tag: enc.tag,
+        ciphertext: enc.ciphertext,
+        updatedAt: nowIso,
+        updatedBy: input.updatedBy,
+      } satisfies EncryptedBuilderEnvelope).catch(() => false)
+    );
+  }
+  await Promise.allSettled(writes);
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      configured: true,
+      hasToken: true,
+      hasRepo: true,
+      maskedToken: maskTokenSafe(nextToken),
+      repo: nextRepo,
+      branch: nextBranch,
+      workflow: WORKFLOW_FILE,
+      source: "saved",
+      message: `GitHub APK Builder (${nextRepo} @ ${nextBranch}) verified & connected! Ab 1-click APK build chalega.`,
+    },
   };
 }
 
@@ -174,6 +463,7 @@ export async function saveSchoolApkDeveloperName(input: {
     body: {
       ok: true,
       apkDeveloperName: cleanDev,
+      developerName: cleanDev,
       message: cleanDev
         ? `APK Developer Credit "${cleanDev}" saved!`
         : "APK Developer Credit reset to default (NADIM ANWAR).",
@@ -188,6 +478,7 @@ export async function triggerSchoolApkBuild(input: {
   customDomain?: string;
   applicationId?: string;
   logoUrl?: string;
+  schoolLogoUrl?: string;
   developerName?: string;
   isSuperAdminCaller?: boolean;
   versionName?: string;
@@ -199,15 +490,20 @@ export async function triggerSchoolApkBuild(input: {
     return { status: 400, body: { ok: false, error: "schoolId is required" } };
   }
 
-  const cfg = getGithubBuilderConfig();
+  const cfg = await resolveGithubBuilderConfig();
   if (!cfg.token || !validateGithubRepoSlug(cfg.repo)) {
+    const missingParts = [
+      !cfg.token ? "GITHUB_TOKEN" : "",
+      !validateGithubRepoSlug(cfg.repo) ? "GITHUB_REPO (username/repo)" : "",
+    ].filter(Boolean);
     return {
       status: 503,
       body: {
         ok: false,
         configured: false,
-        error:
-          "Auto APK Builder server par configure nahi hai. Vercel Env me GITHUB_TOKEN aur GITHUB_REPO (e.g. username/repo) add karein.",
+        hasToken: Boolean(cfg.token),
+        hasRepo: validateGithubRepoSlug(cfg.repo),
+        error: `Auto APK Builder configure nahi hai (${missingParts.join(" & ")} missing). Neeche GitHub Repo & Token save karein ya Vercel Env me add karein.`,
       },
     };
   }
@@ -255,7 +551,9 @@ export async function triggerSchoolApkBuild(input: {
   ).trim();
 
   // Resolve public HTTPS URL for school logo so GitHub runner can fetch and render launcher icon
-  const rawLogo = String(input.logoUrl || profile.logoUrl || "").trim();
+  const rawLogo = String(
+    input.logoUrl || input.schoolLogoUrl || profile.logoUrl || profile.websiteConfig?.logoUrl || ""
+  ).trim();
   let schoolLogoUrl = "";
   if (rawLogo) {
     if (
@@ -289,43 +587,85 @@ export async function triggerSchoolApkBuild(input: {
     createdAt: new Date().toISOString(),
   });
 
-  const dispatchRes = await githubFetch(
+  const dispatchInputs = {
+    school_id: schoolId,
+    school_name: schoolName,
+    school_code: cleanDomain ? "" : schoolCode || schoolId,
+    application_id: applicationId,
+    app_base_url: appBaseUrl,
+    school_logo_url: schoolLogoUrl,
+    version_name: nextVersionName,
+    version_code: String(nextVersionCode),
+    callback_url: callbackUrl,
+    job_id: jobId,
+    developer_name: resolvedDeveloperName || "",
+  };
+
+  let targetBranch = cfg.branch;
+  let dispatchRes = await githubFetch(
     cfg,
     `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        ref: cfg.branch,
-        inputs: {
-          school_id: schoolId,
-          school_name: schoolName,
-          school_code: cleanDomain ? "" : schoolCode || schoolId,
-          application_id: applicationId,
-          app_base_url: appBaseUrl,
-          school_logo_url: schoolLogoUrl,
-          version_name: nextVersionName,
-          version_code: String(nextVersionCode),
-          callback_url: callbackUrl,
-          job_id: jobId,
-          developer_name: resolvedDeveloperName || "",
-        },
+        ref: targetBranch,
+        inputs: dispatchInputs,
       }),
     }
   );
 
+  // If branch wasn't explicitly pinned and default branch on GitHub differs (e.g. master vs main), auto-detect and retry
+  if (!dispatchRes.ok && dispatchRes.status === 422 && !cfg.branchExplicit) {
+    try {
+      const repoRes = await githubFetch(cfg, `/repos/${cfg.repo}`);
+      if (repoRes.ok) {
+        const repoMeta = await repoRes.json().catch(() => null);
+        const detectedBranch = String(repoMeta?.default_branch || "").trim();
+        if (detectedBranch && detectedBranch !== targetBranch) {
+          targetBranch = detectedBranch;
+          dispatchRes = await githubFetch(
+            cfg,
+            `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                ref: targetBranch,
+                inputs: dispatchInputs,
+              }),
+            }
+          );
+        }
+      }
+    } catch {}
+  }
+
   if (!dispatchRes.ok) {
     const errText = await dispatchRes.text().catch(() => "");
+    let ghMessage = errText.slice(0, 180);
+    try {
+      const parsedErr = JSON.parse(errText);
+      if (parsedErr?.message) ghMessage = String(parsedErr.message);
+    } catch {}
+    const hint =
+      dispatchRes.status === 401 || dispatchRes.status === 403
+        ? " — Check karein ki GITHUB_TOKEN valid hai aur usme 'repo' + 'workflow' permission hai."
+        : dispatchRes.status === 404
+        ? ` — Check karein ki GITHUB_REPO (${cfg.repo}) sahi hai aur .github/workflows/${WORKFLOW_FILE} repo me pushed hai.`
+        : dispatchRes.status === 422
+        ? ` — Branch '${targetBranch}' ya workflow inputs check karein.`
+        : "";
     await persistSchoolApkBuildPatch(schoolId, {
       apkBuildStatus: "failed",
-      apkBuildError: `GitHub dispatch failed (${dispatchRes.status})`,
+      apkBuildError: `GitHub dispatch failed (${dispatchRes.status}): ${ghMessage}`,
       apkBuildUpdatedAt: new Date().toISOString(),
     });
     return {
       status: 502,
       body: {
         ok: false,
-        error: `GitHub APK build start nahi ho paya (${dispatchRes.status}): ${errText.slice(0, 180)}`,
+        error: `GitHub APK build start nahi ho paya (${dispatchRes.status}): ${ghMessage}${hint}`,
       },
     };
   }
@@ -338,7 +678,7 @@ export async function triggerSchoolApkBuild(input: {
     const runsRes = await githubFetch(
       cfg,
       `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/runs?per_page=3&branch=${encodeURIComponent(
-        cfg.branch
+        targetBranch
       )}`
     );
     if (runsRes.ok) {
@@ -388,13 +728,16 @@ export async function syncSchoolApkBuildStatus(schoolId: string) {
   const profile =
     (await rtdbAdminFetch<Record<string, any>>(`schools_profiles/${cleanId}`).catch(() => null)) || {};
 
-  const cfg = getGithubBuilderConfig();
+  const cfg = await resolveGithubBuilderConfig();
   if (!cfg.token || !validateGithubRepoSlug(cfg.repo)) {
+    const fallbackStatus = profile.apkBuildStatus || (profile.websiteConfig?.customApkUrl ? "ready" : "idle");
     return {
       status: 200,
       body: {
         ok: true,
-        status: profile.apkBuildStatus || (profile.websiteConfig?.customApkUrl ? "ready" : "idle"),
+        configured: false,
+        status: fallbackStatus,
+        buildStatus: fallbackStatus,
         apkUrl: profile.websiteConfig?.customApkUrl || profile.erpAppUrl || "",
         runUrl: profile.apkBuildRunUrl || "",
         error: profile.apkBuildError || "",
@@ -423,6 +766,7 @@ export async function syncSchoolApkBuildStatus(schoolId: string) {
           body: {
             ok: true,
             status: "failed",
+            buildStatus: "failed",
             error: errMsg,
             runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
           },
@@ -466,6 +810,7 @@ export async function syncSchoolApkBuildStatus(schoolId: string) {
               body: {
                 ok: true,
                 status: "ready",
+                buildStatus: "ready",
                 apkUrl,
                 fileName,
                 runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
@@ -481,6 +826,7 @@ export async function syncSchoolApkBuildStatus(schoolId: string) {
           body: {
             ok: true,
             status: "building",
+            buildStatus: "building",
             runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
           },
         };
@@ -488,11 +834,13 @@ export async function syncSchoolApkBuildStatus(schoolId: string) {
     }
   }
 
+  const finalStatus = profile.apkBuildStatus || (profile.websiteConfig?.customApkUrl ? "ready" : "idle");
   return {
     status: 200,
     body: {
       ok: true,
-      status: profile.apkBuildStatus || (profile.websiteConfig?.customApkUrl ? "ready" : "idle"),
+      status: finalStatus,
+      buildStatus: finalStatus,
       apkUrl: profile.websiteConfig?.customApkUrl || profile.erpAppUrl || "",
       runUrl: profile.apkBuildRunUrl || "",
       error: profile.apkBuildError || "",
@@ -530,7 +878,7 @@ export async function handleApkBuildWebhook(req: any) {
     }
   }
 
-  const cfg = getGithubBuilderConfig();
+  const cfg = await resolveGithubBuilderConfig();
   let resolvedApkUrl =
     isSafeHttpsUrl(incomingApkUrl) && incomingApkUrl.startsWith("https://github.com/")
       ? incomingApkUrl

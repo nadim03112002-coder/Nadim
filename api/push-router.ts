@@ -100,6 +100,7 @@ import {
 import {
   getApkBuilderStatus,
   handleApkBuildWebhook,
+  saveApkBuilderConfig,
   saveSchoolApkDeveloperName,
   syncSchoolApkBuildStatus,
   triggerSchoolApkBuild,
@@ -1003,7 +1004,21 @@ export default async function handler(req: any, res: any) {
       if (!allowed) {
         return res.status(403).json({ ok: false, error: "Only School Admin or Super Admin can inspect APK builder" });
       }
-      return res.status(200).json(getApkBuilderStatus());
+      return res.status(200).json(await getApkBuilderStatus());
+    }
+
+    if (method === "POST" && rawPath === "school-apk/builder-config") {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous || !caller.isSuperAdmin) {
+        return res.status(403).json({ ok: false, error: "Only Super Admin can configure GitHub APK Builder" });
+      }
+      const result = await saveApkBuilderConfig({
+        token: req.body?.token,
+        repo: req.body?.repo,
+        branch: req.body?.branch,
+        updatedBy: caller.email || caller.uid,
+      });
+      return res.status(result.status).json(result.body);
     }
 
     if (method === "POST" && rawPath === "school-apk/trigger-build") {

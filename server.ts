@@ -104,6 +104,7 @@ import {
 import {
   getApkBuilderStatus,
   handleApkBuildWebhook,
+  saveApkBuilderConfig,
   saveSchoolApkDeveloperName,
   syncSchoolApkBuildStatus,
   triggerSchoolApkBuild,
@@ -2476,14 +2477,42 @@ async function startServer() {
     }
   });
 
-  // Dev-only Source Code ZIP export endpoint (restricted to loopback + SuperAdmin)
-  app.get("/api/export-source-zip", async (req, res) => {
-    const remoteIp = String(req.socket?.remoteAddress || req.ip || "").trim();
-    const isLoopback =
-      remoteIp === "127.0.0.1" || remoteIp === "::1" || remoteIp === "::ffff:127.0.0.1";
+  // Dev-only Source Code ZIP export endpoint (restricted to authenticated SuperAdmin in dev)
+  const devSourceZipTokens = new Map<string, number>();
+
+  app.post("/api/export-source-zip-link", async (req, res) => {
+    if (isProduction) {
+      return res.status(403).json({ ok: false, error: "Source export is disabled in production" });
+    }
     const caller = await authenticateRequest(req);
-    if (isProduction || !isLoopback || !caller?.isSuperAdmin) {
-      return res.status(403).json({ error: "Source export is restricted to local SuperAdmin in dev" });
+    if (!caller || caller.isAnonymous || !caller.isSuperAdmin) {
+      return res.status(403).json({ ok: false, error: "Only SuperAdmin can generate source ZIP link" });
+    }
+    const now = Date.now();
+    for (const [k, exp] of devSourceZipTokens.entries()) {
+      if (exp < now) devSourceZipTokens.delete(k);
+    }
+    const dlToken = crypto.randomBytes(24).toString("hex");
+    devSourceZipTokens.set(dlToken, now + 15 * 60 * 1000);
+    const origin = getServerRequestOrigin(req);
+    return res.status(200).json({
+      ok: true,
+      expiresInMinutes: 15,
+      fullUrl: `${origin}/api/export-source-zip?dlToken=${encodeURIComponent(dlToken)}`,
+      liteUrl: `${origin}/api/export-source-zip?dlToken=${encodeURIComponent(dlToken)}&lite=1`,
+    });
+  });
+
+  app.get("/api/export-source-zip", async (req, res) => {
+    if (isProduction) {
+      return res.status(403).json({ error: "Source export is disabled in production" });
+    }
+    const dlToken = String(req.query?.dlToken || "").trim();
+    const tokenExpiry = dlToken ? devSourceZipTokens.get(dlToken) : undefined;
+    const hasValidDlToken = Boolean(tokenExpiry && Date.now() <= tokenExpiry);
+    const caller = hasValidDlToken ? null : await authenticateRequest(req);
+    if (!hasValidDlToken && (!caller || caller.isAnonymous || !caller.isSuperAdmin)) {
+      return res.status(403).json({ error: "Source export is restricted to SuperAdmin in dev" });
     }
     try {
       const liteMode = req.query?.lite === "1";
@@ -2557,19 +2586,19 @@ async function startServer() {
           ? `school-plus-full-${dateTag}.zip`
           : `school-plus-source-${dateTag}.zip`;
 
+      const zipBuffer = await zip.generateAsync({
+        type: "nodebuffer",
+        compression: "DEFLATE",
+        compressionOptions: { level: 1 },
+      });
+
       res.setHeader("Content-Type", "application/zip");
+      res.setHeader("Content-Length", String(zipBuffer.length));
       res.setHeader(
         "Content-Disposition",
         `attachment; filename="${zipName}"`
       );
-
-      const stream = zip.generateNodeStream({
-        type: "nodebuffer",
-        streamFiles: true,
-        compression: "DEFLATE",
-        compressionOptions: { level: 1 },
-      });
-      stream.pipe(res);
+      return res.status(200).send(zipBuffer);
     } catch (err: any) {
       console.error("[Server] Source ZIP export failed:", err);
       if (!res.headersSent) {
@@ -2792,9 +2821,27 @@ async function startServer() {
       if (!allowed) {
         return res.status(403).json({ ok: false, error: "Only School Admin or Super Admin can inspect APK builder" });
       }
-      return res.status(200).json(getApkBuilderStatus());
+      return res.status(200).json(await getApkBuilderStatus());
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Failed to inspect APK builder" });
+    }
+  });
+
+  app.post("/api/school-apk/builder-config", async (req, res) => {
+    try {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous || !caller.isSuperAdmin) {
+        return res.status(403).json({ ok: false, error: "Only Super Admin can configure GitHub APK Builder" });
+      }
+      const result = await saveApkBuilderConfig({
+        token: req.body?.token,
+        repo: req.body?.repo,
+        branch: req.body?.branch,
+        updatedBy: caller.email || caller.uid,
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to save GitHub APK Builder config" });
     }
   });
 

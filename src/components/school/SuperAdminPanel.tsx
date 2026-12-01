@@ -1357,6 +1357,16 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
   const [apkSyncing, setApkSyncing] = useState(false);
   const [apkBuildFeedback, setApkBuildFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const [apkBuilderConfigured, setApkBuilderConfigured] = useState<boolean | null>(null);
+  const [apkBuilderMissing, setApkBuilderMissing] = useState<{ hasToken: boolean; hasRepo: boolean } | null>(null);
+  const [ghRepoInput, setGhRepoInput] = useState("");
+  const [ghTokenInput, setGhTokenInput] = useState("");
+  const [ghBranchInput, setGhBranchInput] = useState("main");
+  const [ghMaskedToken, setGhMaskedToken] = useState("");
+  const [showGhToken, setShowGhToken] = useState(false);
+  const [savingGhConfig, setSavingGhConfig] = useState(false);
+  const [showGhConfigForm, setShowGhConfigForm] = useState(false);
+  const [generatingZipLink, setGeneratingZipLink] = useState(false);
+  const [sourceZipLinks, setSourceZipLinks] = useState<{ fullUrl: string; liteUrl: string; expiresInMinutes?: number } | null>(null);
   const [manageVideoUploading, setManageVideoUploading] = useState<"first" | "repeat" | null>(null);
   const [manageVideoProgress, setManageVideoProgress] = useState(0);
 
@@ -1486,7 +1496,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
               toast.success(payload.message || "Native Android APK build automatically started!");
             } else {
               await updateSchool(school.id, { apkBuildStatus: "idle" }).catch(() => {});
-              toast.info(payload?.message || "School created! Connect GITHUB_TOKEN in Vercel env to auto-build APKs.");
+              toast.info(payload?.error || payload?.message || "School created! Connect GitHub Token & Repo in Manage School to auto-build APKs.");
             }
           })
           .catch(() => {
@@ -1546,6 +1556,14 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
       .then((data) => {
         if (typeof data?.configured === "boolean") {
           setApkBuilderConfigured(data.configured);
+          setApkBuilderMissing({
+            hasToken: Boolean(data.hasToken),
+            hasRepo: Boolean(data.hasRepo ?? data.repo),
+          });
+          if (data.repo) setGhRepoInput(data.repo);
+          if (data.branch) setGhBranchInput(data.branch);
+          if (data.maskedToken) setGhMaskedToken(data.maskedToken);
+          setShowGhConfigForm(!data.configured);
         }
       })
       .catch(() => {});
@@ -1635,6 +1653,66 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
     }
   };
 
+  const handleSaveGithubBuilderConfig = async () => {
+    setSavingGhConfig(true);
+    setApkBuildFeedback(null);
+    try {
+      const res = await authFetch("/api/school-apk/builder-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          repo: ghRepoInput.trim(),
+          token: ghTokenInput.trim() || undefined,
+          branch: ghBranchInput.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        const errMsg = data?.error || data?.message || "GitHub APK Builder save/verify nahi ho paya.";
+        setApkBuildFeedback({ ok: false, msg: errMsg });
+        toast.error(errMsg);
+      } else {
+        setApkBuilderConfigured(true);
+        setApkBuilderMissing({ hasToken: true, hasRepo: true });
+        if (data.repo) setGhRepoInput(data.repo);
+        if (data.branch) setGhBranchInput(data.branch);
+        if (data.maskedToken) setGhMaskedToken(data.maskedToken);
+        setGhTokenInput("");
+        setShowGhConfigForm(false);
+        setApkBuildFeedback({ ok: true, msg: data.message || "GitHub APK Builder verified & connected!" });
+        toast.success(data.message || "GitHub APK Builder connected!");
+      }
+    } catch (e: any) {
+      const msg = e?.message || "Network error saving GitHub config.";
+      setApkBuildFeedback({ ok: false, msg });
+      toast.error(msg);
+    } finally {
+      setSavingGhConfig(false);
+    }
+  };
+
+  const handleGenerateSourceZipLink = async () => {
+    setGeneratingZipLink(true);
+    try {
+      const res = await authFetch("/api/export-source-zip-link", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.fullUrl) {
+        toast.error(data?.error || data?.message || "ZIP link sirf dev server par ban sakta hai.");
+      } else {
+        setSourceZipLinks({
+          fullUrl: data.fullUrl,
+          liteUrl: data.liteUrl,
+          expiresInMinutes: data.expiresInMinutes || 15,
+        });
+        toast.success("Source Code ZIP link taiyaar hai! (15 min valid)");
+      }
+    } catch (e: any) {
+      toast.error(e?.message || "Failed to generate ZIP link.");
+    } finally {
+      setGeneratingZipLink(false);
+    }
+  };
+
   const handleSaveSchoolApkDeveloperName = async () => {
     if (!selectedSchool) return;
     setSavingApkDevName(true);
@@ -1649,9 +1727,9 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
-        toast.error(data?.message || "Developer name save nahi ho paya.");
+        toast.error(data?.error || data?.message || "Developer name save nahi ho paya.");
       } else {
-        const cleanDev = data.developerName || "";
+        const cleanDev = data.apkDeveloperName ?? data.developerName ?? "";
         setManageApkDeveloperName(cleanDev);
         setSelectedSchool(prev => prev ? { ...prev, apkDeveloperName: cleanDev } : null);
         setSchools(prev => prev.map(sc => sc.id === selectedSchool.id ? { ...sc, apkDeveloperName: cleanDev } : sc));
@@ -1679,6 +1757,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         schoolName: schoolObj.name,
         schoolId: schoolObj.id,
       });
+      const resolvedLogo = schoolObj.logoUrl || schoolObj.websiteConfig?.logoUrl || "";
       const res = await authFetch("/api/school-apk/trigger-build", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1688,13 +1767,21 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
           schoolCode: schoolObj.code,
           customDomain: cleanDomain,
           applicationId: cleanPkg,
-          schoolLogoUrl: schoolObj.logoUrl || schoolObj.websiteConfig?.logoUrl || "",
+          logoUrl: resolvedLogo,
+          schoolLogoUrl: resolvedLogo,
           developerName: (manageApkDeveloperName || schoolObj.apkDeveloperName || "").trim(),
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
-        setApkBuildFeedback({ ok: false, msg: data?.message || "Could not dispatch APK build." });
+        if (data?.configured === false) {
+          setApkBuilderConfigured(false);
+          setApkBuilderMissing({
+            hasToken: Boolean(data.hasToken),
+            hasRepo: Boolean(data.hasRepo),
+          });
+        }
+        setApkBuildFeedback({ ok: false, msg: data?.error || data?.message || "Could not dispatch APK build." });
       } else {
         setApkBuildFeedback({ ok: true, msg: data.message || "Native APK build queued on GitHub Actions!" });
         setSelectedSchool(prev => prev ? {
@@ -1724,11 +1811,12 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
-        setApkBuildFeedback({ ok: false, msg: data?.message || "Failed to sync build status." });
+        setApkBuildFeedback({ ok: false, msg: data?.error || data?.message || "Failed to sync build status." });
       } else {
+        const nextStatus = data.status || data.buildStatus;
         setSelectedSchool(prev => prev ? {
           ...prev,
-          apkBuildStatus: data.buildStatus || prev.apkBuildStatus,
+          apkBuildStatus: nextStatus || prev.apkBuildStatus,
           apkBuildRunId: data.runId || prev.apkBuildRunId,
           apkBuildRunUrl: data.runUrl || prev.apkBuildRunUrl,
           apkBuildError: data.error || "",
@@ -1738,10 +1826,10 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
           } : {}),
         } : null);
         setApkBuildFeedback({
-          ok: data.buildStatus !== "failed",
+          ok: nextStatus !== "failed",
           msg: data.apkUrl
             ? `APK Ready! Download link automatically saved: ${data.apkUrl}`
-            : data.error || `Current build status: ${data.buildStatus || "building"}`,
+            : data.error || `Current build status: ${nextStatus || "idle"}`,
         });
       }
     } catch (e: any) {
@@ -2272,22 +2360,100 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                   <Smartphone className="w-3.5 h-3.5 text-emerald-600" />
                   <span>3. Automated Native Android APK</span>
                 </div>
-                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${
-                  s.apkBuildStatus === "ready"
-                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"
-                    : s.apkBuildStatus === "building" || s.apkBuildStatus === "queued"
-                    ? "bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300"
-                    : s.apkBuildStatus === "failed"
-                    ? "bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-300"
-                    : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
-                }`}>
-                  {s.apkBuildStatus || (s.websiteConfig?.customApkUrl || s.erpAppUrl ? "ready" : "idle")}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowGhConfigForm(v => !v)}
+                    className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-white/80 dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer"
+                  >
+                    {showGhConfigForm ? "Hide GitHub Setup" : apkBuilderConfigured ? `GitHub: ${ghRepoInput || "Connected"}` : "Setup GitHub"}
+                  </button>
+                  <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${
+                    s.apkBuildStatus === "ready"
+                      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"
+                      : s.apkBuildStatus === "building" || s.apkBuildStatus === "queued"
+                      ? "bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300"
+                      : s.apkBuildStatus === "failed"
+                      ? "bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-300"
+                      : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                  }`}>
+                    {s.apkBuildStatus || (s.websiteConfig?.customApkUrl || s.erpAppUrl ? "ready" : "idle")}
+                  </span>
+                </div>
               </div>
 
-              {apkBuilderConfigured === false && (
-                <div className="text-[11px] p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200">
-                  Add <code className="font-mono font-bold">GITHUB_TOKEN</code> &amp; <code className="font-mono font-bold">GITHUB_REPO</code> to Vercel Environment Variables for 1-click APK builds.
+              {(apkBuilderConfigured === false || showGhConfigForm) && (
+                <div className="p-2.5 rounded-lg bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-100 space-y-2">
+                  <div className="text-[11px] font-bold flex items-center justify-between gap-2">
+                    <span>
+                      GitHub Cloud APK Builder {apkBuilderConfigured ? "(Connected)" : "(No .env Edit Needed)"}
+                    </span>
+                    {apkBuilderMissing && !apkBuilderConfigured && (
+                      <span className="text-[10px] font-normal text-amber-700 dark:text-amber-300">
+                        {!apkBuilderMissing.hasToken && "Token missing"}
+                        {!apkBuilderMissing.hasToken && !apkBuilderMissing.hasRepo && " • "}
+                        {!apkBuilderMissing.hasRepo && "Repo missing"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-0.5">
+                        GitHub Repo (username/repo ya URL)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. nadim/school-plus"
+                        value={ghRepoInput}
+                        onChange={e => setGhRepoInput(e.target.value)}
+                        className="w-full px-2.5 py-1.5 border dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-white text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-0.5">
+                        Branch (blank = auto-detect)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="main"
+                        value={ghBranchInput}
+                        onChange={e => setGhBranchInput(e.target.value)}
+                        className="w-full px-2.5 py-1.5 border dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-white text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-600 dark:text-slate-300 block mb-0.5">
+                      GitHub Token (Classic PAT with <code className="font-mono">workflow</code> tick)
+                    </label>
+                    <div className="relative flex gap-2">
+                      <div className="relative flex-1">
+                        <input
+                          type={showGhToken ? "text" : "password"}
+                          placeholder={ghMaskedToken ? `Saved (${ghMaskedToken}) — naya daalna ho toh likhein` : "ghp_xxxxxxxxxxxxxxxxxxxx"}
+                          value={ghTokenInput}
+                          onChange={e => setGhTokenInput(e.target.value)}
+                          className="w-full px-2.5 py-1.5 pr-8 border dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-white text-xs font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowGhToken(v => !v)}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        >
+                          {showGhToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSaveGithubBuilderConfig}
+                        disabled={savingGhConfig}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold disabled:opacity-60 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        {savingGhConfig ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle className="w-3 h-3" />}
+                        <span>{savingGhConfig ? "Verifying..." : "Save & Verify"}</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -3088,6 +3254,73 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                   </div>
                 </div>
               </div>
+            </div>
+
+            {/* Project Source Code (.ZIP) Download & Direct Link */}
+            <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 shadow-sm space-y-3 text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-sm font-black text-slate-800 dark:text-white flex items-center gap-2">
+                    <Download className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <span>Project Source Code (.ZIP) Download Link</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Updated code ko GitHub/Vercel par upload karne ke liye direct `.zip` link generate karein (15 min valid, `.env`/secrets excluded).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGenerateSourceZipLink}
+                  disabled={generatingZipLink}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60 cursor-pointer"
+                >
+                  {generatingZipLink ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                  <span>{generatingZipLink ? "Generating Link..." : "Generate ZIP Link"}</span>
+                </button>
+              </div>
+
+              {sourceZipLinks && (
+                <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-700">
+                  {[
+                    { label: "Full Project ZIP (~33 MB — All Code + Face Attendance Models/WASM + Android)", url: sourceZipLinks.fullUrl },
+                    { label: "Lite Source ZIP (~7 MB — Fast upload, skips large ML models)", url: sourceZipLinks.liteUrl },
+                  ].map((item) => (
+                    <div key={item.label} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                      <div className="font-bold text-slate-700 dark:text-slate-200">{item.label}</div>
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        <input
+                          type="text"
+                          readOnly
+                          value={item.url}
+                          onFocus={(e) => e.currentTarget.select()}
+                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300"
+                        />
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(item.url);
+                              toast.success("ZIP link copied!");
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold cursor-pointer"
+                          >
+                            Copy Link
+                          </button>
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Download</span>
+                          </a>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

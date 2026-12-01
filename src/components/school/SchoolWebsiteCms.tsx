@@ -355,9 +355,9 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
-        toast.error(data?.message || "Developer name save nahi ho paya.");
+        toast.error(data?.error || data?.message || "Developer name save nahi ho paya.");
       } else {
-        const cleanDev = data.developerName || "";
+        const cleanDev = data.apkDeveloperName ?? data.developerName ?? "";
         setApkDeveloperName(cleanDev);
         onSchoolUpdated?.({ ...school, apkDeveloperName: cleanDev });
         persistActiveSchoolBrand({ id: school.id, developerName: cleanDev });
@@ -378,6 +378,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
     setAutoBuildingApk(true);
     setApkBuildError("");
     try {
+      const resolvedLogo = school.logoUrl || "";
       const res = await authFetch("/api/school-apk/trigger-build", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -387,13 +388,14 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
           schoolCode: school.code,
           customDomain: school.customDomain || "",
           applicationId: school.androidPackageId || `app.lifemaker.${sanitizeAndroidPackageSlug(schoolName || school.name, school.code)}`,
-          schoolLogoUrl: school.logoUrl || "",
+          logoUrl: resolvedLogo,
+          schoolLogoUrl: resolvedLogo,
           ...(canCustomizeApkDeveloper ? { developerName: apkDeveloperName.trim() } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
-        const msg = data?.message || "Auto-build start nahi ho paya.";
+        const msg = data?.error || data?.message || "Auto-build start nahi ho paya.";
         setApkBuildError(msg);
         toast.error(msg);
       } else {
@@ -420,9 +422,10 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok) {
-        toast.error(data?.message || "Build status check failed.");
+        toast.error(data?.error || data?.message || "Build status check failed.");
       } else {
-        if (data.buildStatus) setApkBuildStatus(data.buildStatus);
+        const nextStatus = data.status || data.buildStatus;
+        if (nextStatus) setApkBuildStatus(nextStatus);
         if (data.runUrl) setApkBuildRunUrl(data.runUrl);
         setApkBuildError(data.error || "");
         if (data.apkUrl) {
@@ -442,7 +445,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
           });
           toast.success("Native APK ready hai aur website download link par set ho gaya!");
         } else {
-          toast.info(`Build status: ${data.buildStatus || "building"}`);
+          toast.info(`Build status: ${nextStatus || "idle"}`);
         }
       }
     } catch (e: any) {
