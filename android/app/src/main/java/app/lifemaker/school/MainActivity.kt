@@ -96,14 +96,30 @@ class MainActivity : AppCompatActivity() {
     private var pendingDeviceAdminSyncOnResume: Boolean = false
     private var pendingCallerIdStatusSyncOnResume: Boolean = false
 
-    private val trustedInternalHosts = setOf(
-        "lmps27.vercel.app",
-        "accounts.google.com",
-        "nst2512-6a2e4.firebaseapp.com",
-        "apis.google.com",
-        "checkout.razorpay.com",
-        "api.razorpay.com"
-    )
+    private val appBaseHost: String by lazy {
+        val parsed = try {
+            Uri.parse(BuildConfig.APP_BASE_URL).host?.lowercase(Locale.US)
+        } catch (_: Exception) {
+            null
+        }
+        if (!parsed.isNullOrBlank()) parsed else "lmps27.vercel.app"
+    }
+
+    private fun isTrustedAppHost(host: String?): Boolean {
+        val clean = host?.trim()?.lowercase(Locale.US) ?: return false
+        return clean == appBaseHost
+    }
+
+    private val trustedInternalHosts: Set<String> by lazy {
+        setOf(
+            appBaseHost,
+            "accounts.google.com",
+            "nst2512-6a2e4.firebaseapp.com",
+            "apis.google.com",
+            "checkout.razorpay.com",
+            "api.razorpay.com"
+        )
+    }
 
     private var lastBatteryLevel: Int = -1
     private var lastBatteryCharging: Boolean = false
@@ -389,7 +405,12 @@ class MainActivity : AppCompatActivity() {
             findViewById(R.id.splashLetterPlus)
         )
         val retryButton = findViewById<Button>(R.id.retryButton)
+        findViewById<TextView>(R.id.splashDeveloperCredit)?.let { devView ->
+            val devName = BuildConfig.DEVELOPER_NAME.trim().ifBlank { "NADIM ANWAR" }
+            devView.text = "DEVELOPED BY ${devName.uppercase(Locale.US)}"
+        }
 
+        splashOverlay.visibility = View.VISIBLE
         startSplashAnimations()
 
         webAppBridge = WebAppBridge(this)
@@ -402,11 +423,7 @@ class MainActivity : AppCompatActivity() {
             performNativeHaptic("light")
             hasMainFrameError = false
             offlineOverlay.visibility = View.GONE
-            splashOverlay.alpha = 1f
-            splashOverlay.scaleX = 1f
-            splashOverlay.scaleY = 1f
-            splashOverlay.visibility = View.VISIBLE
-            startSplashAnimations()
+            splashOverlay.visibility = View.GONE
             webView.reload()
         }
 
@@ -744,6 +761,11 @@ class MainActivity : AppCompatActivity() {
         if (!dataUri.isNullOrBlank()) {
             return NotificationHelper.sanitizeAppUrl(dataUri)
         }
+        val defaultSchool = BuildConfig.DEFAULT_SCHOOL_CODE.trim()
+        if (defaultSchool.isNotEmpty()) {
+            val sep = if (BuildConfig.APP_BASE_URL.contains("?")) "&" else "?"
+            return "${BuildConfig.APP_BASE_URL}${sep}school=${Uri.encode(defaultSchool)}"
+        }
         return BuildConfig.APP_BASE_URL
     }
 
@@ -787,7 +809,7 @@ class MainActivity : AppCompatActivity() {
                     uri.getQueryParameter("openInChrome") == "1"
 
                 if ((scheme == "https" || scheme == "http") && !wantsChrome && trustedInternalHosts.any { host == it || host.endsWith(".$it") }) {
-                    webAppBridge.isTrustedHostActive = host == "lmps27.vercel.app"
+                    webAppBridge.isTrustedHostActive = isTrustedAppHost(host)
                     return false
                 }
 
@@ -826,7 +848,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 val parsedHost = try { Uri.parse(url).host?.lowercase(Locale.US) } catch (_: Exception) { null }
-                webAppBridge.isTrustedHostActive = parsedHost == "lmps27.vercel.app"
+                webAppBridge.isTrustedHostActive = isTrustedAppHost(parsedHost)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -891,7 +913,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPermissionRequest(request: PermissionRequest?) {
                 if (request == null) return
                 val originHost = request.origin?.host?.lowercase(Locale.US) ?: ""
-                if (originHost != "lmps27.vercel.app") {
+                if (!isTrustedAppHost(originHost)) {
                     request.deny()
                     return
                 }
@@ -935,7 +957,7 @@ class MainActivity : AppCompatActivity() {
                 callback: GeolocationPermissions.Callback?
             ) {
                 val host = try { Uri.parse(origin).host?.lowercase(Locale.US) } catch (_: Exception) { null }
-                callback?.invoke(origin, host == "lmps27.vercel.app", false)
+                callback?.invoke(origin, isTrustedAppHost(host), false)
             }
 
             override fun onShowFileChooser(

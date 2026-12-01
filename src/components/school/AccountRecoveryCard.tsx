@@ -317,10 +317,10 @@ export const AccountRecoveryCard: React.FC<AccountRecoveryCardProps> = ({
 
   return (
     <>
-      <div className={`rounded-2xl border overflow-hidden ${cardBg}`}>
+      <div className={`w-full min-w-0 rounded-2xl border overflow-hidden ${cardBg}`}>
         {/* Top Row: Account Recovery Header + Edit Button */}
-        <div className="px-4 py-4 sm:px-5 flex items-start justify-between gap-3">
-          <div className="flex items-start gap-3 min-w-0">
+        <div className="px-3.5 py-3.5 sm:px-5 sm:py-4 flex items-start justify-between gap-2.5 sm:gap-3 min-w-0">
+          <div className="flex items-start gap-2.5 sm:gap-3 min-w-0 flex-1">
             <div
               className={`w-9 h-9 rounded-xl flex items-center justify-center border shrink-0 mt-0.5 ${
                 isConfigured
@@ -381,12 +381,12 @@ export const AccountRecoveryCard: React.FC<AccountRecoveryCardProps> = ({
         </div>
 
         {/* Recovery Details Hairline Grid */}
-        <div className={`grid grid-cols-1 sm:grid-cols-2 border-t ${dividerColor}`}>
+        <div className={`grid grid-cols-1 sm:grid-cols-2 border-t min-w-0 ${dividerColor}`}>
           {/* Mobile */}
           <button
             type="button"
             onClick={openEditModal}
-            className={`w-full text-left px-4 py-3 sm:px-5 flex items-center justify-between gap-3 border-b sm:border-r transition cursor-pointer ${dividerColor} ${
+            className={`w-full min-w-0 text-left px-3.5 py-3 sm:px-5 flex items-center justify-between gap-2.5 sm:gap-3 border-b sm:border-r transition cursor-pointer ${dividerColor} ${
               isWhite ? "hover:bg-slate-50/80" : "hover:bg-white/[0.03]"
             }`}
           >
@@ -408,7 +408,7 @@ export const AccountRecoveryCard: React.FC<AccountRecoveryCardProps> = ({
           <button
             type="button"
             onClick={openEditModal}
-            className={`w-full text-left px-4 py-3 sm:px-5 flex items-center justify-between gap-3 border-b transition cursor-pointer ${dividerColor} ${
+            className={`w-full min-w-0 text-left px-3.5 py-3 sm:px-5 flex items-center justify-between gap-2.5 sm:gap-3 border-b transition cursor-pointer ${dividerColor} ${
               isWhite ? "hover:bg-slate-50/80" : "hover:bg-white/[0.03]"
             }`}
           >
@@ -430,7 +430,7 @@ export const AccountRecoveryCard: React.FC<AccountRecoveryCardProps> = ({
           <button
             type="button"
             onClick={openEditModal}
-            className={`w-full text-left px-4 py-3 sm:px-5 flex items-center justify-between gap-3 border-b sm:border-b-0 sm:border-r transition cursor-pointer ${dividerColor} ${
+            className={`w-full min-w-0 text-left px-3.5 py-3 sm:px-5 flex items-center justify-between gap-2.5 sm:gap-3 border-b sm:border-b-0 sm:border-r transition cursor-pointer ${dividerColor} ${
               isWhite ? "hover:bg-slate-50/80" : "hover:bg-white/[0.03]"
             }`}
           >
@@ -460,7 +460,7 @@ export const AccountRecoveryCard: React.FC<AccountRecoveryCardProps> = ({
           <button
             type="button"
             onClick={openEditModal}
-            className={`w-full text-left px-4 py-3 sm:px-5 flex items-center justify-between gap-3 transition cursor-pointer ${dividerColor} ${
+            className={`w-full min-w-0 text-left px-3.5 py-3 sm:px-5 flex items-center justify-between gap-2.5 sm:gap-3 transition cursor-pointer ${dividerColor} ${
               isWhite ? "hover:bg-slate-50/80" : "hover:bg-white/[0.03]"
             }`}
           >

@@ -26,9 +26,18 @@ import {
   School as SchoolIcon, Plus, Pause, Play,
   Users, IndianRupee, Settings, X, Zap, Tag, Lock, Eye, EyeOff, Shield, Trash2, Unlock, ArrowLeft,
   CreditCard, CheckCircle, AlertCircle, Clock, ChevronRight, FileText, StickyNote, Calendar, Crown,
-  Bell, Sliders, Smartphone, Check, Sparkles, Camera, Upload, Code2, Globe, Loader2, LogOut, ClipboardCheck, Bug
+  Bell, Sliders, Smartphone, Check, Sparkles, Camera, Upload, Code2, Globe, Loader2, LogOut, ClipboardCheck, Bug,
+  RefreshCw, Mail, Download, ExternalLink, Video
 } from "lucide-react";
 import { toast } from "sonner";
+import {
+  TELEGRAM_MAX_FILE_SIZE_BYTES,
+  resolveTelegramUrl,
+  uploadVideoToTelegram,
+} from "../../services/telegramStorageService";
+import { cacheLoadingVideo, clearCachedLoadingVideo } from "../../utils/loadingVideoCache";
+import { LoadingVideoPreview } from "./LoadingVideoPreview";
+import { persistActiveSchoolBrand } from "../../utils/activeSchoolBrand";
 import { ErrorNoticeBoard } from "../admin/ErrorNoticeBoard";
 import { setErrorLoggerModule } from "../../utils/errorLogger";
 import { compressImageFileToDataUrl } from "../../utils/imageCompression";
@@ -42,6 +51,8 @@ import { useBackHandler } from "../../utils/backNavigation";
 import { ScreenInfoGuideButton } from "./ScreenInfoGuideButton";
 import { LanguageToggleButton } from "./LanguageToggleButton";
 import { QualityTestingChecklistModal, getQaChecklistCompletedCount } from "./QualityTestingChecklistModal";
+import { authFetch } from "../../utils/authFetch";
+import { buildAndroidPackageId, normalizeSchoolDomain } from "../../utils/schoolDomainUtils";
 
 interface Props {
   adminUid: string;
@@ -382,10 +393,10 @@ const SubEditor = ({
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-300">
             {edition === "lite"
-              ? "Default Website + QR Attendance (No Face ID / Tagada Caller)"
+              ? "Personal .APK + Domain + Own Gmail OTP + QR Attendance (Locked: AI Face, Tagada, CMS, Notes, Bus GPS)"
               : edition === "elite"
-              ? "Fee Tagada Caller + Face ID + Custom CMS + 60 Templates"
-              : "Own Domain + Brand Play Store APK + On-Site Training + Agent Option"}
+              ? "Personal .APK + Domain + Gmail OTP + Fee Tagada + AI Face ID + Custom CMS + 60 Layouts + Bus GPS"
+              : "Personal .APK + Play Store AAB + Own .com/.in Domain + Gmail OTP + On-Site Training + Agent Option"}
           </p>
         </div>
         <div>
@@ -523,10 +534,10 @@ const PlanAssigner: React.FC<{
       lastPaidAmount: price,
       paymentNotes:
         edition === "ultra"
-          ? `💎 ULTRA White-Label (2,000+ Std, Unlimited Branches, Own Domain + APK${agentAddOn ? ` + Dedicated Agent Yr ${agentYear}` : ""})`
+          ? `💎 ULTRA White-Label (2,000+ Std, Unlimited Branches, Own .com/.in Domain + Personal .APK + Play Store AAB + Own Gmail OTP${agentAddOn ? ` + Dedicated Agent Yr ${agentYear}` : ""})`
           : edition === "elite"
-          ? `👑 Elite Yearly ${isRenewal ? `Renewal (₹${eliteSlabPricing.renewal.toLocaleString("en-IN")})` : `1st Year (₹${eliteSlabPricing.firstYear.toLocaleString("en-IN")})`} (${effectiveSlab} Std, 3 Branches)`
-          : `⚡ Lite Yearly Active (${effectiveSlab} Std, 1 Branch Max, Default Website + QR Scan)`,
+          ? `👑 Elite Yearly ${isRenewal ? `Renewal (₹${eliteSlabPricing.renewal.toLocaleString("en-IN")})` : `1st Year (₹${eliteSlabPricing.firstYear.toLocaleString("en-IN")})`} (${effectiveSlab} Std, 3 Branches, Personal .APK + Domain + Gmail OTP + Full Suite)`
+          : `⚡ Lite Yearly Active (${effectiveSlab} Std, 1 Branch Max, Personal .APK + Domain + Gmail OTP + QR Scan — No AI Face/Tagada/CMS/Notes/GPS)`,
     };
     await updateSchool(school.id, {
       subscription: newSub,
@@ -1311,9 +1322,43 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
   const [deleting, setDeleting]                 = useState(false);
 
   const [form, setForm] = useState({
-    name: "", code: "", email: "", adminEmail: "", phone: "", address: ""
+    name: "",
+    code: "",
+    email: "",
+    adminEmail: "",
+    phone: "",
+    address: "",
+    customDomain: "",
+    androidPackageId: "",
+    apkDeveloperName: "",
+    autoBuildApk: true,
   });
   const [sub, setSub] = useState<SchoolSubscription>({ ...defaultSub });
+
+  // White-label Domain, Per-School Gmail OTP & Auto APK Builder state (Manage School screen)
+  const [manageDomain, setManageDomain] = useState("");
+  const [managePackageId, setManagePackageId] = useState("");
+  const [savingDomain, setSavingDomain] = useState(false);
+  const [manageApkDeveloperName, setManageApkDeveloperName] = useState("");
+  const [savingApkDevName, setSavingApkDevName] = useState(false);
+
+  const [smtpEmail, setSmtpEmail] = useState("");
+  const [smtpAppPassword, setSmtpAppPassword] = useState("");
+  const [smtpFromName, setSmtpFromName] = useState("");
+  const [smtpEnabled, setSmtpEnabled] = useState(true);
+  const [smtpHasPassword, setSmtpHasPassword] = useState(false);
+  const [smtpLoading, setSmtpLoading] = useState(false);
+  const [smtpSaving, setSmtpSaving] = useState(false);
+  const [smtpTesting, setSmtpTesting] = useState(false);
+  const [smtpFeedback, setSmtpFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [showSmtpPass, setShowSmtpPass] = useState(false);
+
+  const [apkBuilding, setApkBuilding] = useState(false);
+  const [apkSyncing, setApkSyncing] = useState(false);
+  const [apkBuildFeedback, setApkBuildFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [apkBuilderConfigured, setApkBuilderConfigured] = useState<boolean | null>(null);
+  const [manageVideoUploading, setManageVideoUploading] = useState<"first" | "repeat" | null>(null);
+  const [manageVideoProgress, setManageVideoProgress] = useState(0);
 
   useEffect(() => {
     const unsub = subscribeToAllSchools(setSchools);
@@ -1364,6 +1409,16 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         }
       }
 
+      const cleanDomain = normalizeSchoolDomain(form.customDomain);
+      const androidPackageId = buildAndroidPackageId({
+        customPackageId: form.androidPackageId,
+        schoolCode,
+        schoolName: cleanName,
+        schoolId: id,
+      });
+      const shouldAutoBuild = Boolean(form.autoBuildApk);
+
+      const cleanDevName = form.apkDeveloperName.trim();
       const school: School = {
         id,
         name: cleanName,
@@ -1372,6 +1427,10 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         adminEmail: cleanAdminEmail,
         phone: form.phone.trim(),
         address: form.address.trim(),
+        ...(cleanDomain ? { customDomain: cleanDomain } : {}),
+        ...(cleanDevName ? { apkDeveloperName: cleanDevName } : {}),
+        androidPackageId,
+        apkBuildStatus: shouldAutoBuild ? "queued" : "idle",
         subscription: { ...sub, monthlyAmount: calcAmount(sub) },
         active: true,
         createdAt: new Date().toISOString(),
@@ -1382,7 +1441,18 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
 
       // 1. Instantly update UI (0ms) so user is never blocked
       setSchools(prev => [school, ...prev.filter(s => s.id !== school.id)]);
-      setForm({ name: "", code: "", email: "", adminEmail: "", phone: "", address: "" });
+      setForm({
+        name: "",
+        code: "",
+        email: "",
+        adminEmail: "",
+        phone: "",
+        address: "",
+        customDomain: "",
+        androidPackageId: "",
+        apkDeveloperName: "",
+        autoBuildApk: true,
+      });
       setSub({ ...defaultSub });
       setView("dashboard");
 
@@ -1394,6 +1464,34 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         assignSchoolAdminByEmail(school.id, cleanAdminEmail).catch(e => {
           console.warn("[SuperAdminPanel] auto assign school admin notice:", e);
         });
+      }
+
+      // 4. Automatically trigger Native Android APK build if enabled
+      if (shouldAutoBuild) {
+        authFetch("/api/school-apk/trigger-build", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            schoolId: school.id,
+            schoolName: school.name,
+            schoolCode: school.code,
+            customDomain: cleanDomain,
+            applicationId: androidPackageId,
+            developerName: cleanDevName,
+          }),
+        })
+          .then(async (res) => {
+            const payload = await res.json().catch(() => ({}));
+            if (res.ok && payload?.ok) {
+              toast.success(payload.message || "Native Android APK build automatically started!");
+            } else {
+              await updateSchool(school.id, { apkBuildStatus: "idle" }).catch(() => {});
+              toast.info(payload?.message || "School created! Connect GITHUB_TOKEN in Vercel env to auto-build APKs.");
+            }
+          })
+          .catch(() => {
+            updateSchool(school.id, { apkBuildStatus: "idle" }).catch(() => {});
+          });
       }
     } catch (e: any) {
       setCreateError(e?.message || "School create karne mein error aaya. Dobara try karo.");
@@ -1414,7 +1512,338 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
     setLockCodeInput(school.lockCode || '');
     setLockCodeActive(school.lockCodeActive ?? false);
     setShowLockCode(false);
+    setManageDomain(school.customDomain || "");
+    setManagePackageId(
+      school.androidPackageId ||
+        buildAndroidPackageId({ schoolCode: school.code, schoolName: school.name, schoolId: school.id })
+    );
+    setManageApkDeveloperName(school.apkDeveloperName || "");
+    setSmtpEmail(school.smtpMaskedEmail || "");
+    setSmtpAppPassword("");
+    setSmtpFromName(school.name || "");
+    setSmtpEnabled(true);
+    setSmtpHasPassword(Boolean(school.smtpConfigured));
+    setSmtpFeedback(null);
+    setShowSmtpPass(false);
+    setApkBuildFeedback(null);
+    setSmtpLoading(true);
+
+    authFetch(`/api/school-smtp-config?schoolId=${encodeURIComponent(school.id)}`)
+      .then((r) => r.json().catch(() => null))
+      .then((data) => {
+        if (data?.ok && data.config) {
+          setSmtpEmail(data.config.email || "");
+          setSmtpFromName(data.config.fromName || school.name || "");
+          setSmtpEnabled(data.config.enabled !== false);
+          setSmtpHasPassword(Boolean(data.config.hasAppPassword));
+        }
+      })
+      .catch(() => {})
+      .finally(() => setSmtpLoading(false));
+
+    authFetch("/api/school-apk/builder-status")
+      .then((r) => r.json().catch(() => null))
+      .then((data) => {
+        if (typeof data?.configured === "boolean") {
+          setApkBuilderConfigured(data.configured);
+        }
+      })
+      .catch(() => {});
+
     setView("manage");
+  };
+
+  const handleSaveSchoolDomain = async () => {
+    if (!selectedSchool) return;
+    setSavingDomain(true);
+    try {
+      const cleanDomain = normalizeSchoolDomain(manageDomain);
+      const cleanPkg = buildAndroidPackageId({
+        customPackageId: managePackageId,
+        schoolCode: selectedSchool.code,
+        schoolName: selectedSchool.name,
+        schoolId: selectedSchool.id,
+      });
+      await updateSchool(selectedSchool.id, {
+        customDomain: cleanDomain,
+        androidPackageId: cleanPkg,
+      });
+      setManageDomain(cleanDomain);
+      setManagePackageId(cleanPkg);
+      setSelectedSchool(prev => prev ? { ...prev, customDomain: cleanDomain, androidPackageId: cleanPkg } : null);
+      setSchools(prev => prev.map(sc => sc.id === selectedSchool.id ? { ...sc, customDomain: cleanDomain, androidPackageId: cleanPkg } : sc));
+      toast.success(cleanDomain ? `Domain "${cleanDomain}" saved!` : "Domain cleared and package ID saved.");
+    } catch (e: any) {
+      toast.error(e?.message || "Domain save failed.");
+    } finally {
+      setSavingDomain(false);
+    }
+  };
+
+  const handleSaveSchoolSmtp = async () => {
+    if (!selectedSchool) return;
+    setSmtpSaving(true);
+    setSmtpFeedback(null);
+    try {
+      const res = await authFetch("/api/school-smtp-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          schoolId: selectedSchool.id,
+          email: smtpEmail.trim(),
+          appPassword: smtpAppPassword.trim(),
+          fromName: smtpFromName.trim() || selectedSchool.name,
+          enabled: smtpEnabled,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setSmtpFeedback({ ok: false, msg: data?.message || "Failed to save Gmail OTP configuration." });
+      } else {
+        setSmtpHasPassword(Boolean(data.config?.hasAppPassword ?? smtpAppPassword.trim()));
+        setSmtpAppPassword("");
+        setSmtpFeedback({ ok: true, msg: data.message || "School Gmail OTP saved securely!" });
+        setSelectedSchool(prev => prev ? { ...prev, smtpConfigured: true, smtpMaskedEmail: data.config?.maskedEmail || smtpEmail.trim() } : null);
+      }
+    } catch (e: any) {
+      setSmtpFeedback({ ok: false, msg: e?.message || "Network error saving Gmail config." });
+    } finally {
+      setSmtpSaving(false);
+    }
+  };
+
+  const handleTestSchoolSmtp = async () => {
+    if (!selectedSchool) return;
+    setSmtpTesting(true);
+    setSmtpFeedback(null);
+    try {
+      const res = await authFetch("/api/school-smtp-config/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          schoolId: selectedSchool.id,
+          email: smtpEmail.trim() || undefined,
+          appPassword: smtpAppPassword.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      setSmtpFeedback({ ok: Boolean(res.ok && data?.ok), msg: data?.message || (res.ok ? "Gmail SMTP verified!" : "Verification failed.") });
+    } catch (e: any) {
+      setSmtpFeedback({ ok: false, msg: e?.message || "Test connection failed." });
+    } finally {
+      setSmtpTesting(false);
+    }
+  };
+
+  const handleSaveSchoolApkDeveloperName = async () => {
+    if (!selectedSchool) return;
+    setSavingApkDevName(true);
+    try {
+      const res = await authFetch("/api/school-apk/developer-name", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          schoolId: selectedSchool.id,
+          developerName: manageApkDeveloperName.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        toast.error(data?.message || "Developer name save nahi ho paya.");
+      } else {
+        const cleanDev = data.developerName || "";
+        setManageApkDeveloperName(cleanDev);
+        setSelectedSchool(prev => prev ? { ...prev, apkDeveloperName: cleanDev } : null);
+        setSchools(prev => prev.map(sc => sc.id === selectedSchool.id ? { ...sc, apkDeveloperName: cleanDev } : sc));
+        toast.success(
+          cleanDev
+            ? `Developer Credit "${cleanDev}" saved! Rebuild APK to bake into native splash.`
+            : "Developer Credit reset to default (NADIM ANWAR)."
+        );
+      }
+    } catch (e: any) {
+      toast.error(e?.message || "Failed to update developer name.");
+    } finally {
+      setSavingApkDevName(false);
+    }
+  };
+
+  const handleTriggerSchoolApkBuild = async (schoolObj: School) => {
+    setApkBuilding(true);
+    setApkBuildFeedback(null);
+    try {
+      const cleanDomain = normalizeSchoolDomain(manageDomain || schoolObj.customDomain);
+      const cleanPkg = buildAndroidPackageId({
+        customPackageId: managePackageId || schoolObj.androidPackageId,
+        schoolCode: schoolObj.code,
+        schoolName: schoolObj.name,
+        schoolId: schoolObj.id,
+      });
+      const res = await authFetch("/api/school-apk/trigger-build", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          schoolId: schoolObj.id,
+          schoolName: schoolObj.name,
+          schoolCode: schoolObj.code,
+          customDomain: cleanDomain,
+          applicationId: cleanPkg,
+          schoolLogoUrl: schoolObj.logoUrl || schoolObj.websiteConfig?.logoUrl || "",
+          developerName: (manageApkDeveloperName || schoolObj.apkDeveloperName || "").trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setApkBuildFeedback({ ok: false, msg: data?.message || "Could not dispatch APK build." });
+      } else {
+        setApkBuildFeedback({ ok: true, msg: data.message || "Native APK build queued on GitHub Actions!" });
+        setSelectedSchool(prev => prev ? {
+          ...prev,
+          apkBuildStatus: "building",
+          apkBuildRunId: data.runId || prev.apkBuildRunId,
+          apkBuildRunUrl: data.runUrl || prev.apkBuildRunUrl,
+          apkBuildTag: data.releaseTag || prev.apkBuildTag,
+          apkBuildError: "",
+        } : null);
+      }
+    } catch (e: any) {
+      setApkBuildFeedback({ ok: false, msg: e?.message || "Network error starting build." });
+    } finally {
+      setApkBuilding(false);
+    }
+  };
+
+  const handleSyncSchoolApkStatus = async (schoolObj: School) => {
+    setApkSyncing(true);
+    setApkBuildFeedback(null);
+    try {
+      const res = await authFetch("/api/school-apk/sync-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ schoolId: schoolObj.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        setApkBuildFeedback({ ok: false, msg: data?.message || "Failed to sync build status." });
+      } else {
+        setSelectedSchool(prev => prev ? {
+          ...prev,
+          apkBuildStatus: data.buildStatus || prev.apkBuildStatus,
+          apkBuildRunId: data.runId || prev.apkBuildRunId,
+          apkBuildRunUrl: data.runUrl || prev.apkBuildRunUrl,
+          apkBuildError: data.error || "",
+          ...(data.apkUrl ? {
+            erpAppUrl: data.apkUrl,
+            websiteConfig: { ...(prev.websiteConfig || {}), customApkUrl: data.apkUrl },
+          } : {}),
+        } : null);
+        setApkBuildFeedback({
+          ok: data.buildStatus !== "failed",
+          msg: data.apkUrl
+            ? `APK Ready! Download link automatically saved: ${data.apkUrl}`
+            : data.error || `Current build status: ${data.buildStatus || "building"}`,
+        });
+      }
+    } catch (e: any) {
+      setApkBuildFeedback({ ok: false, msg: e?.message || "Failed to check build status." });
+    } finally {
+      setApkSyncing(false);
+    }
+  };
+
+  const handleUploadSchoolLoadingVideo = async (
+    schoolObj: School,
+    file: File | undefined,
+    slot: "first" | "repeat" = "first"
+  ) => {
+    if (!file) return;
+    if (!file.type.startsWith("video/") && !/\.(mp4|webm|mov|m4v)$/i.test(file.name)) {
+      toast.error("Kripya valid video (.MP4 / .WebM / .MOV) chunein.");
+      return;
+    }
+    if (file.size > TELEGRAM_MAX_FILE_SIZE_BYTES) {
+      toast.error("Video size 19.5 MB se kam hona chahiye.");
+      return;
+    }
+    setManageVideoUploading(slot);
+    setManageVideoProgress(8);
+    try {
+      const uploadedUrl = await uploadVideoToTelegram(
+        file,
+        file.name,
+        `SCHOOL+ ${slot === "repeat" ? "Repeat (2nd+)" : "1st Install"} Video — ${schoolObj.name}`,
+        (pct) => setManageVideoProgress(pct),
+        schoolObj.id
+      );
+      if (!uploadedUrl) throw new Error("Upload URL missing");
+      await cacheLoadingVideo(uploadedUrl, schoolObj.id, file);
+      const nextFirstUrl =
+        slot === "first" ? uploadedUrl : String(schoolObj.websiteConfig?.loadingScreenVideoUrl || "").trim();
+      const nextRepeatUrl =
+        slot === "repeat"
+          ? uploadedUrl
+          : String(schoolObj.websiteConfig?.loadingScreenRepeatVideoUrl || "").trim();
+      const nextCfg = {
+        ...(schoolObj.websiteConfig || {}),
+        loadingScreenVideoUrl: nextFirstUrl,
+        loadingScreenRepeatVideoUrl: nextRepeatUrl,
+        loadingScreenVideoEnabled: true,
+        updatedAt: new Date().toISOString(),
+      };
+      await updateSchool(schoolObj.id, { websiteConfig: nextCfg });
+      setSelectedSchool(prev => prev ? { ...prev, websiteConfig: nextCfg } : null);
+      setSchools(prev => prev.map(sc => sc.id === schoolObj.id ? { ...sc, websiteConfig: nextCfg } : sc));
+      persistActiveSchoolBrand({
+        id: schoolObj.id,
+        loadingVideoUrl: nextFirstUrl,
+        loadingRepeatVideoUrl: nextRepeatUrl,
+      });
+      toast.success(
+        slot === "repeat"
+          ? "2nd / Repeat Video upload aur IndexedDB cache mein save ho gaya!"
+          : "1st Install Video upload aur IndexedDB cache mein save ho gaya!"
+      );
+    } catch (e: any) {
+      toast.error(e?.message || "Video upload nahi ho paya.");
+    } finally {
+      setManageVideoUploading(null);
+    }
+  };
+
+  const handleRemoveSchoolLoadingVideo = async (
+    schoolObj: School,
+    slot: "first" | "repeat" = "first"
+  ) => {
+    const removedUrl =
+      slot === "repeat"
+        ? schoolObj.websiteConfig?.loadingScreenRepeatVideoUrl
+        : schoolObj.websiteConfig?.loadingScreenVideoUrl;
+    await clearCachedLoadingVideo(schoolObj.id, removedUrl || undefined);
+    const nextFirstUrl =
+      slot === "first" ? "" : String(schoolObj.websiteConfig?.loadingScreenVideoUrl || "").trim();
+    const nextRepeatUrl =
+      slot === "repeat" ? "" : String(schoolObj.websiteConfig?.loadingScreenRepeatVideoUrl || "").trim();
+    const stillHasAny = Boolean(nextFirstUrl || nextRepeatUrl);
+    const nextCfg = {
+      ...(schoolObj.websiteConfig || {}),
+      loadingScreenVideoUrl: nextFirstUrl,
+      loadingScreenRepeatVideoUrl: nextRepeatUrl,
+      loadingScreenVideoEnabled: stillHasAny
+        ? schoolObj.websiteConfig?.loadingScreenVideoEnabled !== false
+        : false,
+      updatedAt: new Date().toISOString(),
+    };
+    await updateSchool(schoolObj.id, { websiteConfig: nextCfg });
+    setSelectedSchool(prev => prev ? { ...prev, websiteConfig: nextCfg } : null);
+    setSchools(prev => prev.map(sc => sc.id === schoolObj.id ? { ...sc, websiteConfig: nextCfg } : sc));
+    persistActiveSchoolBrand({
+      id: schoolObj.id,
+      loadingVideoUrl: nextCfg.loadingScreenVideoEnabled ? nextFirstUrl : "",
+      loadingRepeatVideoUrl: nextCfg.loadingScreenVideoEnabled ? nextRepeatUrl : "",
+    });
+    toast.success(
+      slot === "repeat" ? "2nd / Repeat Video hata diya gaya." : "1st Install Video hata diya gaya."
+    );
   };
 
   const saveLockCode = async () => {
@@ -1549,6 +1978,70 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                 />
               </div>
             ))}
+
+            {/* White-label Domain + Android Package ID + Auto APK */}
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-700 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                <Globe className="w-3.5 h-3.5" />
+                <span>White-Label Domain & Auto Native Android APK</span>
+              </div>
+              <div>
+                <label className="text-xs text-slate-500 mb-1 block">
+                  Custom Domain (e.g. lifemakerplus.vercel.app or school.yourdomain.com)
+                </label>
+                <input
+                  type="text"
+                  placeholder="lifemakerplus.vercel.app"
+                  value={form.customDomain}
+                  onChange={e => setForm(prev => ({ ...prev, customDomain: e.target.value }))}
+                  className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-transparent text-slate-800 dark:text-white text-sm font-mono"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Is domain par open karne par sirf yahi school khulega — doosre schools ki list completely hidden rahegi.
+                </p>
+              </div>
+              <div>
+                <label className="text-xs text-slate-500 mb-1 block">
+                  Android Package ID (Optional — auto-generated if empty)
+                </label>
+                <input
+                  type="text"
+                  placeholder={buildAndroidPackageId({ schoolCode: form.code, schoolName: form.name || "school" })}
+                  value={form.androidPackageId}
+                  onChange={e => setForm(prev => ({ ...prev, androidPackageId: e.target.value }))}
+                  className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-transparent text-slate-800 dark:text-white text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-slate-500 mb-1 block">
+                  Custom APK Developer Credit (DEVELOPED BY ... · Optional, Super Admin Override)
+                </label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  placeholder="Default: NADIM ANWAR"
+                  value={form.apkDeveloperName}
+                  onChange={e => setForm(prev => ({ ...prev, apkDeveloperName: e.target.value }))}
+                  className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-transparent text-slate-800 dark:text-white text-sm"
+                />
+              </div>
+              <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.autoBuildApk}
+                  onChange={e => setForm(prev => ({ ...prev, autoBuildApk: e.target.checked }))}
+                  className="w-4 h-4 mt-0.5 accent-emerald-600"
+                />
+                <div className="text-xs">
+                  <span className="font-bold text-emerald-800 dark:text-emerald-200 block">
+                    Auto-Build Native Android APK (.APK) immediately
+                  </span>
+                  <span className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+                    School bante hi uske domain aur branding ke sath APK build automatically trigger ho jayega.
+                  </span>
+                </div>
+              </label>
+            </div>
           </div>
 
           <SubEditor
@@ -1622,6 +2115,382 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
             school={s}
             onAssigned={newSub => setSelectedSchool({ ...s, subscription: newSub })}
           />
+
+          {/* ── WHITE-LABEL DOMAIN, PER-SCHOOL GMAIL OTP & AUTO NATIVE APK ── */}
+          <div className="bg-white dark:bg-slate-800 rounded-xl p-4 shadow-sm space-y-4 border border-indigo-100 dark:border-indigo-900/50">
+            <div className="flex items-center gap-2">
+              <Globe className="w-4 h-4 text-indigo-500" />
+              <h3 className="font-semibold text-slate-700 dark:text-slate-200">White-Label Domain, Gmail OTP &amp; Native APK</h3>
+            </div>
+
+            {/* 1. Custom Domain + Android Package ID */}
+            <div className="space-y-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/70">
+              <div className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-between">
+                <span>1. Dedicated School Domain (Hides All Other Schools)</span>
+                {s.customDomain && (
+                  <a
+                    href={`https://${s.customDomain}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-[11px] text-indigo-600 dark:text-indigo-400 inline-flex items-center gap-1 hover:underline"
+                  >
+                    <span>Visit</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-500 mb-1 block">Custom Domain Hostname</label>
+                <input
+                  type="text"
+                  placeholder="lifemakerplus.vercel.app"
+                  value={manageDomain}
+                  onChange={e => setManageDomain(e.target.value)}
+                  className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-white dark:bg-slate-950 text-slate-800 dark:text-white text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-500 mb-1 block">Android Application ID (Package Name)</label>
+                <input
+                  type="text"
+                  placeholder="app.lifemaker.school"
+                  value={managePackageId}
+                  onChange={e => setManagePackageId(e.target.value)}
+                  className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-white dark:bg-slate-950 text-slate-800 dark:text-white text-xs font-mono"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleSaveSchoolDomain}
+                disabled={savingDomain}
+                className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold disabled:opacity-60 flex items-center justify-center gap-1.5"
+              >
+                {savingDomain ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                <span>{savingDomain ? "Saving Domain..." : "Save Domain & Package ID"}</span>
+              </button>
+            </div>
+
+            {/* 2. Per-School Gmail OTP */}
+            <div className="space-y-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-700/70">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
+                  <Mail className="w-3.5 h-3.5 text-rose-500" />
+                  <span>2. School&apos;s Own Gmail OTP (No .env Edit Needed)</span>
+                </div>
+                {smtpLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />
+                ) : (
+                  <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${smtpHasPassword ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"}`}>
+                    {smtpHasPassword ? "Configured" : "Not Set"}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Is school ke domain se bheje jane wale OTP/Verification emails isi Gmail App Password se jayenge.
+              </p>
+              <div className="grid grid-cols-1 gap-2">
+                <div>
+                  <label className="text-[11px] text-slate-500 mb-1 block">School Gmail ID</label>
+                  <input
+                    type="email"
+                    placeholder="schoolotp@gmail.com"
+                    value={smtpEmail}
+                    onChange={e => setSmtpEmail(e.target.value)}
+                    className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-white dark:bg-slate-950 text-slate-800 dark:text-white text-xs"
+                  />
+                </div>
+                <div className="relative">
+                  <label className="text-[11px] text-slate-500 mb-1 block">
+                    16-Digit Google App Password {smtpHasPassword ? "(leave blank to keep saved)" : ""}
+                  </label>
+                  <input
+                    type={showSmtpPass ? "text" : "password"}
+                    placeholder={smtpHasPassword ? "••••••••••••••••" : "xxxx xxxx xxxx xxxx"}
+                    value={smtpAppPassword}
+                    onChange={e => setSmtpAppPassword(e.target.value)}
+                    className="w-full px-3 py-2 pr-9 border dark:border-slate-600 rounded-lg bg-white dark:bg-slate-950 text-slate-800 dark:text-white text-xs font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSmtpPass(v => !v)}
+                    className="absolute right-2.5 top-7 text-slate-400 hover:text-slate-600"
+                  >
+                    {showSmtpPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+                <div>
+                  <label className="text-[11px] text-slate-500 mb-1 block">Sender Display Name</label>
+                  <input
+                    type="text"
+                    placeholder={s.name}
+                    value={smtpFromName}
+                    onChange={e => setSmtpFromName(e.target.value)}
+                    className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-white dark:bg-slate-950 text-slate-800 dark:text-white text-xs"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={smtpEnabled}
+                    onChange={e => setSmtpEnabled(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-rose-600"
+                  />
+                  <span>Enable this school&apos;s Gmail OTP sender</span>
+                </label>
+              </div>
+              {smtpFeedback && (
+                <div className={`text-[11px] px-2.5 py-2 rounded-lg font-medium ${smtpFeedback.ok ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300" : "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300"}`}>
+                  {smtpFeedback.msg}
+                </div>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={handleTestSchoolSmtp}
+                  disabled={smtpTesting || smtpSaving}
+                  className="flex-1 py-2 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-white rounded-lg text-xs font-bold disabled:opacity-60 flex items-center justify-center gap-1"
+                >
+                  {smtpTesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle className="w-3.5 h-3.5" />}
+                  <span>Test Gmail</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveSchoolSmtp}
+                  disabled={smtpSaving || smtpTesting || !smtpEmail.trim()}
+                  className="flex-1 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold disabled:opacity-60 flex items-center justify-center gap-1"
+                >
+                  {smtpSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />}
+                  <span>Save Gmail OTP</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 3. Automated Native Android APK Builder */}
+            <div className="space-y-2.5 p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/60">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                  <Smartphone className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>3. Automated Native Android APK</span>
+                </div>
+                <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${
+                  s.apkBuildStatus === "ready"
+                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"
+                    : s.apkBuildStatus === "building" || s.apkBuildStatus === "queued"
+                    ? "bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300"
+                    : s.apkBuildStatus === "failed"
+                    ? "bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-300"
+                    : "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400"
+                }`}>
+                  {s.apkBuildStatus || (s.websiteConfig?.customApkUrl || s.erpAppUrl ? "ready" : "idle")}
+                </span>
+              </div>
+
+              {apkBuilderConfigured === false && (
+                <div className="text-[11px] p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200">
+                  Add <code className="font-mono font-bold">GITHUB_TOKEN</code> &amp; <code className="font-mono font-bold">GITHUB_REPO</code> to Vercel Environment Variables for 1-click APK builds.
+                </div>
+              )}
+
+              {(s.websiteConfig?.customApkUrl || s.erpAppUrl) && (
+                <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white dark:bg-slate-950 border border-emerald-200 dark:border-emerald-800">
+                  <span className="text-[11px] font-mono text-slate-600 dark:text-slate-300 truncate">
+                    {s.websiteConfig?.customApkUrl || s.erpAppUrl}
+                  </span>
+                  <a
+                    href={s.websiteConfig?.customApkUrl || s.erpAppUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-2.5 py-1 rounded-md bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>APK</span>
+                  </a>
+                </div>
+              )}
+
+              {s.apkBuildRunUrl && (
+                <a
+                  href={s.apkBuildRunUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[11px] text-indigo-600 dark:text-indigo-400 inline-flex items-center gap-1 hover:underline"
+                >
+                  <span>View GitHub Actions Build Run</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+
+              <div className="p-2.5 rounded-lg bg-white dark:bg-slate-950 border border-emerald-200/80 dark:border-emerald-800/70 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                    APK Developer Credit (DEVELOPED BY ...)
+                  </label>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
+                    {s.subscription?.tier === "whitelabel_5000" ? "ULTRA Unlocked" : "Super Admin Override"}
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={40}
+                    placeholder="Default: NADIM ANWAR"
+                    value={manageApkDeveloperName}
+                    onChange={e => setManageApkDeveloperName(e.target.value)}
+                    className="flex-1 px-2.5 py-1.5 border dark:border-slate-700 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-white text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveSchoolApkDeveloperName}
+                    disabled={savingApkDevName}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold disabled:opacity-60 shrink-0"
+                  >
+                    {savingApkDevName ? "Saving..." : "Save Dev Name"}
+                  </button>
+                </div>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                  Lite/Elite users ke liye locked rehta hai — Super Admin kisi bhi school ke APK mein developer ka naam change kar sakta hai.
+                </p>
+              </div>
+
+              {apkBuildFeedback && (
+                <div className={`text-[11px] px-2.5 py-2 rounded-lg font-medium ${apkBuildFeedback.ok ? "bg-emerald-100/80 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200" : "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300"}`}>
+                  {apkBuildFeedback.msg}
+                </div>
+              )}
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleTriggerSchoolApkBuild(s)}
+                  disabled={apkBuilding || apkSyncing}
+                  className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold disabled:opacity-60 flex items-center justify-center gap-1.5"
+                >
+                  {apkBuilding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Smartphone className="w-3.5 h-3.5" />}
+                  <span>{apkBuilding ? "Starting Build..." : "Build / Rebuild Native APK"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSyncSchoolApkStatus(s)}
+                  disabled={apkSyncing || apkBuilding}
+                  className="px-3 py-2 bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 rounded-lg text-xs font-bold disabled:opacity-60 flex items-center justify-center gap-1"
+                  title="Sync APK Build Status"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${apkSyncing ? "animate-spin" : ""}`} />
+                  <span>Sync</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 4. Loading Screen Videos — 1st Time Install + 2nd Repeat Open */}
+            <div className="space-y-3 p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-800/60">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-900 dark:text-indigo-200">
+                <Video className="w-3.5 h-3.5 text-indigo-600" />
+                <span>4. Loading Screen Videos (1st Install + 2nd Repeat)</span>
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                <strong>1st Video:</strong> App install / data clear ke baad pehli baar chalega.{" "}
+                <strong>2nd Video:</strong> 2nd open se hamesha &amp; app se back jaakar wapis aane par chalega (jab tak data clear na ho).
+              </p>
+
+              {/* Slot 1: 1st Install Video */}
+              <div className="p-2.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-indigo-200/80 dark:border-indigo-800/50 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-bold text-indigo-900 dark:text-indigo-200">
+                      1st Time Video (Install / Data Clear)
+                    </div>
+                  </div>
+                  <label className={`px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${manageVideoUploading ? "opacity-65 pointer-events-none" : ""}`}>
+                    {manageVideoUploading === "first" ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                    <span>
+                      {manageVideoUploading === "first"
+                        ? `${manageVideoProgress}%`
+                        : s.websiteConfig?.loadingScreenVideoUrl
+                        ? "Change 1st Video"
+                        : "Upload 1st Video"}
+                    </span>
+                    <input
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+                      className="hidden"
+                      disabled={Boolean(manageVideoUploading)}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = "";
+                        void handleUploadSchoolLoadingVideo(s, f, "first");
+                      }}
+                    />
+                  </label>
+                </div>
+                {s.websiteConfig?.loadingScreenVideoUrl && (
+                  <div className="space-y-2">
+                    <LoadingVideoPreview
+                      videoUrl={s.websiteConfig.loadingScreenVideoUrl}
+                      schoolId={s.id}
+                      className="w-full max-h-40 rounded-lg bg-black object-contain"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleRemoveSchoolLoadingVideo(s, "first")}
+                      className="px-2.5 py-1 rounded-md bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 text-[11px] font-bold inline-flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Remove 1st Video</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Slot 2: 2nd Repeat Video */}
+              <div className="p-2.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-amber-200/80 dark:border-amber-800/50 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                      2nd Time / Repeat Video (2nd+ Open &amp; Back Return)
+                    </div>
+                  </div>
+                  <label className={`px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${manageVideoUploading ? "opacity-65 pointer-events-none" : ""}`}>
+                    {manageVideoUploading === "repeat" ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                    <span>
+                      {manageVideoUploading === "repeat"
+                        ? `${manageVideoProgress}%`
+                        : s.websiteConfig?.loadingScreenRepeatVideoUrl
+                        ? "Change 2nd Video"
+                        : "Upload 2nd Video"}
+                    </span>
+                    <input
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+                      className="hidden"
+                      disabled={Boolean(manageVideoUploading)}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = "";
+                        void handleUploadSchoolLoadingVideo(s, f, "repeat");
+                      }}
+                    />
+                  </label>
+                </div>
+                {s.websiteConfig?.loadingScreenRepeatVideoUrl && (
+                  <div className="space-y-2">
+                    <LoadingVideoPreview
+                      videoUrl={s.websiteConfig.loadingScreenRepeatVideoUrl}
+                      schoolId={s.id}
+                      className="w-full max-h-40 rounded-lg bg-black object-contain"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleRemoveSchoolLoadingVideo(s, "repeat")}
+                      className="px-2.5 py-1 rounded-md bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300 text-[11px] font-bold inline-flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Remove 2nd Video</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
 
           <SubEditor
             value={s.subscription}
@@ -2272,6 +3141,20 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                   </div>
                   <p className="text-xs text-slate-400">{school.email}</p>
                   <div className="flex flex-wrap gap-1 mt-1.5">
+                    {school.customDomain && (
+                      <span className="text-[11px] bg-indigo-50 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300 px-1.5 py-0.5 rounded font-mono inline-flex items-center gap-1">
+                        <Globe className="w-2.5 h-2.5" /> {school.customDomain}
+                      </span>
+                    )}
+                    {(school.apkBuildStatus === "ready" || school.websiteConfig?.customApkUrl || school.erpAppUrl) ? (
+                      <span className="text-[11px] bg-emerald-50 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 px-1.5 py-0.5 rounded font-bold inline-flex items-center gap-1">
+                        <Smartphone className="w-2.5 h-2.5" /> APK Ready
+                      </span>
+                    ) : (school.apkBuildStatus === "building" || school.apkBuildStatus === "queued") ? (
+                      <span className="text-[11px] bg-amber-50 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300 px-1.5 py-0.5 rounded font-bold inline-flex items-center gap-1">
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" /> Building APK
+                      </span>
+                    ) : null}
                     {school.subscription.reading && <span className="text-xs bg-blue-50 text-blue-600 px-1.5 py-0.5 rounded">Reading</span>}
                     {school.subscription.writing && <span className="text-xs bg-purple-50 text-purple-600 px-1.5 py-0.5 rounded">Writing</span>}
                     {school.subscription.pdf     && <span className="text-xs bg-orange-50 text-orange-600 px-1.5 py-0.5 rounded">PDF</span>}

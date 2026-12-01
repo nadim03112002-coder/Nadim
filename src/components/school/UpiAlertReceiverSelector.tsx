@@ -14,6 +14,7 @@ import {
   updateSchool,
 } from "../../school-firebase";
 import { pickLang, useAppLang } from "../../utils/appLang";
+import { resolveSchoolAdminIdentity } from "../../utils/schoolRolePermissions";
 
 interface UpiAlertReceiverSelectorProps {
   school?: School | null;
@@ -73,12 +74,13 @@ export const UpiAlertReceiverSelector: React.FC<UpiAlertReceiverSelectorProps> =
   };
 
   const candidates = useMemo(() => {
+    const adminInfo = resolveSchoolAdminIdentity(school);
     const list: UpiAlertReceiverTarget[] = [
       {
         id: "admin",
         role: "admin",
-        name: school?.principalName ? `${school.principalName} (Principal / Admin)` : "School Admin / Principal",
-        phone: school?.phone || "",
+        name: `${adminInfo.name} (${adminInfo.roleTitle})`,
+        phone: adminInfo.phone || school?.phone || "",
       },
     ];
     for (const acc of accountants) {
@@ -107,7 +109,17 @@ export const UpiAlertReceiverSelector: React.FC<UpiAlertReceiverSelectorProps> =
         item.role.toLowerCase().includes(q) ||
         String(item.phone || "").toLowerCase().includes(q)
     );
-  }, [school?.principalName, school?.phone, accountants, teachers, search]);
+  }, [
+    school,
+    school?.adminName,
+    school?.adminPhone,
+    school?.activeAdminProfileId,
+    school?.adminProfiles,
+    school?.phone,
+    accountants,
+    teachers,
+    search,
+  ]);
 
   const handleToggle = async (target: UpiAlertReceiverTarget) => {
     if (!schoolId || saving) return;

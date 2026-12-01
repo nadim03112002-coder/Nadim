@@ -43,7 +43,8 @@
         android:background="@drawable/splash_gradient_bg"
         android:gravity="center"
         android:orientation="vertical"
-        android:padding="24dp">
+        android:padding="24dp"
+        android:visibility="gone">
 
         <LinearLayout
             android:id="@+id/splashWordmarkRow"

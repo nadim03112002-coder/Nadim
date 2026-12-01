@@ -27,7 +27,8 @@ import {
   DEFAULT_OUT_START_TIME,
 } from "../../utils/schoolAttendanceSchedule";
 import { loadMergedStoreSales } from "../../utils/schoolCloudSync";
-import { buildMergedFleetList } from "../../utils/schoolTransportStore";
+import { buildMergedFleetList, saveStudentStopLocationPin } from "../../utils/schoolTransportStore";
+import { StudentStopLocationFields } from "./StudentStopLocationFields";
 import { computePaymentBreakdown } from "../../utils/paymentBreakdown";
 import { toUpperFormText, rememberOccupation } from "../../utils/schoolFormUtils";
 import { OccupationAutocomplete } from "./OccupationAutocomplete";
@@ -198,7 +199,9 @@ const RolesPermissionsManager = lazyWithRetry(() => import("./RolesPermissionsMa
 import {
   getAdminRoleLabel,
   isAdminViewAllowedForProfile,
+  resolveActiveAdminProfile,
   resolveAdminProfilePermissions,
+  resolveSchoolAdminIdentity,
 } from "../../utils/schoolRolePermissions";
 import type { SchoolAdminProfile } from "../../school-types";
 const PendingUpiApprovalsPanel = lazyWithRetry(() => import("./PendingUpiApprovalsPanel").then(m => ({ default: m.PendingUpiApprovalsPanel })), "UPI Approvals");
@@ -507,6 +510,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   const [showDigitalSignatureModal, setShowDigitalSignatureModal] = useState(false);
   const [schoolInfoForm, setSchoolInfoForm] = useState({
     name: "",
+    adminName: "", adminPhone: "",
     principalName: "", principalPhone: "", directorName: "", directorPhone: "",
     managerName: "", managerPhone: "", accountantName: "",
     mobile: "", address: "", tagline: "", bannerColor: ""
@@ -518,6 +522,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     if (school && !editingSchoolInfo) {
       setSchoolInfoForm({
         name: school.name || "",
+        adminName: school.adminName || "",
+        adminPhone: school.adminPhone || "",
         principalName: school.principalName || "",
         principalPhone: school.principalPhone || "",
         directorName: school.directorName || "",
@@ -570,35 +576,37 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     [school?.adminProfiles]
   );
 
-  const activeAdminProfile: SchoolAdminProfile | null = useMemo(() => {
-    if (adminProfilesList.length === 0) return null;
-    const found =
-      adminProfilesList.find((p) => p.id === selectedAdminProfileId) ||
-      adminProfilesList.find((p) => p.id === school?.activeAdminProfileId) ||
-      adminProfilesList[0] ||
-      null;
-    return found;
-  }, [adminProfilesList, selectedAdminProfileId, school?.activeAdminProfileId]);
+  const activeAdminProfile: SchoolAdminProfile | null = useMemo(
+    () =>
+      resolveActiveAdminProfile(
+        {
+          adminProfiles: adminProfilesList,
+          activeAdminProfileId: school?.activeAdminProfileId,
+        },
+        selectedAdminProfileId
+      ),
+    [adminProfilesList, selectedAdminProfileId, school?.activeAdminProfileId]
+  );
 
   const activeAdminPermissions = useMemo(
     () => resolveAdminProfilePermissions(activeAdminProfile),
     [activeAdminProfile]
   );
 
-  const activeAdminDisplayName = useMemo(() => {
-    if (activeAdminProfile?.name?.trim()) return activeAdminProfile.name.trim();
-    if (school?.principalName?.trim()) return school.principalName.trim();
-    if (school?.managerName?.trim()) return school.managerName.trim();
-    if (school?.directorName?.trim()) return school.directorName.trim();
-    return `${school?.name || "School"} Admin`;
-  }, [activeAdminProfile, school?.principalName, school?.managerName, school?.directorName, school?.name]);
+  const resolvedAdminIdentity = useMemo(
+    () =>
+      resolveSchoolAdminIdentity(
+        {
+          ...(school || {}),
+          adminProfiles: adminProfilesList,
+        },
+        selectedAdminProfileId
+      ),
+    [school, adminProfilesList, selectedAdminProfileId]
+  );
 
-  const activeAdminRoleTitle = useMemo(() => {
-    if (activeAdminProfile) {
-      return getAdminRoleLabel(activeAdminProfile.role, activeAdminProfile.designation);
-    }
-    return "Admin Profile सेट करें";
-  }, [activeAdminProfile]);
+  const activeAdminDisplayName = resolvedAdminIdentity.name;
+  const activeAdminRoleTitle = resolvedAdminIdentity.roleTitle;
 
   const handleSelectActiveAdminProfile = async (profileId: string) => {
     setSelectedAdminProfileId(profileId);
@@ -1115,7 +1123,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     aadhaarNo: "", apaarId: "", address: "", city: "", pincode: "", correspondenceAddress: "",
     annualIncome: "", emergencyContact: "", emergencyPhone: "", emergencyRelation: "", medicalHistory: "",
     previousSchool: "", previousMarks: "", previousBoard: "", previousTcNo: "",
-    usesBus: false, busRoute: "", busFee: 0,
+    usesBus: false, busRoute: "", busStop: "", busFee: 0, homeLat: "", homeLng: "",
     bankAccountName: "", bankName: "", bankAccountNumber: "", bankIfsc: "",
   });
   const [showDirectAdmissionModal, setShowDirectAdmissionModal] = useState(false);
@@ -2792,7 +2800,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       previousTcNo: toUpperFormText(editStudentForm.previousTcNo || "") || undefined,
       usesBus: Boolean(editStudentForm.usesBus),
       busRoute: editStudentForm.usesBus ? (toUpperFormText(editStudentForm.busRoute || "") || undefined) : undefined,
+      busStop: editStudentForm.usesBus ? (toUpperFormText(editStudentForm.busStop || "") || undefined) : undefined,
       busFee: editStudentForm.usesBus ? Number(editStudentForm.busFee) || 0 : 0,
+      homeLat: Number.isFinite(Number(editStudentForm.homeLat)) && (Math.abs(Number(editStudentForm.homeLat)) > 0.001 || Math.abs(Number(editStudentForm.homeLng || 0)) > 0.001) ? Number(editStudentForm.homeLat) : undefined,
+      homeLng: Number.isFinite(Number(editStudentForm.homeLng)) && (Math.abs(Number(editStudentForm.homeLat || 0)) > 0.001 || Math.abs(Number(editStudentForm.homeLng)) > 0.001) ? Number(editStudentForm.homeLng) : undefined,
+      homeAddress: toUpperFormText((editStudentForm.usesBus ? editStudentForm.busStop : "") || editStudentForm.address || "") || undefined,
       bankAccountName: toUpperFormText(editStudentForm.bankAccountName || "") || undefined,
       bankName: toUpperFormText(editStudentForm.bankName || "") || undefined,
       bankAccountNumber: editStudentForm.bankAccountNumber || undefined,
@@ -2802,6 +2814,23 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       photoUrl: newPhoto || undefined,
     };
     await updateStudent(schoolId, editingStudentId, patch);
+    if (
+      typeof patch.homeLat === "number" &&
+      typeof patch.homeLng === "number"
+    ) {
+      await saveStudentStopLocationPin(schoolId, {
+        studentId: editingStudentId,
+        studentName: toUpperFormText(editStudentForm.name.trim()),
+        rollNo: editStudentForm.rollNo || undefined,
+        className: classes.find((c) => c.id === editStudentForm.classId)?.name || undefined,
+        busRoute: patch.usesBus ? (patch.busRoute || "") : "",
+        busStop: patch.usesBus ? (patch.busStop || `${toUpperFormText(editStudentForm.name.trim()).split(" ")[0]} Stop`) : "",
+        homeLat: patch.homeLat,
+        homeLng: patch.homeLng,
+        homeAddress: patch.homeAddress || "",
+        updatedAt: new Date().toISOString(),
+      }).catch(() => {});
+    }
     rememberOccupation(editStudentForm.fatherOccupation, schoolId);
     rememberOccupation(editStudentForm.motherOccupation, schoolId);
     toast.success(`✅ ${toUpperFormText(editStudentForm.name.trim())} ki sabhi jankari update ho gayi!`);
@@ -2814,6 +2843,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     const cleanedName = schoolInfoForm.name.trim();
     const patch: any = {
       ...(cleanedName ? { name: cleanedName } : {}),
+      adminName: schoolInfoForm.adminName.trim(),
+      adminPhone: schoolInfoForm.adminPhone.trim(),
       principalName: schoolInfoForm.principalName,
       principalPhone: schoolInfoForm.principalPhone,
       directorName: schoolInfoForm.directorName,
@@ -3487,6 +3518,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         hoverBg: "hover:bg-orange-950/40 hover:text-orange-200",
       },
       items: [
+        { id: "live_bus_map" as AdminView, label: "Live Bus, Routes & Student Stops", icon: MapPin, desc: "स्कूल से Route 1 / Route 2 लाइव मैप व सभी बच्चों के स्टॉप्स देखें" },
         { id: "bus_transport" as AdminView, label: "Bus & Transport Service", icon: Bus, desc: "बस रूट, स्टॉप व वाहन शुल्क प्रबंधन" },
         { id: "bus_logbook" as AdminView, label: "Transport Fuel & Fitness Log", icon: Bus, desc: "डीजल/CNG खर्च, माइलेज व फिटनेस/बीमा एक्सपायरी" },
         { id: "hostel_mess" as AdminView, label: "Hostel & Mess Management", icon: Building2, desc: "छात्रावास भवन, कमरा/बेड आवंटन व मेस मेनू" },
@@ -7709,7 +7741,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <span>
                 {activeAdminProfile
                   ? `Admin Profile: ${activeAdminProfile.name} (${activeAdminRoleTitle})`
-                  : "Principal / Manager / Admin Profile जोड़ें"}
+                  : "School Admin / Sub-Admin Profile जोड़ें"}
               </span>
             </button>
           </div>
@@ -7727,7 +7759,29 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             </div>
 
             <div>
-              <label className="text-xs font-bold text-slate-600 dark:text-slate-300 mb-1 block">Principal Name</label>
+              <label className="text-xs font-bold text-emerald-700 dark:text-emerald-400 mb-1 block">School Admin Name (मुख्य एडमिन का नाम)</label>
+              <input
+                type="text"
+                value={schoolInfoForm.adminName}
+                onChange={e => setSchoolInfoForm(p => ({ ...p, adminName: e.target.value }))}
+                placeholder="School Admin / Owner Name (Calls & Directory)"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/30 dark:bg-transparent text-slate-800 dark:text-white text-xs font-semibold focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-bold text-emerald-700 dark:text-emerald-400 mb-1 block">School Admin Phone (एडमिन मोबाइल)</label>
+              <input
+                type="tel"
+                value={schoolInfoForm.adminPhone}
+                onChange={e => setSchoolInfoForm(p => ({ ...p, adminPhone: e.target.value }))}
+                placeholder="School Admin Contact Number"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/30 dark:bg-transparent text-slate-800 dark:text-white text-xs font-semibold focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-bold text-slate-600 dark:text-slate-300 mb-1 block">Principal Name (प्रिंसिपल - Documents/Sub-Admin)</label>
               <input
                 type="text"
                 value={schoolInfoForm.principalName}
@@ -9640,8 +9694,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               schoolId: school.id,
               schoolName: school.name,
               userId: adminUid || "school_admin",
-              userName: school.principalName || "Principal / Admin",
+              userName: activeAdminDisplayName,
               userRole: "ADMIN",
+              userRoleTitle: activeAdminRoleTitle,
               userPhoto: school.logoUrl,
             }}
           />
@@ -9652,8 +9707,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             schoolName={school.name}
             schoolUpiId={school.upiId}
             callerUserId={adminUid || "STAFF_ADMIN"}
-            callerUserName={school.principalName || "Principal / Admin"}
-            callerUserRole="ADMIN"
+            callerUserName={activeAdminDisplayName}
+            callerUserRole={activeAdminRoleTitle}
             students={students}
             classes={classes}
             fees={dashboardFeeHistory.length > 0 ? dashboardFeeHistory : allFees}
@@ -10599,7 +10654,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   </span>
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 font-medium mt-0.5 truncate">
-                  {principalName} · {activeAdminProfile ? activeAdminRoleTitle : "School Admin"} · <span className="font-mono text-slate-500 dark:text-slate-400">ADMIN-01</span>
+                  {principalName} · {activeAdminRoleTitle} · <span className="font-mono text-slate-500 dark:text-slate-400">ADMIN-01</span>
                 </p>
                 <div className="flex items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400 mt-1.5 font-mono tabular-nums flex-wrap">
                   <span>
@@ -11299,17 +11354,18 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   if (view === "live_bus_map") {
     return renderErpShell(
       <div className="w-full space-y-2.5">
-        {renderSubPageHeader("Live Bus Radar Map", "dashboard", "Home")}
+        {renderSubPageHeader("Live Bus, Routes & Student Stops", "dashboard", "Home")}
         <BusTransportModal
           isOpen={true}
           onClose={() => setView("dashboard")}
           schoolId={schoolId}
           schoolName={school?.name}
           schoolCode={school?.code}
+          school={school || undefined}
           classes={displayedClasses}
           students={displayedStudents}
           initialTab="live_radar"
-          initialFullscreenMap={true}
+          initialFullscreenMap={false}
           onUpdated={() => {}}
           isEmbedded={true}
         />
@@ -11327,6 +11383,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           schoolId={schoolId}
           schoolName={school?.name}
           schoolCode={school?.code}
+          school={school || undefined}
           classes={displayedClasses}
           students={displayedStudents}
           onUpdated={() => {}}
@@ -12116,6 +12173,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               currentUserId={adminUid}
               currentUserName={activeAdminDisplayName}
               currentUserRole="ADMIN"
+              currentUserRoleTitle={activeAdminRoleTitle}
               onBack={() => setView("dashboard")}
             />
           </LazyPanelBoundary>
@@ -12531,9 +12589,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     ];
 
     return (
-      <div className="space-y-6 max-w-4xl mx-auto pb-8 animate-in fade-in duration-200">
+      <div className="w-full min-w-0 max-w-4xl mx-auto space-y-5 sm:space-y-6 pb-8 overflow-x-hidden animate-in fade-in duration-200">
         {/* Top Architectural Header Bar */}
-        <div className={`flex items-center justify-between gap-4 px-4 py-3.5 sm:px-5 rounded-2xl border ${cardSurface}`}>
+        <div className={`w-full min-w-0 flex items-center justify-between gap-3 px-3.5 py-3 sm:px-5 sm:py-3.5 rounded-2xl border ${cardSurface}`}>
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -12577,8 +12635,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         </div>
 
         {/* Institutional School & Admin Identity Card */}
-        <div className={`rounded-2xl border p-5 sm:p-6 ${cardSurface}`}>
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className={`w-full min-w-0 rounded-2xl border p-4 sm:p-6 ${cardSurface}`}>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
             <div className="flex flex-col sm:flex-row items-center sm:items-center gap-4 text-center sm:text-left min-w-0">
               {displaySchoolLogo ? (
                 <div
@@ -12620,6 +12678,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   <span className={isWhite ? "text-emerald-700 font-semibold" : "text-emerald-400 font-semibold"}>
                     {activeAdminProfile
                       ? `${activeAdminProfile.name} (${activeAdminRoleTitle})`
+                      : school?.adminName?.trim()
+                      ? `${school.adminName.trim()} (School Admin)`
                       : "Admin Profile सेट नहीं (पूर्ण अधिकार)"}
                   </span>
                   <span aria-hidden="true">·</span>
@@ -12628,14 +12688,14 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+            <div className="w-full sm:w-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0 min-w-0">
               <button
                 type="button"
                 onClick={openAdminProfilesManager}
-                className="w-full sm:w-auto px-4 py-2.5 rounded-xl text-xs font-semibold border border-emerald-500/40 bg-emerald-600 hover:bg-emerald-700 text-white inline-flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.98] whitespace-nowrap shrink-0"
+                className="w-full sm:w-auto px-3.5 py-2.5 rounded-xl text-xs font-semibold border border-emerald-500/40 bg-emerald-600 hover:bg-emerald-700 text-white inline-flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.98] text-center"
               >
-                <Crown className="w-3.5 h-3.5" />
-                <span>Admin / Principal Profile &amp; Powers</span>
+                <Crown className="w-3.5 h-3.5 shrink-0" />
+                <span>Admin Profile &amp; Powers</span>
               </button>
               <button
                 type="button"
@@ -12643,7 +12703,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   setSettingsTab("profile");
                   setView("school_profile");
                 }}
-                className={`w-full sm:w-auto px-4 py-2.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.98] whitespace-nowrap shrink-0 ${
+                className={`w-full sm:w-auto px-3.5 py-2.5 rounded-xl text-xs font-semibold border inline-flex items-center justify-center gap-2 transition cursor-pointer active:scale-[0.98] text-center ${
                   isWhite
                     ? "bg-slate-900 hover:bg-slate-800 border-slate-900 text-white"
                     : isBlack
@@ -12651,7 +12711,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                     : "bg-indigo-600 hover:bg-indigo-500 border-indigo-500 text-white"
                 }`}
               >
-                <Settings className="w-3.5 h-3.5" />
+                <Settings className="w-3.5 h-3.5 shrink-0" />
                 <span>स्कूल सेटिंग्स (Settings)</span>
               </button>
             </div>
@@ -12727,15 +12787,15 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         )}
 
         {/* Section 2: Role & Dashboard View Switcher */}
-        <div className="space-y-3">
-          <div className="flex items-baseline justify-between gap-2 px-0.5 flex-wrap">
+        <div className="space-y-3 w-full min-w-0">
+          <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1 sm:gap-2 px-0.5 min-w-0">
             <h3 className={`text-sm font-bold tracking-tight ${titleColor}`}>
               डैशबोर्ड व्यू स्विच करें <span className={`font-medium ${mutedColor}`}>(Role Views)</span>
             </h3>
             <span className={`text-xs ${mutedColor}`}>पोर्टल को अन्य रोल के नजरिए से देखें</span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 w-full min-w-0">
             {roleSwitchCards.map((item) => {
               const IconComp = item.icon;
               return (
@@ -12743,7 +12803,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   key={item.key}
                   type="button"
                   onClick={item.onClick}
-                  className={`group text-left rounded-2xl border transition duration-150 flex flex-col justify-between overflow-hidden cursor-pointer active:scale-[0.99] ${cardSurface} ${item.hoverBorder}`}
+                  className={`w-full min-w-0 group text-left rounded-2xl border transition duration-150 flex flex-col justify-between overflow-hidden cursor-pointer active:scale-[0.99] ${cardSurface} ${item.hoverBorder}`}
                 >
                   <div className="p-4 sm:p-5 space-y-3">
                     <div className="flex items-center justify-between gap-2">
@@ -12778,7 +12838,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         </div>
 
         {/* Section 2.5: Parent Caller ID (Ulta Directory) & Smart Voice */}
-        <div className="space-y-2.5">
+        <div className="space-y-2.5 w-full min-w-0">
           <h3 className={`text-sm font-bold tracking-tight px-0.5 ${titleColor}`}>
             Parent Caller ID <span className={`font-medium ${mutedColor}`}>(Ulta Directory &amp; Offline Voice)</span>
           </h3>
@@ -12792,12 +12852,12 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         </div>
 
         {/* Section 3: Session & Account Actions */}
-        <div className="space-y-2.5">
+        <div className="space-y-2.5 w-full min-w-0">
           <h3 className={`text-sm font-bold tracking-tight px-0.5 ${titleColor}`}>
             सत्र व खाता विकल्प <span className={`font-medium ${mutedColor}`}>(Session &amp; Account)</span>
           </h3>
 
-          <div className={`rounded-2xl border divide-y overflow-hidden ${cardSurface} ${
+          <div className={`w-full min-w-0 rounded-2xl border divide-y overflow-hidden ${cardSurface} ${
             isWhite ? "divide-slate-100" : isBlack ? "divide-neutral-800/80" : "divide-[#1b3563]"
           }`}>
             {canExitSchool && (
@@ -16006,22 +16066,39 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                         </label>
                       </div>
                       {editStudentForm.usesBus && (
-                        <>
-                          <div>
-                            <label className="text-[11px] text-slate-500 mb-1 block font-semibold">Bus Route</label>
-                            <input type="text" value={editStudentForm.busRoute || ""}
-                              onChange={e => setEditStudentForm((p: any) => ({ ...p, busRoute: toUpperFormText(e.target.value) }))}
-                              placeholder="BUS ROUTE"
-                              className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-transparent text-slate-800 dark:text-white text-sm uppercase" />
-                          </div>
-                          <div>
-                            <label className="text-[11px] text-slate-500 mb-1 block font-semibold">Monthly Bus Fee (₹)</label>
-                            <input type="number" value={editStudentForm.busFee || 0}
-                              onChange={e => setEditStudentForm((p: any) => ({ ...p, busFee: Number(e.target.value) }))}
-                              className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-transparent text-slate-800 dark:text-white text-sm" />
-                          </div>
-                        </>
+                        <div>
+                          <label className="text-[11px] text-slate-500 mb-1 block font-semibold">Monthly Bus Fee (₹)</label>
+                          <input type="number" value={editStudentForm.busFee || 0}
+                            onChange={e => setEditStudentForm((p: any) => ({ ...p, busFee: Number(e.target.value) }))}
+                            className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-transparent text-slate-800 dark:text-white text-sm" />
+                        </div>
                       )}
+                      <div className="sm:col-span-3">
+                        <StudentStopLocationFields
+                          schoolId={schoolId}
+                          schoolName={school?.name}
+                          schoolCode={school?.code}
+                          schoolLat={school?.latitude}
+                          schoolLng={school?.longitude}
+                          googleMapsApiKey={school?.googleMapsApiKey}
+                          busRoute={editStudentForm.busRoute || ""}
+                          busStop={editStudentForm.busStop || ""}
+                          homeLat={Number.isFinite(Number(editStudentForm.homeLat)) && (Math.abs(Number(editStudentForm.homeLat)) > 0.001 || Math.abs(Number(editStudentForm.homeLng || 0)) > 0.001) ? Number(editStudentForm.homeLat) : undefined}
+                          homeLng={Number.isFinite(Number(editStudentForm.homeLng)) && (Math.abs(Number(editStudentForm.homeLat || 0)) > 0.001 || Math.abs(Number(editStudentForm.homeLng)) > 0.001) ? Number(editStudentForm.homeLng) : undefined}
+                          busFee={Number(editStudentForm.busFee || 0)}
+                          showBusFee={Boolean(editStudentForm.usesBus)}
+                          homeOnlyMode={!Boolean(editStudentForm.usesBus)}
+                          compact={true}
+                          onChange={(patch) => setEditStudentForm((p: any) => ({
+                            ...p,
+                            ...(patch.busRoute !== undefined ? { busRoute: patch.busRoute } : {}),
+                            ...(patch.busStop !== undefined ? { busStop: patch.busStop } : {}),
+                            ...(patch.busFee !== undefined ? { busFee: patch.busFee } : {}),
+                            ...("homeLat" in patch ? { homeLat: patch.homeLat !== undefined ? String(patch.homeLat) : "" } : {}),
+                            ...("homeLng" in patch ? { homeLng: patch.homeLng !== undefined ? String(patch.homeLng) : "" } : {}),
+                          }))}
+                        />
+                      </div>
                       {[
                         ["bankAccountName", "Bank Account Holder", "text"],
                         ["bankName", "Bank Name", "text"],
@@ -16168,7 +16245,10 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                       previousTcNo: s.previousTcNo || "",
                       usesBus: Boolean(s.usesBus),
                       busRoute: s.busRoute || "",
+                      busStop: s.busStop || "",
                       busFee: Number(s.busFee || 0),
+                      homeLat: Number.isFinite(Number(s.homeLat)) ? String(s.homeLat) : "",
+                      homeLng: Number.isFinite(Number(s.homeLng)) ? String(s.homeLng) : "",
                       bankAccountName: s.bankAccountName || "",
                       bankName: s.bankName || "",
                       bankAccountNumber: s.bankAccountNumber || "",
@@ -16549,7 +16629,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     view === "dashboard" ? (
       renderHomeDashboard()
     ) : view === "account_hub" ? (
-      renderAccountHubPage()
+      <div className="min-w-0 w-full max-w-full overflow-x-hidden">{renderAccountHubPage()}</div>
     ) : view === "sessions" ? (
       <div className="min-w-0 w-full max-w-full">{renderListView()}</div>
     ) : (

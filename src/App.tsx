@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
 import {
   GraduationCap,
   School,
@@ -14,9 +14,15 @@ import {
 } from 'lucide-react';
 import { auth, logoutUser, getFreshUserData, getUserData, getUserByEmail, getUserByLinkedGoogleUid, saveUserToLive, ensureFirebaseAuthSession } from './firebase';
 import { onAuthStateChanged, onIdTokenChanged } from 'firebase/auth';
-import { AppLoadingScreen } from './components/AppLoadingScreen';
 import { PremiumLoadingState } from './components/school/PremiumLoadingState';
-import { persistActiveSchoolBrand } from './utils/activeSchoolBrand';
+import { AppLoadingScreen } from './components/AppLoadingScreen';
+import {
+  markFirstBootVideoSeen,
+  persistActiveSchoolBrand,
+  resolveActiveSchoolBrand,
+  selectLaunchBootVideo,
+} from './utils/activeSchoolBrand';
+import { cacheLoadingVideo } from './utils/loadingVideoCache';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { setErrorLoggerUser, setErrorLoggerContext, setErrorLoggerModule, logErrorToFirebase, extractFunctionName } from './utils/errorLogger';
 import {
@@ -35,7 +41,7 @@ import {
 import { buildDefaultClassesFrom2027Chart } from './utils/schoolFeeChart2027';
 import type { School as SchoolEntity, SchoolClass, SchoolSession } from './school-types';
 import { resolveWebsiteAdmissionSessionLabel } from './utils/safeBrowserActions';
-import { getSavedSchoolLogo } from './utils/schoolLogoUtils';
+import { findSchoolByDomain } from './utils/schoolDomainUtils';
 import {
   initGlobalBackNavigation,
   syncCurrentUrlForBackNavigation,
@@ -463,6 +469,56 @@ export function App() {
   });
   const [publicAdmClasses, setPublicAdmClasses] = useState<SchoolClass[]>([]);
   const [publicAdmSessions, setPublicAdmSessions] = useState<SchoolSession[]>([]);
+  const [bootVideoUrl, setBootVideoUrl] = useState<string>(() => {
+    const b = resolveActiveSchoolBrand();
+    return selectLaunchBootVideo({
+      schoolId: b.schoolId,
+      firstVideoUrl: b.loadingVideoUrl,
+      repeatVideoUrl: b.loadingRepeatVideoUrl,
+    }).url;
+  });
+  const [showBootSplash, setShowBootSplash] = useState<boolean>(() => {
+    const b = resolveActiveSchoolBrand();
+    return Boolean(
+      selectLaunchBootVideo({
+        schoolId: b.schoolId,
+        firstVideoUrl: b.loadingVideoUrl,
+        repeatVideoUrl: b.loadingRepeatVideoUrl,
+      }).url
+    );
+  });
+  const bootVideoSlotRef = useRef<'first' | 'repeat' | 'none'>(
+    (() => {
+      const b = resolveActiveSchoolBrand();
+      return selectLaunchBootVideo({
+        schoolId: b.schoolId,
+        firstVideoUrl: b.loadingVideoUrl,
+        repeatVideoUrl: b.loadingRepeatVideoUrl,
+      }).slot;
+    })()
+  );
+  const bootVideoCompletedRef = useRef<boolean>(false);
+  const [homeRevealActive, setHomeRevealActive] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!homeRevealActive) return;
+    const t = window.setTimeout(() => setHomeRevealActive(false), 600);
+    return () => window.clearTimeout(t);
+  }, [homeRevealActive]);
+
+  // Safety cleanup in case index.html pre-paint OLED class remained active when no video overlay is shown
+  useEffect(() => {
+    if (showBootSplash && bootVideoUrl) return;
+    if (typeof document === 'undefined') return;
+    document.documentElement.classList.remove('nst-video-oled-active');
+    document.body?.classList.remove('nst-video-oled-active');
+    if (document.documentElement.style.backgroundColor === 'rgb(0, 0, 0)' || document.documentElement.style.backgroundColor === '#000000') {
+      document.documentElement.style.backgroundColor = '';
+    }
+    if (document.body && (document.body.style.backgroundColor === 'rgb(0, 0, 0)' || document.body.style.backgroundColor === '#000000')) {
+      document.body.style.backgroundColor = '';
+    }
+  }, [showBootSplash, bootVideoUrl]);
 
   const navigateToPath = (
     targetPath: PublicRoutePath,
@@ -599,7 +655,18 @@ export function App() {
     return [DEFAULT_LIFE_MAKER_SCHOOL as SchoolEntity];
   }, [publicSchools]);
 
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const domainMatchedSchool = useMemo(
+    () => findSchoolByDomain(visiblePublicSchools, currentHostname),
+    [visiblePublicSchools, currentHostname]
+  );
+  const isDomainLocked = Boolean(domainMatchedSchool);
+
   const activePublicSchool: SchoolEntity = useMemo(() => {
+    if (domainMatchedSchool) {
+      return domainMatchedSchool;
+    }
+
     const matchSchool = (query?: string) => {
       const q = (query || '').trim().toLowerCase();
       if (!q || q === 'dps_gurgaon_sector45') return undefined;
@@ -611,7 +678,7 @@ export function App() {
       );
     };
 
-    // Priority: URL ?school= > localStorage/selectedPublicSchoolId > isDefaultPublicWebsite > Life Maker Public School > first active school
+    // Priority: Domain Match > URL ?school= > localStorage/selectedPublicSchoolId > isDefaultPublicWebsite > Life Maker Public School > first active school
     if (urlSchoolParam) {
       const fromUrl = matchSchool(urlSchoolParam);
       if (fromUrl) return fromUrl;
@@ -639,7 +706,7 @@ export function App() {
     if (lifeMakerDefault) return lifeMakerDefault;
 
     return visiblePublicSchools[0];
-  }, [visiblePublicSchools, urlSchoolParam, selectedPublicSchoolId]);
+  }, [domainMatchedSchool, visiblePublicSchools, urlSchoolParam, selectedPublicSchoolId]);
 
   useEffect(() => {
     const resolvedUid = user?.uid || user?.id || null;
@@ -675,6 +742,7 @@ export function App() {
   }, [user, activePublicSchool?.id, activePublicSchool?.name, routePath, showPublicWebsite, view]);
 
   const handleSelectPublicSchool = (schoolId: string) => {
+    if (isDomainLocked) return;
     setSelectedPublicSchoolId(schoolId);
     try {
       localStorage.setItem('selectedPublicSchoolId', schoolId);
@@ -793,13 +861,38 @@ export function App() {
   // Keep browser document title, manifest link, cached brand, and PWA meta synced with SCHOOL+ / active school
   useEffect(() => {
     if (!activePublicSchool?.name || typeof document === 'undefined') return;
+    const activeCfg = activePublicSchool.websiteConfig;
+    const videoEnabled = activeCfg?.loadingScreenVideoEnabled !== false;
+    const activeFirstVideoUrl = videoEnabled ? String(activeCfg?.loadingScreenVideoUrl || '').trim() : '';
+    const activeRepeatVideoUrl = videoEnabled ? String(activeCfg?.loadingScreenRepeatVideoUrl || '').trim() : '';
+    const targetSchoolId = user?.schoolId || activePublicSchool.id;
     persistActiveSchoolBrand({
-      id: user?.schoolId || activePublicSchool.id,
+      id: targetSchoolId,
       name: user?.schoolName || activePublicSchool.name,
-      tagline: activePublicSchool.tagline || activePublicSchool.websiteConfig?.heroSubheadline || '',
+      tagline: activePublicSchool.tagline || activeCfg?.heroSubheadline || '',
+      developerName: activePublicSchool.apkDeveloperName || '',
+      loadingVideoUrl: activeFirstVideoUrl,
+      loadingRepeatVideoUrl: activeRepeatVideoUrl,
     });
+    if (activeFirstVideoUrl) {
+      void cacheLoadingVideo(activeFirstVideoUrl, targetSchoolId);
+    }
+    if (activeRepeatVideoUrl) {
+      void cacheLoadingVideo(activeRepeatVideoUrl, targetSchoolId);
+    }
+    const chosenBoot = selectLaunchBootVideo({
+      schoolId: targetSchoolId,
+      firstVideoUrl: activeFirstVideoUrl,
+      repeatVideoUrl: activeRepeatVideoUrl,
+    });
+    if (chosenBoot.url && !bootVideoCompletedRef.current && !showBootSplash) {
+      bootVideoSlotRef.current = chosenBoot.slot;
+      setBootVideoUrl(chosenBoot.url);
+      setShowBootSplash(true);
+    }
     const schoolName = activePublicSchool.name.trim();
-    const isDefaultAppHome = activePublicSchool.id === DEFAULT_SCHOOL_ID && !urlSchoolParam;
+    const isDefaultAppHome =
+      activePublicSchool.id === DEFAULT_SCHOOL_ID && !urlSchoolParam && !isDomainLocked;
     const brandTitleName = isDefaultAppHome ? 'SCHOOL+' : schoolName;
     const shortName = isDefaultAppHome
       ? 'SCHOOL+'
@@ -837,7 +930,8 @@ export function App() {
     const manifestLink = document.querySelector('link[rel="manifest"]');
     if (manifestLink) {
       const schoolParam = urlSchoolParam || activePublicSchool.code || activePublicSchool.id;
-      const isDefaultFallback = activePublicSchool.id === DEFAULT_SCHOOL_ID && !urlSchoolParam;
+      const isDefaultFallback =
+        activePublicSchool.id === DEFAULT_SCHOOL_ID && !urlSchoolParam && !isDomainLocked;
       manifestLink.setAttribute(
         'href',
         !isDefaultFallback && schoolParam
@@ -845,32 +939,82 @@ export function App() {
           : '/api/manifest'
       );
     }
-  }, [activePublicSchool, routePath, urlSchoolParam]);
+  }, [activePublicSchool, routePath, urlSchoolParam, isDomainLocked]);
 
-  const [bootSplashMode, setBootSplashMode] = useState<'boot' | 'to_app' | 'to_website'>('boot');
-  const [bootSplashKey, setBootSplashKey] = useState<number>(1);
-  // Show flagship boot splash on app launch (skipped only for public document verify / driver console / ?noSplash=1)
-  const [showBootSplash, setShowBootSplash] = useState<boolean>(() => {
-    try {
-      const path = (window.location.pathname || '').toLowerCase();
-      const params = new URLSearchParams(window.location.search);
+  const triggerSplash = (_mode?: 'boot' | 'to_app' | 'to_website') => {};
+
+  const showBootSplashRef = useRef(showBootSplash);
+  useEffect(() => {
+    showBootSplashRef.current = showBootSplash;
+  }, [showBootSplash]);
+
+  // Play the 2nd (repeat) video whenever user leaves/goes back out of the app and returns
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    let hiddenAt = 0;
+    let lastFilePickerClickAt = 0;
+
+    const handleCaptureClick = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target) return;
       if (
-        path.startsWith('/verify') ||
-        params.get('driverConsole') === '1' ||
-        params.get('driver') === '1' ||
-        params.get('noSplash') === '1'
+        target.matches('input[type="file"]') ||
+        Boolean(target.closest('label')?.querySelector('input[type="file"]'))
       ) {
-        return false;
+        lastFilePickerClickAt = Date.now();
       }
-    } catch {}
-    return true;
-  });
+    };
 
-  const triggerSplash = (mode: 'boot' | 'to_app' | 'to_website') => {
-    setBootSplashMode(mode);
-    setBootSplashKey((k) => k + 1);
-    setShowBootSplash(true);
-  };
+    const triggerRepeatBootVideo = () => {
+      if (showBootSplashRef.current) return;
+      if (Date.now() - lastFilePickerClickAt < 60000) return;
+      const cfg = activePublicSchool?.websiteConfig;
+      const enabled = cfg?.loadingScreenVideoEnabled !== false;
+      const brandNow = resolveActiveSchoolBrand({
+        schoolId: user?.schoolId || activePublicSchool?.id,
+        loadingVideoUrl: enabled ? cfg?.loadingScreenVideoUrl : '',
+        loadingRepeatVideoUrl: enabled ? cfg?.loadingScreenRepeatVideoUrl : '',
+      });
+      const repeatPick = selectLaunchBootVideo({
+        schoolId: brandNow.schoolId,
+        firstVideoUrl: brandNow.loadingVideoUrl,
+        repeatVideoUrl: brandNow.loadingRepeatVideoUrl,
+        forceRepeat: true,
+      });
+      if (!repeatPick.url) return;
+      bootVideoCompletedRef.current = false;
+      bootVideoSlotRef.current = repeatPick.slot;
+      setBootVideoUrl(repeatPick.url);
+      setShowBootSplash(true);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        const awayMs = hiddenAt > 0 ? Date.now() - hiddenAt : 0;
+        hiddenAt = 0;
+        if (awayMs >= 1500) {
+          triggerRepeatBootVideo();
+        }
+      }
+    };
+
+    const handlePageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted) {
+        triggerRepeatBootVideo();
+      }
+    };
+
+    document.addEventListener('click', handleCaptureClick, true);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      document.removeEventListener('click', handleCaptureClick, true);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [user?.schoolId, activePublicSchool]);
 
   useEffect(() => {
     const onQuotaExceeded = () => setGmpQuotaExceeded(true);
@@ -1491,13 +1635,13 @@ export function App() {
       <div className="min-h-screen min-h-[100dvh] w-full max-w-full flex flex-col bg-slate-900 overflow-x-clip">
         <PublicWebsiteTopBar
           school={activePublicSchool}
-          schools={visiblePublicSchools}
+          schools={isDomainLocked ? [activePublicSchool] : visiblePublicSchools}
           sessions={publicAdmSessions}
           activeSection="verify"
           isAuthenticated={isLoggedIn}
           portalButtonLabel={verifyPortalLabel}
           onSelectSection={navigateToWebsiteSection}
-          onSelectSchool={handleSelectPublicSchool}
+          onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
           onOpenAccount={handleOpenAccountSection}
           onSwitchToPortal={() => {
             if (isDriverUser(user)) {
@@ -1625,41 +1769,34 @@ export function App() {
   }
 
   const renderBootSplash = () => {
-    if (!showBootSplash || isPublicDocVerify || driverConsoleParams) return null;
-    const userSchool =
-      user?.schoolId
-        ? visiblePublicSchools.find(
-            (s) => s.id === user.schoolId || (user.schoolCode && s.code === user.schoolCode)
-          ) || activePublicSchool
-        : activePublicSchool;
-    const resolvedSplashLogo =
-      getSavedSchoolLogo(userSchool?.logoUrl, userSchool?.id) ||
-      userSchool?.logoUrl ||
-      '/branding/schoolplus-splash-logo.png?v=7';
-
+    if (!showBootSplash || !bootVideoUrl) return null;
+    const activeSid = user?.schoolId || activePublicSchool?.id;
     return (
       <AppLoadingScreen
-        key={bootSplashKey}
-        transitionMode={bootSplashMode}
-        onComplete={() => setShowBootSplash(false)}
-        userId={user?.uid || user?.id}
-        userRole={user?.role}
-        schoolId={userSchool?.id}
-        schoolName={userSchool?.name || user?.schoolName}
-        schoolLogoUrl={resolvedSplashLogo}
-        schoolTagline={userSchool?.tagline || userSchool?.websiteConfig?.heroSubheadline}
-        schoolCode={userSchool?.code || user?.schoolCode}
-        schoolAddress={userSchool?.address}
-        loadingScreenSlotAssignments={user?.loadingScreenSlotAssignments}
-        loadingScreenSlotUnlocks={user?.loadingScreenSlotUnlocks}
-        loadingScreenUnlocks={user?.loadingScreenUnlocks}
-        loadingScreenVideoUrl={settings?.loadingScreenVideoUrl}
+        key={`${bootVideoSlotRef.current}:${bootVideoUrl}`}
+        transitionMode="boot"
+        loadingScreenVideoUrl={bootVideoUrl}
+        schoolId={activeSid}
+        schoolName={user?.schoolName || activePublicSchool?.name}
+        schoolLogoUrl={activePublicSchool?.logoUrl}
+        schoolTagline={activePublicSchool?.tagline || activePublicSchool?.websiteConfig?.heroSubheadline}
+        onVideoStarted={() => {
+          markFirstBootVideoSeen(activeSid);
+        }}
+        onComplete={() => {
+          markFirstBootVideoSeen(activeSid);
+          bootVideoCompletedRef.current = true;
+          setShowBootSplash(false);
+          setHomeRevealActive(true);
+        }}
       />
     );
   };
 
   const renderSchoolLoader = (subtitle: string, lightBg = false) => {
-    if (showBootSplash) return null;
+    if (showBootSplash && bootVideoUrl) {
+      return null;
+    }
     const loaderThemeClass = lightBg
       ? 'bg-[#eef2f7] text-slate-900'
       : isSchoolErpActive
@@ -1711,13 +1848,13 @@ export function App() {
       <div className="min-h-screen min-h-[100dvh] w-full max-w-full bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col overflow-x-clip">
         <PublicWebsiteTopBar
           school={activePublicSchool}
-          schools={visiblePublicSchools}
+          schools={isDomainLocked ? [activePublicSchool] : visiblePublicSchools}
           sessions={publicAdmSessions}
           activeSection="admissions"
           isAuthenticated={loggedInMode}
           portalButtonLabel={portalBtnLabel}
           onSelectSection={navigateToWebsiteSection}
-          onSelectSchool={handleSelectPublicSchool}
+          onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
           onOpenAccount={handleOpenAccountSection}
           onSwitchToPortal={() => {
             if (isDriverUser(user)) {
@@ -1815,14 +1952,14 @@ export function App() {
 
     return (
       <>
-      <div className="min-h-screen min-h-[100dvh] w-full flex flex-col bg-[#F8F9FB]">
+      <div className={`min-h-screen min-h-[100dvh] w-full flex flex-col bg-[#F8F9FB] ${homeRevealActive ? 'nst-home-smooth-enter' : ''}`}>
         <ErrorBoundary fallbackLabel="Public School Website">
           <Suspense fallback={renderSchoolLoader('Loading School Campus Website...')}>
             <PublicSchoolWebsite
               school={activePublicSchool}
-              schools={visiblePublicSchools}
+              schools={isDomainLocked ? [activePublicSchool] : visiblePublicSchools}
               selectedSchoolId={activePublicSchool?.id}
-              onSelectSchool={handleSelectPublicSchool}
+              onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
               classes={publicAdmClasses}
               sessions={publicAdmSessions}
               isAuthenticated={false}
@@ -1871,14 +2008,14 @@ export function App() {
         : 'Switch to Student Portal';
     return (
       <>
-      <div className="min-h-screen min-h-[100dvh] w-full flex flex-col bg-[#F8F9FB]">
+      <div className={`min-h-screen min-h-[100dvh] w-full flex flex-col bg-[#F8F9FB] ${homeRevealActive ? 'nst-home-smooth-enter' : ''}`}>
         <ErrorBoundary fallbackLabel="Public School Website">
           <Suspense fallback={renderSchoolLoader('Loading School Campus Website...')}>
             <PublicSchoolWebsite
               school={activePublicSchool}
-              schools={visiblePublicSchools}
+              schools={isDomainLocked ? [activePublicSchool] : visiblePublicSchools}
               selectedSchoolId={activePublicSchool?.id}
-              onSelectSchool={handleSelectPublicSchool}
+              onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
               classes={publicAdmClasses}
               sessions={publicAdmSessions}
               isAuthenticated={true}
@@ -1932,7 +2069,7 @@ export function App() {
 
   return (
     <>
-    <div className={`min-h-screen min-h-[100dvh] w-full max-w-full flex flex-col overflow-x-clip ${appBgClass}`}>
+    <div className={`min-h-screen min-h-[100dvh] w-full max-w-full flex flex-col overflow-x-clip ${appBgClass} ${homeRevealActive ? 'nst-home-smooth-enter' : ''}`}>
       {gmpQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>

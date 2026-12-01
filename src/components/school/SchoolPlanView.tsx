@@ -35,7 +35,10 @@ interface Props {
 const fmtINR = (amt: number) => `₹${Math.round(amt || 0).toLocaleString("en-IN")}`;
 
 const FEATURES = [
-  { id: "students",       icon: <Users size={14} />,       shortLabel: "Student Pool",         label: "Student Capacity Pool",                           liteShort: "200–2k",     lite: "200 – 2,000 Students",          eliteShort: "200–Unlim.",  elite: "200 – Unlimited (All Branches Combined)", ultraShort: "2k–Unlim.",   ultra: "2,000 – Unlimited (Combined)" },
+  { id: "personalapk",    icon: <Smartphone size={14} />,  shortLabel: "Personal .APK",        label: "Personal Native Android .APK (Name & Logo)",       liteShort: "Direct .APK",lite: "Direct .APK Download",          eliteShort: "Direct .APK", elite: "Direct .APK Download",                    ultraShort: "APK + Store", ultra: "Direct .APK + Play Store AAB" },
+  { id: "domainotp",      icon: <Globe size={14} />,       shortLabel: "Domain & Gmail OTP",   label: "Dedicated Domain & Own School Gmail OTP",         liteShort: "Included",   lite: "Domain + Own Gmail OTP",        eliteShort: "Included",    elite: "Domain + Own Gmail OTP",                  ultraShort: ".com / .in",  ultra: "Custom .com/.in + Own Gmail OTP" },
+  { id: "voiceguard",     icon: <Smartphone size={14} />,  shortLabel: "Hindi Voice Alerts",   label: "Lock-Screen Hindi Voice Alerts & Uninstall Guard",liteShort: "Voice Only", lite: "Hindi Voice Alerts",            eliteShort: "Full Guard",  elite: "Hindi Voice + Admin PIN Guard",           ultraShort: "Full Suite",  ultra: "Full Voice & Anti-Uninstall Suite" },
+  { id: "students",       icon: <Users size={14} />,       shortLabel: "Student Pool",         label: "Student Capacity Pool",                           liteShort: "100–2k",     lite: "100 – 2,000 Students",          eliteShort: "100–Unlim.",  elite: "100 – Unlimited (All Branches Combined)", ultraShort: "2k–Unlim.",   ultra: "2,000 – Unlimited (Combined)" },
   { id: "branches",       icon: <Building2 size={14} />,   shortLabel: "Branches",             label: "Multi-Branch Management",                         liteShort: "1 Branch",   lite: "1 Branch Only",                 eliteShort: "3 Combined",  elite: "Up to 3 Branches (Combined Cap)",         ultraShort: "Unlimited",   ultra: "Unlimited Branches" },
   { id: "idlogins",       icon: <Users size={14} />,       shortLabel: "ID-Card Logins",       label: "Concurrent ID-Card Student Logins",               liteShort: "1 / ID",     lite: "1 Holder per ID Card",          eliteShort: "2 / ID",      elite: "2 Holders per ID Card",                   ultraShort: "4 / ID",      ultra: "4 Holders per ID Card" },
   { id: "attendance",     icon: <QrCode size={14} />,      shortLabel: "QR Attendance",        label: "QR Code Scan Attendance",                         liteShort: "✓",          lite: "Included",                      eliteShort: "✓",           elite: "Included",                                ultraShort: "✓",           ultra: "Included" },
@@ -43,12 +46,13 @@ const FEATURES = [
   { id: "templates",      icon: <FileText size={14} />,    shortLabel: "60+ Doc Layouts",      label: "60+ ID/Admit/Marksheet/Certificate/Fee Layouts",  liteShort: "1 Default",  lite: "1 Default Format Only",         eliteShort: "60+ Layouts", elite: "60+ Layouts (A4 2-Side & Cards)",         ultraShort: "Custom",      ultra: "Bespoke Custom Design" },
   { id: "entrance",       icon: <BookOpen size={14} />,    shortLabel: "Entrance Exam Hub",    label: "Entrance Exam Hub (17,500+ Qs) & 100-Set PDF",    liteShort: false,        lite: false,                           eliteShort: "✓",           elite: "Included",                                ultraShort: "✓ Full",      ultra: "Full Suite Included" },
   { id: "curriculum",     icon: <BookOpen size={14} />,    shortLabel: "Class 1–12 Notes",     label: "Class 1–12 Notes, Class Videos & Study Room",     liteShort: false,        lite: false,                           eliteShort: "Full Suite",  elite: "Full Academic Suite",                     ultraShort: "Full Suite",  ultra: "Full Academic Suite" },
-  { id: "customwebsite",  icon: <Globe size={14} />,       shortLabel: "School Website",       label: "Custom Website CMS, Gallery & Staff Showcase",    liteShort: "1 Default",  lite: "Default Website Only",          eliteShort: "Full CMS",    elite: "Full Custom CMS",                         ultraShort: "Own Domain",  ultra: "Own Domain (.com/.in) + CMS" },
+  { id: "customwebsite",  icon: <Globe size={14} />,       shortLabel: "Custom CMS",           label: "Custom Website CMS, Gallery & Staff Showcase",    liteShort: false,        lite: false,                           eliteShort: "Full CMS",    elite: "Full Custom CMS",                         ultraShort: "Own Domain",  ultra: "Own Domain (.com/.in) + CMS" },
   { id: "fees",           icon: <IndianRupee size={14} />, shortLabel: "Fee & Principal Lock", label: "Fee Collection, Audit Logs & Principal Approval", liteShort: "Basic Slips",lite: "Standard Register + Slips",     eliteShort: "Full + Lock", elite: "Full Ledger + Principal Approval",        ultraShort: "Multi-Audit", ultra: "Multi-Branch Audit Suite" },
   { id: "walkie",         icon: <Smartphone size={14} />,  shortLabel: "Messenger & Calls",    label: "NSTA Messenger, Walkie-Talkie & Audio/Video Calls", liteShort: false,      lite: false,                           eliteShort: "Calls / Walkie", elite: "1-on-1 & Group Calls + Intercom",      ultraShort: "Full Suite",  ultra: "Full Campus Suite" },
   { id: "tagada",         icon: <Smartphone size={14} />,  shortLabel: "Tagada + Caller ID",   label: "Fee Tagada Caller & Offline SIM Parent Caller ID",liteShort: false,        lite: false,                           eliteShort: "9 Outcomes",  elite: "9 Outcomes + Sibling Detection",          ultraShort: "Priority",    ultra: "Full Tagada + Priority Support" },
-  { id: "crm_gps",        icon: <Globe size={14} />,       shortLabel: "CRM & Live Bus GPS",   label: "Admission Enquiry CRM & Live Bus Driver GPS",     liteShort: "Form Only",  lite: "Basic Admission Form Only",     eliteShort: "CRM + GPS",   elite: "Full Enquiry CRM + Live Bus GPS",         ultraShort: "Multi-Fleet", ultra: "Multi-Campus CRM & Fleet Suite" },
-  { id: "playstoreapp",   icon: <Smartphone size={14} />,  shortLabel: "Own Play Store APK",   label: "Own Brand Play Store APK & App Icon",             liteShort: false,        lite: false,                           eliteShort: false,         elite: false,                                     ultraShort: "Own APK",     ultra: "White-Label APK/AAB" },
+  { id: "crm_gps",        icon: <Globe size={14} />,       shortLabel: "CRM & Live Bus GPS",   label: "Admission Enquiry CRM & Live Bus Driver GPS",     liteShort: false,        lite: false,                           eliteShort: "CRM + GPS",   elite: "Full Enquiry CRM + Live Bus GPS",         ultraShort: "Multi-Fleet", ultra: "Multi-Campus CRM & Fleet Suite" },
+  { id: "apkdev",         icon: <Smartphone size={14} />,  shortLabel: "Custom Dev Name",      label: "Custom APK Developer Credit (DEVELOPED BY ...)",  liteShort: false,        lite: false,                           eliteShort: false,         elite: false,                                     ultraShort: "Unlocked",    ultra: "Unlocked (Own Developer Name)" },
+  { id: "playstoreapp",   icon: <Smartphone size={14} />,  shortLabel: "Play Store AAB",       label: "Official Play Store Listing (.AAB) & Publishing", liteShort: false,        lite: false,                           eliteShort: false,         elite: false,                                     ultraShort: "Included",    ultra: "Official Play Store AAB" },
   { id: "agent",          icon: <UserCheck size={14} />,   shortLabel: "Migration & Training", label: "Data Migration, On-Site Training & Agent Option", liteShort: false,        lite: false,                           eliteShort: "Remote",      elite: "Remote Setup & Support",                  ultraShort: "On-Site",     ultra: "100% Migration + Training + Agent Cap ₹4L" },
 ];
 
@@ -123,7 +127,7 @@ export const SchoolPlanView: React.FC<Props> = ({ school, schoolId, adminUid, on
       color: "from-blue-600 to-indigo-600",
       bg: "bg-blue-50/60 dark:bg-blue-950/20 border-blue-200 dark:border-blue-800",
       icon: <Shield size={20} className="text-blue-500" />,
-      desc: `Up to ${formatStudentSlabLabel(activeStudentsCap)} Students · 1 Branch Max · QR Attendance & Default School Website`,
+      desc: `Up to ${formatStudentSlabLabel(activeStudentsCap)} Students · 1 Branch · Personal .APK + Domain + Own Gmail OTP + QR Attendance`,
     },
     elite: {
       label: `Elite Yearly Suite (${formatStudentSlabLabel(activeStudentsCap)} Students · ${activeBranchesCap} Branches Combined)`,
@@ -131,7 +135,7 @@ export const SchoolPlanView: React.FC<Props> = ({ school, schoolId, adminUid, on
       color: "from-amber-500 to-orange-500",
       bg: "bg-amber-50/70 dark:bg-amber-950/25 border-amber-300 dark:border-amber-800",
       icon: <Crown size={20} className="text-amber-500" />,
-      desc: "Up to 3 Branches (Combined Cap) · AI Face Attendance + Fee Tagada Caller + 60 Document Layouts + Custom CMS",
+      desc: "Personal .APK + Domain + Own Gmail OTP · 3 Branches · AI Face Attendance + Fee Tagada Caller + 60 Layouts + Custom CMS + Bus GPS",
     },
     ultra: {
       label: "ULTRA White-Label (Unlimited Students · Unlimited Branches)",
@@ -139,7 +143,7 @@ export const SchoolPlanView: React.FC<Props> = ({ school, schoolId, adminUid, on
       color: "from-rose-600 to-amber-500",
       bg: "bg-slate-900 text-white border-rose-500/60",
       icon: <Crown size={20} className="text-rose-400" />,
-      desc: "Unlimited Branches · Own Domain + Own Brand Play Store APK + On-Site Training + Data Migration",
+      desc: "Unlimited Branches · Personal .APK + Play Store AAB + Custom .com/.in Domain + Own Gmail OTP + On-Site Training + Data Migration",
     },
   }[planLevel];
 
@@ -379,12 +383,23 @@ export const SchoolPlanView: React.FC<Props> = ({ school, schoolId, adminUid, on
                     </span>
                   </div>
                 </div>
-                <ul className="space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300 pt-1">
-                  <li className="flex items-center gap-1.5"><Check size={13} className="text-emerald-500 shrink-0" /> 1 Branch Management Only</li>
-                  <li className="flex items-center gap-1.5"><Check size={13} className="text-emerald-500 shrink-0" /> QR Scan Attendance &amp; Core Fees</li>
-                  <li className="flex items-center gap-1.5"><Check size={13} className="text-emerald-500 shrink-0" /> Default School Website Only (1 Layout)</li>
-                  <li className="flex items-center gap-1.5 text-slate-400"><Lock size={12} className="shrink-0" /> No Fee Tagada Caller / Face ID / CMS</li>
-                </ul>
+                <div className="space-y-2 pt-1">
+                  <ul className="space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                    <li className="flex items-start gap-1.5"><Check size={13} className="text-emerald-500 shrink-0 mt-0.5" /> <span><strong>Personal Native .APK</strong> (School Name &amp; Logo)</span></li>
+                    <li className="flex items-start gap-1.5"><Check size={13} className="text-emerald-500 shrink-0 mt-0.5" /> <span><strong>Dedicated Domain</strong> + Own School Gmail OTP</span></li>
+                    <li className="flex items-start gap-1.5"><Check size={13} className="text-emerald-500 shrink-0 mt-0.5" /> <span>1 Branch · QR Attendance · Hindi Voice · Core Fees</span></li>
+                    <li className="flex items-start gap-1.5"><Check size={13} className="text-emerald-500 shrink-0 mt-0.5" /> <span>Default Website Only (1 Print Layout)</span></li>
+                  </ul>
+                  <div className="rounded-lg bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200/80 dark:border-rose-900/50 p-2 space-y-0.5 text-[10.5px] text-rose-800 dark:text-rose-200">
+                    <p className="font-black text-rose-700 dark:text-rose-300 flex items-center gap-1">
+                      <Lock size={11} /> Lite Mein Nahi Milega (Locked):
+                    </p>
+                    <p>• No AI Face ID &amp; Fee Tagada / SIM Caller ID</p>
+                    <p>• No Custom CMS, 60 Designs, Notes &amp; Entrance Exam</p>
+                    <p>• No Live Bus GPS, Calls, 3 Branches &amp; Play Store AAB</p>
+                    <p>• Custom APK Developer Name Locked (ULTRA Only)</p>
+                  </div>
+                </div>
               </div>
               <button
                 type="button"
@@ -433,10 +448,11 @@ export const SchoolPlanView: React.FC<Props> = ({ school, schoolId, adminUid, on
               </div>
 
               <ul className="space-y-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 pt-1">
+                <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-600 shrink-0" /> Personal .APK + Dedicated Domain + Own Gmail OTP</li>
                 <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-600 shrink-0" /> 3 Branches ({selectedSlabLabel} Combined Students)</li>
-                <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-600 shrink-0" /> Fee Tagada Caller + Smart Parent Caller ID</li>
-                <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-600 shrink-0" /> AI Face ID + Custom Website CMS + Notes</li>
-                <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-600 shrink-0" /> 60 Document Layouts (A4 2-Side &amp; Slips)</li>
+                <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-600 shrink-0" /> Fee Tagada Caller + Smart Parent Caller ID + Bus GPS</li>
+                <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-600 shrink-0" /> AI Face ID + Custom Website CMS + Class 1–12 Notes</li>
+                <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-600 shrink-0" /> 60 Document Layouts + 17,500+ Entrance Exam Qs</li>
               </ul>
             </div>
             <button
@@ -488,9 +504,9 @@ export const SchoolPlanView: React.FC<Props> = ({ school, schoolId, adminUid, on
                 </div>
                 <ul className="space-y-1.5 text-[11px] text-slate-200 pt-1">
                   <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-400 shrink-0" /> Unlimited Students &amp; Unlimited Branches</li>
-                  <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-400 shrink-0" /> Own Domain + Brand Play Store APK</li>
-                  <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-400 shrink-0" /> On-Site Training &amp; 100% Data Migration</li>
-                  <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-400 shrink-0" /> 4 ID Logins · Agent Cap ₹4L/yr</li>
+                  <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-400 shrink-0" /> Own .com/.in Domain + Own Gmail OTP + Personal .APK</li>
+                  <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-400 shrink-0" /> Custom APK Developer Credit + Play Store AAB + On-Site Training</li>
+                  <li className="flex items-center gap-1.5"><Check size={13} className="text-amber-400 shrink-0" /> All Elite Suite (AI Face, Tagada, GPS) · 4 ID Logins</li>
                 </ul>
               </div>
               <button

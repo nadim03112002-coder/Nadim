@@ -116,7 +116,7 @@ export const getLitePriceForSlab = (students: number): number => {
 
 export const TIER_CONFIG: Record<SubscriptionTier, { name: string; maxStudents: number; maxTeachers: number; maxBranches: number; monthlyPrice: number; sessionPrice: number; eliteMonthlyPrice: number; eliteSessionPrice: number; eliteRenewalPrice?: number; eliteMrpPrice?: number; badge: string; desc: string }> = {
   starter_200: {
-    name: "Lite Yearly (200–2,000 Students)",
+    name: "Lite Yearly (100–2,000 Students)",
     maxStudents: 2000,
     maxTeachers: 9999,
     maxBranches: 1,
@@ -127,7 +127,7 @@ export const TIER_CONFIG: Record<SubscriptionTier, { name: string; maxStudents: 
     eliteRenewalPrice: 100000,
     eliteMrpPrice: 150000,
     badge: "LITE YEARLY",
-    desc: "200–2,000 Students • 1 Branch • QR Attendance, Core ERP & Default School Website"
+    desc: "100–2,000 Std • 1 Branch • Personal .APK + Domain + Own Gmail OTP + QR Attendance (No AI Face, Tagada Caller, Custom CMS, Notes or Bus GPS)"
   },
   growth_500: {
     name: "Lite Growth (500 Students)",
@@ -141,10 +141,10 @@ export const TIER_CONFIG: Record<SubscriptionTier, { name: string; maxStudents: 
     eliteRenewalPrice: 100000,
     eliteMrpPrice: 150000,
     badge: "LITE 500",
-    desc: "Up to 500 Students • 1 Branch • Sub-Admins, QR ID Cards, Fees & Default Website"
+    desc: "Up to 500 Std • 1 Branch • Personal .APK + Domain + Own Gmail OTP + QR Attendance & Fees (No AI Face, Tagada Caller, Custom CMS or Notes)"
   },
   enterprise_2000: {
-    name: "Elite Yearly (200–2,000 or Unlimited)",
+    name: "Elite Yearly (100–2,000 or Unlimited)",
     maxStudents: 5000,
     maxTeachers: 9999,
     maxBranches: 3,
@@ -155,7 +155,7 @@ export const TIER_CONFIG: Record<SubscriptionTier, { name: string; maxStudents: 
     eliteRenewalPrice: 100000,
     eliteMrpPrice: 150000,
     badge: "👑 ELITE BEST SELLER",
-    desc: "200–2,000 or Unlimited Students (3 Branches Combined Pool) • AI Face ID, Fee Tagada Caller, Custom CMS & 60 Layouts"
+    desc: "3 Branches Combined • Personal .APK + Domain + Own Gmail OTP + AI Face ID + Fee Tagada Caller + Custom CMS + 60 Layouts + Live Bus GPS"
   },
   whitelabel_5000: {
     name: "ULTRA White-Label (2,000 / Unlimited)",
@@ -169,10 +169,10 @@ export const TIER_CONFIG: Record<SubscriptionTier, { name: string; maxStudents: 
     eliteRenewalPrice: 200000,
     eliteMrpPrice: 350000,
     badge: "💎 ULTRA 2000+",
-    desc: "2,000+ / Unlimited Students • Unlimited Branches • Own Domain, Brand Play Store APK, On-Site Training & Optional Agent"
+    desc: "Unlimited Branches • Personal .APK + Play Store AAB + Custom .com/.in Domain + Own Gmail OTP + All Elite Suite + On-Site Training"
   },
   lite: {
-    name: "Lite Yearly (200–2,000 Students)",
+    name: "Lite Yearly (100–2,000 Students)",
     maxStudents: 2000,
     maxTeachers: 9999,
     maxBranches: 1,
@@ -183,10 +183,10 @@ export const TIER_CONFIG: Record<SubscriptionTier, { name: string; maxStudents: 
     eliteRenewalPrice: 100000,
     eliteMrpPrice: 150000,
     badge: "LITE YEARLY",
-    desc: "200–2,000 Students • 1 Branch • QR Code Scan Attendance & Default School Website"
+    desc: "100–2,000 Std • 1 Branch • Personal .APK + Domain + Own Gmail OTP + QR Attendance (No AI Face, Tagada, CMS, Notes or Bus GPS)"
   },
   full: {
-    name: "Elite Yearly (200–2,000 or Unlimited)",
+    name: "Elite Yearly (100–2,000 or Unlimited)",
     maxStudents: 5000,
     maxTeachers: 9999,
     maxBranches: 3,
@@ -197,7 +197,7 @@ export const TIER_CONFIG: Record<SubscriptionTier, { name: string; maxStudents: 
     eliteRenewalPrice: 100000,
     eliteMrpPrice: 150000,
     badge: "👑 ELITE YEARLY",
-    desc: "3 Branches Combined Pool • Custom Website CMS, AI Face ID, Tagada Caller & Full Suite"
+    desc: "3 Branches Combined • Personal .APK + Domain + Own Gmail OTP + Custom Website CMS + AI Face ID + Tagada Caller & Full Suite"
   }
 };
 
@@ -267,6 +267,9 @@ export const getSchoolPlanTierName = (school?: Partial<School> | null): SchoolPl
   if (isSchoolEliteCurriculum(school as School)) return "Elite";
   return "Lite";
 };
+
+export const isSchoolUltraPlan = (school?: Partial<School> | null): boolean =>
+  getSchoolPlanTierName(school) === "Ultra";
 
 export const getSchoolStudentAccountLimit = (school?: Partial<School> | null): 1 | 2 | 4 => {
   const tier = getSchoolPlanTierName(school);
@@ -526,6 +529,8 @@ export interface School {
   email: string;
   affiliation?: string;
   adminEmail: string;
+  adminName?: string;
+  adminPhone?: string;
   logoUrl?: string;
   principalName?: string;
   principalPhone?: string;
@@ -590,6 +595,18 @@ export interface School {
   feeTypeSchedulePlans?: Record<string, FeeTypeSchedulePlan>;
   admissionKitRates?: Record<string, Record<string, number>>;
   isDefaultPublicWebsite?: boolean;
+  customDomain?: string;
+  customDomains?: string[];
+  androidPackageId?: string;
+  apkDeveloperName?: string;
+  apkBuildStatus?: 'idle' | 'queued' | 'building' | 'ready' | 'failed';
+  apkBuildRunId?: number;
+  apkBuildRunUrl?: string;
+  apkBuildTag?: string;
+  apkBuildError?: string;
+  apkBuildUpdatedAt?: string;
+  smtpConfigured?: boolean;
+  smtpMaskedEmail?: string;
   websiteConfig?: SchoolWebsiteConfig;
   adminProfiles?: SchoolAdminProfile[];
   activeAdminProfileId?: string;
@@ -771,6 +788,11 @@ export interface SchoolWebsiteConfig {
   admissionOffer?: AdmissionOfferConfig;
   entranceDiscountConfig?: EntranceDiscountConfig;
   entranceExamEnabled?: boolean;
+  customApkUrl?: string;
+  customApkFileName?: string;
+  loadingScreenVideoUrl?: string;
+  loadingScreenRepeatVideoUrl?: string;
+  loadingScreenVideoEnabled?: boolean;
   updatedAt?: string;
 }
 
@@ -1851,6 +1873,7 @@ export interface SchoolAccountant {
 }
 
 export type AdminProfileRole =
+  | "school_admin"
   | "principal"
   | "manager"
   | "director"

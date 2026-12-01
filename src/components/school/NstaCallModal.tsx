@@ -131,7 +131,7 @@ const GroupPeerTile: React.FC<{ peer: GroupCallPeer }> = ({ peer }) => {
           <div className="min-w-0 max-w-full">
             <p className="text-sm font-bold text-white truncate">{peer.userName}</p>
             <p className="text-[11px] text-slate-400 font-medium">
-              {peer.userRole === "ADMIN" ? "Principal / Admin" : peer.userRole === "TEACHER" ? "Teacher" : "Student"}
+              {peer.userRoleTitle || (peer.userRole === "ADMIN" ? "School Admin" : peer.userRole === "TEACHER" ? "Teacher" : "Student")}
             </p>
           </div>
         </div>
@@ -704,6 +704,7 @@ export const NstaCallPortalHost: React.FC<{ identity: CallIdentity | null }> = (
     identity?.userId,
     identity?.userName,
     identity?.userRole,
+    identity?.userRoleTitle,
     identity?.userPhoto,
     identity?.classId,
     identity?.className,

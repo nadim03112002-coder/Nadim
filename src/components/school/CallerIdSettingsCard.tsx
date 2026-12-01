@@ -241,8 +241,8 @@ export const CallerIdSettingsCard: React.FC<Props> = ({
 
   if (mode === "staff" && isEliteLocked) {
     return (
-      <div className="space-y-3">
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-2 shadow-sm">
+      <div className="space-y-3 w-full min-w-0">
+        <div className="w-full min-w-0 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-2 shadow-sm">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
               Caller ID &amp; Voice Live Preview
@@ -326,7 +326,7 @@ export const CallerIdSettingsCard: React.FC<Props> = ({
 
   return (
     <div
-      className={`rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm ${
+      className={`w-full min-w-0 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm ${
         compact ? "p-3.5" : "p-4 sm:p-5"
       } space-y-3.5`}
     >

@@ -178,6 +178,7 @@ interface PremiumLoadingStateProps {
   schoolId?: string;
   schoolName?: string;
   schoolLogoUrl?: string;
+  developerName?: string;
   icon?: React.ReactNode;
   actions?: React.ReactNode;
   className?: string;
@@ -192,6 +193,7 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
   schoolId,
   schoolName,
   schoolLogoUrl,
+  developerName,
   icon,
   actions,
   className = "",
@@ -199,9 +201,18 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
   const [logoFailed, setLogoFailed] = useState(false);
 
   const brand = useMemo(
-    () => resolveActiveSchoolBrand({ schoolId, schoolName, schoolLogoUrl }),
-    [schoolId, schoolName, schoolLogoUrl]
+    () => resolveActiveSchoolBrand({ schoolId, schoolName, schoolLogoUrl, developerName }),
+    [schoolId, schoolName, schoolLogoUrl, developerName]
   );
+
+  const devNameParts = useMemo(() => {
+    const raw = (brand.developerName || developerName || "NADIM ANWAR").trim();
+    const parts = raw.split(/\s+/).filter(Boolean);
+    return {
+      lead: parts.length > 1 ? parts.slice(0, -1).join(" ") : "",
+      tail: parts.length > 0 ? parts[parts.length - 1] : "ANWAR",
+    };
+  }, [brand.developerName, developerName]);
 
   const isCard = variant === "card";
   const isFullscreen = variant === "fullscreen";
@@ -440,68 +451,93 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
           </div>
         )}
 
-        {/* Minimal Sleek Progress Track */}
-        <div
-          className={`${
-            isCard ? "w-36" : "w-52 sm:w-60"
-          } h-[2.5px] rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden`}
-        >
-          <div
-            className={`w-2/5 h-full rounded-full bg-gradient-to-r ${accentGradient} sp-prem-sweep`}
-            style={{ animation: "spSweepBar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite" }}
-          />
-        </div>
+        {/* Inline Progress Track for card/section modes only; fullscreen shows bottom indicator */}
+        {!isFullscreen && (
+          <>
+            <div
+              className={`${
+                isCard ? "w-36" : "w-52 sm:w-60"
+              } h-[2.5px] rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden`}
+            >
+              <div
+                className={`w-2/5 h-full rounded-full bg-gradient-to-r ${accentGradient} sp-prem-sweep`}
+                style={{ animation: "spSweepBar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite" }}
+              />
+            </div>
 
-        {/* Single Quiet Action Caption */}
-        {title && (
-          <p className={`mt-3 text-xs font-medium tracking-wide ${statusClass}`}>
-            {title}
-          </p>
+            {title && (
+              <p className={`mt-3 text-xs font-medium tracking-wide ${statusClass}`}>
+                {title}
+              </p>
+            )}
+          </>
         )}
 
         {actions && <div className="mt-4 flex flex-wrap items-center justify-center gap-2">{actions}</div>}
       </div>
 
       {!isCard && (
-        <div className="relative z-10 min-h-[2.5rem] flex flex-col items-center justify-center text-center pt-4">
-          <div
-            className="w-16 h-[1px] mb-1.5 bg-gradient-to-r from-transparent via-amber-400/75 to-transparent origin-center sp-prem-credit-anim"
-            style={{
-              opacity: 0,
-              animation: "spPremHairlineFlow 680ms cubic-bezier(0.16, 1, 0.3, 1) 60ms forwards",
-            }}
-          />
-          <div className="inline-flex items-center justify-center gap-[0.45em] whitespace-nowrap">
-            <span
-              className={`text-[6.5px] sm:text-[7.5px] font-bold tracking-[0.24em] uppercase sp-prem-credit-anim ${creditPrefixClass}`}
+        <div className="relative z-10 w-full flex flex-col items-center justify-center text-center gap-4 pt-4 pb-[env(safe-area-inset-bottom,0px)]">
+          {isFullscreen && (
+            <div className="flex flex-col items-center gap-2">
+              <p className={`inline-flex items-center gap-2 text-[11px] font-medium tracking-wide ${statusClass}`}>
+                <span className="inline-flex items-end gap-[2.5px] h-3" aria-hidden="true">
+                  <span className="w-[2px] h-full rounded-full bg-amber-400/90 animate-pulse" />
+                  <span className="w-[2px] h-2/3 rounded-full bg-amber-400/75 animate-pulse" />
+                  <span className="w-[2px] h-full rounded-full bg-amber-400/90 animate-pulse" />
+                </span>
+                <span>{title || "Opening app..."}</span>
+              </p>
+              <div className="w-40 sm:w-48 h-[2.5px] rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden">
+                <div
+                  className={`w-2/5 h-full rounded-full bg-gradient-to-r ${accentGradient} sp-prem-sweep`}
+                  style={{ animation: "spSweepBar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite" }}
+                />
+              </div>
+            </div>
+          )}
+          <div className="min-h-[2.25rem] flex flex-col items-center justify-center">
+            <div
+              className="w-16 h-[1px] mb-1.5 bg-gradient-to-r from-transparent via-amber-400/75 to-transparent origin-center sp-prem-credit-anim"
               style={{
                 opacity: 0,
-                animation: "spPremPrefixReveal 720ms cubic-bezier(0.16, 1, 0.3, 1) 140ms forwards",
+                animation: "spPremHairlineFlow 680ms cubic-bezier(0.16, 1, 0.3, 1) 60ms forwards",
               }}
-            >
-              DEVELOPED BY
-            </span>
-            <span className="inline-flex items-center gap-[0.36em] text-[8.5px] sm:text-[10px] font-black tracking-[0.18em] uppercase">
+            />
+            <div className="inline-flex items-center justify-center gap-[0.45em] whitespace-nowrap">
               <span
-                className={`inline-block sp-prem-credit-anim ${creditFirstClass}`}
+                className={`text-[6.5px] sm:text-[7.5px] font-bold tracking-[0.24em] uppercase sp-prem-credit-anim ${creditPrefixClass}`}
                 style={{
                   opacity: 0,
-                  animation: "spPremAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 240ms forwards",
+                  animation: "spPremPrefixReveal 720ms cubic-bezier(0.16, 1, 0.3, 1) 140ms forwards",
                 }}
               >
-                NADIM
+                DEVELOPED BY
               </span>
-              <span
-                className={`inline-block sp-prem-credit-anim ${creditLastClass}`}
-                style={{
-                  opacity: 0,
-                  animation:
-                    "spPremAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 360ms forwards, spPremGoldSweep 4.8s ease-in-out 1.1s infinite",
-                }}
-              >
-                ANWAR
+              <span className="inline-flex items-center gap-[0.36em] text-[8.5px] sm:text-[10px] font-black tracking-[0.18em] uppercase">
+                {devNameParts.lead && (
+                  <span
+                    className={`inline-block sp-prem-credit-anim ${creditFirstClass}`}
+                    style={{
+                      opacity: 0,
+                      animation: "spPremAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 240ms forwards",
+                    }}
+                  >
+                    {devNameParts.lead}
+                  </span>
+                )}
+                <span
+                  className={`inline-block sp-prem-credit-anim ${creditLastClass}`}
+                  style={{
+                    opacity: 0,
+                    animation:
+                      "spPremAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 360ms forwards, spPremGoldSweep 4.8s ease-in-out 1.1s infinite",
+                  }}
+                >
+                  {devNameParts.tail}
+                </span>
               </span>
-            </span>
+            </div>
           </div>
         </div>
       )}

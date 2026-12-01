@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import nodemailer from "nodemailer";
 import { resolveSchoolAssetPayload, resolveSchoolBranding } from "./_schoolBranding.js";
+import { resolveEffectiveSmtpForSchool } from "./_schoolSmtp.js";
 import {
   SUPERADMIN_EMAIL,
   createFirebaseAuthUser,
@@ -232,31 +233,55 @@ async function rtdbPutJson(rtdbPath: string, payload: unknown): Promise<void> {
   await rtdbAdminPut(rtdbPath, payload);
 }
 
-export function getEmailOtpStatus(): {
+export async function getEmailOtpStatus(opts?: {
+  schoolQuery?: string;
+  origin?: string;
+}): Promise<{
   ok: true;
   configured: boolean;
   enabled: boolean;
   maskedSender: string;
   fromName: string;
+  source: "school" | "global" | "none";
+  schoolId: string;
   cooldownSeconds: number;
   resendLadderSeconds: number[];
   expiryMinutes: number;
-} {
-  const { user, pass, fromName } = getSmtpConfig();
-  const configured = Boolean(user && pass);
+}> {
+  const schoolQuery = String(opts?.schoolQuery || "").trim();
+  const origin = String(opts?.origin || "").trim();
+  let resolvedSchoolId = schoolQuery;
+  let resolvedSchoolName = "";
+  if (schoolQuery || origin) {
+    const branding = await resolveSchoolBranding({
+      origin: origin || "https://lmps27.vercel.app",
+      schoolQuery,
+    }).catch(() => null);
+    if (branding?.matchedByDomain || branding?.matchedByQuery) {
+      resolvedSchoolId = branding.school.id;
+      resolvedSchoolName = branding.school.name || "";
+    }
+  }
+  const effective = await resolveEffectiveSmtpForSchool(resolvedSchoolId);
+  const configured = Boolean(effective.user && effective.pass);
   return {
     ok: true,
     configured,
     enabled: configured,
-    maskedSender: configured ? maskEmailAddress(user) : "",
-    fromName,
+    maskedSender: configured ? maskEmailAddress(effective.user) : "",
+    fromName: effective.fromName || resolvedSchoolName || "SCHOOL+ Digital Campus",
+    source: effective.source,
+    schoolId: resolvedSchoolId || "",
     cooldownSeconds: OTP_RESEND_WAIT_STEPS_SEC[0],
     resendLadderSeconds: [...OTP_RESEND_WAIT_STEPS_SEC],
     expiryMinutes: Math.round(OTP_EXPIRY_MS / 60000),
   };
 }
 
-export async function sendEmailOtpHandler(rawBody: any): Promise<{ status: number; body: any }> {
+export async function sendEmailOtpHandler(
+  rawBody: any,
+  requestOrigin?: string
+): Promise<{ status: number; body: any }> {
   pruneExpiredMemoryState();
   const email = normalizeEmail(rawBody?.email);
   const purpose = normalizePurpose(rawBody?.purpose);
@@ -276,14 +301,43 @@ export async function sendEmailOtpHandler(rawBody: any): Promise<{ status: numbe
     return { status: 400, body: { ok: false, error: validEmail.error } };
   }
 
-  const { user, pass, fromName } = getSmtpConfig();
+  const publicOrigin = (
+    requestOrigin ||
+    process.env.PUBLIC_APP_ORIGIN ||
+    "https://lmps27.vercel.app"
+  ).replace(/\/+$/, "");
+  const schoolQuery = String(rawBody?.schoolId || rawBody?.school || "").trim();
+  const [branding, logoAsset] = await Promise.all([
+    resolveSchoolBranding({
+      origin: publicOrigin,
+      schoolQuery,
+      forceRefresh: Boolean(schoolQuery || requestOrigin),
+    }).catch(() => null),
+    resolveSchoolAssetPayload({
+      schoolQuery,
+      origin: publicOrigin,
+      type: "icon",
+    }).catch(() => null),
+  ]);
+
+  const resolvedSchoolId =
+    branding?.matchedByDomain || branding?.matchedByQuery || schoolQuery
+      ? branding?.school?.id || schoolQuery
+      : "";
+  const effectiveSmtp = await resolveEffectiveSmtpForSchool(resolvedSchoolId);
+  const { user, pass } = effectiveSmtp;
+  const fromName =
+    effectiveSmtp.source === "school"
+      ? effectiveSmtp.fromName || branding?.school?.name || "SCHOOL+ Digital Campus"
+      : effectiveSmtp.fromName || getSmtpConfig().fromName;
+
   if (!user || !pass) {
     return {
       status: 503,
       body: {
         ok: false,
         configured: false,
-        error: "Email OTP service abhi server par configure nahi hai. Kripya admin se sampark karein.",
+        error: "Email OTP service abhi configure nahi hai. Kripya School Admin / Super Admin settings me Gmail SMTP key daalein.",
       },
     };
   }
@@ -367,30 +421,17 @@ export async function sendEmailOtpHandler(rawBody: any): Promise<{ status: numbe
     return `https://${trimmed.replace(/^\/+/, "")}`;
   };
 
-  const publicOrigin = (process.env.PUBLIC_APP_ORIGIN || "https://lmps27.vercel.app").replace(/\/+$/, "");
-  const schoolQuery = String(rawBody?.schoolId || rawBody?.school || "").trim();
-  const [branding, logoAsset] = await Promise.all([
-    resolveSchoolBranding({
-      origin: publicOrigin,
-      schoolQuery,
-      forceRefresh: Boolean(schoolQuery),
-    }).catch(() => null),
-    resolveSchoolAssetPayload({
-      schoolQuery,
-      type: "icon",
-    }).catch(() => null),
-  ]);
-
   const schoolMeta = branding?.school;
   const displaySchoolName = String(schoolMeta?.name || fromName || "LIFE MAKER PUBLIC SCHOOL").trim();
   const displayTagline = String(schoolMeta?.tagline || "Bright Future... Together").trim();
   const displayAddress = String(schoolMeta?.address || "DHARAKA MARKET AFFOUR NAGRA SARAN").trim();
   const displayHelpline = String(schoolMeta?.phone || "9525400122,9835763641").trim();
 
-  const websiteUrl =
-    branding?.matchedByQuery && branding?.queryKey
-      ? `${publicOrigin}/?school=${encodeURIComponent(branding.queryKey)}`
-      : publicOrigin;
+  const websiteUrl = branding?.matchedByDomain
+    ? publicOrigin
+    : branding?.matchedByQuery && branding?.queryKey
+    ? `${publicOrigin}/?school=${encodeURIComponent(branding.queryKey)}`
+    : publicOrigin;
   const websiteDisplayLabel = websiteUrl.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
 
   const isDefaultSchool =

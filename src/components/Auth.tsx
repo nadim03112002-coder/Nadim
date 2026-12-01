@@ -293,7 +293,11 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
     if (s) {
       try { setSettings(JSON.parse(s)); } catch {}
     }
-    fetch('/api/auth/email-otp-status')
+    const activeSid = getActiveSchoolIdForOtp();
+    const statusUrl = activeSid
+      ? `/api/auth/email-otp-status?schoolId=${encodeURIComponent(activeSid)}`
+      : '/api/auth/email-otp-status';
+    fetch(statusUrl)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data && typeof data.configured === 'boolean') {

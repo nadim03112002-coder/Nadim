@@ -4001,6 +4001,7 @@ export const AccountantPanel: React.FC<Props> = ({
             userId: accountantId || "accountant_admin",
             userName: activeAccountant?.name || "School Accountant",
             userRole: "ADMIN",
+            userRoleTitle: activeAccountant?.designation || "Accountant",
             userPhoto: school.logoUrl,
           }}
         />

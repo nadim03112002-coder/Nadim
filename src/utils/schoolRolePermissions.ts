@@ -2,6 +2,7 @@ import type {
   AccountantPermissions,
   AdminProfilePermissions,
   AdminProfileRole,
+  School,
   SchoolAccountant,
   SchoolAdminProfile,
   SchoolClass,
@@ -363,6 +364,14 @@ export interface AdminRolePresetDefinition {
 
 export const ADMIN_ROLE_PRESETS: AdminRolePresetDefinition[] = [
   {
+    id: "school_admin",
+    label: "School Admin",
+    hindiLabel: "स्कूल एडमिन",
+    defaultDesignation: "School Admin",
+    summary: "मुख्य विद्यालय एडमिन / पोर्टल संचालक — सभी मॉड्यूल व अधिकार",
+    permissions: { ...DEFAULT_ADMIN_FULL_PERMISSIONS },
+  },
+  {
     id: "principal",
     label: "Principal",
     hindiLabel: "प्रधानाचार्य",
@@ -525,6 +534,60 @@ export function getAdminRoleLabel(role?: AdminProfileRole | string, designation?
   if (designation && designation.trim()) return designation.trim();
   const preset = ADMIN_ROLE_PRESETS.find((p) => p.id === role);
   return preset ? preset.label : "School Admin";
+}
+
+export function resolveActiveAdminProfile(
+  school?: Partial<School> | null,
+  selectedProfileId?: string
+): SchoolAdminProfile | null {
+  const list = Array.isArray(school?.adminProfiles)
+    ? school!.adminProfiles!.filter((p) => p && p.active !== false)
+    : [];
+  if (list.length === 0) return null;
+  if (selectedProfileId) {
+    const selected = list.find((p) => p.id === selectedProfileId);
+    if (selected) return selected;
+  }
+  if (school?.activeAdminProfileId) {
+    const active = list.find((p) => p.id === school.activeAdminProfileId);
+    if (active) return active;
+  }
+  return list.find((p) => p.isPrimaryHead) || list[0] || null;
+}
+
+export interface ResolvedSchoolAdminIdentity {
+  name: string;
+  roleTitle: string;
+  phone: string;
+  email: string;
+  profile: SchoolAdminProfile | null;
+  isConfigured: boolean;
+}
+
+export function resolveSchoolAdminIdentity(
+  school?: Partial<School> | null,
+  selectedProfileId?: string
+): ResolvedSchoolAdminIdentity {
+  const profile = resolveActiveAdminProfile(school, selectedProfileId);
+  if (profile && profile.name?.trim()) {
+    return {
+      name: profile.name.trim(),
+      roleTitle: getAdminRoleLabel(profile.role, profile.designation),
+      phone: String(profile.phone || school?.adminPhone || school?.phone || school?.mobile || "").trim(),
+      email: String(profile.email || school?.adminEmail || school?.email || "").trim(),
+      profile,
+      isConfigured: true,
+    };
+  }
+  const explicitAdminName = String(school?.adminName || "").trim();
+  return {
+    name: explicitAdminName || `${String(school?.name || "School").trim() || "School"} Admin`,
+    roleTitle: "School Admin",
+    phone: String(school?.adminPhone || school?.phone || school?.mobile || "").trim(),
+    email: String(school?.adminEmail || school?.email || "").trim(),
+    profile: null,
+    isConfigured: Boolean(explicitAdminName),
+  };
 }
 
 export function resolveAdminProfilePermissions(

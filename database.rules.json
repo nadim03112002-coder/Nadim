@@ -247,6 +247,7 @@
         "bus_routes": { ".read": true },
         "certificates": { ".read": true },
         "admit_cards": { ".read": true },
+        "media_vault": { ".read": true },
 
         "admissions": {
           "$admId": {

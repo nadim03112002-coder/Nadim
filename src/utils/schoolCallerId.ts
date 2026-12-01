@@ -840,7 +840,24 @@ export function syncSchoolDirectoryToAndroid(params: {
     id?: string;
     name?: string;
     phone?: string;
+    adminName?: string;
+    adminPhone?: string;
     principalName?: string;
+    principalPhone?: string;
+    directorName?: string;
+    directorPhone?: string;
+    managerName?: string;
+    managerPhone?: string;
+    activeAdminProfileId?: string;
+    adminProfiles?: Array<{
+      id?: string;
+      name?: string;
+      role?: string;
+      designation?: string;
+      phone?: string;
+      active?: boolean;
+      isPrimaryHead?: boolean;
+    }>;
   } | null;
   schoolName?: string;
   teachers?: Array<{
@@ -947,13 +964,42 @@ export function syncSchoolDirectoryToAndroid(params: {
     });
   };
 
-  if (params.school?.phone) {
-    pushStaffEntry(
-      params.school.phone,
-      params.school.principalName?.trim() || resolvedSchoolName,
-      "Principal / School Office",
-      true
-    );
+  const adminProfiles = Array.isArray(params.school?.adminProfiles)
+    ? params.school!.adminProfiles!.filter((p) => p && p.active !== false)
+    : [];
+  const activeAdminProf =
+    (params.school?.activeAdminProfileId
+      ? adminProfiles.find((p) => p.id === params.school?.activeAdminProfileId)
+      : undefined) ||
+    adminProfiles.find((p) => p.isPrimaryHead) ||
+    adminProfiles[0];
+
+  const mainAdminPhone = params.school?.adminPhone || params.school?.phone;
+  if (mainAdminPhone) {
+    const mainName =
+      (activeAdminProf?.name?.trim()) ||
+      params.school?.adminName?.trim() ||
+      resolvedSchoolName;
+    const mainRole = activeAdminProf
+      ? String(activeAdminProf.designation || activeAdminProf.role || "School Admin").trim()
+      : "School Admin / Office";
+    pushStaffEntry(mainAdminPhone, mainName, mainRole, true);
+  }
+
+  for (const prof of adminProfiles) {
+    if (!prof?.phone) continue;
+    const roleLbl = String(prof.designation || prof.role || "School Admin").trim();
+    pushStaffEntry(prof.phone, prof.name || roleLbl, roleLbl, true);
+  }
+
+  if (params.school?.principalPhone && params.school?.principalName?.trim()) {
+    pushStaffEntry(params.school.principalPhone, params.school.principalName.trim(), "Principal", true);
+  }
+  if (params.school?.directorPhone && params.school?.directorName?.trim()) {
+    pushStaffEntry(params.school.directorPhone, params.school.directorName.trim(), "Director", true);
+  }
+  if (params.school?.managerPhone && params.school?.managerName?.trim()) {
+    pushStaffEntry(params.school.managerPhone, params.school.managerName.trim(), "Manager", true);
   }
 
   for (const t of params.teachers || []) {

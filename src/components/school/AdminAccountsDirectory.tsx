@@ -22,6 +22,7 @@ import type {
   SchoolTeacher,
   StaffEmployee,
 } from "../../school-types";
+import { getAdminRoleLabel, resolveSchoolAdminIdentity } from "../../utils/schoolRolePermissions";
 
 export interface UnifiedAccountEntry {
   key: string;
@@ -169,14 +170,25 @@ export const AdminAccountsDirectory: React.FC<AdminAccountsDirectoryProps> = ({
       const idKey = normalizeKeyPart(candidate.id);
       const phoneKey = String(candidate.mobile || "").replace(/\D/g, "").slice(-10);
       const emailKey = normalizeKeyPart(candidate.email);
+      const isSubAdminProfile = candidate.key.startsWith("adm_prof_");
 
       let existingIdx: number | undefined;
       if (idKey && seenById.has(idKey)) existingIdx = seenById.get(idKey);
-      else if (phoneKey && phoneKey.length === 10 && seenByPhone.has(phoneKey)) existingIdx = seenByPhone.get(phoneKey);
+      else if (!isSubAdminProfile && phoneKey && phoneKey.length === 10 && seenByPhone.has(phoneKey)) existingIdx = seenByPhone.get(phoneKey);
       else if (emailKey && !emailKey.endsWith("@nsta.app") && seenByEmail.has(emailKey)) existingIdx = seenByEmail.get(emailKey);
 
       if (existingIdx !== undefined) {
         const prev = entries[existingIdx];
+        if (isSubAdminProfile && prev.key.startsWith("adm_") && prev.key !== candidate.key) {
+          // If this sub-admin profile matches the School Management Owner email, keep the owner entry clean without hijacking it with Principal
+          entries[existingIdx] = {
+            ...prev,
+            name: candidate.name || prev.name,
+            roleLabel: candidate.roleLabel || prev.roleLabel,
+            mobile: prev.mobile || candidate.mobile,
+          };
+          return;
+        }
         entries[existingIdx] = {
           ...prev,
           name: prev.name && prev.name !== "User" ? prev.name : candidate.name,
@@ -213,19 +225,55 @@ export const AdminAccountsDirectory: React.FC<AdminAccountsDirectoryProps> = ({
       if (school) {
         const admEmail = normalizeKeyPart(school.adminEmail || school.email);
         const linkedAdm = recoveryUserIndex.get(admEmail);
+        const resolvedAdmin = resolveSchoolAdminIdentity(school);
+        const principalLower = normalizeKeyPart(school.principalName);
+        const linkedName = String(linkedAdm?.name || "").trim();
+        const safeLinkedName =
+          linkedName && normalizeKeyPart(linkedName) !== principalLower ? linkedName : "";
+        const ownerDisplayName = resolvedAdmin.isConfigured
+          ? resolvedAdmin.name
+          : safeLinkedName || `${school.name} Admin`;
+        const ownerRoleLabel = resolvedAdmin.isConfigured
+          ? resolvedAdmin.roleTitle
+          : "School Admin";
+
         upsertEntry({
           key: `adm_${school.id}`,
           id: linkedAdm?.id || school.id,
-          name: school.principalName || `${school.name} Admin`,
+          name: ownerDisplayName,
           roleCategory: "ADMIN",
-          roleLabel: "School Admin / Principal",
-          mobile: school.phone || linkedAdm?.recoveryMobile || linkedAdm?.mobile || "",
+          roleLabel: ownerRoleLabel,
+          mobile: resolvedAdmin.phone || school.phone || linkedAdm?.recoveryMobile || linkedAdm?.mobile || "",
           email: school.adminEmail || school.email || linkedAdm?.email || "",
           schoolId: school.id,
           schoolName: school.name,
           subInfo: "School Management Owner",
           hasRecovery: checkHasRecovery(linkedAdm),
-          source: "School Profile",
+          source: resolvedAdmin.isConfigured ? "Admin Profile" : "School Profile",
+        });
+
+        // Include configured Sub-Admin / Principal / Role Profiles cleanly without conflating them with Owner
+        (Array.isArray(school.adminProfiles) ? school.adminProfiles : []).forEach((prof) => {
+          if (!prof || prof.active === false) return;
+          if (resolvedAdmin.profile?.id === prof.id) return;
+          const profRoleLabel = getAdminRoleLabel(prof.role, prof.designation);
+          const linkedProf =
+            recoveryUserIndex.get(normalizeKeyPart(prof.email)) ||
+            recoveryUserIndex.get(String(prof.phone || "").replace(/\D/g, "").slice(-10));
+          upsertEntry({
+            key: `adm_prof_${prof.id}`,
+            id: prof.id,
+            name: prof.name || profRoleLabel,
+            roleCategory: "ADMIN",
+            roleLabel: profRoleLabel,
+            mobile: prof.phone || "",
+            email: prof.email || "",
+            schoolId: school.id,
+            schoolName: school.name,
+            subInfo: prof.isPrimaryHead ? "Primary Admin Profile" : "Sub-Admin / Role Profile",
+            hasRecovery: checkHasRecovery(linkedProf),
+            source: "Admin Profiles",
+          });
         });
       }
 
@@ -311,19 +359,26 @@ export const AdminAccountsDirectory: React.FC<AdminAccountsDirectoryProps> = ({
       schools.forEach((sc) => {
         const admEmail = normalizeKeyPart(sc.adminEmail || sc.email);
         const linked = recoveryUserIndex.get(admEmail);
+        const resolvedAdmin = resolveSchoolAdminIdentity(sc);
+        const principalLower = normalizeKeyPart(sc.principalName);
+        const linkedName = String(linked?.name || "").trim();
+        const safeLinkedName =
+          linkedName && normalizeKeyPart(linkedName) !== principalLower ? linkedName : "";
         upsertEntry({
           key: `sa_adm_${sc.id}`,
           id: linked?.id || sc.id,
-          name: sc.principalName || `${sc.name} Admin`,
+          name: resolvedAdmin.isConfigured
+            ? resolvedAdmin.name
+            : safeLinkedName || `${sc.name} Admin`,
           roleCategory: "ADMIN",
-          roleLabel: "School Admin",
-          mobile: sc.phone || linked?.mobile || "",
+          roleLabel: resolvedAdmin.isConfigured ? resolvedAdmin.roleTitle : "School Admin",
+          mobile: resolvedAdmin.phone || sc.phone || linked?.mobile || "",
           email: sc.adminEmail || sc.email || "",
           schoolId: sc.id,
           schoolName: sc.name,
           subInfo: sc.active ? "Active School" : "Suspended School",
           hasRecovery: checkHasRecovery(linked),
-          source: "School Record",
+          source: resolvedAdmin.isConfigured ? "Admin Profile" : "School Record",
         });
       });
     }

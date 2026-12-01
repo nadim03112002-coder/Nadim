@@ -1,3 +1,7 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
+
 const DEFAULT_SUPABASE_URL = "https://mcdwtjpiekqpusnfjnco.supabase.co";
 const DEFAULT_SUPABASE_PUBLISHABLE_KEY = "sb_publishable_n5m3wcMptKipbj1uOI4jSg_YmhdwnXB";
 
@@ -445,6 +449,11 @@ export async function deleteKvCollectionFromSupabase(
 }
 
 const TG_STAGE_ID_RE = /^tgs_[A-Za-z0-9_-]{6,64}$/;
+const TG_STAGE_MAX_CHUNKS = 64;
+
+function getLocalStageDir(uploadId: string): string {
+  return path.join(os.tmpdir(), "nst_tg_stage", uploadId);
+}
 
 export function isValidTelegramStageId(uploadId?: string | null): boolean {
   return Boolean(uploadId && TG_STAGE_ID_RE.test(String(uploadId).trim()));
@@ -456,19 +465,45 @@ export async function saveTelegramStagingChunk(opts: {
   buffer: Buffer;
 }): Promise<boolean> {
   if (!isValidTelegramStageId(opts.uploadId)) return false;
-  if (!Number.isInteger(opts.chunkIndex) || opts.chunkIndex < 0 || opts.chunkIndex >= 40) return false;
+  if (!Number.isInteger(opts.chunkIndex) || opts.chunkIndex < 0 || opts.chunkIndex >= TG_STAGE_MAX_CHUNKS) return false;
   if (!opts.buffer || opts.buffer.length === 0) return false;
-  return upsertKvDocInSupabase(
+
+  let localSaved = false;
+  try {
+    const dir = getLocalStageDir(opts.uploadId);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `chunk_${opts.chunkIndex}.bin`), opts.buffer);
+    localSaved = true;
+  } catch {}
+
+  const payload = {
+    index: opts.chunkIndex,
+    size: opts.buffer.length,
+    data: opts.buffer.toString("base64"),
+    createdAt: new Date().toISOString(),
+  };
+
+  let sbSaved = await upsertKvDocInSupabase(
     `tg_stage/${opts.uploadId}/chunk_${opts.chunkIndex}`,
-    {
-      index: opts.chunkIndex,
-      size: opts.buffer.length,
-      data: opts.buffer.toString("base64"),
-      createdAt: new Date().toISOString(),
-    },
+    payload,
     "_tg_stage",
     15000
   );
+  if (!sbSaved) {
+    await new Promise((r) => setTimeout(r, 350));
+    sbSaved = await upsertKvDocInSupabase(
+      `tg_stage/${opts.uploadId}/chunk_${opts.chunkIndex}`,
+      payload,
+      "_tg_stage",
+      15000
+    );
+  }
+
+  // On non-Vercel persistent Node servers (Cloud Run / AI Studio / local), /tmp binary staging is authoritative & instant.
+  if (process.env.VERCEL !== "1" && localSaved) {
+    return true;
+  }
+  return sbSaved;
 }
 
 export async function readTelegramStagingChunks(opts: {
@@ -480,27 +515,45 @@ export async function readTelegramStagingChunks(opts: {
     return { ok: false, status: 400, error: "Invalid staging uploadId" };
   }
   const count = Number(opts.chunkCount);
-  if (!Number.isInteger(count) || count < 1 || count > 40) {
+  if (!Number.isInteger(count) || count < 1 || count > TG_STAGE_MAX_CHUNKS) {
     return { ok: false, status: 400, error: "Invalid chunkCount" };
   }
 
   const buffers: Buffer[] = new Array(count);
   let totalBytes = 0;
+  const stageDir = getLocalStageDir(opts.uploadId);
 
-  for (let i = 0; i < count; i += 4) {
-    const batch = Array.from({ length: Math.min(4, count - i) }, (_, offset) => i + offset);
+  for (let i = 0; i < count; i += 2) {
+    const batch = Array.from({ length: Math.min(2, count - i) }, (_, offset) => i + offset);
     const docs = await Promise.all(
-      batch.map((idx) =>
-        getKvDocFromSupabase<{ data?: string }>(`tg_stage/${opts.uploadId}/chunk_${idx}`, 12000)
-      )
+      batch.map(async (idx) => {
+        try {
+          const localFile = path.join(stageDir, `chunk_${idx}.bin`);
+          if (fs.existsSync(localFile)) {
+            return fs.readFileSync(localFile);
+          }
+        } catch {}
+
+        let doc = await getKvDocFromSupabase<{ data?: string }>(
+          `tg_stage/${opts.uploadId}/chunk_${idx}`,
+          12000
+        );
+        if (!doc?.data) {
+          await new Promise((r) => setTimeout(r, 300));
+          doc = await getKvDocFromSupabase<{ data?: string }>(
+            `tg_stage/${opts.uploadId}/chunk_${idx}`,
+            12000
+          );
+        }
+        return doc?.data ? Buffer.from(doc.data, "base64") : null;
+      })
     );
     for (let j = 0; j < batch.length; j++) {
       const idx = batch[j];
-      const doc = docs[j];
-      if (!doc?.data) {
+      const buf = docs[j];
+      if (!buf) {
         return { ok: false, status: 404, error: `Missing staging chunk ${idx}` };
       }
-      const buf = Buffer.from(doc.data, "base64");
       totalBytes += buf.length;
       if (totalBytes > opts.maxBytes) {
         return { ok: false, status: 413, error: "File 19.5MB limit se badi hai." };
@@ -514,6 +567,9 @@ export async function readTelegramStagingChunks(opts: {
 
 export async function purgeTelegramStaging(uploadId: string): Promise<void> {
   if (!isValidTelegramStageId(uploadId)) return;
+  try {
+    fs.rmSync(getLocalStageDir(uploadId), { recursive: true, force: true });
+  } catch {}
   try {
     await deleteKvCollectionFromSupabase(`tg_stage/${uploadId}`, 8000);
   } catch {}
@@ -545,10 +601,13 @@ export async function saveMediaVaultToSupabase(opts: {
   buffer: Buffer;
   fileName: string;
   mimeType: string;
+  schoolId?: string;
 }): Promise<{ ok: true; mediaId: string } | { ok: false; error: string }> {
   const mediaId = `mv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
   const totalSize = opts.buffer.length;
   const createdAt = new Date().toISOString();
+  const cleanSchoolId = String(opts.schoolId || "").trim();
+  const scopeSchoolId = cleanSchoolId || "_media";
 
   if (totalSize <= MEDIA_VAULT_CHUNK_BYTES) {
     const ok = await upsertKvDocInSupabase(
@@ -563,8 +622,9 @@ export async function saveMediaVaultToSupabase(opts: {
         encoding: "base64",
         data: opts.buffer.toString("base64"),
         createdAt,
+        ...(cleanSchoolId ? { schoolId: cleanSchoolId } : {}),
       },
-      "_media",
+      scopeSchoolId,
       15000
     );
     return ok ? { ok: true, mediaId } : { ok: false, error: "Media vault write failed" };
@@ -583,8 +643,12 @@ export async function saveMediaVaultToSupabase(opts: {
         const sliceB64 = opts.buffer.subarray(start, end).toString("base64");
         return upsertKvDocInSupabase(
           `media_vault/${mediaId}/chunk_${idx}`,
-          { index: idx, data: sliceB64 },
-          "_media",
+          {
+            index: idx,
+            data: sliceB64,
+            ...(cleanSchoolId ? { schoolId: cleanSchoolId } : {}),
+          },
+          scopeSchoolId,
           15000
         );
       })
@@ -605,8 +669,9 @@ export async function saveMediaVaultToSupabase(opts: {
       chunkSize: MEDIA_VAULT_CHUNK_BYTES,
       encoding: "base64",
       createdAt,
+      ...(cleanSchoolId ? { schoolId: cleanSchoolId } : {}),
     },
-    "_media",
+    scopeSchoolId,
     15000
   );
 
@@ -616,6 +681,7 @@ export async function saveMediaVaultToSupabase(opts: {
 export async function readMediaVaultSlice(opts: {
   mediaId: string;
   rangeHeader?: string | null;
+  allowFullRead?: boolean;
 }): Promise<
   | {
       ok: true;
@@ -686,8 +752,8 @@ export async function readMediaVaultSlice(opts: {
     }
   }
 
-  // Cap single chunked response slice to 2MB so serverless responses never exceed 4.5MB limit
-  if (end - start + 1 > MEDIA_VAULT_MAX_SINGLE_SLICE_BYTES) {
+  // Cap single chunked response slice to 3MB unless full read is explicitly requested (e.g. Express APK download)
+  if (!opts.allowFullRead && end - start + 1 > MEDIA_VAULT_MAX_SINGLE_SLICE_BYTES) {
     end = start + MEDIA_VAULT_MAX_SINGLE_SLICE_BYTES - 1;
     isPartial = true;
   }

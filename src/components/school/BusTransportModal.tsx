@@ -7,6 +7,7 @@ import {
   Route as RouteIcon, UserCheck, Plus, Edit3, Trash2, Phone, Clock, QrCode, ShieldCheck
 } from "lucide-react";
 import type {
+  School,
   SchoolClass,
   SchoolStudent,
   SchoolBusDriver,
@@ -36,6 +37,7 @@ import {
 interface Props {
   isOpen: boolean;
   onClose: () => void;
+  school?: School | null;
   schoolId: string;
   schoolName?: string;
   schoolCode?: string;
@@ -54,6 +56,7 @@ const EMPTY_STUDENTS: SchoolStudent[] = [];
 export const BusTransportModal: React.FC<Props> = ({
   isOpen,
   onClose,
+  school,
   schoolId,
   schoolName,
   schoolCode,
@@ -693,7 +696,11 @@ export const BusTransportModal: React.FC<Props> = ({
         {activeViewTab === "live_radar" && (
           <div className="p-2.5 sm:p-4 flex-1 overflow-y-auto">
             <AdminBusFleetRadar
-              school={{ id: schoolId, name: schoolName || "Institutional Campus", code: schoolCode } as any}
+              school={
+                school ||
+                ({ id: schoolId, name: schoolName || "Institutional Campus", code: schoolCode } as any)
+              }
+              studentsProp={students}
               onOpenDriverConsole={() => setActiveViewTab("driver_console")}
               onClose={onClose}
               isEmbedded={true}
@@ -706,7 +713,10 @@ export const BusTransportModal: React.FC<Props> = ({
         {activeViewTab === "driver_console" && (
           <div className="flex-1 overflow-y-auto">
             <DriverTripConsole
-              school={{ id: schoolId, name: schoolName || "Institutional Campus", code: schoolCode } as any}
+              school={
+                school ||
+                ({ id: schoolId, name: schoolName || "Institutional Campus", code: schoolCode } as any)
+              }
               onBack={() => setActiveViewTab("live_radar")}
             />
           </div>

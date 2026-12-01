@@ -29,7 +29,6 @@
     <link rel="manifest" href="/api/manifest" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png?v=4" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-512.png?v=4" />
-    <link rel="preload" as="image" href="/branding/schoolplus-splash-logo.png?v=7" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
@@ -76,6 +75,29 @@
     </script>
   </head>
   <body style="margin:0;background-color:#070B14;">
+    <script>
+      try {
+        var brandRaw = localStorage.getItem('nst_active_school_brand');
+        var brandObj = brandRaw ? JSON.parse(brandRaw) : null;
+        var hasCachedVid = Boolean(
+          (brandObj && (brandObj.loadingVideoUrl || brandObj.loadingRepeatVideoUrl)) ||
+          (localStorage.getItem('nst_loading_screen_video_enabled') !== 'false' &&
+           (localStorage.getItem('nst_loading_screen_video_url') ||
+            localStorage.getItem('nst_active_school_loading_video_url') ||
+            localStorage.getItem('nst_active_school_loading_repeat_video_url')))
+        );
+        if (hasCachedVid) {
+          document.documentElement.classList.add('nst-video-oled-active');
+          document.documentElement.style.backgroundColor = '#000000';
+          document.body.classList.add('nst-video-oled-active');
+          document.body.style.backgroundColor = '#000000';
+          var tm = document.querySelector('meta[name="theme-color"]');
+          var bm = document.querySelector('meta[name="background-color"]');
+          if (tm) tm.setAttribute('content', '#000000');
+          if (bm) bm.setAttribute('content', '#000000');
+        }
+      } catch (e) {}
+    </script>
     <div id="root">
     </div>
     <script type="module" src="/src/main.tsx"></script>

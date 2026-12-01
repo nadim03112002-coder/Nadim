@@ -16,14 +16,32 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "app.lifemaker.school"
+        val customAppId = System.getenv("ANDROID_APPLICATION_ID")?.takeIf { it.isNotBlank() } ?: "app.lifemaker.school"
+        val customBaseUrl = (System.getenv("ANDROID_APP_BASE_URL")?.takeIf { it.isNotBlank() } ?: "https://lmps27.vercel.app")
+            .trimEnd('/')
+            .replace("\"", "")
+        val customSchoolCode = (System.getenv("ANDROID_SCHOOL_CODE") ?: "").trim().replace("\"", "")
+        val customDeveloperName = (System.getenv("ANDROID_DEVELOPER_NAME")?.takeIf { it.isNotBlank() } ?: "NADIM ANWAR")
+            .trim()
+            .replace("\"", "")
+        val customHost = customBaseUrl
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore("/")
+            .substringBefore(":")
+            .ifBlank { "lmps27.vercel.app" }
+
+        applicationId = customAppId
         minSdk = 24
         targetSdk = 34
         versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()) ?: 2
-        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "1.1.0"
+        versionName = System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.1.0"
 
+        manifestPlaceholders["appHost"] = customHost
         buildConfigField("boolean", "HAS_GOOGLE_SERVICES", hasGoogleServices.toString())
-        buildConfigField("String", "APP_BASE_URL", "\"https://lmps27.vercel.app\"")
+        buildConfigField("String", "APP_BASE_URL", "\"$customBaseUrl\"")
+        buildConfigField("String", "DEFAULT_SCHOOL_CODE", "\"$customSchoolCode\"")
+        buildConfigField("String", "DEVELOPER_NAME", "\"$customDeveloperName\"")
         buildConfigField("String", "RTDB_BASE_URL", "\"https://nst2512-6a2e4-default-rtdb.asia-southeast1.firebasedatabase.app\"")
     }
 

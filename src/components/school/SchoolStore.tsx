@@ -36,7 +36,7 @@ interface FeatureRow {
   category: string;
   label: string;
   lite: string | false;
-  elite: string;
+  elite: string | false;
   ultra: string;
   isLiteLocked?: boolean;
   isEliteDifference?: boolean;
@@ -82,12 +82,37 @@ const COMPARISON_ROWS: FeatureRow[] = [
     isEliteDifference: true,
   },
   {
+    id: "apk",
+    category: "White-Label & Personal App",
+    label: "Personal School Native Android .APK (Name, Logo & Icon)",
+    lite: "Included (Auto-Built Direct Website .APK Download)",
+    elite: "Included (Auto-Built Direct .APK + Branded Experience)",
+    ultra: "Direct .APK + Official Google Play Store Publishing (.AAB)",
+    isEliteDifference: false,
+  },
+  {
+    id: "gmail_otp",
+    category: "White-Label & Personal App",
+    label: "Dedicated School Domain & Own Gmail OTP Sender",
+    lite: "Dedicated Domain + Own School Gmail OTP (Isolated Campus)",
+    elite: "Dedicated Domain + Own School Gmail OTP + Custom CMS",
+    ultra: "Own .com / .in Domain + Own Gmail OTP + Priority Setup",
+  },
+  {
+    id: "voice_alerts",
+    category: "White-Label & Personal App",
+    label: "Lock-Screen Hindi Voice Alerts & Uninstall Guard",
+    lite: "Hindi Voice Alerts Included (Basic Guard)",
+    elite: "Full Lock-Screen Hindi Voice + Admin PIN Uninstall Guard",
+    ultra: "Full Lock-Screen Voice + Uninstall Guard + Priority Support",
+  },
+  {
     id: "website",
     category: "Website & Brand",
-    label: "School Public Website & CMS",
-    lite: "Default Fixed Layout Only (No Custom Gallery/Banner)",
-    elite: "Full Custom Website CMS (Banner, Staff & Gallery)",
-    ultra: "Own Custom Domain (.com / .in / .org) + CMS",
+    label: "School Public Website & Custom CMS",
+    lite: "Default Fixed Layout Only (Custom CMS, Gallery & Offers Locked)",
+    elite: "Full Custom Website CMS (Banner, Staff, Gallery & Offers)",
+    ultra: "Own Custom Domain (.com / .in / .org) + Full Custom CMS",
     isLiteLocked: true,
     isEliteDifference: true,
   },
@@ -95,7 +120,7 @@ const COMPARISON_ROWS: FeatureRow[] = [
     id: "layouts",
     category: "Documents & Print",
     label: "ID Cards, Admit Cards, Marksheets & Receipts",
-    lite: "1 Default Print Layout Only",
+    lite: "1 Default Print Layout Only (60+ Designs Locked)",
     elite: "60+ Premium Designs (CR-80, A4 2-Side Marksheets, TC)",
     ultra: "60+ Designs + Custom School Brand Layouts",
     isLiteLocked: true,
@@ -144,7 +169,7 @@ const COMPARISON_ROWS: FeatureRow[] = [
     id: "messenger",
     category: "Communication & GPS",
     label: "NSTA Messenger, Audio/Video Calls & Walkie-Talkie",
-    lite: "Basic Notice Board Alerts Only",
+    lite: "Basic Notice Board Alerts Only (Calls & Walkie Locked)",
     elite: "1-on-1 & Class Calls + School-Hour Walkie-Talkie",
     ultra: "Full Campus Audio/Video & Intercom Suite",
     isLiteLocked: true,
@@ -154,7 +179,7 @@ const COMPARISON_ROWS: FeatureRow[] = [
     id: "crm_gps",
     category: "Communication & GPS",
     label: "Admission Enquiry CRM & Live Bus Driver GPS",
-    lite: "Basic Online Admission Form Only",
+    lite: "Basic Admission Form Only (Enquiry CRM & Bus GPS Locked)",
     elite: "Full Enquiry CRM + Follow-up Calling + Live Bus GPS",
     ultra: "Multi-Campus Admission CRM & Fleet Tracking",
     isLiteLocked: true,
@@ -170,12 +195,22 @@ const COMPARISON_ROWS: FeatureRow[] = [
     isEliteDifference: true,
   },
   {
-    id: "apk",
-    category: "White-Label Exclusives",
-    label: "Own Brand Play Store APK / AAB & App Icon",
+    id: "apk_dev_name",
+    category: "White-Label & Personal App",
+    label: "Custom APK Developer Credit Name (\"DEVELOPED BY ...\")",
     lite: false,
-    elite: "Shared SCHOOL+ App (Custom School Branding Inside)",
-    ultra: "100% Own School Name & Logo Play Store App",
+    elite: false,
+    ultra: "Unlocked 👑 (Apna Custom Developer Name Splash & Website Mein)",
+    isLiteLocked: true,
+    isUltraExclusive: true,
+  },
+  {
+    id: "playstore",
+    category: "White-Label & Personal App",
+    label: "Official Google Play Store Publishing (.AAB)",
+    lite: false,
+    elite: "Direct Website .APK Download Only (Play Store AAB Locked)",
+    ultra: "100% Own Play Store Listing + Brand App Publishing",
     isLiteLocked: true,
     isUltraExclusive: true,
   },
@@ -373,10 +408,10 @@ export const SchoolStore: React.FC<Props> = ({ school, onBack }) => {
 
                   <div>
                     <h3 className="text-lg font-black text-slate-900 dark:text-white tabular-nums">
-                      Lite ERP ({selectedSlabLabel} Students)
+                      Lite ERP + Personal .APK ({selectedSlabLabel} Students)
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      Single-branch starter setup: core fee register, QR attendance aur default website layout.
+                      Single-branch starter setup: aapke school ka apna Personal Native .APK, Custom Domain, Gmail OTP aur Core ERP.
                     </p>
                   </div>
 
@@ -392,14 +427,28 @@ export const SchoolStore: React.FC<Props> = ({ school, onBack }) => {
                     </p>
                   </div>
 
-                  <ul className="space-y-2 text-xs text-slate-700 dark:text-slate-300 pt-1">
-                    <li className="flex items-center gap-2"><Check className="w-4 h-4 text-emerald-500 shrink-0" /> Up to {selectedSlabLabel} Students · 1 Branch Only</li>
-                    <li className="flex items-center gap-2"><Check className="w-4 h-4 text-emerald-500 shrink-0" /> 1 ID Card Holder Login per Student</li>
-                    <li className="flex items-center gap-2"><Check className="w-4 h-4 text-emerald-500 shrink-0" /> QR Code Scan Attendance &amp; Core Fee Register</li>
-                    <li className="flex items-center gap-2"><Check className="w-4 h-4 text-emerald-500 shrink-0" /> Default School Website &amp; 1 Default Print Layout</li>
-                    <li className="flex items-center gap-2 text-slate-400"><Lock className="w-3.5 h-3.5 shrink-0" /> Locked: AI Face Kiosk, Fee Tagada Caller &amp; Caller ID</li>
-                    <li className="flex items-center gap-2 text-slate-400"><Lock className="w-3.5 h-3.5 shrink-0" /> Locked: Custom CMS, 60 Designs, Entrance Exam &amp; Notes</li>
-                  </ul>
+                  <div className="space-y-2.5 pt-1">
+                    <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
+                      <li className="flex items-start gap-2"><Check className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" /> <span><strong>Personal Native Android .APK</strong> (School Name &amp; Logo · Direct Download)</span></li>
+                      <li className="flex items-start gap-2"><Check className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" /> <span><strong>Dedicated School Domain</strong> (Doosre schools hidden) + Own Gmail OTP</span></li>
+                      <li className="flex items-start gap-2"><Check className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" /> <span>Up to {selectedSlabLabel} Students · 1 Branch · 1 ID Card Holder Login</span></li>
+                      <li className="flex items-start gap-2"><Check className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" /> <span>QR Attendance, Hindi Voice Alerts, Core Fees &amp; Default Website</span></li>
+                    </ul>
+
+                    <div className="rounded-xl bg-rose-50/70 dark:bg-rose-950/25 border border-rose-200/80 dark:border-rose-900/50 p-2.5 space-y-1">
+                      <p className="text-[10px] font-black uppercase tracking-wider text-rose-700 dark:text-rose-300 flex items-center gap-1">
+                        <Lock className="w-3 h-3" /> Lite Mein Kya Nahi Milega (Locked):
+                      </p>
+                      <ul className="space-y-1 text-[11px] text-rose-800/90 dark:text-rose-200/90">
+                        <li className="flex items-start gap-1.5"><X className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" /> <span>No 0.2s AI Face Attendance Kiosk / Live Face ID</span></li>
+                        <li className="flex items-start gap-1.5"><X className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" /> <span>No Fee Tagada Auto-Caller &amp; Offline SIM Parent Caller ID</span></li>
+                        <li className="flex items-start gap-1.5"><X className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" /> <span>No Custom Website CMS, Gallery, Offer &amp; 60+ Print Designs</span></li>
+                        <li className="flex items-start gap-1.5"><X className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" /> <span>No Entrance Exam Hub, Class 1–12 Notes &amp; Video Library</span></li>
+                        <li className="flex items-start gap-1.5"><X className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" /> <span>No Walkie-Talkie, Calls, Live Bus GPS, Multi-Branch &amp; Play Store AAB</span></li>
+                        <li className="flex items-start gap-1.5"><X className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" /> <span>Custom APK Developer Name Locked (ULTRA Only)</span></li>
+                      </ul>
+                    </div>
+                  </div>
                 </div>
 
                 <button
@@ -481,10 +530,14 @@ export const SchoolStore: React.FC<Props> = ({ school, onBack }) => {
                   <ul className="space-y-2 text-xs text-slate-800 dark:text-slate-200 font-medium pt-1">
                     <li className="flex items-center gap-2">
                       <Check className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span><strong>Personal Native .APK + Dedicated Domain + Own Gmail OTP</strong></span>
+                    </li>
+                    <li className="flex items-center gap-2">
+                      <Check className="w-4 h-4 text-amber-600 shrink-0" />
                       <span><strong>Up to 3 Branches</strong> ({selectedSlabLabel} combined students pool)</span>
                     </li>
                     <li className="flex items-center gap-2"><Check className="w-4 h-4 text-amber-600 shrink-0" /> 📞 Fee Tagada Caller, Offline Caller ID &amp; Walkie-Talkie</li>
-                    <li className="flex items-center gap-2"><Check className="w-4 h-4 text-amber-600 shrink-0" /> 🤖 0.2s AI Face Attendance Kiosk + Live Face ID</li>
+                    <li className="flex items-center gap-2"><Check className="w-4 h-4 text-amber-600 shrink-0" /> 🤖 0.2s AI Face Attendance Kiosk + Live Face ID + Voice Alerts</li>
                     <li className="flex items-center gap-2"><Check className="w-4 h-4 text-amber-600 shrink-0" /> 🎨 60+ ID, Admit, Marksheet (A4 2-Side) &amp; Receipt Layouts</li>
                     <li className="flex items-center gap-2"><Check className="w-4 h-4 text-amber-600 shrink-0" /> 🌐 Custom Website CMS + Class 1–12 Notes + 17,500+ Exam Qs</li>
                     <li className="flex items-center gap-2"><Check className="w-4 h-4 text-amber-600 shrink-0" /> 🛡️ Principal Discount Approval + Audit Logs + Live Bus GPS</li>
@@ -601,10 +654,10 @@ export const SchoolStore: React.FC<Props> = ({ school, onBack }) => {
 
                   <ul className="space-y-2 text-xs text-slate-200 pt-1">
                     <li className="flex items-center gap-2"><Check className="w-4 h-4 text-amber-400 shrink-0" /> <strong>Unlimited Students &amp; Unlimited Branches</strong></li>
-                    <li className="flex items-center gap-2"><Globe className="w-4 h-4 text-amber-400 shrink-0" /> Own Custom Domain (.com / .in / .org)</li>
-                    <li className="flex items-center gap-2"><Smartphone className="w-4 h-4 text-amber-400 shrink-0" /> Own Brand Play Store APK/AAB + 4 ID Logins</li>
+                    <li className="flex items-center gap-2"><Globe className="w-4 h-4 text-amber-400 shrink-0" /> Own Custom Domain (.com / .in / .org) + Own Gmail OTP</li>
+                    <li className="flex items-center gap-2"><Smartphone className="w-4 h-4 text-amber-400 shrink-0" /> Personal .APK + Custom Developer Credit + Play Store AAB + 4 ID Logins</li>
                     <li className="flex items-center gap-2"><Cpu className="w-4 h-4 text-amber-400 shrink-0" /> 100% Old Data Migration + On-Site Training</li>
-                    <li className="flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" /> All Elite Automation + Priority Account Manager</li>
+                    <li className="flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" /> All Elite Automation (Face ID, Tagada, GPS) + Priority Support</li>
                   </ul>
                 </div>
 
@@ -709,10 +762,16 @@ export const SchoolStore: React.FC<Props> = ({ school, onBack }) => {
                       )}
                     </td>
                     <td className="p-3.5 align-top bg-amber-50/35 dark:bg-amber-950/15 text-slate-900 dark:text-slate-100">
-                      <span className="inline-flex items-start gap-1.5 font-semibold leading-relaxed">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                        <span>{row.elite}</span>
-                      </span>
+                      {row.elite === false ? (
+                        <span className="inline-flex items-center gap-1.5 font-bold text-rose-600 dark:text-rose-400">
+                          <Lock className="w-3.5 h-3.5 shrink-0" /> Locked (ULTRA Only)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-start gap-1.5 font-semibold leading-relaxed">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                          <span>{row.elite}</span>
+                        </span>
+                      )}
                     </td>
                     <td className="p-3.5 align-top text-slate-800 dark:text-slate-200">
                       <span className="inline-flex items-start gap-1.5 font-semibold leading-relaxed">

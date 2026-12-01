@@ -13,7 +13,6 @@ import { rtdb } from "../../firebase";
 import { ref as dbRef, onValue, set as rtdbSet } from "firebase/database";
 import { sbRtdbSet, sbRtdbSubscribe } from "../../services/supabaseDbAdapter";
 import { toast } from "sonner";
-import { syncSchoolSubcollection } from "../../utils/schoolCloudSync";
 import {
   saveVehicleRecord,
   deleteVehicleRecord,
@@ -50,6 +49,35 @@ interface Props {
   currentStudent?: Partial<SchoolStudent> | null;
   isEmbedded?: boolean;
   initialFullscreen?: boolean;
+  studentsProp?: SchoolStudent[];
+}
+
+const ROUTE_LINE_PALETTE = [
+  "#10b981",
+  "#3b82f6",
+  "#f59e0b",
+  "#ec4899",
+  "#8b5cf6",
+  "#06b6d4",
+  "#ef4444",
+];
+
+function normalizeRouteBucket(raw?: string | null): { key: string; shortLabel: string } {
+  const txt = String(raw || "").trim();
+  if (!txt) return { key: "__unassigned__", shortLabel: "🏠 Home Locations (No Bus)" };
+  const routeNumMatch = txt.match(/route\s*[-#:]?\s*(\d+)/i);
+  if (routeNumMatch) {
+    const num = Number(routeNumMatch[1]);
+    return {
+      key: `route_${num}`,
+      shortLabel: `Route ${num}`,
+    };
+  }
+  const cleanBeforeDash = txt.split(/[:—–-]/)[0]?.trim() || txt;
+  return {
+    key: cleanBeforeDash.toLowerCase().replace(/\s+/g, " "),
+    shortLabel: cleanBeforeDash,
+  };
 }
 
 const DEFAULT_BUS_FLEET = [
@@ -130,6 +158,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
   currentStudent,
   isEmbedded = false,
   initialFullscreen = false,
+  studentsProp,
 }) => {
   const isDemo = shouldUseDemoForSchool(school?.id);
   const canManageFleet = Boolean(onOpenDriverConsole);
@@ -167,6 +196,15 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
   const [selfPinInput, setSelfPinInput] = useState<string>("");
   const [showSelfPinBox, setShowSelfPinBox] = useState<boolean>(false);
   const [selectedDriverForIdCard, setSelectedDriverForIdCard] = useState<DriverIdCardData | null>(null);
+  const [selectedRouteFilter, setSelectedRouteFilter] = useState<string>("ALL");
+  const [mapFocusPoint, setMapFocusPoint] = useState<{
+    lat: number;
+    lng: number;
+    zoom?: number;
+    seq: number;
+  } | null>(null);
+  const [showStopsDrawerInFullscreen, setShowStopsDrawerInFullscreen] = useState<boolean>(false);
+  const [stopDirectorySearch, setStopDirectorySearch] = useState<string>("");
 
   useEffect(() => {
     if (initialFullscreen && !currentStudent?.id) {
@@ -183,6 +221,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
   const [selectedPinStudentId, setSelectedPinStudentId] = useState<string>("");
   const [customPinStudentName, setCustomPinStudentName] = useState<string>("");
   const [studentStopInput, setStudentStopInput] = useState<string>("");
+  const [studentRouteInput, setStudentRouteInput] = useState<string>("");
   const [studentPinLinkInput, setStudentPinLinkInput] = useState<string>("");
   const [savingStudentPin, setSavingStudentPin] = useState<boolean>(false);
   const [pinningStudentTarget, setPinningStudentTarget] = useState<{
@@ -212,6 +251,17 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
       active = false;
     };
   }, [canManageFleet, school?.id]);
+
+  const effectiveStudents = React.useMemo<SchoolStudent[]>(() => {
+    const byId = new Map<string, SchoolStudent>();
+    (schoolStudents || []).forEach((s) => {
+      if (s?.id) byId.set(s.id, s);
+    });
+    (studentsProp || []).forEach((s) => {
+      if (s?.id) byId.set(s.id, { ...(byId.get(s.id) || {}), ...s });
+    });
+    return Array.from(byId.values());
+  }, [schoolStudents, studentsProp]);
 
   const buildDriverPortalUrl = (bus?: BusLiveLocation | null) => {
     const origin = typeof window !== "undefined" ? window.location.origin : "";
@@ -709,6 +759,105 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
   const displayList = filterMode === "active" ? activeBuses : buses;
   const currentSelectedBus = buses.find((b) => b.busId === selectedBusId) || buses[0] || null;
 
+  const schoolPin = React.useMemo(() => {
+    const lat = Number(school?.latitude);
+    const lng = Number(school?.longitude);
+    if (
+      Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      (Math.abs(lat) > 0.001 || Math.abs(lng) > 0.001)
+    ) {
+      return {
+        name: school?.name || "School Campus",
+        lat,
+        lng,
+      };
+    }
+    return null;
+  }, [school?.name, school?.latitude, school?.longitude]);
+
+  // Unified Student Stop Pins: combine RTDB/local homePins + SchoolStudent records with homeLat/homeLng
+  const mergedStudentPins = React.useMemo<StudentHomePin[]>(() => {
+    const map = new Map<string, StudentHomePin>();
+    const studentLookup = new Map<string, SchoolStudent>();
+    effectiveStudents.forEach((s) => {
+      if (s?.id) studentLookup.set(s.id, s);
+    });
+
+    homePins.forEach((pin) => {
+      if (!pin?.studentId) return;
+      const lat = Number(pin.homeLat);
+      const lng = Number(pin.homeLng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (Math.abs(lat) < 0.001 && Math.abs(lng) < 0.001)) {
+        return;
+      }
+      const st = studentLookup.get(pin.studentId);
+      map.set(pin.studentId, {
+        ...pin,
+        studentName: pin.studentName || st?.name || "Student",
+        rollNo: pin.rollNo || st?.rollNo,
+        className: pin.className || st?.className,
+        busRoute: pin.busRoute || st?.busRoute || "",
+        busNumber: pin.busNumber || st?.busNumber || "",
+        busStop: pin.busStop || st?.busStop || "",
+        homeAddress: pin.homeAddress || st?.homeAddress || st?.address || "",
+        homeLat: lat,
+        homeLng: lng,
+      });
+    });
+
+    effectiveStudents.forEach((s) => {
+      if (!s?.id) return;
+      const lat = Number(s.homeLat);
+      const lng = Number(s.homeLng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (Math.abs(lat) < 0.001 && Math.abs(lng) < 0.001)) {
+        return;
+      }
+      const existing = map.get(s.id);
+      if (!existing) {
+        map.set(s.id, {
+          studentId: s.id,
+          studentName: s.name || "Student",
+          rollNo: s.rollNo,
+          className: s.className,
+          busRoute: s.busRoute || "",
+          busNumber: s.busNumber || "",
+          busStop: s.busStop || "",
+          homeLat: lat,
+          homeLng: lng,
+          homeAddress: s.homeAddress || s.address || "",
+        });
+      } else {
+        map.set(s.id, {
+          ...existing,
+          busRoute: existing.busRoute || s.busRoute || "",
+          busStop: existing.busStop || s.busStop || "",
+          busNumber: existing.busNumber || s.busNumber || "",
+        });
+      }
+    });
+
+    return Array.from(map.values());
+  }, [homePins, effectiveStudents]);
+
+  const unpinnedBusStudents = React.useMemo(() => {
+    const pinnedIds = new Set(mergedStudentPins.map((p) => p.studentId));
+    return effectiveStudents.filter(
+      (s) =>
+        s?.id &&
+        !pinnedIds.has(s.id) &&
+        Boolean(s.usesBus || (s.busRoute && s.busRoute.trim()) || (s.busStop && s.busStop.trim()))
+    );
+  }, [effectiveStudents, mergedStudentPins]);
+
+  const unpinnedNonBusStudents = React.useMemo(() => {
+    const pinnedIds = new Set(mergedStudentPins.map((p) => p.studentId));
+    const busUnpinnedIds = new Set(unpinnedBusStudents.map((s) => s.id));
+    return effectiveStudents.filter(
+      (s) => s?.id && !pinnedIds.has(s.id) && !busUnpinnedIds.has(s.id)
+    );
+  }, [effectiveStudents, mergedStudentPins, unpinnedBusStudents]);
+
   const busHasValidCoords = Boolean(
     currentSelectedBus &&
       Number.isFinite(Number(currentSelectedBus.latitude)) &&
@@ -721,7 +870,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
     if (!busHasValidCoords || !currentSelectedBus) return [];
     const bLat = Number(currentSelectedBus.latitude);
     const bLng = Number(currentSelectedBus.longitude);
-    return homePins
+    return mergedStudentPins
       .map((pin) => {
         const distM = haversineMeters(bLat, bLng, pin.homeLat, pin.homeLng);
         const bearingDeg = computeBearingDeg(bLat, bLng, pin.homeLat, pin.homeLng);
@@ -733,13 +882,13 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
         };
       })
       .sort((a, b) => a.distanceMeters - b.distanceMeters);
-  }, [busHasValidCoords, currentSelectedBus, homePins]);
+  }, [busHasValidCoords, currentSelectedBus, mergedStudentPins]);
 
   const mySelfProximity = currentStudent?.id
     ? proximityList.find((p) => p.studentId === currentStudent.id) || null
     : null;
   const mySavedPin = currentStudent?.id
-    ? homePins.find((p) => p.studentId === currentStudent.id) || null
+    ? mergedStudentPins.find((p) => p.studentId === currentStudent.id) || null
     : null;
 
   // Helper to construct Google Maps link
@@ -747,25 +896,93 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
     return `https://www.google.com/maps?q=${lat},${lng}`;
   };
 
-  // Build planned route overlays for ALL displayed buses (color-coded lines + numbered stop pins)
-  const mapRouteOverlays = React.useMemo<MapRouteOverlay[]>(() => {
-    return displayList.map((bus) => {
-      const matchedRoute = routesList.find(
+  // Unified Route Catalog: merges configured routes + buses + student-assigned routes (Route 1, Route 2, ...)
+  // Starts every route visually from School Campus so admin can see School -> Route -> Students' Stops
+  const routeCatalog = React.useMemo(() => {
+    type BucketBuilder = {
+      key: string;
+      shortLabel: string;
+      fullTitle: string;
+      color?: string;
+      bus?: BusLiveLocation | null;
+      routeObj?: SchoolBusRoute | null;
+      studentPins: StudentHomePin[];
+      unpinnedStudents: SchoolStudent[];
+    };
+
+    const buckets = new Map<string, BucketBuilder>();
+
+    const ensureBucket = (rawName?: string | null) => {
+      const { key, shortLabel } = normalizeRouteBucket(rawName);
+      let existing = buckets.get(key);
+      if (!existing) {
+        existing = {
+          key,
+          shortLabel,
+          fullTitle: String(rawName || shortLabel).trim() || shortLabel,
+          studentPins: [],
+          unpinnedStudents: [],
+        };
+        buckets.set(key, existing);
+      }
+      return existing;
+    };
+
+    routesList.forEach((rt) => {
+      const b = ensureBucket(rt.routeName || rt.routeCode);
+      if (!b.routeObj) b.routeObj = rt;
+      if (rt.routeName && rt.routeName.length > b.fullTitle.length) b.fullTitle = rt.routeName;
+      if (rt.routeColor && !b.color) b.color = rt.routeColor;
+    });
+
+    buses.forEach((bus) => {
+      const matchedRt = routesList.find(
         (r) => r.busId === bus.busId || r.busNumber === bus.busNumber
       );
-      const rtdbStops = rtdbStopCoordsByBus[bus.busId];
-      const sourceStops =
-        matchedRoute?.stops?.some((s) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
-          ? matchedRoute.stops
+      const b = ensureBucket(bus.route || matchedRt?.routeName || bus.busNumber);
+      if (!b.bus) b.bus = bus;
+      if (matchedRt && !b.routeObj) b.routeObj = matchedRt;
+      if (bus.route && bus.route.length > b.fullTitle.length) b.fullTitle = bus.route;
+      if (matchedRt?.routeColor && !b.color) b.color = matchedRt.routeColor;
+    });
+
+    mergedStudentPins.forEach((pin) => {
+      const b = ensureBucket(pin.busRoute);
+      b.studentPins.push(pin);
+    });
+
+    unpinnedBusStudents.forEach((st) => {
+      const b = ensureBucket(st.busRoute);
+      b.unpinnedStudents.push(st);
+    });
+
+    const entries = Array.from(buckets.values()).sort((a, b) => {
+      if (a.key === "__unassigned__") return 1;
+      if (b.key === "__unassigned__") return -1;
+      const ma = a.key.match(/^route_(\d+)$/);
+      const mb = b.key.match(/^route_(\d+)$/);
+      if (ma && mb) return Number(ma[1]) - Number(mb[1]);
+      if (ma) return -1;
+      if (mb) return 1;
+      return a.shortLabel.localeCompare(b.shortLabel);
+    });
+
+    return entries.map((entry, idx) => {
+      const color = entry.color || ROUTE_LINE_PALETTE[idx % ROUTE_LINE_PALETTE.length];
+      const bus = entry.bus || null;
+      const completedSet = new Set(
+        (bus?.completedStops || []).map((s) => String(s).trim().toLowerCase())
+      );
+
+      const rtdbStops = bus?.busId ? rtdbStopCoordsByBus[bus.busId] : undefined;
+      const rawStops =
+        entry.routeObj?.stops?.some((s) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
+          ? entry.routeObj.stops
           : Array.isArray(rtdbStops)
             ? rtdbStops
             : [];
 
-      const completedSet = new Set(
-        (bus.completedStops || []).map((s) => String(s).trim().toLowerCase())
-      );
-
-      const stopsWithCoords = sourceStops
+      const configuredStops = rawStops
         .filter((s) => Number.isFinite(Number(s.lat)) && Number.isFinite(Number(s.lng)))
         .map((s) => ({
           id: s.id,
@@ -777,15 +994,89 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
           completed: completedSet.has(String(s.stopName || "").trim().toLowerCase()),
         }));
 
+      const combinedStops = [...configuredStops];
+
+      // Add student stop pins on this route if not already near a configured stop (< 80m)
+      const sortedPins = [...entry.studentPins].sort((p1, p2) => {
+        if (!schoolPin) return 0;
+        return (
+          haversineMeters(schoolPin.lat, schoolPin.lng, p1.homeLat, p1.homeLng) -
+          haversineMeters(schoolPin.lat, schoolPin.lng, p2.homeLat, p2.homeLng)
+        );
+      });
+
+      sortedPins.forEach((pin) => {
+        const duplicate = combinedStops.some(
+          (st) => haversineMeters(st.lat, st.lng, pin.homeLat, pin.homeLng) < 80
+        );
+        if (!duplicate) {
+          combinedStops.push({
+            id: `stu_${pin.studentId}`,
+            stopName: pin.busStop || `${pin.studentName.split(" ")[0]} Stop`,
+            lat: pin.homeLat,
+            lng: pin.homeLng,
+            completed: false,
+          });
+        }
+      });
+
+      // Prepend School Campus anchor so Route 1 / Route 2 visually originate from School
+      if (schoolPin && combinedStops.length > 0) {
+        const firstNearSchool =
+          haversineMeters(schoolPin.lat, schoolPin.lng, combinedStops[0].lat, combinedStops[0].lng) < 90;
+        const lastNearSchool =
+          haversineMeters(
+            schoolPin.lat,
+            schoolPin.lng,
+            combinedStops[combinedStops.length - 1].lat,
+            combinedStops[combinedStops.length - 1].lng
+          ) < 90;
+        if (!firstNearSchool && !lastNearSchool) {
+          combinedStops.unshift({
+            id: `school_${entry.key}`,
+            stopName: `🏫 ${schoolPin.name}`,
+            lat: schoolPin.lat,
+            lng: schoolPin.lng,
+            completed: true,
+          });
+        }
+      }
+
+      const mapOverlay: MapRouteOverlay | null =
+        combinedStops.length >= 1
+          ? {
+              busId: bus?.busId || entry.routeObj?.id || entry.key,
+              busNumber: bus?.busNumber || entry.routeObj?.busNumber || entry.shortLabel,
+              routeName: entry.fullTitle,
+              color,
+              stops: combinedStops,
+            }
+          : null;
+
       return {
-        busId: bus.busId,
-        busNumber: bus.busNumber,
-        routeName: bus.route,
-        color: matchedRoute?.routeColor,
-        stops: stopsWithCoords,
+        ...entry,
+        color,
+        stops: combinedStops,
+        mapOverlay,
       };
-    }).filter((r) => r.stops.length > 0);
-  }, [displayList, routesList, rtdbStopCoordsByBus]);
+    });
+  }, [routesList, buses, mergedStudentPins, unpinnedBusStudents, rtdbStopCoordsByBus, schoolPin]);
+
+  const visibleRouteCatalog = React.useMemo(() => {
+    if (selectedRouteFilter === "ALL") return routeCatalog;
+    return routeCatalog.filter((r) => r.key === selectedRouteFilter);
+  }, [routeCatalog, selectedRouteFilter]);
+
+  const mapRouteOverlays = React.useMemo<MapRouteOverlay[]>(() => {
+    return visibleRouteCatalog
+      .map((r) => r.mapOverlay)
+      .filter((o): o is MapRouteOverlay => Boolean(o && o.stops.length > 0));
+  }, [visibleRouteCatalog]);
+
+  const visibleBuses = React.useMemo(() => {
+    if (selectedRouteFilter === "ALL") return displayList;
+    return displayList.filter((b) => normalizeRouteBucket(b.route).key === selectedRouteFilter);
+  }, [displayList, selectedRouteFilter]);
 
   const selectedBusRouteObj = React.useMemo(() => {
     if (!currentSelectedBus) return null;
@@ -803,17 +1094,64 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
     const distByStudentId = new Map(
       proximityList.map((p) => [p.studentId, formatDistanceShort(p.distanceMeters)])
     );
-    return homePins.slice(0, 30).map((item) => ({
-      id: item.studentId,
-      label: item.busStop
-        ? `${item.studentName.split(" ")[0]} (${item.busStop})`
-        : item.studentName.split(" ")[0],
-      sublabel: `${item.studentName}${item.className ? ` (${item.className})` : ""}${item.busStop ? ` • Stop: ${item.busStop}` : ""}`,
-      lat: item.homeLat,
-      lng: item.homeLng,
-      distanceText: distByStudentId.get(item.studentId),
-    }));
-  }, [showHomePinsOnMap, homePins, proximityList]);
+    return mergedStudentPins
+      .filter(
+        (item) =>
+          selectedRouteFilter === "ALL" ||
+          normalizeRouteBucket(item.busRoute).key === selectedRouteFilter
+      )
+      .map((item) => {
+        const schoolDist = schoolPin
+          ? formatDistanceShort(haversineMeters(schoolPin.lat, schoolPin.lng, item.homeLat, item.homeLng))
+          : "";
+        return {
+          id: item.studentId,
+          label: item.busStop
+            ? `${item.studentName.split(" ")[0]} (${item.busStop})`
+            : item.studentName.split(" ")[0],
+          sublabel: `${item.studentName}${item.className ? ` (${item.className})` : ""}${item.busRoute ? ` • ${item.busRoute}` : ""}${item.busStop ? ` • Stop: ${item.busStop}` : ""}${schoolDist ? ` • School se ${schoolDist}` : ""}`,
+          lat: item.homeLat,
+          lng: item.homeLng,
+          distanceText: distByStudentId.get(item.studentId) || (schoolDist ? `🏫 ${schoolDist}` : undefined),
+        };
+      });
+  }, [showHomePinsOnMap, mergedStudentPins, proximityList, selectedRouteFilter, schoolPin]);
+
+  const focusStudentStopOnMap = (lat: number, lng: number, zoom = 16) => {
+    setVisualizerMode("map");
+    setShowHomePinsOnMap(true);
+    setMapFocusPoint({ lat, lng, zoom, seq: Date.now() });
+  };
+
+  const openStudentPinEditor = (st?: Partial<SchoolStudent> | StudentHomePin | null) => {
+    setPinningStopName(null);
+    setPinningStudentTarget(null);
+    if (st) {
+      const id = (st as any).studentId || (st as any).id || "";
+      const name = (st as any).studentName || (st as any).name || "";
+      const hasBusRoute = Boolean(st.busRoute && String(st.busRoute).trim());
+      setSelectedPinStudentId(id);
+      setCustomPinStudentName(id ? "" : name);
+      setStudentStopInput(st.busStop || (hasBusRoute && name ? `${name.split(" ")[0]} Stop` : ""));
+      setStudentRouteInput(st.busRoute || "");
+      const lat = Number((st as any).homeLat);
+      const lng = Number((st as any).homeLng);
+      setStudentPinLinkInput(
+        Number.isFinite(lat) && Number.isFinite(lng) && (Math.abs(lat) > 0.001 || Math.abs(lng) > 0.001)
+          ? `${lat}, ${lng}`
+          : ""
+      );
+    } else {
+      setSelectedPinStudentId("");
+      setCustomPinStudentName("");
+      setStudentStopInput("");
+      setStudentRouteInput(
+        selectedRouteFilter === "__unassigned__" ? "" : (currentSelectedBus?.route || "")
+      );
+      setStudentPinLinkInput("");
+    }
+    setShowStudentPinModal(true);
+  };
 
   const handleSaveStudentStopLocation = async (
     target: {
@@ -832,7 +1170,12 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
     if (!school?.id) return;
     setSavingStudentPin(true);
     try {
-      const stopName = target.busStop.trim() || `${target.studentName.split(" ")[0]} Stop`;
+      const cleanRoute = target.busRoute.trim();
+      const hasRoute = Boolean(cleanRoute);
+      const existingStudent = effectiveStudents.find((s) => s.id === target.studentId);
+      const stopName = hasRoute
+        ? (target.busStop.trim() || `${target.studentName.split(" ")[0]} Stop`)
+        : target.busStop.trim();
       const saved = await saveStudentStopLocationPin(
         school.id,
         {
@@ -840,31 +1183,39 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
           studentName: target.studentName,
           rollNo: target.rollNo,
           className: target.className,
-          busRoute: target.busRoute,
-          busNumber: target.busNumber,
+          busRoute: cleanRoute,
+          busNumber: hasRoute ? target.busNumber : "",
           busStop: stopName,
           homeLat: lat,
           homeLng: lng,
+          homeAddress: existingStudent?.homeAddress || existingStudent?.address || stopName || undefined,
           updatedAt: new Date().toISOString(),
         },
-        { busId: target.busId, overwriteStopCoord: true }
+        hasRoute ? { busId: target.busId, overwriteStopCoord: true } : undefined
       );
       if (saved) {
         setHomePins((prev) => [saved, ...prev.filter((p) => p.studentId !== saved.studentId)]);
       }
       if (!target.studentId.startsWith("custom_stop_")) {
+        const keepBus = Boolean(existingStudent?.usesBus || hasRoute);
         await updateStudent(school.id, target.studentId, {
-          usesBus: true,
+          usesBus: keepBus,
           homeLat: lat,
           homeLng: lng,
-          busStop: stopName,
-          busRoute: target.busRoute,
-          busNumber: target.busNumber,
+          ...(keepBus
+            ? {
+                busStop: stopName || existingStudent?.busStop,
+                busRoute: cleanRoute || existingStudent?.busRoute,
+                busNumber: target.busNumber || existingStudent?.busNumber,
+              }
+            : {}),
         }).catch(() => {});
       }
       setRoutesList(getLocalRoutes(school.id));
       toast.success(
-        `📍 ${target.studentName} (${stopName}) ki location save aur Stop Pin link ho gayi!`
+        hasRoute
+          ? `📍 ${target.studentName} (${stopName}) ki location save aur Stop Pin link ho gayi!`
+          : `🏠 ${target.studentName} ke ghar ki GPS location save ho gayi!`
       );
       setShowStudentPinModal(false);
       setPinningStudentTarget(null);
@@ -940,6 +1291,18 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowStopsDrawerInFullscreen((p) => !p)}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer border transition ${
+                  showStopsDrawerInFullscreen
+                    ? "bg-amber-500 text-slate-950 border-amber-300"
+                    : "bg-slate-800 hover:bg-slate-700 text-amber-300 border-slate-700"
+                }`}
+              >
+                <Users size={13} />
+                <span>Routes &amp; Stops ({mergedStudentPins.length})</span>
+              </button>
               <div className="flex items-center bg-slate-950 p-0.5 rounded-xl border border-slate-800 text-[11px]">
                 <button
                   type="button"
@@ -971,9 +1334,50 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
             </div>
           </div>
 
+          {/* Route Filter Bar in Fullscreen (All Routes, Route 1, Route 2...) */}
+          {routeCatalog.length > 0 && (
+            <div className="px-3 py-1.5 bg-slate-950 border-b border-slate-800/80 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+              <button
+                type="button"
+                onClick={() => setSelectedRouteFilter("ALL")}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-black cursor-pointer shrink-0 border transition ${
+                  selectedRouteFilter === "ALL"
+                    ? "bg-amber-500 text-slate-950 border-amber-300"
+                    : "bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700"
+                }`}
+              >
+                All Routes ({mergedStudentPins.length})
+              </button>
+              {routeCatalog.map((rt) => {
+                const isSel = selectedRouteFilter === rt.key;
+                return (
+                  <button
+                    key={rt.key}
+                    type="button"
+                    onClick={() => setSelectedRouteFilter(rt.key)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer shrink-0 border flex items-center gap-1.5 transition ${
+                      isSel
+                        ? "bg-slate-800 text-white border-amber-400"
+                        : "bg-slate-900/80 text-slate-300 border-slate-800 hover:border-slate-700"
+                    }`}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: rt.color }}
+                    />
+                    <span>{rt.shortLabel}</span>
+                    <span className="text-[10px] opacity-75">
+                      ({rt.studentPins.length})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {/* Main 95% Map Canvas */}
           <div className="flex-1 min-h-0 relative bg-slate-950">
-            {displayList.length === 0 ? (
+            {visibleBuses.length === 0 && mapRouteOverlays.length === 0 && mapHomePinOverlays.length === 0 && !schoolPin ? (
               <div className="h-full flex flex-col items-center justify-center p-6 text-center space-y-3">
                 <div className="w-12 h-12 rounded-2xl bg-slate-900 border border-slate-800 text-amber-400 flex items-center justify-center">
                   <Bus size={24} />
@@ -981,9 +1385,9 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                 <p className="text-sm font-black text-white">
                   {filterMode === "active"
                     ? "अभी कोई बस लाइव ट्रिप पर नहीं है"
-                    : "अभी कोई स्कूल बस दर्ज नहीं है"}
+                    : "अभी कोई स्कूल बस, रूट या स्टूडेंट स्टॉप दर्ज नहीं है"}
                 </p>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap justify-center">
                   {filterMode === "active" && buses.length > 0 && (
                     <button
                       type="button"
@@ -994,19 +1398,28 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                     </button>
                   )}
                   {canManageFleet && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAddBusModal(true)}
-                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Plus size={14} /> Add Bus &amp; Driver
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => openStudentPinEditor(null)}
+                        className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <MapPin size={14} /> Add Student Stop
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowAddBusModal(true)}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Plus size={14} /> Add Bus &amp; Driver
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
             ) : (
               <LiveBusGoogleMap
-                buses={displayList.map((b) => {
+                buses={visibleBuses.map((b) => {
                   const share = b.liveShareUrl || liveShareByBusId[b.busId] || "";
                   return share ? { ...b, liveShareUrl: share } : b;
                 })}
@@ -1014,6 +1427,8 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                 onSelectBus={(bid) => setSelectedBusId(bid)}
                 routes={mapRouteOverlays}
                 homePins={mapHomePinOverlays}
+                schoolPin={schoolPin}
+                focusPoint={mapFocusPoint}
                 heightClass="h-full"
                 schoolId={school?.id}
                 schoolCode={school?.code}
@@ -1029,13 +1444,105 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                 onAreaNamesResolved={setAreaByBusId}
               />
             )}
+
+            {/* Fullscreen Slide-Over Routes & Student Stops Directory Drawer */}
+            {showStopsDrawerInFullscreen && (
+              <div className="absolute top-2 right-2 bottom-2 w-80 max-w-[calc(100%-1rem)] z-[100] rounded-2xl bg-slate-900/95 backdrop-blur-md border border-slate-700 shadow-2xl flex flex-col overflow-hidden">
+                <div className="px-3 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-black text-white truncate">
+                      Routes &amp; Student Stops ({mergedStudentPins.length})
+                    </h3>
+                    <p className="text-[10px] text-slate-400 truncate">
+                      Kisi bhi student par tap karke map par focus karein
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowStopsDrawerInFullscreen(false)}
+                    className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                <div className="p-2 border-b border-slate-800">
+                  <input
+                    type="text"
+                    value={stopDirectorySearch}
+                    onChange={(e) => setStopDirectorySearch(e.target.value)}
+                    placeholder="Student ya Stop khojein..."
+                    className="w-full px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                  />
+                </div>
+                <div className="flex-1 overflow-y-auto p-2 space-y-2.5">
+                  {visibleRouteCatalog.map((rt) => {
+                    const q = stopDirectorySearch.trim().toLowerCase();
+                    const filteredPins = rt.studentPins.filter(
+                      (p) =>
+                        !q ||
+                        p.studentName.toLowerCase().includes(q) ||
+                        (p.busStop || "").toLowerCase().includes(q) ||
+                        (p.className || "").toLowerCase().includes(q)
+                    );
+                    if (filteredPins.length === 0 && q) return null;
+                    return (
+                      <div key={rt.key} className="rounded-xl bg-slate-950/90 border border-slate-800 p-2 space-y-1.5">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[11px] font-black text-white flex items-center gap-1.5 truncate">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: rt.color }}
+                            />
+                            <span className="truncate">{rt.fullTitle}</span>
+                          </span>
+                          <span className="text-[10px] font-mono text-emerald-300 shrink-0">
+                            {filteredPins.length} stops
+                          </span>
+                        </div>
+                        {filteredPins.length === 0 ? (
+                          <p className="text-[10px] text-slate-500">Is route par abhi GPS pin nahi hai.</p>
+                        ) : (
+                          <div className="divide-y divide-slate-800/70">
+                            {filteredPins.map((pin) => {
+                              const schoolDist = schoolPin
+                                ? formatDistanceShort(haversineMeters(schoolPin.lat, schoolPin.lng, pin.homeLat, pin.homeLng))
+                                : "";
+                              return (
+                                <button
+                                  key={pin.studentId}
+                                  type="button"
+                                  onClick={() => focusStudentStopOnMap(pin.homeLat, pin.homeLng, 16)}
+                                  className="w-full py-1.5 text-left hover:bg-slate-900 rounded-lg px-1 transition cursor-pointer flex items-center justify-between gap-2"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="text-[11px] font-bold text-white truncate">
+                                      {pin.studentName}
+                                      {pin.className ? ` (${pin.className})` : ""}
+                                    </p>
+                                    <p className="text-[10px] text-amber-300 truncate">
+                                      📍 {pin.busStop || "Home Stop"}
+                                      {schoolDist ? ` • 🏫 ${schoolDist}` : ""}
+                                    </p>
+                                  </div>
+                                  <span className="text-[10px] font-bold text-sky-400 shrink-0">Focus ↗</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Bottom Compact Live Fleet Selector & Admin Actions Strip */}
           {buses.length > 0 && (
             <div className="px-2.5 py-2 sm:px-3.5 bg-slate-900/95 border-t border-slate-800 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0">
-                {displayList.map((b) => {
+                {visibleBuses.map((b) => {
                   const isSel = b.busId === currentSelectedBus?.busId;
                   const isLive = b.tripStatus === "started";
                   const areaLabel = areaByBusId[b.busId] || b.currentStop || "Depot";
@@ -1233,34 +1740,92 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Route Filter Tabs (School Campus -> Route 1, Route 2, ...) */}
+      {routeCatalog.length > 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          <button
+            type="button"
+            onClick={() => setSelectedRouteFilter("ALL")}
+            className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer shrink-0 border transition ${
+              selectedRouteFilter === "ALL"
+                ? "bg-amber-500 text-slate-950 border-amber-300 shadow"
+                : "bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700"
+            }`}
+          >
+            All Routes ({mergedStudentPins.length} Stops)
+          </button>
+          {routeCatalog.map((rt) => {
+            const isSel = selectedRouteFilter === rt.key;
+            return (
+              <button
+                key={rt.key}
+                type="button"
+                onClick={() => {
+                  setSelectedRouteFilter(rt.key);
+                  if (rt.bus) setSelectedBusId(rt.bus.busId);
+                }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer shrink-0 border flex items-center gap-1.5 transition ${
+                  isSel
+                    ? "bg-slate-800 text-white border-amber-400 shadow"
+                    : "bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700"
+                }`}
+              >
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: rt.color }}
+                />
+                <span>{rt.shortLabel}</span>
+                <span className="px-1.5 py-0.5 rounded-md bg-slate-900 text-[10px] font-mono text-emerald-300">
+                  {rt.studentPins.length}
+                </span>
+              </button>
+            );
+          })}
+          {!schoolPin && canManageFleet && (
+            <span className="ml-auto text-[10px] text-amber-300 shrink-0 px-2">
+              💡 School GPS सेट करें ताकि रूट स्कूल से दिखे
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Grid: Left List + Right Interactive Vector Radar */}
-      {!currentSelectedBus ? (
+      {!currentSelectedBus && routeCatalog.length === 0 && mergedStudentPins.length === 0 && unpinnedNonBusStudents.length === 0 && !schoolPin ? (
         <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-6 text-center space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-slate-900 border border-slate-800 text-amber-400 flex items-center justify-center mx-auto">
             <Bus size={24} />
           </div>
           <div className="space-y-1">
-            <h3 className="text-sm font-black text-white">अभी कोई लाइव बस या रूट दर्ज नहीं है</h3>
+            <h3 className="text-sm font-black text-white">अभी कोई लाइव बस, रूट या स्टूडेंट स्टॉप दर्ज नहीं है</h3>
             <p className="text-xs text-slate-400 max-w-md mx-auto">
-              पहले अपने स्कूल की बस और ड्राइवर का नाम जोड़ें, फिर ड्राइवर को उसका अलग Mobile GPS Link भेजें।
+              पहले अपने स्कूल की बस और ड्राइवर का नाम जोड़ें या Student Stop GPS Pin सेव करें।
             </p>
           </div>
           {canManageFleet && (
-            <button
-              type="button"
-              onClick={() => setShowAddBusModal(true)}
-              className="mx-auto px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs inline-flex items-center gap-2 cursor-pointer shadow"
-            >
-              <Plus size={16} /> Add First School Bus &amp; Driver
-            </button>
+            <div className="flex items-center justify-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => openStudentPinEditor(null)}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs inline-flex items-center gap-2 cursor-pointer shadow"
+              >
+                <MapPin size={15} /> Add Student Stop Pin
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAddBusModal(true)}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs inline-flex items-center gap-2 cursor-pointer shadow"
+              >
+                <Plus size={16} /> Add First School Bus &amp; Driver
+              </button>
+            </div>
           )}
         </div>
       ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Fleet List (4 cols) */}
+        {/* Fleet & Route List (4 cols) */}
         <div className="lg:col-span-4 space-y-2.5">
-          {displayList.map((bus) => {
-            const isSelected = bus.busId === currentSelectedBus.busId;
+          {visibleBuses.length > 0 ? visibleBuses.map((bus) => {
+            const isSelected = bus.busId === currentSelectedBus?.busId;
             const isLive = bus.tripStatus === "started";
 
             return (
@@ -1305,7 +1870,44 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                 </div>
               </div>
             );
-          })}
+          }) : (
+            <div className="p-4 rounded-2xl border border-slate-800 bg-slate-950/80 space-y-2.5">
+              <div className="flex items-center gap-2 text-amber-300 text-xs font-black">
+                <MapPin size={15} /> School Routes &amp; Stops Overview
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Abhi bus GPS live nahi hai, par aap niche ke sabhi routes (Route 1, Route 2...) aur unke students ke stops map par dekh sakte hain.
+              </p>
+              <div className="space-y-1.5">
+                {routeCatalog.map((rt) => (
+                  <button
+                    key={rt.key}
+                    type="button"
+                    onClick={() => setSelectedRouteFilter((prev) => (prev === rt.key ? "ALL" : rt.key))}
+                    className={`w-full p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center justify-between gap-2 ${
+                      selectedRouteFilter === rt.key
+                        ? "bg-slate-800 border-amber-400 text-white"
+                        : "bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: rt.color }}
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold truncate">{rt.fullTitle}</p>
+                        <p className="text-[10px] text-slate-400">
+                          {rt.studentPins.length} Pinned Stops
+                          {rt.unpinnedStudents.length > 0 ? ` • ${rt.unpinnedStudents.length} No GPS` : ""}
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Live Radar & Vehicle HUD (8 cols — Single Card Surface with Hairline Dividers) */}
@@ -1314,13 +1916,17 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 z-10">
             <div className="min-w-0">
               <span className="text-[10px] uppercase font-bold tracking-widest text-amber-400 block">
-                Full Fleet Control Room Map
+                Full Fleet, Routes &amp; Student Stops Map
               </span>
-              <h3 className="text-base font-black text-white truncate">{currentSelectedBus.busNumber}</h3>
+              <h3 className="text-base font-black text-white truncate">
+                {currentSelectedBus ? currentSelectedBus.busNumber : `${school?.name || "School"} — Route & Stop Map`}
+              </h3>
               <p className="text-xs text-slate-400 truncate">
-                {areaByBusId[currentSelectedBus.busId]
-                  ? `📍 ${areaByBusId[currentSelectedBus.busId]} • ${currentSelectedBus.route}`
-                  : currentSelectedBus.route}
+                {currentSelectedBus
+                  ? (areaByBusId[currentSelectedBus.busId]
+                      ? `📍 ${areaByBusId[currentSelectedBus.busId]} • ${currentSelectedBus.route}`
+                      : currentSelectedBus.route)
+                  : `${routeCatalog.length} Routes • ${mergedStudentPins.length} Student Stops`}
               </p>
             </div>
 
@@ -1355,7 +1961,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                     type="button"
                     onClick={() => setIsFullscreenMap(true)}
                     className="px-2.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-black flex items-center gap-1 cursor-pointer shadow-xs transition"
-                    title="Open 95% Fullscreen Map for All Buses"
+                    title="Open 95% Fullscreen Map for All Buses & Routes"
                   >
                     <Maximize2 size={12} /> 95% Full Map
                   </button>
@@ -1369,11 +1975,11 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                     }`}
                     title="Show/Hide Student Home Pins on Map"
                   >
-                    <Home size={12} /> Homes
+                    <Home size={12} /> Stops ({mapHomePinOverlays.length})
                   </button>
                 </>
               )}
-              {(() => {
+              {currentSelectedBus && (() => {
                 const liveShare =
                   currentSelectedBus.tripStatus === "started" && currentSelectedBus.liveShareActive !== false
                     ? String(currentSelectedBus.liveShareUrl || liveShareByBusId[currentSelectedBus.busId] || "").trim()
@@ -1416,7 +2022,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                   </button>
                 </>
               )}
-              {currentSelectedBus.driverPhone && (
+              {currentSelectedBus?.driverPhone && (
                 <a
                   href={`tel:${currentSelectedBus.driverPhone}`}
                   className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 transition-colors shadow-xs"
@@ -1469,14 +2075,10 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
 
               <button
                 type="button"
-                onClick={() => {
-                  setPinningStopName(null);
-                  setPinningStudentTarget(null);
-                  setShowStudentPinModal(true);
-                }}
+                onClick={() => openStudentPinEditor(null)}
                 className="ml-auto px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold border border-indigo-400/40 flex items-center gap-1 cursor-pointer"
               >
-                <Plus size={12} /> Student Location (Stop) Add Karein
+                <Plus size={12} /> Student Home / Stop Add Karein
               </button>
 
               {(pinningStopName || pinningStudentTarget) && (
@@ -1498,7 +2100,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
           {visualizerMode === "map" ? (
             <div>
               <LiveBusGoogleMap
-                buses={displayList.map((b) => {
+                buses={visibleBuses.map((b) => {
                   const share = b.liveShareUrl || liveShareByBusId[b.busId] || "";
                   return share ? { ...b, liveShareUrl: share } : b;
                 })}
@@ -1506,6 +2108,8 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                 onSelectBus={(bid) => setSelectedBusId(bid)}
                 routes={mapRouteOverlays}
                 homePins={mapHomePinOverlays}
+                schoolPin={schoolPin}
+                focusPoint={mapFocusPoint}
                 heightClass="h-[360px] sm:h-[490px]"
                 schoolId={school?.id}
                 schoolCode={school?.code}
@@ -1528,7 +2132,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                 100% FREE LIVE GHAR RADAR • 2 KM RANGE
               </span>
               <span className="absolute bottom-2 right-3 text-[10px] text-slate-400 font-mono z-10">
-                {homePins.length} Ghar Pins Tracked
+                {mergedStudentPins.length} Ghar Pins Tracked
               </span>
 
               {/* Concentric Range Circles */}
@@ -1586,153 +2190,322 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                   </div>
                 </div>
                 <div className="mt-1.5 px-2.5 py-0.5 rounded-full bg-slate-950/90 border border-amber-500/40 text-[10px] font-mono font-bold text-amber-300 shadow-md">
-                  {currentSelectedBus.speed} km/h •{" "}
-                  {currentSelectedBus.tripStatus === "started" ? "LIVE" : "DEPOT"}
+                  {currentSelectedBus ? `${currentSelectedBus.speed} km/h • ${currentSelectedBus.tripStatus === "started" ? "LIVE" : "DEPOT"}` : "NO BUS"}
                 </div>
               </div>
             </div>
           )}
 
-          {/* LIVE FREE HOUSE PROXIMITY BOARD (Hairline-divided section, flat rows) */}
-          <div className="pt-3 border-t border-slate-800/70 space-y-2">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h4 className="text-xs font-black text-emerald-300 flex items-center gap-1.5">
-                <Home size={14} /> किसके घर / स्टॉप के पास गाड़ी पहुँची (Student Stop Locations)
-              </h4>
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] text-slate-400 font-mono">
-                  {homePins.length} Locations
-                </span>
+          {/* ROUTE-BY-ROUTE ALL STUDENTS & STOPS TRACKER (Route 1, Route 2, ...) */}
+          <div className="pt-3 border-t border-slate-800/70 space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-black text-emerald-300 flex items-center gap-1.5">
+                  <Users size={14} /> Routes &amp; Sabhi Bachho ke Stops (किस रूट से किस बच्चे के पास जाना है)
+                </h4>
+                <p className="text-[10px] text-slate-400">
+                  {schoolPin
+                    ? `🏫 ${schoolPin.name} se har route (Route 1, Route 2...) aur sabhi bachho ke stop locations`
+                    : "Sabhi routes (Route 1, Route 2...) aur unke bachho ke stop GPS locations"}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="relative">
+                  <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
+                  <input
+                    type="text"
+                    value={stopDirectorySearch}
+                    onChange={(e) => setStopDirectorySearch(e.target.value)}
+                    placeholder="Student ya Stop khojein..."
+                    className="pl-7 pr-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-white w-44"
+                  />
+                </div>
                 {canManageFleet && (
                   <button
                     type="button"
-                    onClick={() => setShowStudentPinModal(true)}
+                    onClick={() => openStudentPinEditor(null)}
                     className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                   >
-                    <Plus size={12} /> Add Student Location
+                    <Plus size={12} /> Add Home / Stop Pin
                   </button>
                 )}
               </div>
             </div>
 
-            {homePins.length === 0 ? (
+            {mergedStudentPins.length === 0 && unpinnedBusStudents.length === 0 && unpinnedNonBusStudents.length === 0 ? (
               <p className="text-[11px] text-slate-400">
-                अभी किसी बच्चे/स्टॉप का GPS Pin सेव नहीं है। ऊपर <strong>+ Add Student Location</strong> दबाकर हर बच्चे की लोकेशन जोड़ें — वही उसका स्टॉप लोकेशन बन जाएगी।
+                अभी किसी बच्चे/स्टॉप का GPS Pin सेव नहीं है। Admission के समय या ऊपर <strong>+ Add Home / Stop Pin</strong> दबाकर हर बच्चे के घर या स्टॉप की लोकेशन जोड़ें।
               </p>
-            ) : proximityList.length === 0 ? (
-              <div className="max-h-40 overflow-y-auto divide-y divide-slate-800/60 pr-1">
-                {homePins.slice(0, 15).map((item) => (
-                  <div
-                    key={item.studentId}
-                    className="py-2 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-bold text-white truncate">
-                        {item.studentName}
-                        {item.className ? (
-                          <span className="text-[10px] text-slate-400 font-normal ml-1.5">
-                            ({item.className})
-                          </span>
-                        ) : null}
-                      </p>
-                      <p className="text-[10px] text-amber-300 truncate">
-                        📍 Stop: {item.busStop || "Home Stop"} • {item.homeLat.toFixed(4)}, {item.homeLng.toFixed(4)}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        safeOpenExternalUrl(
-                          `https://www.google.com/maps?q=${item.homeLat},${item.homeLng}`
-                        )
-                      }
-                      className="text-[10px] text-indigo-300 hover:underline cursor-pointer shrink-0"
-                    >
-                      View Map ↗
-                    </button>
-                  </div>
-                ))}
-              </div>
             ) : (
-              <div className="max-h-40 overflow-y-auto divide-y divide-slate-800/60 pr-1">
-                {proximityList.slice(0, 12).map((item) => (
-                  <div
-                    key={item.studentId}
-                    className={`py-2 flex items-center justify-between gap-2 text-xs ${
-                      item.studentId === currentStudent?.id
-                        ? "bg-emerald-950/30 px-2 rounded-lg"
-                        : ""
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <p className="font-bold text-white truncate">
-                        {item.studentName}
-                        {item.busStop ? (
-                          <span className="text-[10px] text-amber-300 font-semibold ml-1.5">
-                            • {item.busStop}
+              <div className="max-h-80 overflow-y-auto space-y-2.5 pr-1">
+                {visibleRouteCatalog.map((rt) => {
+                  const q = stopDirectorySearch.trim().toLowerCase();
+                  const filteredPins = rt.studentPins.filter(
+                    (p) =>
+                      !q ||
+                      p.studentName.toLowerCase().includes(q) ||
+                      (p.busStop || "").toLowerCase().includes(q) ||
+                      (p.className || "").toLowerCase().includes(q)
+                  );
+                  const filteredUnpinned = rt.unpinnedStudents.filter(
+                    (s) =>
+                      !q ||
+                      (s.name || "").toLowerCase().includes(q) ||
+                      (s.busStop || "").toLowerCase().includes(q) ||
+                      (s.className || "").toLowerCase().includes(q)
+                  );
+                  if (q && filteredPins.length === 0 && filteredUnpinned.length === 0) return null;
+                  if (filteredPins.length === 0 && filteredUnpinned.length === 0 && rt.stops.length === 0) return null;
+
+                  const distLookup = new Map(proximityList.map((p) => [p.studentId, p]));
+
+                  return (
+                    <div
+                      key={rt.key}
+                      className="rounded-xl bg-slate-900/70 border border-slate-800 p-2.5 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-800/80">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-3 h-3 rounded-full shrink-0"
+                            style={{ backgroundColor: rt.color }}
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs font-black text-white truncate">
+                              {rt.fullTitle}
+                            </p>
+                            {rt.bus && (
+                              <p className="text-[10px] text-slate-400 truncate">
+                                🚌 {rt.bus.busNumber}
+                                {rt.bus.driverName ? ` • Driver: ${rt.bus.driverName}` : ""}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[10px] shrink-0">
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">
+                            {filteredPins.length} Pinned
                           </span>
-                        ) : null}
-                        {item.className ? (
-                          <span className="text-[10px] text-slate-400 font-normal ml-1.5">
-                            ({item.className})
-                          </span>
-                        ) : null}
-                      </p>
-                      <span
-                        className={`inline-block mt-0.5 px-1.5 py-0.5 rounded border text-[10px] font-bold ${item.status.badgeClass}`}
-                      >
-                        {item.status.label}
-                      </span>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <span className="font-mono font-black text-sm text-amber-300 block">
-                        {formatDistanceShort(item.distanceMeters)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          safeOpenExternalUrl(
-                            `https://www.google.com/maps?q=${item.homeLat},${item.homeLng}`
-                          )
-                        }
-                        className="text-[10px] text-indigo-300 hover:underline cursor-pointer"
-                      >
-                        Home Pin ↗
-                      </button>
-                    </div>
+                          {filteredUnpinned.length > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold">
+                              {filteredUnpinned.length} No GPS
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {rt.stops.length > 0 && (
+                        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar text-[10px] text-slate-300 pb-0.5">
+                          {rt.stops.map((st, idx) => (
+                            <React.Fragment key={st.id || `${rt.key}_${idx}`}>
+                              {idx > 0 && <span className="text-slate-600 shrink-0">→</span>}
+                              <button
+                                type="button"
+                                onClick={() => focusStudentStopOnMap(st.lat, st.lng, 16)}
+                                className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-amber-400 whitespace-nowrap cursor-pointer shrink-0"
+                              >
+                                {st.stopName}
+                              </button>
+                            </React.Fragment>
+                          ))}
+                        </div>
+                      )}
+
+                      {filteredPins.length > 0 && (
+                        <div className="divide-y divide-slate-800/60">
+                          {filteredPins.map((item) => {
+                            const prox = distLookup.get(item.studentId);
+                            const schoolDistM = schoolPin
+                              ? haversineMeters(schoolPin.lat, schoolPin.lng, item.homeLat, item.homeLng)
+                              : null;
+                            return (
+                              <div
+                                key={item.studentId}
+                                className={`py-2 flex items-center justify-between gap-2 text-xs ${
+                                  item.studentId === currentStudent?.id
+                                    ? "bg-emerald-950/30 px-2 rounded-lg"
+                                    : ""
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-bold text-white truncate">
+                                    {item.studentName}
+                                    {item.className ? (
+                                      <span className="text-[10px] text-slate-400 font-normal ml-1.5">
+                                        ({item.className}{item.rollNo ? ` • Roll ${item.rollNo}` : ""})
+                                      </span>
+                                    ) : null}
+                                  </p>
+                                  <p className="text-[10px] text-amber-300 truncate">
+                                    {item.busRoute
+                                      ? `📍 Stop: ${item.busStop || "Home Stop"}`
+                                      : `🏠 Home GPS${item.busStop ? ` (${item.busStop})` : ""}`}
+                                    {schoolDistM !== null ? ` • 🏫 ${formatDistanceShort(schoolDistM)}` : ""}
+                                    {prox ? ` • 🚌 Bus: ${formatDistanceShort(prox.distanceMeters)}` : ""}
+                                  </p>
+                                  {prox && (
+                                    <span
+                                      className={`inline-block mt-0.5 px-1.5 py-0.5 rounded border text-[10px] font-bold ${prox.status.badgeClass}`}
+                                    >
+                                      {prox.status.label}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => focusStudentStopOnMap(item.homeLat, item.homeLng, 16)}
+                                    className="px-2 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 text-sky-300 border border-sky-500/30 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    📍 Map
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      safeOpenExternalUrl(
+                                        `https://www.google.com/maps?q=${item.homeLat},${item.homeLng}`
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-indigo-300 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    G-Maps ↗
+                                  </button>
+                                  {canManageFleet && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openStudentPinEditor(item)}
+                                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-bold cursor-pointer"
+                                      title="Edit Stop GPS Pin"
+                                    >
+                                      Edit
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {filteredUnpinned.length > 0 && (
+                        <div className="pt-1 border-t border-slate-800/60 space-y-1">
+                          {filteredUnpinned.map((st) => (
+                            <div
+                              key={st.id}
+                              className="py-1 flex items-center justify-between gap-2 text-[11px] text-amber-200/90"
+                            >
+                              <div className="min-w-0 truncate">
+                                <span className="font-bold">{st.name}</span>
+                                {st.className ? ` (${st.className})` : ""}
+                                {st.busStop ? ` • Stop: ${st.busStop}` : " • Stop GPS Pending"}
+                              </div>
+                                  {canManageFleet && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openStudentPinEditor(st)}
+                                      className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-black cursor-pointer shrink-0"
+                                    >
+                                      + Set Stop GPS
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* All Other Students (Non-Bus / Home GPS Pending) */}
+                    {(selectedRouteFilter === "ALL" || selectedRouteFilter === "__unassigned__") &&
+                      (() => {
+                        const q = stopDirectorySearch.trim().toLowerCase();
+                        const filteredNonBusPending = unpinnedNonBusStudents.filter(
+                          (st) =>
+                            !q ||
+                            (st.name || "").toLowerCase().includes(q) ||
+                            (st.className || "").toLowerCase().includes(q) ||
+                            (st.address || "").toLowerCase().includes(q)
+                        );
+                        if (filteredNonBusPending.length === 0) return null;
+                        return (
+                          <div className="rounded-xl bg-slate-900/70 border border-indigo-500/30 p-2.5 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-800/80">
+                              <div>
+                                <p className="text-xs font-black text-indigo-300">
+                                  🏠 Sabhi Bachhon ke Ghar (Home GPS Pending)
+                                </p>
+                                <p className="text-[10px] text-slate-400">
+                                  Bina bus wale bachhe jinke ghar ka live GPS pin abhi add nahi hua hai
+                                </p>
+                              </div>
+                              <span className="px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[10px] font-bold">
+                                {filteredNonBusPending.length} Pending
+                              </span>
+                            </div>
+                            <div className="divide-y divide-slate-800/60">
+                              {filteredNonBusPending.slice(0, 60).map((st) => (
+                                <div
+                                  key={st.id}
+                                  className="py-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-200"
+                                >
+                                  <div className="min-w-0 truncate">
+                                    <span className="font-bold text-white">{st.name}</span>
+                                    {st.className ? (
+                                      <span className="text-slate-400"> ({st.className}{st.rollNo ? ` • Roll ${st.rollNo}` : ""})</span>
+                                    ) : null}
+                                    {st.address ? (
+                                      <span className="text-slate-400"> • {st.address}</span>
+                                    ) : null}
+                                  </div>
+                                  {canManageFleet && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openStudentPinEditor(st)}
+                                      className="px-2 py-0.5 rounded bg-indigo-500 hover:bg-indigo-400 text-white text-[10px] font-black cursor-pointer shrink-0"
+                                    >
+                                      + Set Home GPS
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })()}
                   </div>
-                ))}
-              </div>
-            )}
+                )}
           </div>
 
           {/* Telemetry Metrics Footer (Crisp hairline-divided cells, no nested card borders) */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-800/70 text-center pt-3 border-t border-slate-800/70">
-            <div className="p-2">
-              <span className="text-[10px] text-slate-400 block font-semibold">ड्राइवर का नाम</span>
-              <span className="text-xs font-bold text-white truncate block">{currentSelectedBus.driverName || "—"}</span>
+          {currentSelectedBus && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-800/70 text-center pt-3 border-t border-slate-800/70">
+              <div className="p-2">
+                <span className="text-[10px] text-slate-400 block font-semibold">ड्राइवर का नाम</span>
+                <span className="text-xs font-bold text-white truncate block">{currentSelectedBus.driverName || "—"}</span>
+              </div>
+              <div className="p-2">
+                <span className="text-[10px] text-slate-400 block font-semibold">करंट स्टॉप</span>
+                <span className="text-xs font-bold text-indigo-400 truncate block">
+                  {currentSelectedBus.currentStop || "Depot"}
+                </span>
+              </div>
+              <div className="p-2">
+                <span className="text-[10px] text-slate-400 block font-semibold">GPS अक्षांश / देशांतर</span>
+                <span className="text-xs font-bold font-mono text-slate-200 block truncate">
+                  {Number(currentSelectedBus.latitude || 0).toFixed(4)}, {Number(currentSelectedBus.longitude || 0).toFixed(4)}
+                </span>
+              </div>
+              <div className="p-2">
+                <span className="text-[10px] text-slate-400 block font-semibold">स्टॉप्स प्रगति</span>
+                <span className="text-xs font-bold font-mono text-emerald-400 block">
+                  {currentSelectedBus.completedStops?.length || 0} / {currentSelectedBus.totalStops || 0}
+                </span>
+              </div>
             </div>
-            <div className="p-2">
-              <span className="text-[10px] text-slate-400 block font-semibold">करंट स्टॉप</span>
-              <span className="text-xs font-bold text-indigo-400 truncate block">
-                {currentSelectedBus.currentStop || "Depot"}
-              </span>
-            </div>
-            <div className="p-2">
-              <span className="text-[10px] text-slate-400 block font-semibold">GPS अक्षांश / देशांतर</span>
-              <span className="text-xs font-bold font-mono text-slate-200 block truncate">
-                {Number(currentSelectedBus.latitude || 0).toFixed(4)}, {Number(currentSelectedBus.longitude || 0).toFixed(4)}
-              </span>
-            </div>
-            <div className="p-2">
-              <span className="text-[10px] text-slate-400 block font-semibold">स्टॉप्स प्रगति</span>
-              <span className="text-xs font-bold font-mono text-emerald-400 block">
-                {currentSelectedBus.completedStops?.length || 0} / {currentSelectedBus.totalStops || 0}
-              </span>
-            </div>
-          </div>
+          )}
 
-          {canManageFleet && (
+          {canManageFleet && currentSelectedBus && (
             <div className="mt-3 pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-slate-400">
                 Driver ke login ke liye ID Card QR ya direct link:
@@ -2005,14 +2778,14 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Add Student / Stop Location Modal */}
+      {/* Add Student Home / Stop Location Modal */}
       {showStudentPinModal && (
         <div className="fixed inset-0 z-[110] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-2xl text-white space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <h3 className="text-base font-black text-white flex items-center gap-2">
                 <MapPin className="w-5 h-5 text-emerald-400" />
-                <span>Add Student Location (Stop Pin)</span>
+                <span>Add Student Home / Stop Location</span>
               </h3>
               <button
                 type="button"
@@ -2025,7 +2798,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
 
             <div className="space-y-3 text-xs">
               <p className="text-[11px] text-slate-300 bg-emerald-950/40 border border-emerald-500/30 rounded-xl p-2.5">
-                Har student ki location add karein — ye automatically unke <strong>Bus Stop ki location</strong> ban jayegi aur Driver Console par <strong>Auto-Checkpoint</strong> dikhayegi.
+                Har student ke <strong>ghar ya bus stop ki live location</strong> add karein — bus wale bachhon ka stop route par aur bina bus wale bachhon ka ghar map par dikhega.
               </p>
 
               {/* Search & Select Student */}
@@ -2046,15 +2819,16 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                   onChange={(e) => {
                     const id = e.target.value;
                     setSelectedPinStudentId(id);
-                    const found = schoolStudents.find((s) => s.id === id);
+                    const found = effectiveStudents.find((s) => s.id === id);
                     if (found) {
-                      setStudentStopInput(found.busStop || `${found.name.split(" ")[0]} Stop`);
+                      setStudentStopInput(found.busStop || "");
+                      setStudentRouteInput(found.busRoute || "");
                     }
                   }}
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"
                 >
                   <option value="">-- Select Student (ya niche custom naam likhein) --</option>
-                  {schoolStudents
+                  {effectiveStudents
                     .filter((st) => {
                       const q = studentSearch.trim().toLowerCase();
                       if (!q) return true;
@@ -2064,10 +2838,11 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                         (st.className || "").toLowerCase().includes(q)
                       );
                     })
-                    .slice(0, 60)
+                    .slice(0, 150)
                     .map((st) => (
                       <option key={st.id} value={st.id}>
                         {st.name} {st.className ? `(${st.className})` : ""}{" "}
+                        {st.busRoute ? `[${st.busRoute}]` : "[Home Only]"}{" "}
                         {st.busStop ? `• ${st.busStop}` : ""}
                       </option>
                     ))}
@@ -2091,16 +2866,65 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
 
               <div>
                 <label className="block text-slate-400 mb-1 font-bold">
-                  Stop / Chauk ka Naam (Auto-Checkpoint Name)
+                  Bus Route (Optional — Ghar ke liye khaali chhodein)
+                </label>
+                <input
+                  type="text"
+                  value={studentRouteInput}
+                  onChange={(e) => setStudentRouteInput(e.target.value)}
+                  placeholder="Khaali chhodein agar bus nahi hai, ya Route 1 likhein"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                />
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setStudentRouteInput("")}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer border ${
+                      !studentRouteInput.trim()
+                        ? "bg-indigo-600 text-white border-indigo-400"
+                        : "bg-slate-800 hover:bg-slate-700 text-indigo-300 border-slate-700"
+                    }`}
+                  >
+                    🏠 Home Only (No Bus)
+                  </button>
+                  {["Route 1", "Route 2", "Route 3", ...routesList.map((r) => r.routeName).filter(Boolean)]
+                    .filter((v, i, a) => a.indexOf(v) === i)
+                    .slice(0, 6)
+                    .map((rName) => (
+                      <button
+                        key={rName}
+                        type="button"
+                        onClick={() => setStudentRouteInput(rName)}
+                        className={`px-2 py-0.5 rounded text-[10px] cursor-pointer ${
+                          studentRouteInput.trim() === rName
+                            ? "bg-amber-500 text-slate-950 font-bold"
+                            : "bg-slate-800 hover:bg-slate-700 text-amber-300"
+                        }`}
+                      >
+                        {rName}
+                      </button>
+                    ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1 font-bold">
+                  {studentRouteInput.trim()
+                    ? "Stop / Chauk ka Naam (Auto-Checkpoint Name)"
+                    : "Ghar ka Landmark / Mohalla (Optional)"}
                 </label>
                 <input
                   type="text"
                   value={studentStopInput}
                   onChange={(e) => setStudentStopInput(e.target.value)}
-                  placeholder="e.g. Nagra Chowk / Station Road"
+                  placeholder={
+                    studentRouteInput.trim()
+                      ? "e.g. Nagra Chowk / Station Road"
+                      : "e.g. Shastri Nagar / Ward 4 (Optional)"
+                  }
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"
                 />
-                {selectedBusRouteObj && selectedBusRouteObj.stops.length > 0 && (
+                {studentRouteInput.trim() && selectedBusRouteObj && selectedBusRouteObj.stops.length > 0 && (
                   <div className="flex flex-wrap gap-1 mt-1.5">
                     {selectedBusRouteObj.stops.slice(0, 6).map((sp) => (
                       <button
@@ -2133,7 +2957,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                     type="button"
                     disabled={savingStudentPin}
                     onClick={async () => {
-                      const pickedStudent = schoolStudents.find(
+                      const pickedStudent = effectiveStudents.find(
                         (s) => s.id === selectedPinStudentId
                       );
                       const studentName =
@@ -2147,6 +2971,10 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                         toast.error("Valid Google Maps link ya 'lat, lng' daalein.");
                         return;
                       }
+                      const cleanRoute = studentRouteInput.trim();
+                      const matchedBus = cleanRoute
+                        ? buses.find((b) => normalizeRouteBucket(b.route).key === normalizeRouteBucket(cleanRoute).key) || currentSelectedBus
+                        : null;
                       await handleSaveStudentStopLocation(
                         {
                           studentId:
@@ -2156,11 +2984,10 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                           className: pickedStudent?.className,
                           busStop:
                             studentStopInput.trim() ||
-                            pickedStudent?.busStop ||
-                            `${studentName.split(" ")[0]} Stop`,
-                          busRoute: currentSelectedBus?.route || pickedStudent?.busRoute || "",
-                          busNumber: currentSelectedBus?.busNumber || pickedStudent?.busNumber || "",
-                          busId: currentSelectedBus?.busId || "",
+                            (cleanRoute ? (pickedStudent?.busStop || `${studentName.split(" ")[0]} Stop`) : ""),
+                          busRoute: cleanRoute,
+                          busNumber: cleanRoute ? (matchedBus?.busNumber || pickedStudent?.busNumber || "") : "",
+                          busId: cleanRoute ? (matchedBus?.busId || "") : "",
                         },
                         parsed.lat,
                         parsed.lng
@@ -2177,7 +3004,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                     type="button"
                     disabled={savingStudentPin}
                     onClick={() => {
-                      const pickedStudent = schoolStudents.find(
+                      const pickedStudent = effectiveStudents.find(
                         (s) => s.id === selectedPinStudentId
                       );
                       const studentName =
@@ -2192,6 +3019,10 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                       }
                       navigator.geolocation.getCurrentPosition(
                         (pos) => {
+                          const cleanRoute = studentRouteInput.trim();
+                          const matchedBus = cleanRoute
+                            ? buses.find((b) => normalizeRouteBucket(b.route).key === normalizeRouteBucket(cleanRoute).key) || currentSelectedBus
+                            : null;
                           void handleSaveStudentStopLocation(
                             {
                               studentId:
@@ -2201,13 +3032,10 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                               className: pickedStudent?.className,
                               busStop:
                                 studentStopInput.trim() ||
-                                pickedStudent?.busStop ||
-                                `${studentName.split(" ")[0]} Stop`,
-                              busRoute:
-                                currentSelectedBus?.route || pickedStudent?.busRoute || "",
-                              busNumber:
-                                currentSelectedBus?.busNumber || pickedStudent?.busNumber || "",
-                              busId: currentSelectedBus?.busId || "",
+                                (cleanRoute ? (pickedStudent?.busStop || `${studentName.split(" ")[0]} Stop`) : ""),
+                              busRoute: cleanRoute,
+                              busNumber: cleanRoute ? (matchedBus?.busNumber || pickedStudent?.busNumber || "") : "",
+                              busId: cleanRoute ? (matchedBus?.busId || "") : "",
                             },
                             Number(pos.coords.latitude.toFixed(6)),
                             Number(pos.coords.longitude.toFixed(6))
@@ -2225,7 +3053,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const pickedStudent = schoolStudents.find(
+                      const pickedStudent = effectiveStudents.find(
                         (s) => s.id === selectedPinStudentId
                       );
                       const studentName =
@@ -2234,6 +3062,10 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                         toast.error("Pehle Student chunein ya naam likhein.");
                         return;
                       }
+                      const cleanRoute = studentRouteInput.trim();
+                      const matchedBus = cleanRoute
+                        ? buses.find((b) => normalizeRouteBucket(b.route).key === normalizeRouteBucket(cleanRoute).key) || currentSelectedBus
+                        : null;
                       setPinningStudentTarget({
                         studentId:
                           pickedStudent?.id || `custom_stop_${Date.now()}`,
@@ -2242,17 +3074,14 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                         className: pickedStudent?.className,
                         busStop:
                           studentStopInput.trim() ||
-                          pickedStudent?.busStop ||
-                          `${studentName.split(" ")[0]} Stop`,
-                        busRoute:
-                          currentSelectedBus?.route || pickedStudent?.busRoute || "",
-                        busNumber:
-                          currentSelectedBus?.busNumber || pickedStudent?.busNumber || "",
-                        busId: currentSelectedBus?.busId || "",
+                          (cleanRoute ? (pickedStudent?.busStop || `${studentName.split(" ")[0]} Stop`) : ""),
+                        busRoute: cleanRoute,
+                        busNumber: cleanRoute ? (matchedBus?.busNumber || pickedStudent?.busNumber || "") : "",
+                        busId: cleanRoute ? (matchedBus?.busId || "") : "",
                       });
                       setShowStudentPinModal(false);
                       setVisualizerMode("map");
-                      toast.info("Ab Live Map par us jagah tap karein jahan student ka stop hai!");
+                      toast.info("Ab Live Map par us jagah tap karein jahan student ka ghar ya stop hai!");
                     }}
                     className="py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center justify-center gap-1.5 cursor-pointer"
                   >

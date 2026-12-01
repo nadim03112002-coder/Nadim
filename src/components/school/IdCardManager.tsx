@@ -21,6 +21,7 @@ import { resolveActiveDocumentTemplate, DOCUMENT_TEMPLATE_EVENT, getLayoutArchit
 import { printElementInIframe } from "./AdmissionFormPrintModal";
 import { exportElementToPdf, exportMultiPageElementsToPdf } from "../../utils/universalPdfExport";
 import { EasyScanQrPanel } from "./EasyScanQrPanel";
+import { resolveSchoolAdminIdentity } from "../../utils/schoolRolePermissions";
 
 interface Props {
   school: School;
@@ -79,13 +80,14 @@ export const IdCardManager: React.FC<Props> = ({
         createdAt: t.createdAt || new Date().toISOString(),
       }));
 
+    const idCardAdmin = resolveSchoolAdminIdentity(school);
     const adminStaffMember: StaffEmployee = {
       id: "admin_principal_head",
       schoolId: school?.id || "",
-      name: school?.principalName || "Principal / School Admin",
-      email: school?.email || school?.adminEmail || "",
-      phone: school?.phone || school?.mobile || "",
-      designation: "👑 School Administrator & Principal",
+      name: idCardAdmin.name,
+      email: idCardAdmin.email || school?.email || school?.adminEmail || "",
+      phone: idCardAdmin.phone || school?.phone || school?.mobile || "",
+      designation: `👑 ${idCardAdmin.roleTitle}`,
       department: "Administration & Institutional Head",
       joinDate: new Date().toISOString().split("T")[0],
       monthlySalary: 75000,
@@ -95,7 +97,21 @@ export const IdCardManager: React.FC<Props> = ({
       createdAt: new Date().toISOString(),
     };
     return [adminStaffMember, ...cleanStaff, ...teacherStaff];
-  }, [staff, teachers, school?.id, school?.principalName, school?.email, school?.phone, school?.mobile, school?.logoUrl]);
+  }, [
+    staff,
+    teachers,
+    school?.id,
+    school?.name,
+    school?.adminName,
+    school?.adminPhone,
+    school?.adminEmail,
+    school?.activeAdminProfileId,
+    school?.adminProfiles,
+    school?.email,
+    school?.phone,
+    school?.mobile,
+    school?.logoUrl,
+  ]);
 
   const [activeTab, setActiveTab] = useState<"students" | "staff">(initialTab);
   const [selectedClassId, setSelectedClassId] = useState<string>("all");

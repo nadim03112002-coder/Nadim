@@ -26,6 +26,10 @@ import {
   resolveSchoolAssetPayload,
 } from "./api/_schoolBranding.js";
 import {
+  resolveSchoolApkInfo,
+  handleSchoolApkDownload,
+} from "./api/_schoolApk.js";
+import {
   resolveTelegramBotToken,
   getTelegramTokenDiagnostics,
   getConfiguredTelegramStorageChatId,
@@ -50,6 +54,7 @@ import {
   fetchWebpushSubsFromSupabase,
   getServerSecretDoc,
   getWebpushSubFromSupabase,
+  isSupabaseServiceRoleConfigured,
   isValidTelegramStageId,
   purgeTelegramStaging,
   readMediaVaultSlice,
@@ -91,6 +96,18 @@ import {
   sendEmailOtpHandler,
   verifyEmailOtpHandler,
 } from "./api/_emailOtp.js";
+import {
+  getSchoolSmtpPublicConfig,
+  saveSchoolSmtpConfig,
+  testSchoolSmtpConnection,
+} from "./api/_schoolSmtp.js";
+import {
+  getApkBuilderStatus,
+  handleApkBuildWebhook,
+  saveSchoolApkDeveloperName,
+  syncSchoolApkBuildStatus,
+  triggerSchoolApkBuild,
+} from "./api/_apkBuilder.js";
 
 function sanitizePushUrl(raw?: unknown): string {
   const s = String(raw || "/").trim();
@@ -1925,6 +1942,7 @@ async function startServer() {
     "/api/telegram/upload",
     express.raw({ type: () => true, limit: "21mb" }),
     async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
       try {
         const caller = await authenticateRequest(req);
         if (!caller) {
@@ -1946,6 +1964,7 @@ async function startServer() {
     "/api/telegram/stage-chunk",
     express.raw({ type: () => true, limit: "3mb" }),
     async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
       try {
         const caller = await authenticateRequest(req);
         if (!caller) {
@@ -1956,7 +1975,7 @@ async function startServer() {
         if (!isValidTelegramStageId(uploadId)) {
           return res.status(400).json({ ok: false, error: "Invalid uploadId" });
         }
-        if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= 40) {
+        if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= 64) {
           return res.status(400).json({ ok: false, error: "Invalid chunkIndex" });
         }
         const parsed = await readUploadPayloadFromRequest(req);
@@ -1969,7 +1988,13 @@ async function startServer() {
           buffer: parsed.buffer,
         });
         if (!saved) {
-          return res.status(502).json({ ok: false, error: "Failed to stage Telegram upload chunk" });
+          const missingServiceRole = !isSupabaseServiceRoleConfigured();
+          return res.status(missingServiceRole ? 503 : 502).json({
+            ok: false,
+            error: missingServiceRole
+              ? "Server par SUPABASE_SERVICE_ROLE_KEY set nahi hai."
+              : "Failed to stage Telegram upload chunk",
+          });
         }
         return res.status(200).json({ ok: true, uploadId, chunkIndex, size: parsed.buffer.length });
       } catch (err: any) {
@@ -1979,11 +2004,20 @@ async function startServer() {
   );
 
   app.post("/api/telegram/stage-commit", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
     const caller = await authenticateRequest(req);
     if (!caller) {
       return res.status(401).json({ ok: false, error: "Authentication required for upload commit" });
     }
-    const body = req.body && typeof req.body === "object" ? req.body : {};
+    let body: Record<string, any> = {};
+    if (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
+      body = req.body;
+    } else if (typeof req.body === "string" && req.body.trim()) {
+      try {
+        const parsed = JSON.parse(req.body);
+        if (parsed && typeof parsed === "object") body = parsed;
+      } catch {}
+    }
     const uploadId = String(body.uploadId || "").trim();
     const chunkCount = Number(body.chunkCount || 0);
     if (!isValidTelegramStageId(uploadId)) {
@@ -2008,6 +2042,7 @@ async function startServer() {
         caption: body.caption ? String(body.caption) : undefined,
         chatId: body.chatId ? String(body.chatId).trim() : undefined,
         fallbackChatIds,
+        schoolId: body.schoolId ? String(body.schoolId).trim() : undefined,
         allowVaultFallback: body.allowVaultFallback !== false,
       });
       return res.status(result.ok ? 200 : result.status).json(result);
@@ -2621,9 +2656,10 @@ async function startServer() {
 
   app.get("/api/school-asset", async (req, res) => {
     try {
+      const origin = getServerRequestOrigin(req);
       const schoolQuery = String(req.query?.school || req.query?.schoolId || req.query?.s || "").trim();
       const type = String(req.query?.type || "icon") === "og" ? "og" : "icon";
-      const asset = await resolveSchoolAssetPayload({ schoolQuery, type });
+      const asset = await resolveSchoolAssetPayload({ schoolQuery, origin, type });
       if ("redirectUrl" in asset) {
         res.setHeader("Cache-Control", "public, max-age=300");
         return res.redirect(302, asset.redirectUrl);
@@ -2633,6 +2669,202 @@ async function startServer() {
       return res.status(200).send(asset.buffer);
     } catch (err: any) {
       return res.redirect(302, "/icons/icon-512.png?v=4");
+    }
+  });
+
+  app.get("/api/school-apk-info", async (req, res) => {
+    try {
+      const origin = getServerRequestOrigin(req);
+      const schoolQuery = String(req.query?.school || req.query?.schoolId || req.query?.s || "").trim();
+      const { info } = await resolveSchoolApkInfo({ schoolQuery, origin });
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(200).json({ ok: true, ...info });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to load school APK metadata" });
+    }
+  });
+
+  app.get("/api/school-apk", async (req, res) => {
+    try {
+      const origin = getServerRequestOrigin(req);
+      const schoolQuery = String(req.query?.school || req.query?.schoolId || req.query?.s || "").trim();
+      return await handleSchoolApkDownload({
+        req,
+        res,
+        schoolQuery,
+        origin,
+        isHead: false,
+        isServerless: false,
+      });
+    } catch (err: any) {
+      if (!res.headersSent) {
+        return res.status(500).json({ ok: false, error: err?.message || "APK download error" });
+      }
+    }
+  });
+
+  app.head("/api/school-apk", async (req, res) => {
+    try {
+      const origin = getServerRequestOrigin(req);
+      const schoolQuery = String(req.query?.school || req.query?.schoolId || req.query?.s || "").trim();
+      return await handleSchoolApkDownload({
+        req,
+        res,
+        schoolQuery,
+        origin,
+        isHead: true,
+        isServerless: false,
+      });
+    } catch {
+      if (!res.headersSent) return res.status(500).end();
+    }
+  });
+
+  app.get("/api/school-smtp-config", async (req, res) => {
+    try {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "School Admin authentication required" });
+      }
+      const schoolId = String(req.query?.schoolId || "").trim();
+      if (!(await isAuthorizedSchoolAdmin(caller, schoolId))) {
+        return res.status(403).json({ ok: false, error: "Only authorized School Admin can view Gmail SMTP config" });
+      }
+      const result = await getSchoolSmtpPublicConfig(schoolId);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to load Gmail SMTP config" });
+    }
+  });
+
+  app.post("/api/school-smtp-config", async (req, res) => {
+    try {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "School Admin authentication required" });
+      }
+      const schoolId = String(req.body?.schoolId || "").trim();
+      if (!(await isAuthorizedSchoolAdmin(caller, schoolId))) {
+        return res.status(403).json({ ok: false, error: "Only authorized School Admin can update Gmail SMTP config" });
+      }
+      const result = await saveSchoolSmtpConfig({
+        ...(req.body || {}),
+        schoolId,
+        updatedBy: caller.email || caller.uid,
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to save Gmail SMTP config" });
+    }
+  });
+
+  app.post("/api/school-smtp-config/test", async (req, res) => {
+    try {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "School Admin authentication required" });
+      }
+      const schoolId = String(req.body?.schoolId || req.query?.schoolId || "").trim();
+      if (!(await isAuthorizedSchoolAdmin(caller, schoolId))) {
+        return res.status(403).json({ ok: false, error: "Only authorized School Admin can test Gmail SMTP config" });
+      }
+      const result = await testSchoolSmtpConnection({
+        schoolId,
+        email: req.body?.email,
+        appPassword: req.body?.appPassword,
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "SMTP test failed" });
+    }
+  });
+
+  app.get("/api/school-apk/builder-status", async (req, res) => {
+    try {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "Authentication required" });
+      }
+      const schoolId = String(req.query?.schoolId || "").trim();
+      const allowed =
+        caller.isSuperAdmin ||
+        (schoolId ? await isAuthorizedSchoolAdmin(caller, schoolId) : isSchoolStaffRoleValue(caller.role));
+      if (!allowed) {
+        return res.status(403).json({ ok: false, error: "Only School Admin or Super Admin can inspect APK builder" });
+      }
+      return res.status(200).json(getApkBuilderStatus());
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to inspect APK builder" });
+    }
+  });
+
+  app.post("/api/school-apk/trigger-build", async (req, res) => {
+    try {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "School Admin authentication required" });
+      }
+      const schoolId = String(req.body?.schoolId || "").trim();
+      if (!(await isAuthorizedSchoolAdmin(caller, schoolId))) {
+        return res.status(403).json({ ok: false, error: "Only authorized School Admin or Super Admin can build APK" });
+      }
+      const origin = getServerRequestOrigin(req);
+      const result = await triggerSchoolApkBuild({
+        ...(req.body || {}),
+        schoolId,
+        origin,
+        isSuperAdminCaller: caller.isSuperAdmin,
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to trigger APK build" });
+    }
+  });
+
+  app.post("/api/school-apk/developer-name", async (req, res) => {
+    try {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "School Admin authentication required" });
+      }
+      const schoolId = String(req.body?.schoolId || "").trim();
+      if (!(await isAuthorizedSchoolAdmin(caller, schoolId))) {
+        return res.status(403).json({ ok: false, error: "Only authorized School Admin or Super Admin can update developer name" });
+      }
+      const result = await saveSchoolApkDeveloperName({
+        schoolId,
+        developerName: req.body?.developerName,
+        isSuperAdminCaller: caller.isSuperAdmin,
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to update developer name" });
+    }
+  });
+
+  app.post("/api/school-apk/sync-status", async (req, res) => {
+    try {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "School Admin authentication required" });
+      }
+      const schoolId = String(req.body?.schoolId || req.query?.schoolId || "").trim();
+      if (!(await isAuthorizedSchoolAdmin(caller, schoolId))) {
+        return res.status(403).json({ ok: false, error: "Only authorized School Admin or Super Admin can sync APK status" });
+      }
+      const result = await syncSchoolApkBuildStatus(schoolId);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to sync APK build status" });
+    }
+  });
+
+  app.post("/api/school-apk/build-webhook", async (req, res) => {
+    try {
+      const result = await handleApkBuildWebhook(req);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "APK webhook error" });
     }
   });
 
@@ -2667,15 +2899,23 @@ async function startServer() {
     }
   });
 
-  app.get("/api/auth/email-otp-status", (_req, res) => {
-    res.setHeader("Cache-Control", "no-store");
-    return res.status(200).json(getEmailOtpStatus());
+  app.get("/api/auth/email-otp-status", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const origin = getServerRequestOrigin(req);
+      const schoolQuery = String(req.query?.schoolId || req.query?.school || "").trim();
+      const status = await getEmailOtpStatus({ schoolQuery, origin });
+      return res.status(200).json(status);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, configured: false, error: err?.message || "Status error" });
+    }
   });
 
   app.post("/api/auth/send-email-otp", async (req, res) => {
     try {
       res.setHeader("Cache-Control", "no-store");
-      const result = await sendEmailOtpHandler(req.body || {});
+      const origin = getServerRequestOrigin(req);
+      const result = await sendEmailOtpHandler(req.body || {}, origin);
       return res.status(result.status).json(result.body);
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Email OTP dispatch error" });

@@ -1,5 +1,6 @@
 import { extractTelegramParamsFromUrl, fetchTelegramFileBuffer } from "./_telegramProxy.js";
 import { fetchAllSchoolsFromSupabase, upsertSchoolInSupabase } from "./_supabaseServer.js";
+import { findSchoolByDomain, normalizeSchoolDomain } from "../src/utils/schoolDomainUtils.js";
 
 const RTDB_BASE_URL =
   process.env.FIREBASE_DATABASE_URL ||
@@ -10,17 +11,25 @@ export interface PublicSchoolMeta {
   id: string;
   name: string;
   code: string;
+  customDomain?: string;
+  customDomains?: string[];
   address?: string;
   tagline?: string;
   phone?: string;
   email?: string;
   logoUrl?: string;
   bannerColor?: string;
+  erpAppUrl?: string;
+  latestApkVersionCode?: number;
+  latestApkVersionName?: string;
+  apkUpdateNotes?: string;
   status?: string;
   active?: boolean;
   isDefaultPublicWebsite?: boolean;
   websiteConfig?: {
     customSlug?: string;
+    customApkUrl?: string;
+    customApkFileName?: string;
     heroBadgeText?: string;
     heroHeadline?: string;
     heroSubheadline?: string;
@@ -37,6 +46,7 @@ export interface PublicSchoolMeta {
 export interface ResolvedSchoolBranding {
   school: PublicSchoolMeta;
   matchedByQuery: boolean;
+  matchedByDomain: boolean;
   queryKey: string;
   title: string;
   description: string;
@@ -132,12 +142,22 @@ function sanitizeSchoolMeta(id: string, raw: any): PublicSchoolMeta | null {
     id: resolvedId,
     name,
     code: resolvedCode,
+    customDomain: raw.customDomain ? normalizeSchoolDomain(String(raw.customDomain)) : undefined,
+    customDomains: Array.isArray(raw.customDomains)
+      ? raw.customDomains.map((d: any) => normalizeSchoolDomain(String(d))).filter(Boolean)
+      : undefined,
     address: raw.address ? String(raw.address).trim() : undefined,
     tagline: raw.tagline ? String(raw.tagline).trim() : undefined,
     phone: raw.phone ? String(raw.phone).trim() : undefined,
     email: raw.email ? String(raw.email).trim() : undefined,
     logoUrl: raw.logoUrl ? String(raw.logoUrl).trim() : undefined,
     bannerColor: raw.bannerColor ? String(raw.bannerColor).trim() : undefined,
+    erpAppUrl: raw.erpAppUrl ? String(raw.erpAppUrl).trim() : undefined,
+    latestApkVersionCode: Number.isFinite(Number(raw.latestApkVersionCode))
+      ? Number(raw.latestApkVersionCode)
+      : undefined,
+    latestApkVersionName: raw.latestApkVersionName ? String(raw.latestApkVersionName).trim() : undefined,
+    apkUpdateNotes: raw.apkUpdateNotes ? String(raw.apkUpdateNotes).trim() : undefined,
     status: raw.status ? String(raw.status).trim() : undefined,
     active: raw.active !== false,
     isDefaultPublicWebsite: raw.isDefaultPublicWebsite === true,
@@ -145,6 +165,8 @@ function sanitizeSchoolMeta(id: string, raw: any): PublicSchoolMeta | null {
       raw.websiteConfig && typeof raw.websiteConfig === "object"
         ? {
             customSlug: raw.websiteConfig.customSlug ? String(raw.websiteConfig.customSlug).trim() : undefined,
+            customApkUrl: raw.websiteConfig.customApkUrl ? String(raw.websiteConfig.customApkUrl).trim() : undefined,
+            customApkFileName: raw.websiteConfig.customApkFileName ? String(raw.websiteConfig.customApkFileName).trim() : undefined,
             heroBadgeText: raw.websiteConfig.heroBadgeText ? String(raw.websiteConfig.heroBadgeText).trim() : undefined,
             heroHeadline: raw.websiteConfig.heroHeadline ? String(raw.websiteConfig.heroHeadline).trim() : undefined,
             heroSubheadline: raw.websiteConfig.heroSubheadline
@@ -309,6 +331,7 @@ export async function resolveSchoolBranding(opts: {
   const rawPathname = (opts.pathname || "/").trim() || "/";
   const cleanPath = rawPathname.startsWith("/") ? rawPathname : `/${rawPathname}`;
   const query = (opts.schoolQuery || "").trim();
+  const originHost = normalizeSchoolDomain(origin);
 
   let allSchools: PublicSchoolMeta[];
   if (!opts.forceRefresh && cachedSchools?.data?.length) {
@@ -319,7 +342,7 @@ export async function resolveSchoolBranding(opts: {
   } else if (opts.forceRefresh) {
     allSchools = await fetchAllPublicSchools(true);
   } else {
-    const budgetMs = query ? 1200 : 350;
+    const budgetMs = query || originHost ? 1200 : 350;
     allSchools = await Promise.race([
       fetchAllPublicSchools(false),
       new Promise<PublicSchoolMeta[]>((resolve) => setTimeout(() => resolve([]), budgetMs)),
@@ -341,9 +364,18 @@ export async function resolveSchoolBranding(opts: {
   };
 
   let matchedByQuery = false;
+  let matchedByDomain = false;
   let resolved: PublicSchoolMeta | undefined;
 
-  if (query) {
+  if (originHost) {
+    const domainMatch = findSchoolByDomain(pool, originHost);
+    if (domainMatch) {
+      resolved = domainMatch;
+      matchedByDomain = true;
+    }
+  }
+
+  if (!resolved && query) {
     resolved = findMatch(query);
     if (resolved) matchedByQuery = true;
   }
@@ -433,7 +465,7 @@ export async function resolveSchoolBranding(opts: {
     ? `/api/school-asset?type=icon${assetQueryBase}&size=180`
     : `/icons/apple-touch-icon.png?v=4`;
 
-  const isRootDefaultApp = !matchedByQuery;
+  const isRootDefaultApp = !matchedByQuery && !matchedByDomain;
 
   const splashLogoUrl =
     !isRootDefaultApp && hasCustomLogo
@@ -470,6 +502,7 @@ export async function resolveSchoolBranding(opts: {
   return {
     school: resolved,
     matchedByQuery,
+    matchedByDomain,
     queryKey: schoolKey,
     title: displayTitle,
     description,
@@ -504,10 +537,11 @@ export function buildSchoolWebManifest(branding: ResolvedSchoolBranding) {
       { src: "/icons/badge-monochrome.png?v=5", sizes: "192x192", type: "image/png", purpose: "monochrome" }
     );
   }
+  const isCustomBranded = branding.matchedByQuery || branding.matchedByDomain;
   return {
     id: startUrl,
-    name: branding.matchedByQuery ? (branding.school.name || "SCHOOL+") : "SCHOOL+",
-    short_name: branding.matchedByQuery ? (branding.shortName || "SCHOOL+") : "SCHOOL+",
+    name: isCustomBranded ? (branding.school.name || "SCHOOL+") : "SCHOOL+",
+    short_name: isCustomBranded ? (branding.shortName || "SCHOOL+") : "SCHOOL+",
     description: branding.description,
     theme_color: branding.themeColor || "#121212",
     background_color: branding.backgroundColor || "#121212",
@@ -677,6 +711,7 @@ export function injectSchoolBrandingIntoHtml(
 
 export async function resolveSchoolAssetPayload(opts: {
   schoolQuery?: string;
+  origin?: string;
   type?: "icon" | "og";
 }): Promise<{ buffer: Buffer; contentType: string } | { redirectUrl: string }> {
   const assetType = opts.type === "og" ? "og" : "icon";
@@ -686,8 +721,10 @@ export async function resolveSchoolAssetPayload(opts: {
   const pool = nonDemo.length > 0 ? nonDemo : activeSchools;
 
   const q = (opts.schoolQuery || "").trim().toLowerCase();
-  let school: PublicSchoolMeta | undefined;
-  if (q) {
+  let school: PublicSchoolMeta | undefined = opts.origin
+    ? findSchoolByDomain(pool, opts.origin)
+    : undefined;
+  if (!school && q) {
     school = pool.find(
       (s) =>
         s.id.toLowerCase() === q ||

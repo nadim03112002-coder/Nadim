@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React, { useEffect, useState } from "react";
-import { Building2, X, Save, CheckCircle2, Image as ImageIcon, Phone, Mail, MapPin, User, Award, ShieldCheck, Sparkles, PenTool, Smartphone, QrCode } from "lucide-react";
+import { Building2, X, Save, CheckCircle2, Image as ImageIcon, Phone, Mail, MapPin, User, Award, ShieldCheck, Sparkles, PenTool, Smartphone, QrCode, Upload, Copy, Check, Loader2, ExternalLink } from "lucide-react";
 import QRCode from "react-qr-code";
 import { DirectUploadButton } from "../DirectUploadButton";
 import { updateSchool } from "../../school-firebase";
@@ -8,6 +8,13 @@ import { DigitalSignatureModal, type DigitalSignatureTab } from "./DigitalSignat
 import { cleanLogoUrl, isAppLogo, getSavedSchoolLogo, getVisibleSchoolRegNo } from "./feeReceiptUtils";
 import { setSchoolLogoSync } from "../../utils/schoolIndexedDb";
 import { uploadImageToImgBB } from "../../services/imgbbService";
+import { uploadToTelegramStorage, TELEGRAM_MAX_FILE_SIZE_BYTES } from "../../services/telegramStorageService";
+import {
+  buildSchoolApkFileName,
+  getSchoolApkAbsoluteUrl,
+  isLegacyTwaApkUrl,
+  sanitizeAndroidPackageSlug,
+} from "../../utils/schoolApkUtils";
 import { DEFAULT_ERP_APP_DOWNLOAD_URL } from "./marksheetBacksideUtils";
 import {
   DEFAULT_SCHOOL_DOCUMENT_PRINT_FIELDS,
@@ -105,7 +112,7 @@ export const SchoolHeaderEditorModal: React.FC<Props> = ({
       accountantSignatureUrl: currentDetails?.accountantSignatureUrl || initialDetails?.accountantSignatureUrl || school?.accountantSignatureUrl || "",
       principalPhotoUrl: currentDetails?.principalPhotoUrl || initialDetails?.principalPhotoUrl || school?.principalPhotoUrl || "",
       directorPhotoUrl: currentDetails?.directorPhotoUrl || initialDetails?.directorPhotoUrl || school?.directorPhotoUrl || "",
-      erpAppUrl: currentDetails?.erpAppUrl || initialDetails?.erpAppUrl || school?.erpAppUrl || DEFAULT_ERP_APP_DOWNLOAD_URL,
+      erpAppUrl: currentDetails?.erpAppUrl || initialDetails?.erpAppUrl || school?.erpAppUrl || "",
       erpAppFeatures: currentDetails?.erpAppFeatures || initialDetails?.erpAppFeatures || school?.erpAppFeatures || [],
       latestApkVersionCode: currentDetails?.latestApkVersionCode ?? initialDetails?.latestApkVersionCode ?? school?.latestApkVersionCode ?? 2,
       latestApkVersionName: currentDetails?.latestApkVersionName ?? initialDetails?.latestApkVersionName ?? school?.latestApkVersionName ?? "1.1.0",
@@ -123,6 +130,46 @@ export const SchoolHeaderEditorModal: React.FC<Props> = ({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [showDigitalSignatureModal, setShowDigitalSignatureModal] = useState(false);
   const [digitalSigTab, setDigitalSigTab] = useState<DigitalSignatureTab>("principal");
+  const [apkUploading, setApkUploading] = useState(false);
+  const [apkUploadProgress, setApkUploadProgress] = useState(0);
+  const [apkUploadError, setApkUploadError] = useState<string | null>(null);
+  const [copiedApkLink, setCopiedApkLink] = useState(false);
+
+  const apkInputId = React.useId();
+
+  const handleUploadSchoolApk = async (file?: File) => {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".apk")) {
+      setApkUploadError("Kripya sirf .apk Android app file hi upload karein.");
+      return;
+    }
+    if (file.size > TELEGRAM_MAX_FILE_SIZE_BYTES) {
+      setApkUploadError("APK size 19.5 MB se kam hona chahiye (ya MediaFire/Drive direct URL paste karein).");
+      return;
+    }
+    setApkUploading(true);
+    setApkUploadProgress(0);
+    setApkUploadError(null);
+    try {
+      const targetName = buildSchoolApkFileName(details.schoolName || school?.name, file.name);
+      const uploaded = await uploadToTelegramStorage(file, {
+        fileName: targetName,
+        type: "document",
+        onProgress: (pct) => setApkUploadProgress(pct),
+      });
+      if (!uploaded?.url) {
+        throw new Error("Upload URL missing");
+      }
+      setDetails((prev) => ({
+        ...prev,
+        erpAppUrl: uploaded.url,
+      }));
+    } catch (err: any) {
+      setApkUploadError(err?.message || "APK upload fail hua. MediaFire / HTTPS APK URL paste karein.");
+    } finally {
+      setApkUploading(false);
+    }
+  };
 
   // CRITICAL FIX: Only populate details when the modal transitions from closed to open.
   // Never wipe user edits while they are actively typing inside the open modal!
@@ -684,17 +731,108 @@ export const SchoolHeaderEditorModal: React.FC<Props> = ({
                   Yahan apne School ERP App (Play Store / APK / Web App) ka download link daalein — iska QR Code auto-generate hokar Marksheet Page-2 aur documents par dikhega.
                 </p>
                 <div>
-                  <label className="text-[10px] font-black uppercase tracking-wider text-emerald-900 dark:text-emerald-300 block mb-1">
-                    App Download URL (Play Store / APK / Portal Link)
-                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <label className="text-[10px] font-black uppercase tracking-wider text-emerald-900 dark:text-emerald-300">
+                      App Download URL (Play Store / APK / Portal Link)
+                    </label>
+                    <label
+                      htmlFor={apkInputId}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        apkUploading
+                          ? "bg-emerald-200 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200 pointer-events-none"
+                          : "bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs"
+                      }`}
+                    >
+                      {apkUploading ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Upload className="w-3 h-3" />
+                      )}
+                      <span>{apkUploading ? `Uploading ${apkUploadProgress}%` : "Upload .APK File (Max 19.5MB)"}</span>
+                      <input
+                        id={apkInputId}
+                        type="file"
+                        accept=".apk,application/vnd.android.package-archive"
+                        className="hidden"
+                        disabled={apkUploading}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = "";
+                          void handleUploadSchoolApk(f);
+                        }}
+                      />
+                    </label>
+                  </div>
                   <input
                     type="url"
                     value={details.erpAppUrl || ""}
                     onChange={e => setDetails(p => ({ ...p, erpAppUrl: e.target.value }))}
-                    placeholder={DEFAULT_ERP_APP_DOWNLOAD_URL}
+                    placeholder="https://... (Built Native Android .apk URL)"
                     className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-hidden"
                   />
+                  {(!details.erpAppUrl?.trim() || isLegacyTwaApkUrl(details.erpAppUrl)) && (
+                    <div className="mt-1.5 p-2 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700/70 text-[10px] text-amber-900 dark:text-amber-200 leading-snug space-y-1">
+                      <p className="font-bold">
+                        {isLegacyTwaApkUrl(details.erpAppUrl)
+                          ? "⚠️ Purana DOC-20261109-WA0000.apk ek TWA/PWA wrapper tha (sirf notifications). Website par asli Native APK dene ke liye native .apk upload karein:"
+                          : "📲 Is school ka Native Android .apk abhi set nahi hai:"}
+                      </p>
+                      <p className="font-mono text-[9.5px] opacity-90">
+                        GitHub → Actions → Build SCHOOL+ Android APK → school_name: "{details.schoolName || school?.name}" · school_code: "{details.code || school?.code || resolvedSchoolId}" · application_id: "app.lifemaker.{sanitizeAndroidPackageSlug(details.schoolName || school?.name, details.code || school?.code)}"
+                      </p>
+                    </div>
+                  )}
+                  {apkUploadError && (
+                    <p className="text-[10px] font-semibold text-rose-600 dark:text-rose-400 mt-1">{apkUploadError}</p>
+                  )}
                 </div>
+
+                {/* Live Direct Website .APK Link */}
+                {(() => {
+                  const directWebsiteApkUrl = getSchoolApkAbsoluteUrl({
+                    id: resolvedSchoolId,
+                    code: details.code || school?.code,
+                    name: details.schoolName || school?.name,
+                  });
+                  const apkFileLabel = buildSchoolApkFileName(details.schoolName || school?.name);
+                  return (
+                    <div className="p-2.5 rounded-xl bg-white/85 dark:bg-slate-800/80 border border-emerald-200 dark:border-emerald-800/70 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                          School Website Direct APK File ({apkFileLabel})
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              try {
+                                navigator.clipboard?.writeText(directWebsiteApkUrl);
+                                setCopiedApkLink(true);
+                                setTimeout(() => setCopiedApkLink(false), 1800);
+                              } catch {}
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 text-[10px] font-bold hover:bg-emerald-200 cursor-pointer"
+                          >
+                            {copiedApkLink ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedApkLink ? "Copied" : "Copy Link"}</span>
+                          </button>
+                          <a
+                            href={directWebsiteApkUrl}
+                            download={apkFileLabel}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-900 dark:bg-emerald-600 text-white text-[10px] font-bold hover:opacity-90"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>Test .APK</span>
+                          </a>
+                        </div>
+                      </div>
+                      <p className="text-[10px] font-mono text-slate-600 dark:text-slate-300 break-all">
+                        {directWebsiteApkUrl}
+                      </p>
+                    </div>
+                  );
+                })()}
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
                   <div>
                     <label className="text-[10px] font-black uppercase tracking-wider text-emerald-900 dark:text-emerald-300 block mb-1">

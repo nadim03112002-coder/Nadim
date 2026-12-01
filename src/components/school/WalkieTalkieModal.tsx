@@ -36,6 +36,7 @@ import {
   type WalkieMessage,
 } from "../../utils/schoolWalkieService";
 import { EliteFeatureLockCard } from "./EliteFeatureLockCard";
+import { resolveSchoolAdminIdentity } from "../../utils/schoolRolePermissions";
 
 interface WalkieTalkieModalProps {
   isOpen: boolean;
@@ -242,6 +243,7 @@ export const WalkieTalkieModal: React.FC<WalkieTalkieModalProps> = ({
     const list: Array<{ id: string; pushIds: string[]; name: string; roleLabel: string }> = [];
 
     if (currentUserRole !== "ADMIN") {
+      const adminIdentity = resolveSchoolAdminIdentity(school);
       const adminPushIds = ["STAFF_ADMIN", "school_admin"];
       if (schoolAdminUid && schoolAdminUid.trim()) {
         adminPushIds.push(schoolAdminUid.trim());
@@ -249,8 +251,8 @@ export const WalkieTalkieModal: React.FC<WalkieTalkieModalProps> = ({
       list.push({
         id: "STAFF_ADMIN",
         pushIds: Array.from(new Set(adminPushIds)),
-        name: school?.principalName || "Principal / Admin Office",
-        roleLabel: "Admin Office",
+        name: adminIdentity.name,
+        roleLabel: adminIdentity.roleTitle || "Admin Office",
       });
     }
 

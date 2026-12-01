@@ -27,6 +27,7 @@ export interface CallIdentity {
   userId: string;
   userName: string;
   userRole: "ADMIN" | "TEACHER" | "STUDENT";
+  userRoleTitle?: string;
   userPhoto?: string;
   classId?: string;
   className?: string;
@@ -51,6 +52,7 @@ export interface GroupCallPeer {
   userId: string;
   userName: string;
   userRole: "ADMIN" | "TEACHER" | "STUDENT";
+  userRoleTitle?: string;
   userPhoto?: string;
   stream: MediaStream | null;
   audioMuted: boolean;
@@ -196,11 +198,18 @@ let activeRingAnnouncement: {
   callType: CallType;
 } | null = null;
 
-function formatCallerRoleLabel(role?: string): string {
-  const up = String(role || "").trim().toUpperCase();
-  if (up === "ADMIN") return "Principal / Admin";
+function formatCallerRoleLabel(role?: string, roleTitle?: string): string {
+  const customTitle = String(roleTitle || "").trim();
+  const customUp = customTitle.toUpperCase();
+  if (customTitle && customUp !== "ADMIN" && customUp !== "TEACHER" && customUp !== "STUDENT" && customUp !== "STAFF") {
+    return customTitle;
+  }
+  const raw = String(role || "").trim();
+  const up = raw.toUpperCase();
+  if (up === "ADMIN") return "School Admin";
   if (up === "TEACHER") return "Teacher";
   if (up === "STUDENT") return "Student";
+  if (raw && up !== "STAFF") return raw;
   return "";
 }
 
@@ -484,7 +493,7 @@ function sendDirectCallControlPush(
       reason,
       callType: callTypeSnapshot,
       callerName: currentIdentity.userName,
-      callerRole: formatCallerRoleLabel(currentIdentity.userRole),
+      callerRole: formatCallerRoleLabel(currentIdentity.userRole, currentIdentity.userRoleTitle),
       schoolName: schoolLabel,
     },
   }).catch(() => {});
@@ -904,11 +913,12 @@ export function registerCallIdentity(identity: CallIdentity | null) {
       return;
     }
 
+    const resolvedRoleValue = payload.callerRoleLabel || payload.callerRole || "STAFF";
     currentDirectMeta = {
       targetIds: payload.targetIds,
       callerId: payload.callerId,
       callerName: payload.callerName || "Caller",
-      callerRole: payload.callerRole || "STAFF",
+      callerRole: resolvedRoleValue,
       callerAvatar: payload.callerAvatar || "",
     };
     incomingOfferSnapshot = payload.offer ? { sdp: payload.offer } : null;
@@ -917,7 +927,7 @@ export function registerCallIdentity(identity: CallIdentity | null) {
       payload.schoolName || currentIdentity?.schoolName || "School"
     ).trim();
     const resolvedCallType: CallType = payload.callType === "video" ? "video" : "voice";
-    const resolvedRoleLabel = formatCallerRoleLabel(payload.callerRole);
+    const resolvedRoleLabel = formatCallerRoleLabel(payload.callerRole, payload.callerRoleLabel);
 
     emitState({
       phase: "ringing_incoming",
@@ -942,7 +952,7 @@ export function registerCallIdentity(identity: CallIdentity | null) {
     startRingtoneLoop({
       callId: payload.callId,
       callerName: payload.callerName || "School Staff",
-      callerRole: payload.callerRole,
+      callerRole: resolvedRoleLabel || payload.callerRole,
       schoolName: resolvedSchoolName,
       callType: resolvedCallType,
     });
@@ -1030,11 +1040,12 @@ export async function checkAndJoinCallFromNotification(
     const ageMs = Date.now() - Date.parse(doc.createdAt || "");
     if (!Number.isNaN(ageMs) && ageMs > 55_000) return;
 
+    const docRoleLabel = formatCallerRoleLabel(doc.callerRole, doc.callerRoleLabel);
     currentDirectMeta = {
       targetIds: doc.targetIds || [],
       callerId: doc.callerId,
       callerName: doc.callerName || "Caller",
-      callerRole: doc.callerRole || "",
+      callerRole: docRoleLabel || doc.callerRole || "",
       callerAvatar: doc.callerAvatar || "",
     };
 
@@ -1055,7 +1066,7 @@ export async function checkAndJoinCallFromNotification(
       remoteName: doc.callerName || "Incoming Call",
       remoteSubtitle: doc.subtitle || "NSTA Messenger Call",
       remoteSchoolName: resolvedSchoolName,
-      remoteRoleLabel: formatCallerRoleLabel(doc.callerRole),
+      remoteRoleLabel: docRoleLabel,
       remoteAvatar: doc.callerAvatar || "",
       statusNote: resolvedCallType === "video" ? "Incoming Video Call..." : "Incoming Voice Call...",
       errorNote: null,
@@ -1064,7 +1075,7 @@ export async function checkAndJoinCallFromNotification(
     startRingtoneLoop({
       callId,
       callerName: doc.callerName || "School Staff",
-      callerRole: doc.callerRole,
+      callerRole: docRoleLabel || doc.callerRole,
       schoolName: resolvedSchoolName,
       callType: resolvedCallType,
     });
@@ -1481,13 +1492,14 @@ export async function startDirectCall(params: {
   directChannel = ch;
   attachDirectSignalingHandlers(ch, pc, callId, true);
 
+  const callerRoleLabel = formatCallerRoleLabel(currentIdentity.userRole, currentIdentity.userRoleTitle);
   currentDirectMeta = {
     targetIds: params.targetIds.filter(Boolean),
     targetName: params.targetName,
     targetAvatar: params.targetAvatar || "",
     callerId: currentIdentity.userId,
     callerName: currentIdentity.userName,
-    callerRole: currentIdentity.userRole,
+    callerRole: callerRoleLabel || currentIdentity.userRole,
     callerAvatar: currentIdentity.userPhoto,
   };
 
@@ -1519,9 +1531,7 @@ export async function startDirectCall(params: {
   startDialtoneLoop();
   await ch.subscribe();
 
-  const subtitle = `${currentIdentity.userName} (${
-    currentIdentity.userRole === "ADMIN" ? "Principal/Admin" : currentIdentity.userRole === "TEACHER" ? "Teacher" : "Student"
-  })`;
+  const subtitle = `${currentIdentity.userName}${callerRoleLabel ? ` (${callerRoleLabel})` : ""}`;
 
   await sbSetDocument(
     `call_sessions/${callId}`,
@@ -1534,7 +1544,8 @@ export async function startDirectCall(params: {
       schoolName: currentIdentity.schoolName || "",
       callerId: currentIdentity.userId,
       callerName: currentIdentity.userName,
-      callerRole: currentIdentity.userRole,
+      callerRole: callerRoleLabel || currentIdentity.userRole,
+      callerRoleLabel,
       callerAvatar: currentIdentity.userPhoto || "",
       subtitle,
       targetIds: currentDirectMeta.targetIds,
@@ -1557,7 +1568,8 @@ export async function startDirectCall(params: {
         schoolName: currentIdentity?.schoolName || "",
         callerId: currentIdentity?.userId,
         callerName: currentIdentity?.userName,
-        callerRole: currentIdentity?.userRole,
+        callerRole: callerRoleLabel || currentIdentity?.userRole,
+        callerRoleLabel,
         callerAvatar: currentIdentity?.userPhoto || "",
         subtitle,
         targetIds: currentDirectMeta?.targetIds || [],
@@ -1588,7 +1600,6 @@ export async function startDirectCall(params: {
         currentIdentity.userRole !== "STUDENT"));
 
   const callerSchoolLabel = String(currentIdentity.schoolName || "School").trim();
-  const callerRoleLabel = formatCallerRoleLabel(currentIdentity.userRole);
   void sendSchoolPushNotification({
     schoolId: currentIdentity.schoolId,
     ...(isStudentTarget ? { studentIds: pushTargets } : { userId: pushTargets[0] }),
@@ -1895,7 +1906,7 @@ function cleanupGroupCallResources() {
 
 async function createGroupPeerConnection(params: {
   otherPeerId: string;
-  otherMeta: { userId: string; userName: string; userRole: "ADMIN" | "TEACHER" | "STUDENT"; userPhoto?: string };
+  otherMeta: { userId: string; userName: string; userRole: "ADMIN" | "TEACHER" | "STUDENT"; userRoleTitle?: string; userPhoto?: string };
   localStream: MediaStream;
   iceServers: RTCIceServer[];
   ch: RealtimeChannel;
@@ -1920,6 +1931,7 @@ async function createGroupPeerConnection(params: {
           userId: otherMeta.userId,
           userName: otherMeta.userName,
           userRole: otherMeta.userRole,
+          userRoleTitle: otherMeta.userRoleTitle,
           userPhoto: otherMeta.userPhoto,
           stream: remoteStream,
           audioMuted: false,
@@ -1988,6 +2000,7 @@ async function createGroupPeerConnection(params: {
             userId: currentIdentity?.userId || "",
             userName: currentIdentity?.userName || "User",
             userRole: currentIdentity?.userRole || "STUDENT",
+            userRoleTitle: currentIdentity?.userRoleTitle || "",
             userPhoto: currentIdentity?.userPhoto || "",
           },
         },
@@ -2096,6 +2109,7 @@ export async function startOrJoinGroupCall(params: {
           userId: meta.userId || peerId,
           userName: meta.userName || "Participant",
           userRole: meta.userRole || "STUDENT",
+          userRoleTitle: meta.userRoleTitle || "",
           userPhoto: meta.userPhoto || "",
         },
         localStream: stream,
@@ -2214,6 +2228,7 @@ export async function startOrJoinGroupCall(params: {
         userId: currentIdentity?.userId,
         userName: currentIdentity?.userName,
         userRole: currentIdentity?.userRole,
+        userRoleTitle: currentIdentity?.userRoleTitle || "",
         userPhoto: currentIdentity?.userPhoto || "",
         joinedAt: new Date().toISOString(),
       });
@@ -2247,6 +2262,7 @@ export async function startOrJoinGroupCall(params: {
 
   // Send Class Group push notification when host starts a new room
   if (params.asHost && !existingActive) {
+    const hostRoleLabel = formatCallerRoleLabel(currentIdentity.userRole, currentIdentity.userRoleTitle);
     void sbSetDocument(
       `call_sessions/${callId}`,
       {
@@ -2257,7 +2273,7 @@ export async function startOrJoinGroupCall(params: {
         schoolId: currentIdentity.schoolId,
         callerId: currentIdentity.userId,
         callerName: currentIdentity.userName,
-        callerRole: currentIdentity.userRole,
+        callerRole: hostRoleLabel || currentIdentity.userRole,
         callerAvatar: currentIdentity.userPhoto || "",
         roomTitle: params.roomTitle,
         targetName: params.roomTitle,

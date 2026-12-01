@@ -4949,3 +4949,35 @@ body.nst-loading-active .iic-bottom-nav {
   pointer-events: none !important;
 }
 
+html.nst-video-oled-active,
+html.nst-video-oled-active body,
+body.nst-video-oled-active,
+html.nst-video-oled-active #root {
+  background: #000000 !important;
+  background-color: #000000 !important;
+}
+
+@keyframes nstHomeSmoothReveal {
+  0% {
+    opacity: 0.88;
+    transform: translateY(8px) scale(0.995);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.nst-home-smooth-enter {
+  animation: nstHomeSmoothReveal 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: opacity, transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nst-home-smooth-enter {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
+

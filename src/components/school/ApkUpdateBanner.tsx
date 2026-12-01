@@ -3,6 +3,8 @@ import { Download, Sparkles, X } from "lucide-react";
 import type { School } from "../../school-types";
 import { getNativeAppVersionInfo, type NativeAppVersionInfo } from "../../utils/schoolCallerId";
 
+import { buildSchoolApkFileName, getSchoolDirectApkDownloadPath, hasCustomNativeApkConfigured } from "../../utils/schoolApkUtils";
+
 interface ApkUpdateBannerProps {
   school?: School | null;
 }
@@ -24,14 +26,19 @@ export const ApkUpdateBanner: React.FC<ApkUpdateBannerProps> = ({ school }) => {
   }, []);
 
   const latestCode = Number(school?.latestApkVersionCode || 0);
-  const downloadUrl = String(school?.erpAppUrl || "").trim();
+  const rawDownloadUrl = String(school?.websiteConfig?.customApkUrl || school?.erpAppUrl || "").trim();
+  const isPlayStoreUrl = /play\.google\.com/i.test(rawDownloadUrl);
+  const sanitizedFileName = buildSchoolApkFileName(school?.name, school?.websiteConfig?.customApkFileName);
+  const downloadUrl = isPlayStoreUrl
+    ? rawDownloadUrl
+    : getSchoolDirectApkDownloadPath(school);
 
   if (
     !nativeVersion.supported ||
     !nativeVersion.versionCode ||
     !latestCode ||
     latestCode <= nativeVersion.versionCode ||
-    !downloadUrl ||
+    !hasCustomNativeApkConfigured(school) ||
     dismissedCode === latestCode
   ) {
     return null;
@@ -72,8 +79,9 @@ export const ApkUpdateBanner: React.FC<ApkUpdateBannerProps> = ({ school }) => {
         <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
           <a
             href={downloadUrl}
-            target="_blank"
-            rel="noopener noreferrer"
+            download={isPlayStoreUrl ? undefined : sanitizedFileName}
+            target={isPlayStoreUrl ? "_blank" : undefined}
+            rel={isPlayStoreUrl ? "noopener noreferrer" : undefined}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-black shadow-xs transition"
           >
             <Download className="w-3.5 h-3.5" />

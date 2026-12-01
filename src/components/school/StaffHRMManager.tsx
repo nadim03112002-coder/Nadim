@@ -48,6 +48,7 @@ import {
   normalizeWhatsappOrPhone,
   type TeacherCommissionSummary,
 } from "../../utils/schoolReferralSiblingEngine";
+import { resolveSchoolAdminIdentity } from "../../utils/schoolRolePermissions";
 import {
   Users,
   ChevronLeft,
@@ -1354,7 +1355,7 @@ export const StaffHRMManager: React.FC<Props> = ({
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <h3 className="text-sm font-black text-slate-900 dark:text-white tracking-tight">
-                    School Admin &amp; Principal Desk (एडमिन हाजिरी)
+                    School Admin Attendance Desk (एडमिन हाजिरी)
                   </h3>
                   <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border inline-flex items-center gap-1 ${
                     adminAttendanceRecord.present
@@ -1370,7 +1371,10 @@ export const StaffHRMManager: React.FC<Props> = ({
                   </span>
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 font-semibold mt-0.5">
-                  {school.principalName || "Principal / School Admin"} · ID: <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">ADMIN-01</span>
+                  {(() => {
+                    const adminInfo = resolveSchoolAdminIdentity(school);
+                    return `${adminInfo.name} (${adminInfo.roleTitle})`;
+                  })()} · ID: <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">ADMIN-01</span>
                 </p>
                 <div className="flex items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300 mt-1 font-mono font-semibold tabular-nums">
                   <span>In: <strong className="text-emerald-700 dark:text-emerald-400">{adminAttendanceRecord.inTime || "--:--"}</strong></span>

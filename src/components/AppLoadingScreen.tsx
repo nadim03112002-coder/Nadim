@@ -1,17 +1,19 @@
 // @ts-nocheck
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { Volume2, VolumeX } from 'lucide-react';
 import { getOptimizedVideoUrl } from '../services/cloudinaryService';
+import { resolveTelegramUrl } from '../services/telegramStorageService';
 import { DEFAULT_LIFE_MAKER_SCHOOL, getLocalSchools } from '../school-firebase';
 import { getSavedSchoolLogo, isAppLogo } from '../utils/schoolLogoUtils';
 import { resolveActiveSchoolBrand } from '../utils/activeSchoolBrand';
+import { cacheLoadingVideo, getCachedLoadingVideoBlobUrl, isFirebaseVaultMediaUrl } from '../utils/loadingVideoCache';
 import { TypewriterSchoolTitle, acquireLoadingOverlayLock } from './school/PremiumLoadingState';
 
 export type SplashTransitionMode = 'boot' | 'to_app' | 'to_website';
 
 interface AppLoadingScreenProps {
   onComplete: () => void;
+  onVideoStarted?: () => void;
   onBack?: () => void;
   onApply?: () => void;
   isPreview?: boolean;
@@ -33,12 +35,12 @@ interface AppLoadingScreenProps {
   schoolAddress?: string;
 }
 
-const BOOT_TOTAL_MS = 3150;
+const BOOT_TOTAL_MS = 2250;
 const SWITCH_TOTAL_MS = 1250;
-const SCHOOL_LETTERS = ['S', 'C', 'H', 'O', 'O', 'L'];
 
 export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
   onComplete,
+  onVideoStarted,
   onBack,
   onApply,
   isPreview = false,
@@ -49,7 +51,6 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
   schoolLogoUrl,
   schoolTagline,
 }) => {
-  const [isVideoMuted, setIsVideoMuted] = useState(true);
   const [videoFailed, setVideoFailed] = useState(false);
   const [logoImgFailed, setLogoImgFailed] = useState(false);
   const [defaultLogoFailed, setDefaultLogoFailed] = useState(false);
@@ -67,20 +68,6 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
 
   const isBootMode = transitionMode === 'boot';
   const totalDuration = isBootMode ? BOOT_TOTAL_MS : SWITCH_TOTAL_MS;
-
-  const resolvedVideoUrl = (() => {
-    if (!isBootMode) return '';
-    if (loadingScreenVideoUrl && loadingScreenVideoUrl.trim()) return loadingScreenVideoUrl.trim();
-    try {
-      const enabled = localStorage.getItem('nst_loading_screen_video_enabled');
-      if (enabled === 'false') return '';
-      return localStorage.getItem('nst_loading_screen_video_url') || '';
-    } catch {
-      return '';
-    }
-  })();
-  const hasActiveVideo = Boolean(resolvedVideoUrl && !videoFailed);
-  const isCinematicBoot = isBootMode && !hasActiveVideo;
 
   const resolvedSchool = useMemo(() => {
     try {
@@ -109,6 +96,8 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
           tagline: '',
           logoUrl: '/branding/schoolplus-splash-logo.png?v=7',
           hasCustomLogo: false,
+          developerName: '',
+          loadingVideoUrl: '',
         };
       }
 
@@ -123,6 +112,10 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
       const rawLogo = schoolLogoUrl || matched.logoUrl || '';
       const savedLogo = getSavedSchoolLogo(rawLogo, finalId) || rawLogo || '';
       const hasCustom = Boolean(savedLogo && !isAppLogo(savedLogo));
+      const matchedVideo =
+        matched.websiteConfig?.loadingScreenVideoEnabled !== false
+          ? (matched.websiteConfig?.loadingScreenVideoUrl || '').trim()
+          : '';
 
       return {
         schoolId: finalId,
@@ -130,6 +123,8 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         tagline: finalTagline,
         logoUrl: hasCustom ? savedLogo : '/branding/schoolplus-splash-logo.png?v=7',
         hasCustomLogo: hasCustom,
+        developerName: (matched.apkDeveloperName || '').trim(),
+        loadingVideoUrl: matchedVideo,
       };
     } catch {
       return {
@@ -138,17 +133,60 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         tagline: (schoolTagline || '').trim(),
         logoUrl: schoolLogoUrl || '/branding/schoolplus-splash-logo.png?v=7',
         hasCustomLogo: Boolean(schoolLogoUrl && !isAppLogo(schoolLogoUrl)),
+        developerName: '',
+        loadingVideoUrl: '',
       };
     }
   }, [schoolId, schoolName, schoolLogoUrl, schoolTagline, isPreview]);
+
+  const resolvedVideoUrl = (() => {
+    if (!isBootMode) return '';
+    if (loadingScreenVideoUrl && loadingScreenVideoUrl.trim()) return loadingScreenVideoUrl.trim();
+    if (resolvedSchool.loadingVideoUrl && resolvedSchool.loadingVideoUrl.trim()) {
+      return resolvedSchool.loadingVideoUrl.trim();
+    }
+    try {
+      const enabled = localStorage.getItem('nst_loading_screen_video_enabled');
+      if (enabled === 'false') return '';
+      return localStorage.getItem('nst_loading_screen_video_url') || '';
+    } catch {
+      return '';
+    }
+  })();
+
+  const hasActiveVideo = Boolean(resolvedVideoUrl && !videoFailed);
+  const [playableVideoSrc, setPlayableVideoSrc] = useState<string>('');
+  const [videoReadyToPlay, setVideoReadyToPlay] = useState<boolean>(false);
+  const [videoProgress, setVideoProgress] = useState<number>(0);
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const cachedObjectUrlRef = useRef<string>('');
 
   const onCompleteRef = useRef(onComplete);
   useEffect(() => {
     onCompleteRef.current = onComplete;
   }, [onComplete]);
 
+  const onVideoStartedRef = useRef(onVideoStarted);
+  useEffect(() => {
+    onVideoStartedRef.current = onVideoStarted;
+  }, [onVideoStarted]);
+  const videoStartedNotifiedRef = useRef(false);
+
   const typingCompletedRef = useRef(false);
   const typingCompletedAtRef = useRef<number | null>(null);
+  const completedOnceRef = useRef(false);
+
+  const finishBootOverlay = () => {
+    if (isPreview || completedOnceRef.current) return;
+    completedOnceRef.current = true;
+    setVideoProgress(100);
+    setProgress(100);
+    setIsExiting(true);
+    window.setTimeout(() => {
+      setIsUnmounted(true);
+      onCompleteRef.current();
+    }, 440);
+  };
 
   useEffect(() => {
     typingCompletedRef.current = typingCompleted;
@@ -157,14 +195,109 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     }
   }, [typingCompleted]);
 
-  // For the cinematic Idea A boot sequence, mark sequence ready after logo + credit land
+  // Resolve IndexedDB cached Blob URL first (0 MB on repeat opens); stream & cache on first run
   useEffect(() => {
-    if (!isCinematicBoot) return;
-    const timer = window.setTimeout(() => {
-      setTypingCompleted(true);
-    }, 2250);
-    return () => window.clearTimeout(timer);
-  }, [isCinematicBoot]);
+    if (!hasActiveVideo || !resolvedVideoUrl) {
+      setPlayableVideoSrc('');
+      return;
+    }
+
+    let cancelled = false;
+    const cacheSchoolKey = resolvedSchool.schoolId || schoolId || 'default';
+    const isVaultScheme = isFirebaseVaultMediaUrl(resolvedVideoUrl);
+    const fallbackStreamUrl = resolvedVideoUrl.startsWith('/api/telegram/file')
+      ? resolveTelegramUrl(resolvedVideoUrl)
+      : getOptimizedVideoUrl(resolvedVideoUrl);
+
+    setPlayableVideoSrc('');
+    setVideoReadyToPlay(false);
+    setVideoProgress(0);
+
+    (async () => {
+      const cached = await getCachedLoadingVideoBlobUrl(resolvedVideoUrl, cacheSchoolKey);
+      if (cancelled) {
+        if (cached?.objectUrl) {
+          try { URL.revokeObjectURL(cached.objectUrl); } catch {}
+        }
+        return;
+      }
+      if (cached?.objectUrl) {
+        if (cachedObjectUrlRef.current && cachedObjectUrlRef.current !== cached.objectUrl) {
+          try { URL.revokeObjectURL(cachedObjectUrlRef.current); } catch {}
+        }
+        cachedObjectUrlRef.current = cached.objectUrl;
+        setPlayableVideoSrc(cached.objectUrl);
+      } else if (isVaultScheme) {
+        const fetched = await cacheLoadingVideo(resolvedVideoUrl, cacheSchoolKey);
+        if (cancelled) return;
+        const assembled = fetched ? await getCachedLoadingVideoBlobUrl(resolvedVideoUrl, cacheSchoolKey) : null;
+        if (cancelled) {
+          if (assembled?.objectUrl) {
+            try { URL.revokeObjectURL(assembled.objectUrl); } catch {}
+          }
+          return;
+        }
+        if (assembled?.objectUrl) {
+          if (cachedObjectUrlRef.current && cachedObjectUrlRef.current !== assembled.objectUrl) {
+            try { URL.revokeObjectURL(cachedObjectUrlRef.current); } catch {}
+          }
+          cachedObjectUrlRef.current = assembled.objectUrl;
+          setPlayableVideoSrc(assembled.objectUrl);
+        } else {
+          setVideoFailed(true);
+        }
+      } else {
+        setPlayableVideoSrc(fallbackStreamUrl);
+        void cacheLoadingVideo(resolvedVideoUrl, cacheSchoolKey);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasActiveVideo, resolvedVideoUrl, resolvedSchool.schoolId, schoolId]);
+
+  useEffect(() => {
+    return () => {
+      if (cachedObjectUrlRef.current) {
+        try { URL.revokeObjectURL(cachedObjectUrlRef.current); } catch {}
+        cachedObjectUrlRef.current = '';
+      }
+    };
+  }, []);
+
+  // Safety timeouts when boot video is active (never hang if network/codec fails)
+  useEffect(() => {
+    if (isPreview || !hasActiveVideo) return;
+    if (!videoReadyToPlay) {
+      const bufferSafety = window.setTimeout(() => {
+        finishBootOverlay();
+      }, 20000);
+      return () => window.clearTimeout(bufferSafety);
+    }
+    const maxPlaySafety = window.setTimeout(() => {
+      finishBootOverlay();
+    }, 120000);
+    return () => window.clearTimeout(maxPlaySafety);
+  }, [isPreview, hasActiveVideo, videoReadyToPlay]);
+
+  // Smooth 60fps progress tracking while video plays
+  useEffect(() => {
+    if (!hasActiveVideo || !videoReadyToPlay) return;
+    let rafId = 0;
+    const updateVideoProgress = () => {
+      const vid = videoElRef.current;
+      if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
+        const pct = Math.min(Math.max((vid.currentTime / vid.duration) * 100, 0), 100);
+        setVideoProgress(pct);
+      }
+      rafId = requestAnimationFrame(updateVideoProgress);
+    };
+    rafId = requestAnimationFrame(updateVideoProgress);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [hasActiveVideo, videoReadyToPlay]);
 
   useEffect(() => {
     setProgress(0);
@@ -173,9 +306,15 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     typingCompletedAtRef.current = null;
     setIsExiting(false);
     setIsUnmounted(false);
+    completedOnceRef.current = false;
 
-    const fadeDurationMs = isCinematicBoot ? 300 : 240;
-    const minHoldAfterTypeMs = isCinematicBoot ? 600 : isBootMode ? 500 : 320;
+    // When a boot video is active, completion is driven by video onEnded (never cut off mid-video)
+    if (hasActiveVideo && !isPreview) {
+      return;
+    }
+
+    const fadeDurationMs = 420;
+    const minHoldAfterTypeMs = isBootMode ? 500 : 320;
     const hardMaxDuration = totalDuration + 260;
     const startTime = performance.now();
     let rafId = 0;
@@ -224,15 +363,235 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [isPreview, totalDuration, isCinematicBoot, isBootMode]);
+  }, [isPreview, totalDuration, isBootMode, hasActiveVideo]);
 
   useEffect(() => {
     if (isPreview || isUnmounted) return;
     return acquireLoadingOverlayLock();
   }, [isPreview, isUnmounted]);
 
+  // Enforce pure #000000 OLED black on html, body, and browser theme-color while boot video plays, releasing as it dissolves
+  useEffect(() => {
+    if (!hasActiveVideo || isExiting || isUnmounted || typeof document === 'undefined') return;
+    const htmlEl = document.documentElement;
+    const bodyEl = document.body;
+    htmlEl.classList.add('nst-video-oled-active');
+    bodyEl?.classList.add('nst-video-oled-active');
+
+    const prevHtmlBg = htmlEl.style.backgroundColor;
+    const prevBodyBg = bodyEl?.style.backgroundColor || '';
+    htmlEl.style.backgroundColor = '#000000';
+    if (bodyEl) bodyEl.style.backgroundColor = '#000000';
+
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    const bgMeta = document.querySelector('meta[name="background-color"]');
+    const prevThemeColor = themeMeta?.getAttribute('content') || '';
+    const prevMetaBg = bgMeta?.getAttribute('content') || '';
+    if (themeMeta) themeMeta.setAttribute('content', '#000000');
+    if (bgMeta) bgMeta.setAttribute('content', '#000000');
+
+    return () => {
+      htmlEl.classList.remove('nst-video-oled-active');
+      bodyEl?.classList.remove('nst-video-oled-active');
+      htmlEl.style.backgroundColor = prevHtmlBg;
+      if (bodyEl) bodyEl.style.backgroundColor = prevBodyBg;
+      if (themeMeta && prevThemeColor) themeMeta.setAttribute('content', prevThemeColor);
+      if (bgMeta && prevMetaBg) bgMeta.setAttribute('content', prevMetaBg);
+    };
+  }, [hasActiveVideo, isExiting, isUnmounted]);
+
+  const unmuteUnlockCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      if (unmuteUnlockCleanupRef.current) {
+        unmuteUnlockCleanupRef.current();
+        unmuteUnlockCleanupRef.current = null;
+      }
+    };
+  }, []);
+
+  const attemptAutoPlayWithAudio = (vid: HTMLVideoElement | null) => {
+    if (!vid) return;
+    try {
+      vid.muted = false;
+      vid.volume = 1;
+      const playPromise = vid.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          // If browser blocks unmuted autoplay before first gesture, start playing muted and unmute on first interaction
+          try {
+            vid.muted = true;
+            vid.play().catch(() => {});
+            if (!unmuteUnlockCleanupRef.current && typeof window !== 'undefined') {
+              const unlockAudio = () => {
+                if (videoElRef.current) {
+                  videoElRef.current.muted = false;
+                  videoElRef.current.volume = 1;
+                  videoElRef.current.play().catch(() => {});
+                }
+                cleanup();
+              };
+              const cleanup = () => {
+                window.removeEventListener('pointerdown', unlockAudio, true);
+                window.removeEventListener('touchstart', unlockAudio, true);
+                window.removeEventListener('keydown', unlockAudio, true);
+                unmuteUnlockCleanupRef.current = null;
+              };
+              window.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
+              window.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
+              window.addEventListener('keydown', unlockAudio, { capture: true, passive: true });
+              unmuteUnlockCleanupRef.current = cleanup;
+            }
+          } catch {}
+        });
+      }
+    } catch {}
+  };
+
   if (isUnmounted && !isPreview) {
     return null;
+  }
+
+  // Full-screen natural aspect-ratio video mode: NO splash card, pure OLED #000000 surrounding background, subtle bottom progress indicator
+  if (hasActiveVideo) {
+    const videoOnlyNode = (
+      <div
+        className={`nst-isolated-modal fixed inset-0 z-[10000050] w-full h-full min-h-[100dvh] min-h-[100vh] flex items-center justify-center overflow-hidden p-0 m-0 select-none transition-[opacity,transform] duration-[440ms] ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          isExiting ? 'opacity-0 scale-[1.02] pointer-events-none' : 'opacity-100 scale-100'
+        }`}
+        style={{ background: '#000000', backgroundColor: '#000000' }}
+      >
+        <style>{`
+          @keyframes spVideoSweepBar {
+            0% { transform: translateX(-110%); }
+            100% { transform: translateX(280%); }
+          }
+          @keyframes spBottomBars {
+            0%, 100% { transform: scaleY(0.45); opacity: 0.45; }
+            50% { transform: scaleY(1); opacity: 1; }
+          }
+          @media (prefers-reduced-motion: reduce) {
+            .sp-video-bottom-anim {
+              animation: none !important;
+              transform: none !important;
+            }
+          }
+        `}</style>
+
+        {playableVideoSrc && (
+          <video
+            ref={videoElRef}
+            key={playableVideoSrc}
+            src={playableVideoSrc}
+            autoPlay
+            muted={false}
+            loop={isPreview}
+            playsInline
+            preload="auto"
+            onLoadedData={(e) => {
+              setVideoReadyToPlay(true);
+              if (!videoStartedNotifiedRef.current) {
+                videoStartedNotifiedRef.current = true;
+                onVideoStartedRef.current?.();
+              }
+              attemptAutoPlayWithAudio(e.currentTarget);
+            }}
+            onCanPlay={(e) => {
+              setVideoReadyToPlay(true);
+              if (!videoStartedNotifiedRef.current) {
+                videoStartedNotifiedRef.current = true;
+                onVideoStartedRef.current?.();
+              }
+              attemptAutoPlayWithAudio(e.currentTarget);
+            }}
+            onTimeUpdate={(e) => {
+              const vid = e.currentTarget;
+              if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
+                setVideoProgress(Math.min(Math.max((vid.currentTime / vid.duration) * 100, 0), 100));
+              }
+            }}
+            onEnded={() => {
+              if (!isPreview) {
+                finishBootOverlay();
+              }
+            }}
+            onError={() => {
+              setVideoFailed(true);
+              if (!isPreview) {
+                finishBootOverlay();
+              }
+            }}
+            className="w-full h-full max-w-full max-h-full object-contain block"
+            style={{ background: '#000000', backgroundColor: '#000000' }}
+          />
+        )}
+
+        {/* Subtle bottom loading / progress indicator */}
+        <div
+          className={`fixed inset-x-0 z-20 flex flex-col items-center gap-2 pointer-events-none px-6 ${
+            isPreview ? 'bottom-16' : 'bottom-[max(1.15rem,env(safe-area-inset-bottom,18px))]'
+          }`}
+          role="status"
+          aria-live="polite"
+        >
+          <div className="inline-flex items-center gap-2 text-[11px] font-medium tracking-wide text-white/65">
+            <span className="inline-flex items-end gap-[2.5px] h-3" aria-hidden="true">
+              <span
+                className="w-[2px] h-full rounded-full bg-amber-300/90 origin-bottom sp-video-bottom-anim"
+                style={{ animation: 'spBottomBars 900ms ease-in-out 0ms infinite' }}
+              />
+              <span
+                className="w-[2px] h-full rounded-full bg-amber-300/90 origin-bottom sp-video-bottom-anim"
+                style={{ animation: 'spBottomBars 900ms ease-in-out 180ms infinite' }}
+              />
+              <span
+                className="w-[2px] h-full rounded-full bg-amber-300/90 origin-bottom sp-video-bottom-anim"
+                style={{ animation: 'spBottomBars 900ms ease-in-out 360ms infinite' }}
+              />
+            </span>
+            <span>Opening app...</span>
+          </div>
+          <div className="w-36 sm:w-44 h-[2.5px] rounded-full bg-white/15 overflow-hidden">
+            {!playableVideoSrc || !videoReadyToPlay || videoProgress <= 0 ? (
+              <div
+                className="w-2/5 h-full rounded-full bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-200 sp-video-bottom-anim"
+                style={{ animation: 'spVideoSweepBar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite' }}
+              />
+            ) : (
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-200 transition-[width] duration-100 ease-linear"
+                style={{ width: `${Math.max(4, Math.round(videoProgress))}%` }}
+              />
+            )}
+          </div>
+        </div>
+
+        {isPreview && (
+          <div className="fixed bottom-4 left-5 right-5 z-20 flex items-center gap-2.5 max-w-xs mx-auto">
+            <button
+              type="button"
+              onClick={onBack}
+              className="flex-1 rounded-xl border border-white/20 bg-black/65 backdrop-blur-md py-2.5 text-xs font-black text-slate-200 active:scale-95 transition-transform cursor-pointer"
+            >
+              ← Back
+            </button>
+            <button
+              type="button"
+              onClick={onApply}
+              className="flex-1 rounded-xl bg-gradient-to-r from-amber-500 to-indigo-600 py-2.5 text-xs font-black text-white shadow-lg active:scale-95 transition-transform cursor-pointer"
+            >
+              ✓ Apply
+            </button>
+          </div>
+        )}
+      </div>
+    );
+
+    if (!isPreview && typeof document !== 'undefined' && document.body) {
+      return createPortal(videoOnlyNode, document.body);
+    }
+
+    return videoOnlyNode;
   }
 
   const hasCustomSchoolAvatar =
@@ -241,9 +600,6 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     !logoImgFailed;
 
   const displayTitle = resolvedSchool.name || 'SCHOOL+';
-  const showSecondarySchoolName =
-    Boolean(resolvedSchool.name) &&
-    resolvedSchool.name.trim().toUpperCase() !== 'SCHOOL+';
 
   const toggleOledTheme = () => {
     setUseOledBlack((prev) => {
@@ -268,7 +624,6 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
             onError={() => setLogoImgFailed(true)}
             className="w-full h-full object-contain rounded-[18px]"
           />
-          {isCinematicBoot && <span className="sp-logo-sheen" aria-hidden="true" />}
         </div>
       );
     }
@@ -287,7 +642,6 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
             onError={() => setDefaultLogoFailed(true)}
             className={`relative ${sizeClasses} object-contain rounded-[22%] drop-shadow-[0_30px_64px_rgba(0,0,0,0.65)]`}
           />
-          {isCinematicBoot && <span className="sp-logo-sheen" aria-hidden="true" />}
         </div>
       );
     }
@@ -299,15 +653,15 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         <span className="text-3xl sm:text-4xl font-black tracking-tight text-white">
           S<span className="text-amber-400">+</span>
         </span>
-        {isCinematicBoot && <span className="sp-logo-sheen" aria-hidden="true" />}
       </div>
     );
   };
 
-  const splashNode = (
+  // Logo reveal + bottom progress screen (shown when NO loading video is configured)
+  const loadingScreenNode = (
     <div
-      className={`nst-isolated-modal fixed inset-0 z-[9999999] w-full h-full min-h-[100dvh] flex flex-col items-center justify-between px-6 py-8 sm:py-10 select-none overflow-hidden font-sans transition-opacity duration-300 ease-out ${
-        isExiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
+      className={`nst-isolated-modal fixed inset-0 z-[10000050] w-full h-full min-h-[100dvh] flex flex-col items-center justify-between px-6 py-8 sm:py-10 select-none overflow-hidden font-sans transition-[opacity,transform] duration-[420ms] ease-[cubic-bezier(0.16,1,0.3,1)] ${
+        isExiting ? 'opacity-0 scale-[1.02] pointer-events-none' : 'opacity-100 scale-100'
       }`}
       style={{
         background: useOledBlack ? '#000000' : '#070B14',
@@ -340,74 +694,6 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
           50% { background-position: 0% 50%; }
           100% { background-position: -180% 50%; }
         }
-
-        /* Idea A Cinematic Aurora Convergence Keyframes */
-        @keyframes spAuroraIndigo {
-          0% { opacity: 0.35; transform: translate3d(-38vw, -26vh, 0) scale(0.65); }
-          42% { opacity: 0.92; transform: translate3d(-1.5rem, -0.8rem, 0) scale(1.18); }
-          100% { opacity: 0.38; transform: translate3d(-2.5rem, 0.5rem, 0) scale(1.05); }
-        }
-        @keyframes spAuroraCyan {
-          0% { opacity: 0.3; transform: translate3d(38vw, -24vh, 0) scale(0.65); }
-          42% { opacity: 0.88; transform: translate3d(1.6rem, -0.6rem, 0) scale(1.14); }
-          100% { opacity: 0.34; transform: translate3d(2.4rem, -0.8rem, 0) scale(1.02); }
-        }
-        @keyframes spAuroraAmber {
-          0% { opacity: 0.32; transform: translate3d(-36vw, 24vh, 0) scale(0.65); }
-          42% { opacity: 0.9; transform: translate3d(-1.2rem, 1rem, 0) scale(1.16); }
-          100% { opacity: 0.42; transform: translate3d(0rem, 1.2rem, 0) scale(1.08); }
-        }
-        @keyframes spAuroraRose {
-          0% { opacity: 0.26; transform: translate3d(36vw, 26vh, 0) scale(0.65); }
-          42% { opacity: 0.78; transform: translate3d(1.5rem, 0.9rem, 0) scale(1.1); }
-          100% { opacity: 0.26; transform: translate3d(2.2rem, 1.4rem, 0) scale(0.95); }
-        }
-        @keyframes spAuroraEmerald {
-          0% { opacity: 0; transform: translate3d(0, 28vh, 0) scale(0.5); }
-          45% { opacity: 0.72; transform: translate3d(0, 0, 0) scale(1.22); }
-          100% { opacity: 0.22; transform: translate3d(-1rem, -1rem, 0) scale(1); }
-        }
-        @keyframes spCoreFlash {
-          0% { opacity: 0; transform: scale(0.35); }
-          40% { opacity: 0.85; transform: scale(1.15); }
-          100% { opacity: 0.28; transform: scale(1.35); }
-        }
-        @keyframes spWordCharIn {
-          0% { opacity: 0; transform: translate3d(0, 16px, 0) scale(0.86); filter: blur(7px); }
-          100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); filter: blur(0px); }
-        }
-        @keyframes spWordPlusPop {
-          0% { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.45) rotate(-18deg); filter: blur(4px); }
-          70% { opacity: 1; transform: translate3d(0, -2px, 0) scale(1.08) rotate(3deg); filter: blur(0px); }
-          100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1) rotate(0deg); filter: blur(0px); }
-        }
-        @keyframes spWordmarkRise {
-          0% { transform: translate3d(0, 0, 0) scale(1); }
-          100% { transform: translate3d(0, clamp(-126px, -17vh, -92px), 0) scale(0.72); }
-        }
-        @keyframes spCenterLogoIn {
-          0% { opacity: 0; transform: translate3d(0, 22px, 0) scale(0.74); filter: blur(8px); }
-          100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); filter: blur(0px); }
-        }
-        @keyframes spCenterMetaIn {
-          0% { opacity: 0; transform: translate3d(0, 10px, 0); filter: blur(3px); }
-          100% { opacity: 1; transform: translate3d(0, 0, 0); filter: blur(0px); }
-        }
-        @keyframes spLogoSheenSweep {
-          0% { opacity: 0; transform: translateX(-160%) rotate(22deg); }
-          25% { opacity: 0.55; }
-          100% { opacity: 0; transform: translateX(220%) rotate(22deg); }
-        }
-
-        .sp-logo-sheen {
-          position: absolute;
-          inset: -20%;
-          width: 48%;
-          background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.36), transparent);
-          pointer-events: none;
-          opacity: 0;
-          animation: spLogoSheenSweep 0.78s cubic-bezier(0.16, 1, 0.3, 1) 1.62s forwards;
-        }
         .sp-splash-gold {
           background-image: linear-gradient(110deg, #fbbf24 0%, #fef3c7 35%, #f59e0b 52%, #fde68a 72%, #fbbf24 100%);
           background-size: 220% 100%;
@@ -418,327 +704,171 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         }
         @media (prefers-reduced-motion: reduce) {
           .sp-splash-anim,
-          .sp-splash-gold,
-          .sp-logo-sheen {
+          .sp-splash-gold {
             animation: none !important;
             opacity: 1 !important;
             transform: none !important;
             filter: none !important;
             background-position: 0% 50% !important;
           }
-          .sp-wordmark-rise-wrap {
-            animation: none !important;
-            transform: translate3d(0, clamp(-126px, -17vh, -92px), 0) scale(0.72) !important;
-          }
         }
       `}</style>
 
-      {/* Background Ambient Stage */}
-      {isCinematicBoot ? (
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none overflow-hidden" aria-hidden="true">
-          <div
-            className="absolute w-48 h-48 sm:w-64 sm:h-64 rounded-full sp-splash-anim"
-            style={{
-              background: 'radial-gradient(circle, rgba(99, 102, 241, 0.7), transparent 70%)',
-              filter: 'blur(64px)',
-              animation: 'spAuroraIndigo 1.65s cubic-bezier(0.16, 1, 0.3, 1) forwards',
-            }}
-          />
-          <div
-            className="absolute w-48 h-48 sm:w-64 sm:h-64 rounded-full sp-splash-anim"
-            style={{
-              background: 'radial-gradient(circle, rgba(6, 182, 212, 0.65), transparent 70%)',
-              filter: 'blur(64px)',
-              animation: 'spAuroraCyan 1.65s cubic-bezier(0.16, 1, 0.3, 1) 40ms forwards',
-            }}
-          />
-          <div
-            className="absolute w-48 h-48 sm:w-64 sm:h-64 rounded-full sp-splash-anim"
-            style={{
-              background: 'radial-gradient(circle, rgba(245, 158, 11, 0.68), transparent 70%)',
-              filter: 'blur(64px)',
-              animation: 'spAuroraAmber 1.65s cubic-bezier(0.16, 1, 0.3, 1) 70ms forwards',
-            }}
-          />
-          <div
-            className="absolute w-44 h-44 sm:w-56 sm:h-56 rounded-full sp-splash-anim"
-            style={{
-              background: 'radial-gradient(circle, rgba(244, 63, 94, 0.56), transparent 70%)',
-              filter: 'blur(64px)',
-              animation: 'spAuroraRose 1.65s cubic-bezier(0.16, 1, 0.3, 1) 100ms forwards',
-            }}
-          />
-          <div
-            className="absolute w-44 h-44 sm:w-56 sm:h-56 rounded-full sp-splash-anim"
-            style={{
-              background: 'radial-gradient(circle, rgba(16, 185, 129, 0.52), transparent 70%)',
-              filter: 'blur(64px)',
-              animation: 'spAuroraEmerald 1.65s cubic-bezier(0.16, 1, 0.3, 1) 120ms forwards',
-            }}
-          />
-          <div
-            className="absolute w-56 h-56 sm:w-72 sm:h-72 rounded-full sp-splash-anim"
-            style={{
-              background: 'radial-gradient(circle, rgba(255, 255, 255, 0.14) 0%, rgba(251, 191, 36, 0.12) 38%, transparent 72%)',
-              filter: 'blur(42px)',
-              animation: 'spCoreFlash 1.5s cubic-bezier(0.16, 1, 0.3, 1) 180ms forwards',
-            }}
-          />
-        </div>
-      ) : (
-        <div
-          className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-64 h-64 rounded-full pointer-events-none opacity-55"
-          style={{
-            background: 'radial-gradient(circle, rgba(251, 191, 36, 0.07) 0%, transparent 68%)',
-            filter: 'blur(48px)',
-          }}
-        />
-      )}
+      {/* Soft ambient glow */}
+      <div
+        className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-64 h-64 rounded-full pointer-events-none opacity-55"
+        style={{
+          background: 'radial-gradient(circle, rgba(251, 191, 36, 0.07) 0%, transparent 68%)',
+          filter: 'blur(48px)',
+        }}
+      />
 
       {/* Top Spacer */}
       <div className="h-4" aria-hidden="true" />
 
       {/* Center Stage */}
-      {isCinematicBoot ? (
-        <div className="relative z-10 w-full max-w-xl my-auto flex flex-col items-center justify-center text-center min-h-[300px] sm:min-h-[340px]">
-          {/* Beat 2: Multi-color fusion reveals "SCHOOL+" in center, then smoothly rises above the logo */}
+      <div className="relative z-10 w-full max-w-xl my-auto flex flex-col items-center text-center">
+        <div
+          className="relative mb-6 sm:mb-7 flex items-center justify-center sp-splash-anim"
+          style={{
+            animation: 'spLogoReveal 0.4s cubic-bezier(0.22, 1, 0.36, 1) forwards',
+          }}
+        >
           <div
-            className="sp-wordmark-rise-wrap absolute inset-x-0 top-1/2 -translate-y-1/2 flex items-center justify-center pointer-events-none z-20"
+            className="sp-splash-anim"
+            style={{ animation: 'spHeroFloat 4.2s ease-in-out infinite' }}
           >
-            <div
-              className="inline-flex items-center justify-center gap-0.5 sm:gap-1"
-              style={{
-                animation: 'spWordmarkRise 620ms cubic-bezier(0.22, 1, 0.36, 1) 1060ms forwards',
-              }}
-            >
-              {SCHOOL_LETTERS.map((ch, idx) => (
-                <span
-                  key={`${ch}-${idx}`}
-                  className="sp-splash-anim inline-block text-4xl sm:text-6xl font-black tracking-tight bg-gradient-to-b from-white via-slate-100 to-slate-300 bg-clip-text text-transparent drop-shadow-[0_6px_24px_rgba(255,255,255,0.22)]"
-                  style={{
-                    opacity: 0,
-                    animation: `spWordCharIn 420ms cubic-bezier(0.16, 1, 0.3, 1) ${360 + idx * 55}ms forwards`,
-                  }}
-                >
-                  {ch}
-                </span>
-              ))}
-              <span
-                className="sp-splash-anim inline-flex items-center justify-center w-9 h-9 sm:w-12 sm:h-12 ml-1.5 rounded-xl bg-gradient-to-br from-amber-300 via-amber-400 to-orange-500 text-slate-950 text-3xl sm:text-4xl font-black leading-none shadow-[0_0_28px_rgba(245,158,11,0.5)]"
-                style={{
-                  opacity: 0,
-                  animation: 'spWordPlusPop 480ms cubic-bezier(0.16, 1, 0.3, 1) 700ms forwards',
-                }}
-              >
-                +
-              </span>
-            </div>
-          </div>
-
-          {/* Beat 3: App Logo enters center after SCHOOL+ rises upward */}
-          <div className="relative z-10 mt-10 sm:mt-12 flex flex-col items-center">
-            <div
-              className="sp-splash-anim flex items-center justify-center"
-              style={{
-                opacity: 0,
-                animation: 'spCenterLogoIn 640ms cubic-bezier(0.16, 1, 0.3, 1) 1320ms forwards',
-              }}
-            >
-              <div
-                className="sp-splash-anim"
-                style={{ animation: 'spHeroFloat 4.2s ease-in-out 2s infinite' }}
-              >
-                {renderLogoVisual('w-36 h-36 sm:w-48 sm:h-48')}
-              </div>
-            </div>
-
-            {showSecondarySchoolName && (
-              <p
-                className="sp-splash-anim mt-4 max-w-sm px-4 text-sm sm:text-lg font-extrabold tracking-[0.04em] text-slate-200/95"
-                style={{
-                  opacity: 0,
-                  textWrap: 'balance',
-                  animation: 'spCenterMetaIn 520ms cubic-bezier(0.16, 1, 0.3, 1) 1580ms forwards',
-                }}
-              >
-                {resolvedSchool.name}
-              </p>
-            )}
-
-            {/* Minimal Hairline Progress Track */}
-            <div
-              className="sp-splash-anim w-44 sm:w-52 mt-5"
-              style={{
-                opacity: 0,
-                animation: 'spCenterMetaIn 450ms cubic-bezier(0.16, 1, 0.3, 1) 1480ms forwards',
-              }}
-            >
-              <div className="w-full h-[2px] bg-white/10 rounded-full overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-gradient-to-r from-indigo-400 via-cyan-300 to-amber-400 transition-[width] duration-75"
-                  style={{ width: `${progress}%` }}
-                />
-              </div>
-            </div>
+            {renderLogoVisual(hasCustomSchoolAvatar ? 'w-40 h-40 sm:w-48 sm:h-48' : 'w-44 h-44 sm:w-56 sm:h-56')}
           </div>
         </div>
-      ) : (
-        /* Existing Loader for Video / to_app / to_website Transitions (Unchanged) */
-        <div className="relative z-10 w-full max-w-xl my-auto flex flex-col items-center text-center">
-          {hasActiveVideo && (
-            <div className="relative w-full max-w-[320px] aspect-video rounded-2xl overflow-hidden border border-white/15 shadow-[0_24px_60px_rgba(0,0,0,0.65)] bg-black mb-6">
-              <video
-                src={getOptimizedVideoUrl(resolvedVideoUrl)}
-                autoPlay
-                muted={isVideoMuted}
-                loop
-                playsInline
-                onError={() => setVideoFailed(true)}
-                className="w-full h-full object-cover"
-              />
-              <button
-                type="button"
-                onClick={() => setIsVideoMuted((prev) => !prev)}
-                className="absolute bottom-2.5 right-2.5 z-20 p-2 rounded-full bg-black/65 hover:bg-black/80 text-white border border-white/20 backdrop-blur-md transition-all active:scale-95"
-                title={isVideoMuted ? 'Unmute Video' : 'Mute Video'}
-              >
-                {isVideoMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-              </button>
-            </div>
-          )}
 
-          {!hasActiveVideo && (
-            <div
-              className="relative mb-6 sm:mb-7 flex items-center justify-center sp-splash-anim"
-              style={{
-                animation: 'spLogoReveal 0.4s cubic-bezier(0.22, 1, 0.36, 1) forwards',
-              }}
-            >
-              <div
-                className="sp-splash-anim"
-                style={{ animation: 'spHeroFloat 4.2s ease-in-out infinite' }}
-              >
-                {renderLogoVisual(hasCustomSchoolAvatar ? 'w-40 h-40 sm:w-48 sm:h-48' : 'w-44 h-44 sm:w-56 sm:h-56')}
-              </div>
-            </div>
-          )}
-
-          <div className="px-4 max-w-lg min-h-[3.5rem] sm:min-h-[4.25rem] flex flex-col items-center justify-center">
-            <h1 className="text-xl sm:text-3xl font-black tracking-[0.04em] leading-tight" style={{ textWrap: 'balance' }}>
-              <TypewriterSchoolTitle
-                text={displayTitle}
-                textClassName="bg-gradient-to-b from-white via-slate-100 to-amber-200 bg-clip-text text-transparent drop-shadow-[0_4px_22px_rgba(251,191,36,0.22)]"
-                caretClassName="bg-amber-300"
-                onTypingComplete={() => setTypingCompleted(true)}
-              />
-            </h1>
-            <div
-              className="w-16 h-[1.5px] mt-2.5 rounded-full bg-gradient-to-r from-transparent via-amber-400/75 to-transparent origin-center sp-splash-anim"
-              style={{
-                opacity: 0,
-                animation: `spCreditHairlineFlow 680ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 180 : 100}ms forwards`,
-              }}
+        <div className="px-4 max-w-lg min-h-[3.5rem] sm:min-h-[4.25rem] flex flex-col items-center justify-center">
+          <h1 className="text-xl sm:text-3xl font-black tracking-[0.04em] leading-tight" style={{ textWrap: 'balance' }}>
+            <TypewriterSchoolTitle
+              text={displayTitle}
+              textClassName="bg-gradient-to-b from-white via-slate-100 to-amber-200 bg-clip-text text-transparent drop-shadow-[0_4px_22px_rgba(251,191,36,0.22)]"
+              caretClassName="bg-amber-300"
+              onTypingComplete={() => setTypingCompleted(true)}
             />
-          </div>
-
-          <div className="w-48 sm:w-56 mt-6">
-            <div className="w-full h-[2.5px] bg-white/10 rounded-full overflow-hidden">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-sky-400 via-amber-300 to-amber-400 transition-[width] duration-75"
-                style={{ width: `${progress}%` }}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Footer: Preview Controls OR Beat 4 "DEVELOPED BY NADIM ANWAR" Signature */}
-      {isPreview ? (
-        <div className="relative z-10 w-full max-w-sm space-y-2 px-3 pb-2">
-          <button
-            type="button"
-            onClick={toggleOledTheme}
-            className="w-full rounded-xl border border-amber-400/35 bg-white/5 hover:bg-white/10 py-2 text-[11px] font-bold text-amber-300 cursor-pointer transition-colors"
-          >
-            Theme: {useOledBlack ? 'Pure OLED Black (#000000)' : 'Deep Navy Slate'} (Tap to Switch)
-          </button>
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={onBack}
-              className="flex-1 rounded-xl border border-white/15 bg-white/5 py-2.5 text-xs font-black text-slate-200 active:scale-95 transition-transform cursor-pointer"
-            >
-              ← Back
-            </button>
-            <button
-              type="button"
-              onClick={onApply}
-              className="flex-1 rounded-xl bg-gradient-to-r from-amber-500 to-indigo-600 py-2.5 text-xs font-black text-white shadow-lg active:scale-95 transition-transform cursor-pointer"
-            >
-              ✓ Apply
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="relative z-10 min-h-[2.75rem] flex flex-col items-center justify-center text-center pt-2">
+          </h1>
           <div
-            className="w-20 h-[1px] mb-1.5 bg-gradient-to-r from-transparent via-amber-400/80 to-transparent origin-center sp-splash-anim"
+            className="w-16 h-[1.5px] mt-2.5 rounded-full bg-gradient-to-r from-transparent via-amber-400/75 to-transparent origin-center sp-splash-anim"
             style={{
               opacity: 0,
-              animation: `spCreditHairlineFlow 680ms cubic-bezier(0.16, 1, 0.3, 1) ${
-                isCinematicBoot ? 1860 : isBootMode ? 100 : 40
-              }ms forwards`,
+              animation: `spCreditHairlineFlow 680ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 180 : 100}ms forwards`,
             }}
           />
-          <div className="inline-flex items-center justify-center gap-[0.45em] whitespace-nowrap">
-            <span
-              className="text-[7px] sm:text-[8px] font-bold tracking-[0.24em] uppercase text-slate-400 sp-splash-anim"
-              style={{
-                opacity: 0,
-                animation: `spCreditPrefixReveal 700ms cubic-bezier(0.16, 1, 0.3, 1) ${
-                  isCinematicBoot ? 1980 : isBootMode ? 180 : 100
-                }ms forwards`,
-              }}
-            >
-              DEVELOPED BY
+        </div>
+      </div>
+
+      {/* Bottom Progress Indicator + Footer */}
+      <div className="relative z-10 w-full flex flex-col items-center gap-4 pb-[env(safe-area-inset-bottom,0px)]">
+        <div className="flex flex-col items-center gap-2" role="status" aria-live="polite">
+          <div className="inline-flex items-center gap-2 text-[11px] font-medium tracking-wide text-slate-300/75">
+            <span className="inline-flex items-end gap-[2.5px] h-3" aria-hidden="true">
+              <span className="w-[2px] h-full rounded-full bg-amber-300/90 animate-pulse" />
+              <span className="w-[2px] h-2/3 rounded-full bg-amber-300/75 animate-pulse" />
+              <span className="w-[2px] h-full rounded-full bg-amber-300/90 animate-pulse" />
             </span>
-            <span className="inline-flex items-center gap-[0.36em] text-[9px] sm:text-[11px] font-black tracking-[0.18em] uppercase">
-              <span
-                className="inline-block text-slate-100 drop-shadow-[0_2px_8px_rgba(255,255,255,0.2)] sp-splash-anim"
-                style={{
-                  opacity: 0,
-                  animation: `spCreditAuthorGlide 720ms cubic-bezier(0.16, 1, 0.3, 1) ${
-                    isCinematicBoot ? 2100 : isBootMode ? 300 : 180
-                  }ms forwards`,
-                }}
-              >
-                NADIM
-              </span>
-              <span
-                className="inline-block sp-splash-gold sp-splash-anim"
-                style={{
-                  opacity: 0,
-                  animation: `spCreditAuthorGlide 720ms cubic-bezier(0.16, 1, 0.3, 1) ${
-                    isCinematicBoot ? 2220 : isBootMode ? 420 : 280
-                  }ms forwards, spCreditGoldSweep 4.8s ease-in-out ${
-                    isCinematicBoot ? 2700 : isBootMode ? 1150 : 950
-                  }ms infinite`,
-                }}
-              >
-                ANWAR
-              </span>
-            </span>
+            <span>Opening app...</span>
+          </div>
+          <div className="w-40 sm:w-48 h-[2.5px] bg-white/10 rounded-full overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-sky-400 via-amber-300 to-amber-400 transition-[width] duration-75"
+              style={{ width: `${Math.max(4, progress)}%` }}
+            />
           </div>
         </div>
-      )}
+
+        {isPreview ? (
+          <div className="w-full max-w-sm space-y-2 px-3 pb-1">
+            <button
+              type="button"
+              onClick={toggleOledTheme}
+              className="w-full rounded-xl border border-amber-400/35 bg-white/5 hover:bg-white/10 py-2 text-[11px] font-bold text-amber-300 cursor-pointer transition-colors"
+            >
+              Theme: {useOledBlack ? 'Pure OLED Black (#000000)' : 'Deep Navy Slate'} (Tap to Switch)
+            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={onBack}
+                className="flex-1 rounded-xl border border-white/15 bg-white/5 py-2.5 text-xs font-black text-slate-200 active:scale-95 transition-transform cursor-pointer"
+              >
+                ← Back
+              </button>
+              <button
+                type="button"
+                onClick={onApply}
+                className="flex-1 rounded-xl bg-gradient-to-r from-amber-500 to-indigo-600 py-2.5 text-xs font-black text-white shadow-lg active:scale-95 transition-transform cursor-pointer"
+              >
+                ✓ Apply
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="min-h-[2.25rem] flex flex-col items-center justify-center text-center">
+            <div
+              className="w-20 h-[1px] mb-1.5 bg-gradient-to-r from-transparent via-amber-400/80 to-transparent origin-center sp-splash-anim"
+              style={{
+                opacity: 0,
+                animation: `spCreditHairlineFlow 680ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 100 : 40}ms forwards`,
+              }}
+            />
+            <div className="inline-flex items-center justify-center gap-[0.45em] whitespace-nowrap">
+              <span
+                className="text-[7px] sm:text-[8px] font-bold tracking-[0.24em] uppercase text-slate-400 sp-splash-anim"
+                style={{
+                  opacity: 0,
+                  animation: `spCreditPrefixReveal 700ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 180 : 100}ms forwards`,
+                }}
+              >
+                DEVELOPED BY
+              </span>
+              <span className="inline-flex items-center gap-[0.36em] text-[9px] sm:text-[11px] font-black tracking-[0.18em] uppercase">
+                {(() => {
+                  const rawDev = (resolvedSchool.developerName || 'NADIM ANWAR').trim();
+                  const parts = rawDev.split(/\s+/).filter(Boolean);
+                  const lead = parts.length > 1 ? parts.slice(0, -1).join(' ') : '';
+                  const tail = parts.length > 0 ? parts[parts.length - 1] : 'ANWAR';
+                  return (
+                    <>
+                      {lead && (
+                        <span
+                          className="inline-block text-slate-100 drop-shadow-[0_2px_8px_rgba(255,255,255,0.2)] sp-splash-anim"
+                          style={{
+                            opacity: 0,
+                            animation: `spCreditAuthorGlide 720ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 300 : 180}ms forwards`,
+                          }}
+                        >
+                          {lead}
+                        </span>
+                      )}
+                      <span
+                        className="inline-block sp-splash-gold sp-splash-anim"
+                        style={{
+                          opacity: 0,
+                          animation: `spCreditAuthorGlide 720ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 420 : 280}ms forwards, spCreditGoldSweep 4.8s ease-in-out ${isBootMode ? 1150 : 950}ms infinite`,
+                        }}
+                      >
+                        {tail}
+                      </span>
+                    </>
+                  );
+                })()}
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 
   if (!isPreview && typeof document !== 'undefined' && document.body) {
-    return createPortal(splashNode, document.body);
+    return createPortal(loadingScreenNode, document.body);
   }
 
-  return splashNode;
+  return loadingScreenNode;
 };
 
 export default AppLoadingScreen;

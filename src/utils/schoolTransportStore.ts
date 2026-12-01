@@ -524,24 +524,25 @@ export async function saveStudentStopLocationPin(
     }
   } catch {}
 
-  // Link to matching Route Stop so Driver Auto-Checkpoints & Map immediately reflect it
+  // Link to matching Route Stop only if student is assigned to a Bus/Route (do not pollute Route 1 for Home-only pins)
   const stopLabel = normalizedPin.busStop || `${normalizedPin.studentName.split(" ")[0]} Stop`;
   const routes = getLocalRoutes(schoolId);
   const routeLow = (normalizedPin.busRoute || "").toLowerCase();
   const busNumLow = (normalizedPin.busNumber || "").toLowerCase();
   const matchedRoute =
-    routes.find((r) => options?.busId && (r.busId === options.busId || r.id === options.busId)) ||
-    routes.find(
-      (r) =>
-        (routeLow &&
-          (r.routeName.toLowerCase() === routeLow ||
-            r.routeName.toLowerCase().includes(routeLow) ||
-            routeLow.includes(r.routeName.toLowerCase()))) ||
-        (busNumLow &&
-          (r.busNumber.toLowerCase() === busNumLow ||
-            r.busNumber.toLowerCase().includes(busNumLow)))
-    ) ||
-    routes[0];
+    options?.busId || routeLow || busNumLow
+      ? routes.find((r) => options?.busId && (r.busId === options.busId || r.id === options.busId)) ||
+        routes.find(
+          (r) =>
+            (routeLow &&
+              (r.routeName.toLowerCase() === routeLow ||
+                r.routeName.toLowerCase().includes(routeLow) ||
+                routeLow.includes(r.routeName.toLowerCase()))) ||
+            (busNumLow &&
+              (r.busNumber.toLowerCase() === busNumLow ||
+                r.busNumber.toLowerCase().includes(busNumLow)))
+        )
+      : undefined;
 
   if (matchedRoute && stopLabel) {
     await updateRouteStopCoordinate(

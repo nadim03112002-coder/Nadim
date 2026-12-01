@@ -8,6 +8,9 @@
  * - Files are served permanently via /api/telegram/file?fileId=... with CORS, Range requests & auto-refreshing file_path
  */
 
+import { doc, setDoc } from 'firebase/firestore';
+import { ref, set } from 'firebase/database';
+import { db, rtdb } from '../firebase';
 import { sbSetDocument } from './supabaseDbAdapter';
 import { authFetch, getFirebaseAuthHeaders } from '../utils/authFetch';
 
@@ -31,8 +34,9 @@ const STORAGE_CHAT_KEY = 'nst_telegram_storage_chat_id';
 export const TELEGRAM_MAX_FILE_SIZE_BYTES = Math.floor(19.5 * 1024 * 1024);
 // Vercel serverless functions cap request bodies at 4.5MB; files above 3.5MB use chunked staging -> Telegram.
 const SERVER_PROXY_SAFE_BYTES = Math.floor(3.5 * 1024 * 1024);
-const TELEGRAM_STAGE_CHUNK_BYTES = Math.floor(1.2 * 1024 * 1024);
+const TELEGRAM_STAGE_CHUNK_BYTES = 750 * 1024;
 const MEDIA_VAULT_CHUNK_BYTES = 512 * 1024;
+const FIREBASE_VAULT_CHUNK_BYTES = 480 * 1024;
 
 export interface TelegramUploadResult {
   url: string;
@@ -49,6 +53,7 @@ export interface UploadOptions {
   caption?: string;
   type?: 'image' | 'video' | 'audio' | 'pdf' | 'document';
   chatId?: string;
+  schoolId?: string;
   timeoutMs?: number;
   onProgress?: (percent: number) => void;
 }
@@ -177,7 +182,9 @@ export function resolveTelegramUrl(rawUrl: string): string {
     trimmed.startsWith('data:image/') ||
     trimmed.startsWith('data:video/') ||
     trimmed.startsWith('data:audio/') ||
-    trimmed.startsWith('data:application/pdf')
+    trimmed.startsWith('data:application/pdf') ||
+    trimmed.startsWith('fbmedia://') ||
+    trimmed.startsWith('rtdbmedia://')
   ) {
     return trimmed;
   }
@@ -241,7 +248,38 @@ export function handleTelegramImageError(
   onFinalFail?.();
 }
 
-function parseServerUploadError(status: number, data: any): string {
+interface ParsedUploadResponse {
+  data: any;
+  isHtml: boolean;
+  isEmpty: boolean;
+}
+
+function parseJsonResponseSafe(rawText: string, contentType?: string | null): ParsedUploadResponse {
+  const trimmed = String(rawText || '').trim();
+  const ct = String(contentType || '').toLowerCase();
+  const isHtmlByContent =
+    ct.includes('text/html') ||
+    ct.includes('application/xhtml') ||
+    /^(?:<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>])/i.test(trimmed);
+  if (!trimmed) {
+    return { data: null, isHtml: isHtmlByContent, isEmpty: true };
+  }
+  try {
+    const data = JSON.parse(trimmed);
+    return { data, isHtml: false, isEmpty: false };
+  } catch {
+    return { data: null, isHtml: isHtmlByContent, isEmpty: false };
+  }
+}
+
+function parseServerUploadError(
+  status: number,
+  data: any,
+  meta?: { isHtml?: boolean; isEmpty?: boolean }
+): string {
+  if (status === 401) {
+    return data?.error || 'Upload ke liye login session zaroori hai. Kripya dobara login karke try karein.';
+  }
   if (status === 413) {
     return data?.error || 'File size limit se badi hai (Vercel limit 4.5MB / Telegram 19.5MB). Kripya chhoti file ya compressed media upload karein.';
   }
@@ -254,7 +292,19 @@ function parseServerUploadError(status: number, data: any): string {
   if (status >= 500 && !data?.error && !data?.description) {
     return `Telegram storage server error (${status}). Vercel Env variables aur deployment check karein.`;
   }
-  return data?.error || data?.description || `Upload server error (${status})`;
+  if (data?.error || data?.description) {
+    return data.error || data.description;
+  }
+  if (status >= 200 && status < 300) {
+    if (meta?.isHtml) {
+      return 'Upload API (/api/telegram/upload) ne JSON ke bajaye HTML response (200) bheja. Kripya server proxy ya deployment check karein.';
+    }
+    if (meta?.isEmpty) {
+      return 'Upload server ne khali response (200) bheja. Kripya dobara try karein.';
+    }
+    return 'Upload server se valid file response nahi mila (200). Kripya server logs ya chhota video try karein.';
+  }
+  return `Upload server error (${status})`;
 }
 
 /**
@@ -267,88 +317,117 @@ async function uploadViaServerProxyOnce(
   targetChatId: string,
   fallbackChatIds: string[],
   timeoutMs: number,
-  opts: UploadOptions = {}
+  opts: UploadOptions = {},
+  forceTokenRefresh = false
 ): Promise<TelegramUploadResult> {
   const mimeType = blob.type || 'application/octet-stream';
   const fallbacksHeader = fallbackChatIds.join(',');
-  const authHeaders = await getFirebaseAuthHeaders({}, { allowAnonymous: true });
+  const authHeaders = await getFirebaseAuthHeaders(
+    {},
+    { allowAnonymous: true, forceRefresh: forceTokenRefresh }
+  );
 
   if (typeof XMLHttpRequest !== 'undefined') {
-    return new Promise<TelegramUploadResult>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.timeout = timeoutMs;
+    const sendXhr = (hdrs: Record<string, string>) =>
+      new Promise<TelegramUploadResult>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.timeout = timeoutMs;
 
-      if (opts.onProgress) opts.onProgress(15);
+        if (opts.onProgress) opts.onProgress(15);
 
-      if (xhr.upload && opts.onProgress) {
-        xhr.upload.onprogress = (evt) => {
-          if (evt.lengthComputable && evt.total > 0) {
-            const pct = Math.min(92, Math.max(18, Math.round((evt.loaded / evt.total) * 92)));
-            opts.onProgress!(pct);
+        if (xhr.upload && opts.onProgress) {
+          xhr.upload.onprogress = (evt) => {
+            if (evt.lengthComputable && evt.total > 0) {
+              const pct = Math.min(92, Math.max(18, Math.round((evt.loaded / evt.total) * 92)));
+              opts.onProgress!(pct);
+            }
+          };
+        }
+
+        xhr.onload = () => {
+          const parsed = parseJsonResponseSafe(
+            xhr.responseText,
+            xhr.getResponseHeader('content-type')
+          );
+          const data = parsed.data;
+
+          if (xhr.status >= 200 && xhr.status < 300 && data?.ok && data?.fileId) {
+            if (data.storage === 'vault') {
+              console.warn('[TelegramStorage] Fallback vault used:', data.telegramFallbackReason || 'unknown');
+            }
+            const permanentUrl = data.url || buildPermanentTelegramUrl(data.fileId, data.fileName || fileName);
+            cacheUploadedMediaPreview(permanentUrl, blob);
+            if (opts.onProgress) opts.onProgress(100);
+            resolve({
+              url: permanentUrl,
+              directUrl: permanentUrl,
+              fileId: data.fileId,
+              fileName: data.fileName || fileName,
+              fileSize: data.fileSize || blob.size,
+              mimeType: data.mimeType || mimeType,
+              storage: data.storage || 'telegram',
+            });
+          } else {
+            const err: any = new Error(parseServerUploadError(xhr.status, data, parsed));
+            err.status = xhr.status;
+            if (data?.retryAfter) err.retryAfter = Number(data.retryAfter);
+            if (xhr.status >= 200 && xhr.status < 300 && (parsed.isHtml || parsed.isEmpty || !data)) {
+              err.invalidProxyResponse = true;
+              err.transient = true;
+            }
+            reject(err);
           }
         };
-      }
 
-      xhr.onload = () => {
-        let data: any = null;
-        try {
-          data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
-        } catch {}
-
-        if (xhr.status >= 200 && xhr.status < 300 && data?.ok && data?.fileId) {
-          if (data.storage === 'vault') {
-            console.warn('[TelegramStorage] Fallback vault used:', data.telegramFallbackReason || 'unknown');
-          }
-          const permanentUrl = data.url || buildPermanentTelegramUrl(data.fileId, data.fileName || fileName);
-          cacheUploadedMediaPreview(permanentUrl, blob);
-          if (opts.onProgress) opts.onProgress(100);
-          resolve({
-            url: permanentUrl,
-            directUrl: permanentUrl,
-            fileId: data.fileId,
-            fileName: data.fileName || fileName,
-            fileSize: data.fileSize || blob.size,
-            mimeType: data.mimeType || mimeType,
-            storage: data.storage || 'telegram',
-          });
-        } else {
-          const err: any = new Error(parseServerUploadError(xhr.status, data));
-          err.status = xhr.status;
-          if (data?.retryAfter) err.retryAfter = Number(data.retryAfter);
+        xhr.onerror = () => {
+          const err: any = new Error('Storage server se sampark nahi ho saka. Kripya apna internet connection check karein.');
+          err.transient = true;
           reject(err);
+        };
+
+        xhr.ontimeout = () => {
+          const err: any = new Error(`Upload time limit exceed ho gaya (${Math.round(timeoutMs / 1000)}s). Internet slow hai.`);
+          err.transient = true;
+          reject(err);
+        };
+
+        xhr.open('POST', '/api/telegram/upload', true);
+        xhr.setRequestHeader('Accept', 'application/json');
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        xhr.setRequestHeader('X-File-Name', encodeURIComponent(fileName));
+        xhr.setRequestHeader('X-Mime-Type', mimeType);
+        if (hdrs.Authorization) {
+          xhr.setRequestHeader('Authorization', hdrs.Authorization);
         }
-      };
+        if (targetChatId) {
+          xhr.setRequestHeader('X-Chat-Id', targetChatId);
+        }
+        if (fallbacksHeader) {
+          xhr.setRequestHeader('X-Chat-Fallbacks', fallbacksHeader);
+        }
+        if (opts.schoolId) {
+          xhr.setRequestHeader('X-School-Id', opts.schoolId);
+        }
+        if (opts.caption) {
+          xhr.setRequestHeader('X-Caption', encodeURIComponent(opts.caption));
+        }
+        xhr.send(blob);
+      });
 
-      xhr.onerror = () => {
-        const err: any = new Error('Storage server se sampark nahi ho saka. Kripya apna internet connection check karein.');
-        err.transient = true;
-        reject(err);
-      };
-
-      xhr.ontimeout = () => {
-        const err: any = new Error(`Upload time limit exceed ho gaya (${Math.round(timeoutMs / 1000)}s). Internet slow hai.`);
-        err.transient = true;
-        reject(err);
-      };
-
-      xhr.open('POST', '/api/telegram/upload', true);
-      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-      xhr.setRequestHeader('X-File-Name', encodeURIComponent(fileName));
-      xhr.setRequestHeader('X-Mime-Type', mimeType);
-      if (authHeaders.Authorization) {
-        xhr.setRequestHeader('Authorization', authHeaders.Authorization);
+    try {
+      return await sendXhr(authHeaders);
+    } catch (err: any) {
+      if (err?.status === 401 && !forceTokenRefresh) {
+        const refreshedHeaders = await getFirebaseAuthHeaders(
+          {},
+          { allowAnonymous: true, forceRefresh: true }
+        );
+        if (refreshedHeaders.Authorization && refreshedHeaders.Authorization !== authHeaders.Authorization) {
+          return await sendXhr(refreshedHeaders);
+        }
       }
-      if (targetChatId) {
-        xhr.setRequestHeader('X-Chat-Id', targetChatId);
-      }
-      if (fallbacksHeader) {
-        xhr.setRequestHeader('X-Chat-Fallbacks', fallbacksHeader);
-      }
-      if (opts.caption) {
-        xhr.setRequestHeader('X-Caption', encodeURIComponent(opts.caption));
-      }
-      xhr.send(blob);
-    });
+      throw err;
+    }
   }
 
   // Fetch fallback for headless/worker environments
@@ -357,32 +436,48 @@ async function uploadViaServerProxyOnce(
   try {
     const headers: Record<string, string> = {
       ...authHeaders,
+      Accept: 'application/json',
       'Content-Type': 'application/octet-stream',
       'X-File-Name': encodeURIComponent(fileName),
       'X-Mime-Type': mimeType,
     };
     if (targetChatId) headers['X-Chat-Id'] = targetChatId;
     if (fallbacksHeader) headers['X-Chat-Fallbacks'] = fallbacksHeader;
+    if (opts.schoolId) headers['X-School-Id'] = opts.schoolId;
     if (opts.caption) headers['X-Caption'] = encodeURIComponent(opts.caption);
 
     const res = await fetch('/api/telegram/upload', {
       method: 'POST',
       headers,
       body: blob,
+      cache: 'no-store',
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
 
     const rawText = await res.text();
-    let data: any = null;
-    try {
-      data = rawText ? JSON.parse(rawText) : null;
-    } catch {}
+    const parsed = parseJsonResponseSafe(rawText, res.headers.get('content-type'));
+    const data = parsed.data;
 
     if (!res.ok || !data?.ok || !data?.fileId) {
-      const err: any = new Error(parseServerUploadError(res.status, data));
+      if (res.status === 401 && !forceTokenRefresh) {
+        return await uploadViaServerProxyOnce(
+          blob,
+          fileName,
+          targetChatId,
+          fallbackChatIds,
+          timeoutMs,
+          opts,
+          true
+        );
+      }
+      const err: any = new Error(parseServerUploadError(res.status, data, parsed));
       err.status = res.status;
       if (data?.retryAfter) err.retryAfter = Number(data.retryAfter);
+      if (res.ok && (parsed.isHtml || parsed.isEmpty || !data)) {
+        err.invalidProxyResponse = true;
+        err.transient = true;
+      }
       throw err;
     }
 
@@ -446,6 +541,7 @@ async function uploadToSupabaseMediaVault(
         encoding: 'base64',
         data: b64,
         createdAt,
+        ...(opts.schoolId ? { schoolId: opts.schoolId } : {}),
       },
       false
     );
@@ -462,6 +558,7 @@ async function uploadToSupabaseMediaVault(
       fileName,
       fileSize: blob.size,
       mimeType,
+      storage: 'vault',
     };
   }
 
@@ -477,7 +574,11 @@ async function uploadToSupabaseMediaVault(
         const b64 = await blobSliceToBase64(blob.slice(start, end));
         const ok = await sbSetDocument(
           `media_vault/${mediaId}/chunk_${idx}`,
-          { index: idx, data: b64 },
+          {
+            index: idx,
+            data: b64,
+            ...(opts.schoolId ? { schoolId: opts.schoolId } : {}),
+          },
           false
         );
         if (ok) {
@@ -506,6 +607,7 @@ async function uploadToSupabaseMediaVault(
       chunkSize: MEDIA_VAULT_CHUNK_BYTES,
       encoding: 'base64',
       createdAt,
+      ...(opts.schoolId ? { schoolId: opts.schoolId } : {}),
     },
     false
   );
@@ -523,11 +625,184 @@ async function uploadToSupabaseMediaVault(
     fileName,
     fileSize: blob.size,
     mimeType,
+    storage: 'vault',
   };
 }
 
+async function uploadToFirebaseMediaVault(
+  blob: Blob,
+  fileName: string,
+  opts: UploadOptions = {}
+): Promise<TelegramUploadResult> {
+  const cleanSchoolId = String(opts.schoolId || '').trim().replace(/[/$#[\]]/g, '_');
+  if (!cleanSchoolId) {
+    throw new Error('School ID missing for Firebase Media Vault fallback');
+  }
+  const mimeType = blob.type || 'application/octet-stream';
+  const mediaId = `mv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  const createdAt = new Date().toISOString();
+  const chunkCount = Math.max(1, Math.ceil(blob.size / FIREBASE_VAULT_CHUNK_BYTES));
+
+  if (opts.onProgress) opts.onProgress(20);
+
+  // Prepare chunks once so Firestore -> RTDB fallback can reuse them seamlessly
+  const encodedChunks: string[] = [];
+  for (let idx = 0; idx < chunkCount; idx++) {
+    const start = idx * FIREBASE_VAULT_CHUNK_BYTES;
+    const end = Math.min(blob.size, start + FIREBASE_VAULT_CHUNK_BYTES);
+    encodedChunks.push(await blobSliceToBase64(blob.slice(start, end)));
+    if (opts.onProgress) {
+      const pct = Math.min(48, Math.max(22, Math.round(20 + ((idx + 1) / chunkCount) * 28)));
+      opts.onProgress(pct);
+    }
+  }
+
+  // 1. Primary: Firestore schools/{schoolId}/media_vault/{mediaId} (+ __c{idx} docs)
+  if (db) {
+    try {
+      if (encodedChunks.length === 1) {
+        await setDoc(doc(db, `schools/${cleanSchoolId}/media_vault/${mediaId}`), {
+          mediaId,
+          schoolId: cleanSchoolId,
+          fileName,
+          mimeType,
+          fileSize: blob.size,
+          chunkCount: 1,
+          chunkSize: blob.size,
+          encoding: 'base64',
+          data: encodedChunks[0],
+          createdAt,
+        });
+      } else {
+        for (let i = 0; i < encodedChunks.length; i += 2) {
+          const batchIndices = i + 1 < encodedChunks.length ? [i, i + 1] : [i];
+          await Promise.all(
+            batchIndices.map((idx) =>
+              setDoc(doc(db, `schools/${cleanSchoolId}/media_vault/${mediaId}__c${idx}`), {
+                mediaId,
+                schoolId: cleanSchoolId,
+                index: idx,
+                data: encodedChunks[idx],
+              })
+            )
+          );
+          if (opts.onProgress) {
+            const done = Math.min(encodedChunks.length, i + batchIndices.length);
+            const pct = Math.min(94, Math.max(50, Math.round(50 + (done / encodedChunks.length) * 44)));
+            opts.onProgress(pct);
+          }
+        }
+        await setDoc(doc(db, `schools/${cleanSchoolId}/media_vault/${mediaId}`), {
+          mediaId,
+          schoolId: cleanSchoolId,
+          fileName,
+          mimeType,
+          fileSize: blob.size,
+          chunkCount: encodedChunks.length,
+          chunkSize: FIREBASE_VAULT_CHUNK_BYTES,
+          encoding: 'base64',
+          createdAt,
+        });
+      }
+
+      const permanentUrl = `fbmedia://${encodeURIComponent(cleanSchoolId)}/${encodeURIComponent(mediaId)}?name=${encodeURIComponent(fileName)}`;
+      cacheUploadedMediaPreview(permanentUrl, blob);
+      if (opts.onProgress) opts.onProgress(100);
+      return {
+        url: permanentUrl,
+        directUrl: permanentUrl,
+        fileId: mediaId,
+        fileName,
+        fileSize: blob.size,
+        mimeType,
+        storage: 'vault',
+      };
+    } catch (fsErr) {
+      console.warn('[TelegramStorage] Firestore media vault attempt failed:', fsErr);
+    }
+  }
+
+  // 2. Secondary: Firebase Realtime Database schools/{schoolId}/media_vault/{mediaId}
+  if (rtdb) {
+    try {
+      if (encodedChunks.length === 1) {
+        await set(ref(rtdb, `schools/${cleanSchoolId}/media_vault/${mediaId}`), {
+          mediaId,
+          schoolId: cleanSchoolId,
+          fileName,
+          mimeType,
+          fileSize: blob.size,
+          chunkCount: 1,
+          chunkSize: blob.size,
+          encoding: 'base64',
+          data: encodedChunks[0],
+          createdAt,
+        });
+      } else {
+        for (let i = 0; i < encodedChunks.length; i += 2) {
+          const batchIndices = i + 1 < encodedChunks.length ? [i, i + 1] : [i];
+          await Promise.all(
+            batchIndices.map((idx) =>
+              set(ref(rtdb, `schools/${cleanSchoolId}/media_vault/${mediaId}/chunks/${idx}`), {
+                index: idx,
+                data: encodedChunks[idx],
+              })
+            )
+          );
+          if (opts.onProgress) {
+            const done = Math.min(encodedChunks.length, i + batchIndices.length);
+            const pct = Math.min(94, Math.max(50, Math.round(50 + (done / encodedChunks.length) * 44)));
+            opts.onProgress(pct);
+          }
+        }
+        await set(ref(rtdb, `schools/${cleanSchoolId}/media_vault/${mediaId}/meta`), {
+          mediaId,
+          schoolId: cleanSchoolId,
+          fileName,
+          mimeType,
+          fileSize: blob.size,
+          chunkCount: encodedChunks.length,
+          chunkSize: FIREBASE_VAULT_CHUNK_BYTES,
+          encoding: 'base64',
+          createdAt,
+        });
+      }
+
+      const permanentUrl = `rtdbmedia://${encodeURIComponent(cleanSchoolId)}/${encodeURIComponent(mediaId)}?name=${encodeURIComponent(fileName)}`;
+      cacheUploadedMediaPreview(permanentUrl, blob);
+      if (opts.onProgress) opts.onProgress(100);
+      return {
+        url: permanentUrl,
+        directUrl: permanentUrl,
+        fileId: mediaId,
+        fileName,
+        fileSize: blob.size,
+        mimeType,
+        storage: 'vault',
+      };
+    } catch (rtdbErr) {
+      console.warn('[TelegramStorage] RTDB media vault attempt failed:', rtdbErr);
+    }
+  }
+
+  throw new Error('Firebase Media Vault upload failed');
+}
+
+async function uploadToCloudVaultFallbacks(
+  blob: Blob,
+  fileName: string,
+  opts: UploadOptions = {}
+): Promise<TelegramUploadResult> {
+  try {
+    return await uploadToSupabaseMediaVault(blob, fileName, opts);
+  } catch (sbErr) {
+    console.warn('[TelegramStorage] Supabase media vault fallback skipped:', sbErr);
+  }
+  return await uploadToFirebaseMediaVault(blob, fileName, opts);
+}
+
 /**
- * Uploads large files (3.5MB - 19.5MB) in <=1.2MB chunks to /api/telegram/stage-chunk
+ * Uploads large files (3.5MB - 19.5MB) in <=750KB chunks to /api/telegram/stage-chunk
  * and commits them directly to Telegram via /api/telegram/stage-commit (staging chunks are purged right away).
  */
 async function uploadViaChunkedTelegramStaging(
@@ -544,18 +819,21 @@ async function uploadViaChunkedTelegramStaging(
 
   if (opts.onProgress) opts.onProgress(12);
 
-  for (let i = 0; i < chunkCount; i += 2) {
-    const batch = i + 1 < chunkCount ? [i, i + 1] : [i];
-    await Promise.all(
-      batch.map(async (idx) => {
-        const start = idx * TELEGRAM_STAGE_CHUNK_BYTES;
-        const end = Math.min(blob.size, start + TELEGRAM_STAGE_CHUNK_BYTES);
-        const slice = blob.slice(start, end);
+  for (let idx = 0; idx < chunkCount; idx++) {
+    const start = idx * TELEGRAM_STAGE_CHUNK_BYTES;
+    const end = Math.min(blob.size, start + TELEGRAM_STAGE_CHUNK_BYTES);
+    const slice = blob.slice(start, end);
+
+    let lastChunkErr: any = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
         const res = await authFetch(
           '/api/telegram/stage-chunk',
           {
             method: 'POST',
+            cache: 'no-store',
             headers: {
+              Accept: 'application/json',
               'Content-Type': 'application/octet-stream',
               'X-Upload-Id': uploadId,
               'X-Chunk-Index': String(idx),
@@ -565,19 +843,44 @@ async function uploadViaChunkedTelegramStaging(
           },
           { allowAnonymous: true }
         );
-        if (!res.ok) {
-          const errData = await res.json().catch(() => null);
-          const err: any = new Error(errData?.error || `Chunk ${idx + 1} upload fail (${res.status})`);
+        const chunkText = await res.text();
+        const chunkParsed = parseJsonResponseSafe(chunkText, res.headers.get('content-type'));
+        const chunkData = chunkParsed.data;
+        if (!res.ok || !chunkData?.ok) {
+          const isInvalid200 = res.ok && (chunkParsed.isHtml || chunkParsed.isEmpty || !chunkData);
+          const msg = chunkData?.error
+            ? chunkData.error
+            : isInvalid200
+            ? parseServerUploadError(res.status, chunkData, chunkParsed)
+            : `Chunk ${idx + 1}/${chunkCount} upload fail (${res.status})`;
+          const err: any = new Error(msg);
           err.status = res.status;
+          if (isInvalid200) {
+            err.invalidProxyResponse = true;
+            err.transient = true;
+          }
           throw err;
         }
-        uploaded++;
-        if (opts.onProgress) {
-          const pct = Math.min(84, Math.max(15, Math.round(12 + (uploaded / chunkCount) * 72)));
-          opts.onProgress(pct);
+        lastChunkErr = null;
+        break;
+      } catch (err: any) {
+        lastChunkErr = err;
+        const st = Number(err?.status || 0);
+        const nonRetryable =
+          st === 400 || st === 401 || st === 403 || st === 413 || Boolean(err?.invalidProxyResponse);
+        if (nonRetryable || attempt === 2) {
+          throw err;
         }
-      })
-    );
+        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+      }
+    }
+    if (lastChunkErr) throw lastChunkErr;
+
+    uploaded++;
+    if (opts.onProgress) {
+      const pct = Math.min(84, Math.max(15, Math.round(12 + (uploaded / chunkCount) * 72)));
+      opts.onProgress(pct);
+    }
   }
 
   if (opts.onProgress) opts.onProgress(88);
@@ -586,7 +889,8 @@ async function uploadViaChunkedTelegramStaging(
     '/api/telegram/stage-commit',
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({
         uploadId,
         chunkCount,
@@ -595,17 +899,24 @@ async function uploadViaChunkedTelegramStaging(
         caption: opts.caption,
         chatId: targetChatId || undefined,
         fallbackChatIds,
+        schoolId: opts.schoolId || undefined,
         allowVaultFallback: true,
       }),
     },
     { allowAnonymous: true }
   );
 
-  const data = await commitRes.json().catch(() => null);
+  const commitText = await commitRes.text();
+  const commitParsed = parseJsonResponseSafe(commitText, commitRes.headers.get('content-type'));
+  const data = commitParsed.data;
   if (!commitRes.ok || !data?.ok || !data?.fileId) {
-    const err: any = new Error(parseServerUploadError(commitRes.status, data));
+    const err: any = new Error(parseServerUploadError(commitRes.status, data, commitParsed));
     err.status = commitRes.status;
     if (data?.retryAfter) err.retryAfter = Number(data.retryAfter);
+    if (commitRes.ok && (commitParsed.isHtml || commitParsed.isEmpty || !data)) {
+      err.invalidProxyResponse = true;
+      err.transient = true;
+    }
     throw err;
   }
 
@@ -635,13 +946,22 @@ async function uploadViaServerProxy(
   fallbackChatIds: string[],
   opts: UploadOptions = {}
 ): Promise<TelegramUploadResult> {
-  // Files > 3.5MB bypass Vercel's 4.5MB body cap by staging <=1.2MB chunks -> assembling on server -> saving to Telegram Cloud
+  // Files > 3.5MB bypass Vercel's 4.5MB body cap by staging 750KB chunks -> assembling on server -> saving to Telegram Cloud
   if (blob.size > SERVER_PROXY_SAFE_BYTES) {
     try {
       return await uploadViaChunkedTelegramStaging(blob, fileName, targetChatId, fallbackChatIds, opts);
-    } catch (stageErr) {
-      console.warn('[TelegramStorage] Chunked Telegram staging failed, trying Vault fallback:', stageErr);
-      return await uploadToSupabaseMediaVault(blob, fileName, opts);
+    } catch (stageErr: any) {
+      const st = Number(stageErr?.status || 0);
+      const nonFallback = st === 400 || st === 401 || st === 403 || st === 413;
+      if (nonFallback && !stageErr?.invalidProxyResponse) {
+        throw stageErr;
+      }
+      console.warn('[TelegramStorage] Chunked Telegram staging failed, trying Cloud Vault fallback:', stageErr);
+      try {
+        return await uploadToCloudVaultFallbacks(blob, fileName, opts);
+      } catch {
+        throw stageErr;
+      }
     }
   }
 
@@ -664,14 +984,14 @@ async function uploadViaServerProxy(
     }
 
     const isTransient = Boolean(err?.transient) || status === 502 || status === 504;
-    if (isTransient && blob.size <= 2 * 1024 * 1024) {
+    if (isTransient && !err?.invalidProxyResponse && blob.size <= 2 * 1024 * 1024) {
       await new Promise((r) => setTimeout(r, 450));
       try {
         return await uploadViaServerProxyOnce(blob, fileName, targetChatId, fallbackChatIds, timeoutMs, opts);
       } catch {}
     }
 
-    // Emergency 1% resilience fallback to Cloud Media Vault when Telegram server proxy is unreachable
+    // Emergency resilience fallback to Cloud Media Vault when Telegram server proxy is unreachable or returns HTML/invalid 200
     const shouldFallbackToVault =
       status === 429 ||
       status === 413 ||
@@ -679,11 +999,12 @@ async function uploadViaServerProxy(
       status === 502 ||
       status === 503 ||
       status === 504 ||
+      Boolean(err?.invalidProxyResponse) ||
       Boolean(err?.transient);
 
     if (shouldFallbackToVault) {
       try {
-        return await uploadToSupabaseMediaVault(blob, fileName, opts);
+        return await uploadToCloudVaultFallbacks(blob, fileName, opts);
       } catch (vaultErr) {
         console.warn('[TelegramStorage] Media vault fallback failed:', vaultErr);
       }
@@ -829,12 +1150,14 @@ export async function uploadVideoToTelegram(
   file: File | Blob,
   fileName?: string,
   caption = 'NSTA Video Lecture',
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  schoolId?: string
 ): Promise<string> {
   const result = await uploadToTelegramStorage(file, {
     fileName: fileName || (file instanceof File ? file.name : `video_${Date.now()}.mp4`),
     caption,
     type: 'video',
+    schoolId,
     onProgress,
   });
   return result.url;

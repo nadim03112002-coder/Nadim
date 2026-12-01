@@ -134,6 +134,7 @@ import {
 interface Props {
   school: School;
   currentUserRole: "ADMIN" | "TEACHER" | "STUDENT";
+  currentUserRoleTitle?: string;
   currentUserId: string;
   currentUserName: string;
   // Student context (when logged in as student)
@@ -355,6 +356,7 @@ function generateVoiceWavBlob(durationSec: number = 3, freq: number = 380): Blob
 export const NstaMessengerSuite: React.FC<Props> = ({
   school,
   currentUserRole = "STUDENT",
+  currentUserRoleTitle,
   currentUserId,
   currentUserName,
   student,
@@ -1733,6 +1735,13 @@ export const NstaMessengerSuite: React.FC<Props> = ({
           ? "Teacher"
           : "Student"),
       userRole: currentUserRole,
+      userRoleTitle:
+        currentUserRoleTitle ||
+        (currentUserRole === "ADMIN"
+          ? "School Admin"
+          : currentUserRole === "TEACHER"
+          ? "Teacher"
+          : "Student"),
       userPhoto: currentSenderPhoto || undefined,
       classId: student?.classId || activeClass?.id,
       className: student?.className || activeClass?.name,
@@ -1745,6 +1754,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
     currentUserId,
     currentUserName,
     currentUserRole,
+    currentUserRoleTitle,
     currentSenderPhoto,
     student?.classId,
     student?.className,
@@ -1903,7 +1913,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
               callType,
               targetIds: ["STAFF_ADMIN", "school_admin", "accountant_admin"],
               targetName: "School Administration",
-              targetSubtitle: school?.name || "Principal & Management Desk",
+              targetSubtitle: school?.name || "School Admin & Management Desk",
               targetAvatar: school?.logoUrl,
               threadContext: {
                 threadType: "TEACHER_CHAT",
@@ -1972,7 +1982,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
             callType,
             targetIds: ["STAFF_ADMIN", "school_admin", "accountant_admin"],
             targetName: school?.name || "School Official Desk",
-            targetSubtitle: "Principal / School Office",
+            targetSubtitle: "School Admin Desk",
             targetAvatar: school?.logoUrl,
             threadContext: {
               threadType: "SCHOOL_DESK",
@@ -2639,14 +2649,14 @@ export const NstaMessengerSuite: React.FC<Props> = ({
     } else {
       // TEACHER
       const myTeacherId = teacher?.id || currentUserId;
-      // 1. Principal / School Admin Desk
+      // 1. School Admin Desk
       const staffMsgs = teacherAdminBucket.filter((m) => !m.teacherId || m.teacherId === myTeacherId);
-      const staffSummary = summarize(staffMsgs, "Principal & School Management");
+      const staffSummary = summarize(staffMsgs, "Admin & School Management");
       items.push({
         key: "teacher_admin_desk",
         tab: "teacher",
-        title: "School Administration (Principal)",
-        subtitle: "Direct Staff Desk",
+        title: "School Administration",
+        subtitle: "Direct Admin Desk",
         avatarText: "🏫",
         avatarUrl: school?.logoUrl,
         avatarBg: "bg-blue-600",
@@ -2969,7 +2979,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
             visible: true,
             direction: callerIsSelf ? "outgoing" : "incoming",
             peerName: school?.name || "School Official Desk",
-            peerSubtitle: "Principal / School Office",
+            peerSubtitle: "School Admin Desk",
             peerAvatarUrl: school?.logoUrl,
             peerAvatarText: "🏫",
             peerAvatarBg: "bg-blue-600",
@@ -3146,7 +3156,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
             visible: true,
             direction: callerIsSelf ? "outgoing" : "incoming",
             peerName: "School Administration",
-            peerSubtitle: "Principal / Staff Desk",
+            peerSubtitle: "School Admin / Staff Desk",
             peerAvatarUrl: school?.logoUrl,
             peerAvatarText: "🏫",
             peerAvatarBg: "bg-blue-600",
@@ -3497,7 +3507,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
             callType,
             targetIds: ["STAFF_ADMIN", "school_admin", "accountant_admin"],
             targetName: school?.name || "School Official Desk",
-            targetSubtitle: "Principal / School Office",
+            targetSubtitle: "School Admin Desk",
             targetAvatar: school?.logoUrl,
             threadContext: {
               threadType: "SCHOOL_DESK",
@@ -3537,7 +3547,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
             callType,
             targetIds: ["STAFF_ADMIN", "school_admin", "accountant_admin"],
             targetName: "School Administration",
-            targetSubtitle: school?.name || "Principal & Management Desk",
+            targetSubtitle: school?.name || "School Admin & Management Desk",
             targetAvatar: school?.logoUrl,
             threadContext: {
               threadType: "TEACHER_CHAT",

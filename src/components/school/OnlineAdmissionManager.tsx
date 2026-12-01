@@ -64,7 +64,8 @@ import {
   startOnlineAdmissionRazorpayCheckout,
   type PublicRazorpayConfig,
 } from "../../utils/razorpayCheckout";
-import { getLocalRoutes } from "../../utils/schoolTransportStore";
+import { getLocalRoutes, saveStudentStopLocationPin } from "../../utils/schoolTransportStore";
+import { StudentStopLocationFields } from "./StudentStopLocationFields";
 import {
   formatCleanSessionName,
   parseSessionStartYear,
@@ -1266,6 +1267,9 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
   const [enrollApaarId, setEnrollApaarId] = useState("");
   const [enrollUsesBus, setEnrollUsesBus] = useState(false);
   const [enrollBusRoute, setEnrollBusRoute] = useState("");
+  const [enrollBusStop, setEnrollBusStop] = useState("");
+  const [enrollHomeLat, setEnrollHomeLat] = useState<number | undefined>(undefined);
+  const [enrollHomeLng, setEnrollHomeLng] = useState<number | undefined>(undefined);
   const [enrollBusFee, setEnrollBusFee] = useState(0);
   const [enrollSubmittedDocs, setEnrollSubmittedDocs] = useState<string[]>([]);
 
@@ -1743,6 +1747,9 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
     isSameAddress: true,
     usesBus: false,
     busRoute: "",
+    busStop: "",
+    homeLat: undefined as number | undefined,
+    homeLng: undefined as number | undefined,
     transportModeIfNo: "Guardian" as "Walking" | "Guardian",
     transportDistanceKm: "",
     siblingDetails: [] as Array<{ slNo: number; name: string; relation: string; className: string; rollNo?: string }>,
@@ -2064,6 +2071,9 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
       isSameAddress: src.isSameAddress !== undefined ? src.isSameAddress : true,
       usesBus: Boolean(src.usesBus),
       busRoute: src.busRoute || "",
+      busStop: (src as any).busStop || "",
+      homeLat: typeof src.homeLat === "number" ? src.homeLat : undefined,
+      homeLng: typeof src.homeLng === "number" ? src.homeLng : undefined,
       bankAccountName: src.bankAccountName || "",
       bankName: src.bankName || "",
       bankAccountNumber: src.bankAccountNumber || "",
@@ -2772,6 +2782,9 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
       previousTcDate: app.previousTcDate || "",
       usesBus: Boolean(app.usesBus),
       busRoute: app.busRoute || "",
+      busStop: app.busStop || "",
+      homeLat: typeof app.homeLat === "number" ? app.homeLat : undefined,
+      homeLng: typeof app.homeLng === "number" ? app.homeLng : undefined,
       busFee: Number(app.busFee || 0),
       transportModeIfNo: app.transportModeIfNo || "Guardian",
       transportDistanceKm: app.transportDistanceKm || "",
@@ -2892,6 +2905,13 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         previousTcDate: editAppDraft.previousTcDate || undefined,
         usesBus: Boolean(editAppDraft.usesBus),
         busRoute: editAppDraft.usesBus ? (toUpperFormText(editAppDraft.busRoute || "") || undefined) : undefined,
+        busStop: editAppDraft.usesBus ? (toUpperFormText(editAppDraft.busStop || "") || undefined) : undefined,
+        homeLat: typeof editAppDraft.homeLat === "number" && (Math.abs(editAppDraft.homeLat) > 0.001 || Math.abs(Number(editAppDraft.homeLng || 0)) > 0.001) ? editAppDraft.homeLat : undefined,
+        homeLng: typeof editAppDraft.homeLng === "number" && (Math.abs(Number(editAppDraft.homeLat || 0)) > 0.001 || Math.abs(editAppDraft.homeLng) > 0.001) ? editAppDraft.homeLng : undefined,
+        homeAddress:
+          (typeof editAppDraft.homeLat === "number" && typeof editAppDraft.homeLng === "number") || editAppDraft.usesBus
+            ? (toUpperFormText((editAppDraft.usesBus ? editAppDraft.busStop : "") || editAppDraft.address || "") || undefined)
+            : undefined,
         busFee: editAppDraft.usesBus ? Number(editAppDraft.busFee || 0) : 0,
         transportModeIfNo: editAppDraft.transportModeIfNo || undefined,
         transportDistanceKm: editAppDraft.transportDistanceKm || undefined,
@@ -2987,6 +3007,10 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           previousTcDate: updatedApp.previousTcDate,
           usesBus: Boolean(updatedApp.usesBus),
           busRoute: updatedApp.usesBus ? updatedApp.busRoute : undefined,
+          busStop: updatedApp.usesBus ? updatedApp.busStop : undefined,
+          homeLat: typeof updatedApp.homeLat === "number" ? updatedApp.homeLat : undefined,
+          homeLng: typeof updatedApp.homeLng === "number" ? updatedApp.homeLng : undefined,
+          homeAddress: updatedApp.homeAddress || (typeof updatedApp.homeLat === "number" ? updatedApp.address : undefined),
           busFee: updatedApp.usesBus ? Number(updatedApp.busFee || 0) : 0,
           transportModeIfNo: updatedApp.transportModeIfNo,
           transportDistanceKm: updatedApp.transportDistanceKm,
@@ -3009,6 +3033,30 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           createdAt: existingStudent?.createdAt || paidIso,
         };
         const savedStd = await saveStudent(syncedStudent);
+        if (
+          typeof savedStd.homeLat === "number" &&
+          typeof savedStd.homeLng === "number" &&
+          (Math.abs(savedStd.homeLat) > 0.001 || Math.abs(savedStd.homeLng) > 0.001)
+        ) {
+          const matchedRt = savedStd.usesBus ? configuredRoutes.find((r) => r.routeName === savedStd.busRoute) : undefined;
+          void saveStudentStopLocationPin(
+            school.id,
+            {
+              studentId: savedStd.id,
+              studentName: savedStd.name,
+              rollNo: savedStd.rollNo,
+              className: savedStd.className,
+              busRoute: savedStd.usesBus ? (savedStd.busRoute || "") : "",
+              busStop: savedStd.usesBus ? (savedStd.busStop || `${savedStd.name.split(" ")[0]} Stop`) : "",
+              busNumber: savedStd.usesBus ? (savedStd.busNumber || matchedRt?.busNumber) : undefined,
+              homeLat: savedStd.homeLat,
+              homeLng: savedStd.homeLng,
+              homeAddress: savedStd.homeAddress || savedStd.address || savedStd.busStop || "",
+              updatedAt: new Date().toISOString(),
+            },
+            savedStd.usesBus ? { busId: matchedRt?.busId } : undefined
+          ).catch(() => {});
+        }
         if (!updatedApp.enrolledStudentId) {
           updatedApp.enrolledStudentId = savedStd.id;
           await saveAdmissionApplication(school.id, updatedApp);
@@ -3150,6 +3198,9 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
     setEnrollApaarId(app.apaarId || "");
     setEnrollUsesBus(wantsBus);
     setEnrollBusRoute(app.busRoute || "");
+    setEnrollBusStop(app.busStop || "");
+    setEnrollHomeLat(typeof app.homeLat === "number" ? app.homeLat : undefined);
+    setEnrollHomeLng(typeof app.homeLng === "number" ? app.homeLng : undefined);
     setEnrollBusFee(defBus);
     setEnrollIncludeAdvanceTuition(incTuition);
     setEnrollPaymentPlan(appPlan);
@@ -3411,6 +3462,22 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         usesBus: Boolean(form.usesBus && getClassFees(selectedCls).busAvailable),
         busRoute:
           form.usesBus && getClassFees(selectedCls).busAvailable ? toUpperFormText(form.busRoute.trim()) : undefined,
+        busStop:
+          form.usesBus && getClassFees(selectedCls).busAvailable
+            ? (toUpperFormText(form.busStop.trim()) || undefined)
+            : undefined,
+        homeLat:
+          typeof form.homeLat === "number" && (Math.abs(form.homeLat) > 0.001 || Math.abs(Number(form.homeLng || 0)) > 0.001)
+            ? form.homeLat
+            : undefined,
+        homeLng:
+          typeof form.homeLng === "number" && (Math.abs(Number(form.homeLat || 0)) > 0.001 || Math.abs(form.homeLng) > 0.001)
+            ? form.homeLng
+            : undefined,
+        homeAddress:
+          (typeof form.homeLat === "number" && typeof form.homeLng === "number") || (form.usesBus && getClassFees(selectedCls).busAvailable)
+            ? (toUpperFormText((form.usesBus ? form.busStop.trim() : "") || form.address.trim()) || undefined)
+            : undefined,
         busFee:
           form.usesBus && getClassFees(selectedCls).busAvailable
             ? getClassFees(selectedCls, { usesBus: true }).busFee
@@ -3721,6 +3788,10 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           photoUrl: form.photoUrl || undefined,
           usesBus: Boolean(form.usesBus && getClassFees(selectedCls).busAvailable),
           busRoute: form.usesBus && getClassFees(selectedCls).busAvailable ? toUpperFormText(form.busRoute.trim()) : undefined,
+          busStop: form.usesBus && getClassFees(selectedCls).busAvailable ? (toUpperFormText(form.busStop.trim()) || undefined) : undefined,
+          homeLat: typeof form.homeLat === "number" && (Math.abs(form.homeLat) > 0.001 || Math.abs(Number(form.homeLng || 0)) > 0.001) ? form.homeLat : undefined,
+          homeLng: typeof form.homeLng === "number" && (Math.abs(Number(form.homeLat || 0)) > 0.001 || Math.abs(form.homeLng) > 0.001) ? form.homeLng : undefined,
+          homeAddress: (typeof form.homeLat === "number" && typeof form.homeLng === "number") || (form.usesBus && getClassFees(selectedCls).busAvailable) ? (toUpperFormText((form.usesBus ? form.busStop.trim() : "") || form.address.trim()) || undefined) : undefined,
           busFee: form.usesBus && getClassFees(selectedCls).busAvailable ? getClassFees(selectedCls, { usesBus: true }).busFee : 0,
           busNumber: form.usesBus ? configuredRoutes.find((r) => r.routeName === form.busRoute)?.busNumber : undefined,
           driverName: form.usesBus ? configuredRoutes.find((r) => r.routeName === form.busRoute)?.driverName : undefined,
@@ -3776,6 +3847,31 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           triggerPopup: true,
         });
         const savedStudent = onboardingRes.student;
+
+        if (
+          typeof form.homeLat === "number" &&
+          typeof form.homeLng === "number" &&
+          (Math.abs(form.homeLat) > 0.001 || Math.abs(form.homeLng) > 0.001)
+        ) {
+          const matchedRoute = savedStudent.usesBus ? configuredRoutes.find((r) => r.routeName === form.busRoute) : undefined;
+          void saveStudentStopLocationPin(
+            school.id,
+            {
+              studentId: savedStudent.id,
+              studentName: savedStudent.name,
+              rollNo: savedStudent.rollNo,
+              className: savedStudent.className,
+              busRoute: savedStudent.usesBus ? (savedStudent.busRoute || matchedRoute?.routeName || "") : "",
+              busStop: savedStudent.usesBus ? (savedStudent.busStop || `${savedStudent.name.split(" ")[0]} Stop`) : "",
+              busNumber: savedStudent.usesBus ? (savedStudent.busNumber || matchedRoute?.busNumber) : undefined,
+              homeLat: form.homeLat,
+              homeLng: form.homeLng,
+              homeAddress: savedStudent.homeAddress || savedStudent.address || savedStudent.busStop || "",
+              updatedAt: new Date().toISOString(),
+            },
+            savedStudent.usesBus ? { busId: matchedRoute?.busId } : undefined
+          ).catch(() => {});
+        }
 
         // Update local student cache immediately
         try {
@@ -4103,6 +4199,10 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         photoUrl: enrollPhotoUrl || enrollingApp.photoUrl || undefined,
         usesBus: enrollUsesBus,
         busRoute: enrollUsesBus ? enrollBusRoute.trim() : undefined,
+        busStop: enrollUsesBus ? (toUpperFormText(enrollBusStop.trim()) || undefined) : undefined,
+        homeLat: typeof enrollHomeLat === "number" && (Math.abs(enrollHomeLat) > 0.001 || Math.abs(Number(enrollHomeLng || 0)) > 0.001) ? enrollHomeLat : undefined,
+        homeLng: typeof enrollHomeLng === "number" && (Math.abs(Number(enrollHomeLat || 0)) > 0.001 || Math.abs(enrollHomeLng) > 0.001) ? enrollHomeLng : undefined,
+        homeAddress: (typeof enrollHomeLat === "number" && typeof enrollHomeLng === "number") || enrollUsesBus ? (toUpperFormText((enrollUsesBus ? enrollBusStop.trim() : "") || enrollingApp.address || "") || undefined) : undefined,
         busFee: enrollUsesBus ? Number(enrollBusFee) || 0 : 0,
         busNumber: enrollUsesBus ? configuredRoutes.find((r) => r.routeName === enrollBusRoute)?.busNumber : undefined,
         driverName: enrollUsesBus ? configuredRoutes.find((r) => r.routeName === enrollBusRoute)?.driverName : undefined,
@@ -4159,6 +4259,31 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         triggerPopup: true,
       });
       const savedStudent = onboardingRes.student;
+
+      if (
+        typeof enrollHomeLat === "number" &&
+        typeof enrollHomeLng === "number" &&
+        (Math.abs(enrollHomeLat) > 0.001 || Math.abs(enrollHomeLng) > 0.001)
+      ) {
+        const matchedRoute = savedStudent.usesBus ? configuredRoutes.find((r) => r.routeName === enrollBusRoute) : undefined;
+        void saveStudentStopLocationPin(
+          school.id,
+          {
+            studentId: savedStudent.id,
+            studentName: savedStudent.name,
+            rollNo: savedStudent.rollNo,
+            className: savedStudent.className,
+            busRoute: savedStudent.usesBus ? (savedStudent.busRoute || matchedRoute?.routeName || "") : "",
+            busStop: savedStudent.usesBus ? (savedStudent.busStop || `${savedStudent.name.split(" ")[0]} Stop`) : "",
+            busNumber: savedStudent.usesBus ? (savedStudent.busNumber || matchedRoute?.busNumber) : undefined,
+            homeLat: enrollHomeLat,
+            homeLng: enrollHomeLng,
+            homeAddress: savedStudent.homeAddress || savedStudent.address || savedStudent.busStop || "",
+            updatedAt: new Date().toISOString(),
+          },
+          savedStudent.usesBus ? { busId: matchedRoute?.busId } : undefined
+        ).catch(() => {});
+      }
 
       if (isFamilyMarked && resolvedFamilyGroupId && linkedSiblings.length > 0) {
         linkedSiblings.forEach((sib) => {
@@ -4334,6 +4459,9 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         apaarId: savedStudent.apaarId,
         usesBus: savedStudent.usesBus,
         busRoute: savedStudent.busRoute,
+        busStop: savedStudent.busStop,
+        homeLat: savedStudent.homeLat,
+        homeLng: savedStudent.homeLng,
         busFee: savedStudent.busFee,
         submittedDocs: enrollSubmittedDocs,
         monthlyFee: savedStudent.monthlyFee,
@@ -4720,6 +4848,10 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
       photoUrl: app.photoUrl || undefined,
       usesBus,
       busRoute: usesBus ? app.busRoute : undefined,
+      busStop: usesBus ? app.busStop : undefined,
+      homeLat: typeof app.homeLat === "number" && (Math.abs(app.homeLat) > 0.001 || Math.abs(Number(app.homeLng || 0)) > 0.001) ? app.homeLat : undefined,
+      homeLng: typeof app.homeLng === "number" && (Math.abs(Number(app.homeLat || 0)) > 0.001 || Math.abs(app.homeLng) > 0.001) ? app.homeLng : undefined,
+      homeAddress: (typeof app.homeLat === "number" && typeof app.homeLng === "number") || usesBus ? (app.homeAddress || (usesBus ? app.busStop : undefined) || app.address || undefined) : undefined,
       busFee: busFeeAmt,
       submittedDocs: app.submittedDocs,
       admissionReceiptNo: paymentMeta.receiptNo,
@@ -4747,6 +4879,31 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
       triggerPopup: true,
     });
     const savedStudent = onboardingRes.student;
+
+    if (
+      typeof savedStudent.homeLat === "number" &&
+      typeof savedStudent.homeLng === "number" &&
+      (Math.abs(savedStudent.homeLat) > 0.001 || Math.abs(savedStudent.homeLng) > 0.001)
+    ) {
+      const matchedRoute = savedStudent.usesBus ? configuredRoutes.find((r) => r.routeName === savedStudent.busRoute) : undefined;
+      void saveStudentStopLocationPin(
+        school.id,
+        {
+          studentId: savedStudent.id,
+          studentName: savedStudent.name,
+          rollNo: savedStudent.rollNo,
+          className: savedStudent.className,
+          busRoute: savedStudent.usesBus ? (savedStudent.busRoute || matchedRoute?.routeName || "") : "",
+          busStop: savedStudent.usesBus ? (savedStudent.busStop || `${savedStudent.name.split(" ")[0]} Stop`) : "",
+          busNumber: savedStudent.usesBus ? (savedStudent.busNumber || matchedRoute?.busNumber) : undefined,
+          homeLat: savedStudent.homeLat,
+          homeLng: savedStudent.homeLng,
+          homeAddress: savedStudent.homeAddress || savedStudent.address || savedStudent.busStop || "",
+          updatedAt: new Date().toISOString(),
+        },
+        savedStudent.usesBus ? { busId: matchedRoute?.busId } : undefined
+      ).catch(() => {});
+    }
 
     try {
       const curLocals = getLocalStudents(school.id);
@@ -5503,7 +5660,11 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         advanceMonthlyFeeDue: deferredTuitionAmt,
         advanceMonthlyFeeMonth: paidIso.slice(0, 7),
         usesBus: app.usesBus,
-        busRoute: app.busRoute,
+        busRoute: app.usesBus ? app.busRoute : undefined,
+        busStop: app.usesBus ? app.busStop : undefined,
+        homeLat: typeof app.homeLat === "number" && (Math.abs(app.homeLat) > 0.001 || Math.abs(Number(app.homeLng || 0)) > 0.001) ? app.homeLat : undefined,
+        homeLng: typeof app.homeLng === "number" && (Math.abs(Number(app.homeLat || 0)) > 0.001 || Math.abs(app.homeLng) > 0.001) ? app.homeLng : undefined,
+        homeAddress: (typeof app.homeLat === "number" && typeof app.homeLng === "number") || app.usesBus ? (app.homeAddress || (app.usesBus ? app.busStop : undefined) || app.address || undefined) : undefined,
         busFee: app.busFee,
         apaarId: app.apaarId,
         aadhaarNo: app.aadhaarNo,
@@ -5528,6 +5689,30 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         triggerPopup: true,
       });
       const savedQuickStudent = onboardingRes.student;
+      if (
+        typeof savedQuickStudent.homeLat === "number" &&
+        typeof savedQuickStudent.homeLng === "number" &&
+        (Math.abs(savedQuickStudent.homeLat) > 0.001 || Math.abs(savedQuickStudent.homeLng) > 0.001)
+      ) {
+        const matchedRoute = savedQuickStudent.usesBus ? configuredRoutes.find((r) => r.routeName === savedQuickStudent.busRoute) : undefined;
+        void saveStudentStopLocationPin(
+          school.id,
+          {
+            studentId: savedQuickStudent.id,
+            studentName: savedQuickStudent.name,
+            rollNo: savedQuickStudent.rollNo,
+            className: savedQuickStudent.className,
+            busRoute: savedQuickStudent.usesBus ? (savedQuickStudent.busRoute || matchedRoute?.routeName || "") : "",
+            busStop: savedQuickStudent.usesBus ? (savedQuickStudent.busStop || `${savedQuickStudent.name.split(" ")[0]} Stop`) : "",
+            busNumber: savedQuickStudent.usesBus ? (savedQuickStudent.busNumber || matchedRoute?.busNumber) : undefined,
+            homeLat: savedQuickStudent.homeLat,
+            homeLng: savedQuickStudent.homeLng,
+            homeAddress: savedQuickStudent.homeAddress || savedQuickStudent.address || savedQuickStudent.busStop || "",
+            updatedAt: new Date().toISOString(),
+          },
+          savedQuickStudent.usesBus ? { busId: matchedRoute?.busId } : undefined
+        ).catch(() => {});
+      }
       const updatedStudents = [savedQuickStudent, ...localStudents.filter((s) => s.id !== studentId)];
       setLocalStudents(school.id, updatedStudents);
 
@@ -8769,6 +8954,9 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                                 phone: draftApp.phone || prev.phone,
                                 usesBus: Boolean(draftApp.usesBus),
                                 busRoute: draftApp.busRoute || prev.busRoute,
+                                busStop: draftApp.busStop || prev.busStop,
+                                homeLat: typeof draftApp.homeLat === "number" ? draftApp.homeLat : prev.homeLat,
+                                homeLng: typeof draftApp.homeLng === "number" ? draftApp.homeLng : prev.homeLng,
                               }));
                             }}
                             className="px-4 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap"
@@ -10582,57 +10770,58 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                   </h3>
 
                   <div className="p-3.5 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 space-y-3">
-                    {getClassFees(
-                      effectiveTargetClasses.find((c) => c.id === form.classId) ||
-                        classes.find((c) => c.id === form.classId) ||
-                        readmClassesPool.find((c) => c.id === form.classId) ||
-                        classes[0]
-                    ).busAvailable && (
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <label className="flex items-center gap-2 cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={form.usesBus}
-                            onChange={(e) => setForm({ ...form, usesBus: e.target.checked })}
-                            className="w-4 h-4 accent-amber-600"
-                          />
-                          <Bus className="w-4 h-4 text-amber-600" />
-                          <span className="text-xs font-bold text-slate-800 dark:text-white">
-                            Want to avail School Bus / Transport Facility (स्कूल वाहन सुविधा चाहिए)
-                          </span>
-                        </label>
-                        {form.usesBus && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            {configuredRoutes.length > 0 && (
-                              <select
-                                value={configuredRoutes.some((r) => r.routeName === form.busRoute) ? form.busRoute : "__custom__"}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setForm({ ...form, busRoute: val === "__custom__" ? "" : val });
-                                }}
-                                className="px-3.5 py-2 rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-xs font-semibold sm:w-64 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                              >
-                                <option value="__custom__">-- Select Configured Route / Custom --</option>
-                                {configuredRoutes.map((r) => (
-                                  <option key={r.id} value={r.routeName}>
-                                    {r.routeName} {r.busNumber ? `(${r.busNumber})` : ""}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-                            {(!configuredRoutes.length || !configuredRoutes.some((r) => r.routeName === form.busRoute)) && (
+                    {(() => {
+                      const clsBusAvail = getClassFees(
+                        effectiveTargetClasses.find((c) => c.id === form.classId) ||
+                          classes.find((c) => c.id === form.classId) ||
+                          readmClassesPool.find((c) => c.id === form.classId) ||
+                          classes[0]
+                      ).busAvailable;
+                      const busEnabledForStudent = Boolean(clsBusAvail && form.usesBus);
+                      return (
+                        <div className="space-y-3">
+                          {clsBusAvail && (
+                            <label className="flex items-center gap-2 cursor-pointer select-none">
                               <input
-                                type="text"
-                                value={form.busRoute}
-                                onChange={(e) => setForm({ ...form, busRoute: toUpperFormText(e.target.value) })}
-                                placeholder="SPECIFY LOCATION / STOP"
-                                className="px-3.5 py-2 rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-xs font-semibold uppercase sm:w-64 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                                type="checkbox"
+                                checked={form.usesBus}
+                                onChange={(e) => setForm({ ...form, usesBus: e.target.checked })}
+                                className="w-4 h-4 accent-amber-600"
                               />
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
+                              <Bus className="w-4 h-4 text-amber-600" />
+                              <span className="text-xs font-bold text-slate-800 dark:text-white">
+                                Want to avail School Bus / Transport Facility (स्कूल वाहन व लाइव स्टॉप लोकेशन जोड़ें)
+                              </span>
+                            </label>
+                          )}
+                          <StudentStopLocationFields
+                            schoolId={school.id}
+                            schoolName={school.name}
+                            schoolCode={school.code}
+                            schoolLat={school.latitude}
+                            schoolLng={school.longitude}
+                            googleMapsApiKey={school.googleMapsApiKey}
+                            busRoute={form.busRoute}
+                            busStop={form.busStop}
+                            homeLat={form.homeLat}
+                            homeLng={form.homeLng}
+                            homeOnlyMode={!busEnabledForStudent}
+                            onAutoDistanceKm={(km) =>
+                              setForm((prev) => ({ ...prev, transportDistanceKm: km }))
+                            }
+                            onChange={(patch) => {
+                              setForm((prev) => ({
+                                ...prev,
+                                ...(patch.busRoute !== undefined ? { busRoute: patch.busRoute } : {}),
+                                ...(patch.busStop !== undefined ? { busStop: patch.busStop } : {}),
+                                ...("homeLat" in patch ? { homeLat: patch.homeLat } : {}),
+                                ...("homeLng" in patch ? { homeLng: patch.homeLng } : {}),
+                              }));
+                            }}
+                          />
+                        </div>
+                      );
+                    })()}
 
                     {/* If Bus not availed: Walking / Guardian / Self */}
                     {!form.usesBus && fieldSettings.showTransportModeIfNo && (
@@ -11846,6 +12035,45 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
               </div>
             </div>
 
+            {/* Bus Route & Stop Live Location in Enroll Modal */}
+            <div className="p-3 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 space-y-2">
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={enrollUsesBus}
+                  onChange={(e) => setEnrollUsesBus(e.target.checked)}
+                  className="w-4 h-4 accent-amber-600"
+                />
+                <Bus className="w-4 h-4 text-amber-600" />
+                <span className="text-xs font-bold text-slate-800 dark:text-white">
+                  School Bus / Transport &amp; Stop Live Location (रूट व स्टॉप पिन)
+                </span>
+              </label>
+              <StudentStopLocationFields
+                schoolId={school.id}
+                schoolName={school.name}
+                schoolCode={school.code}
+                schoolLat={school.latitude}
+                schoolLng={school.longitude}
+                googleMapsApiKey={school.googleMapsApiKey}
+                busRoute={enrollBusRoute}
+                busStop={enrollBusStop}
+                homeLat={enrollHomeLat}
+                homeLng={enrollHomeLng}
+                busFee={enrollBusFee}
+                showBusFee={enrollUsesBus}
+                homeOnlyMode={!enrollUsesBus}
+                compact
+                onChange={(patch) => {
+                  if (patch.busRoute !== undefined) setEnrollBusRoute(patch.busRoute);
+                  if (patch.busStop !== undefined) setEnrollBusStop(patch.busStop);
+                  if (patch.busFee !== undefined) setEnrollBusFee(patch.busFee);
+                  if ("homeLat" in patch) setEnrollHomeLat(patch.homeLat);
+                  if ("homeLng" in patch) setEnrollHomeLng(patch.homeLng);
+                }}
+              />
+            </div>
+
             {/* Documents Verified Checklist */}
             <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 space-y-2">
               <p className="text-[11px] font-black uppercase text-slate-600 dark:text-slate-300">
@@ -13038,36 +13266,48 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
               <h4 className="text-xs font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
                 4. Bus Transport, Bank &amp; Fee Details (बस, बैंक व शुल्क)
               </h4>
+              <div className="p-3 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 space-y-2 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800 dark:text-white">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editAppDraft.usesBus)}
+                    onChange={(e) => setEditAppDraft((p: any) => ({ ...p, usesBus: e.target.checked }))}
+                    className="w-4 h-4 accent-amber-600"
+                  />
+                  <Bus className="w-4 h-4 text-amber-600" />
+                  <span>Uses School Bus &amp; Stop Live Location</span>
+                </label>
+                <StudentStopLocationFields
+                  schoolId={school.id}
+                  schoolName={school.name}
+                  schoolCode={school.code}
+                  schoolLat={school.latitude}
+                  schoolLng={school.longitude}
+                  googleMapsApiKey={school.googleMapsApiKey}
+                  busRoute={editAppDraft.busRoute || ""}
+                  busStop={editAppDraft.busStop || ""}
+                  homeLat={editAppDraft.homeLat}
+                  homeLng={editAppDraft.homeLng}
+                  busFee={Number(editAppDraft.busFee || 0)}
+                  showBusFee={Boolean(editAppDraft.usesBus)}
+                  homeOnlyMode={!Boolean(editAppDraft.usesBus)}
+                  compact
+                  onAutoDistanceKm={(km) =>
+                    setEditAppDraft((p: any) => ({ ...p, transportDistanceKm: km }))
+                  }
+                  onChange={(patch) =>
+                    setEditAppDraft((p: any) => ({
+                      ...p,
+                      ...(patch.busRoute !== undefined ? { busRoute: patch.busRoute } : {}),
+                      ...(patch.busStop !== undefined ? { busStop: patch.busStop } : {}),
+                      ...(patch.busFee !== undefined ? { busFee: patch.busFee } : {}),
+                      ...("homeLat" in patch ? { homeLat: patch.homeLat } : {}),
+                      ...("homeLng" in patch ? { homeLng: patch.homeLng } : {}),
+                    }))
+                  }
+                />
+              </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                <div className="flex items-end">
-                  <label className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 cursor-pointer font-bold text-slate-800 dark:text-white">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(editAppDraft.usesBus)}
-                      onChange={(e) => setEditAppDraft((p: any) => ({ ...p, usesBus: e.target.checked }))}
-                      className="w-4 h-4 accent-indigo-600"
-                    />
-                    <span>Uses Bus</span>
-                  </label>
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Bus Route</label>
-                  <input
-                    type="text"
-                    value={editAppDraft.busRoute || ""}
-                    onChange={(e) => setEditAppDraft((p: any) => ({ ...p, busRoute: toUpperFormText(e.target.value) }))}
-                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold uppercase"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Bus Fee (₹)</label>
-                  <input
-                    type="number"
-                    value={editAppDraft.busFee || 0}
-                    onChange={(e) => setEditAppDraft((p: any) => ({ ...p, busFee: Math.max(0, Number(e.target.value)) }))}
-                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-bold"
-                  />
-                </div>
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 mb-1">Monthly Tuition Fee (₹)</label>
                   <input

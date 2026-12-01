@@ -1,0 +1,356 @@
+import localforage from "localforage";
+import { doc, getDoc } from "firebase/firestore";
+import { ref, get } from "firebase/database";
+import { db, rtdb } from "../firebase";
+import { resolveTelegramUrl } from "../services/telegramStorageService";
+
+const loadingVideoStore = localforage.createInstance({
+  name: "nst_school_media_idb",
+  storeName: "loading_videos",
+  description: "Offline IndexedDB cache for School Loading Screen Intro Videos",
+});
+
+interface CachedLoadingVideoRecord {
+  sourceUrl: string;
+  blob: Blob;
+  mimeType: string;
+  sizeBytes: number;
+  cachedAt: number;
+}
+
+const SLICE_BYTES = 2 * 1024 * 1024; // Matches /api/telegram/file 2MB serverless slice ceiling
+const MAX_VIDEO_BYTES = 20 * 1024 * 1024;
+const inFlightVideoCaches = new Map<string, Promise<boolean>>();
+
+const hashVideoUrl = (url: string): string => {
+  let h = 2166136261;
+  for (let i = 0; i < url.length; i++) {
+    h ^= url.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+};
+
+const getSchoolCachePrefix = (schoolId?: string | null): string =>
+  `loading_video:${(schoolId || "default").trim() || "default"}`;
+
+const getCacheKey = (schoolId?: string | null, canonicalUrl?: string | null): string => {
+  const prefix = getSchoolCachePrefix(schoolId);
+  const cleanUrl = String(canonicalUrl || "").trim();
+  return cleanUrl ? `${prefix}::${hashVideoUrl(cleanUrl)}` : prefix;
+};
+
+const canonicalizeVideoUrl = (rawUrl?: string | null): string => {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return "";
+  return resolveTelegramUrl(clean);
+};
+
+export const isFirebaseVaultMediaUrl = (rawUrl?: string | null): boolean => {
+  const clean = String(rawUrl || "").trim();
+  return clean.startsWith("fbmedia://") || clean.startsWith("rtdbmedia://");
+};
+
+function base64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
+  const clean = String(base64 || "").trim();
+  const binary = atob(clean);
+  const len = binary.length;
+  const buf = new ArrayBuffer(len);
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function parseFirebaseVaultUrl(rawUrl: string): {
+  scheme: "fbmedia" | "rtdbmedia";
+  schoolId: string;
+  mediaId: string;
+} | null {
+  const match = rawUrl.match(/^(fbmedia|rtdbmedia):\/\/([^/]+)\/([^?]+)/i);
+  if (!match) return null;
+  try {
+    return {
+      scheme: match[1].toLowerCase() as "fbmedia" | "rtdbmedia",
+      schoolId: decodeURIComponent(match[2]),
+      mediaId: decodeURIComponent(match[3]),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchFirebaseVaultVideoBlob(sourceUrl: string): Promise<Blob | null> {
+  const parsed = parseFirebaseVaultUrl(sourceUrl);
+  if (!parsed) return null;
+  const { scheme, schoolId, mediaId } = parsed;
+
+  const tryFirestore = async (): Promise<Blob | null> => {
+    if (!db) return null;
+    const metaSnap = await getDoc(doc(db, `schools/${schoolId}/media_vault/${mediaId}`));
+    if (!metaSnap.exists()) return null;
+    const meta = metaSnap.data() as any;
+    const mimeType = String(meta?.mimeType || "video/mp4");
+    if (meta?.data && typeof meta.data === "string") {
+      return new Blob([base64ToUint8Array(meta.data)], { type: mimeType });
+    }
+    const count = Number(meta?.chunkCount || 0);
+    if (!Number.isInteger(count) || count < 1 || count > 128) return null;
+    const parts: BlobPart[] = [];
+    for (let i = 0; i < count; i += 3) {
+      const batch = Array.from({ length: Math.min(3, count - i) }, (_, off) => i + off);
+      const snaps = await Promise.all(
+        batch.map((idx) => getDoc(doc(db, `schools/${schoolId}/media_vault/${mediaId}__c${idx}`)))
+      );
+      for (const s of snaps) {
+        if (!s.exists()) return null;
+        const cData = (s.data() as any)?.data;
+        if (!cData || typeof cData !== "string") return null;
+        parts.push(base64ToUint8Array(cData));
+      }
+    }
+    const assembled = new Blob(parts, { type: mimeType });
+    return assembled.size > 0 ? assembled : null;
+  };
+
+  const tryRtdb = async (): Promise<Blob | null> => {
+    if (!rtdb) return null;
+    const rootSnap = await get(ref(rtdb, `schools/${schoolId}/media_vault/${mediaId}`));
+    if (!rootSnap.exists()) return null;
+    const val = rootSnap.val() as any;
+    const meta = val?.meta || val;
+    const mimeType = String(meta?.mimeType || "video/mp4");
+    if (meta?.data && typeof meta.data === "string") {
+      return new Blob([base64ToUint8Array(meta.data)], { type: mimeType });
+    }
+    const count = Number(meta?.chunkCount || 0);
+    const chunksObj = val?.chunks || {};
+    if (!Number.isInteger(count) || count < 1 || count > 128) return null;
+    const parts: BlobPart[] = [];
+    for (let idx = 0; idx < count; idx++) {
+      const chunkRec = Array.isArray(chunksObj) ? chunksObj[idx] : chunksObj[String(idx)];
+      const cData = chunkRec?.data;
+      if (!cData || typeof cData !== "string") return null;
+      parts.push(base64ToUint8Array(cData));
+    }
+    const assembled = new Blob(parts, { type: mimeType });
+    return assembled.size > 0 ? assembled : null;
+  };
+
+  try {
+    if (scheme === "fbmedia") {
+      return (await tryFirestore()) || (await tryRtdb());
+    }
+    return (await tryRtdb()) || (await tryFirestore());
+  } catch (err) {
+    console.warn("[loadingVideoCache] Firebase vault video read failed:", err);
+    return null;
+  }
+}
+
+async function fetchCompleteVideoBlob(sourceUrl: string): Promise<Blob | null> {
+  const targetUrl = canonicalizeVideoUrl(sourceUrl);
+  if (!targetUrl || targetUrl.startsWith("blob:")) return null;
+
+  if (isFirebaseVaultMediaUrl(targetUrl)) {
+    return await fetchFirebaseVaultVideoBlob(targetUrl);
+  }
+
+  if (targetUrl.startsWith("data:")) {
+    const res = await fetch(targetUrl);
+    return res.ok ? await res.blob() : null;
+  }
+
+  const firstRes = await fetch(targetUrl, {
+    credentials: "same-origin",
+  });
+  if (!firstRes.ok && firstRes.status !== 206) {
+    return null;
+  }
+
+  const contentType = firstRes.headers.get("content-type") || "video/mp4";
+  const contentRange = firstRes.headers.get("content-range") || "";
+  const firstBuf = await firstRes.arrayBuffer();
+
+  // Single full response (<= 3.2MB or static CDN)
+  if (firstRes.status === 200 || !contentRange.includes("/")) {
+    const blob = new Blob([firstBuf], { type: contentType });
+    return blob.size > 0 ? blob : null;
+  }
+
+  // Range-chunked response from /api/telegram/file for files > 3.2MB
+  const rangeMatch = contentRange.match(/bytes\s+(\d+)-(\d+)\/(\d+)/i);
+  if (!rangeMatch) {
+    const blob = new Blob([firstBuf], { type: contentType });
+    return blob.size > 0 ? blob : null;
+  }
+
+  const totalSize = Number(rangeMatch[3] || 0);
+  if (!Number.isFinite(totalSize) || totalSize <= 0 || totalSize > MAX_VIDEO_BYTES) {
+    return null;
+  }
+
+  const chunks: ArrayBuffer[] = [firstBuf];
+  let nextOffset = Number(rangeMatch[2]) + 1;
+
+  while (nextOffset < totalSize) {
+    const endOffset = Math.min(totalSize - 1, nextOffset + SLICE_BYTES - 1);
+    const sliceRes = await fetch(targetUrl, {
+      credentials: "same-origin",
+      headers: {
+        Range: `bytes=${nextOffset}-${endOffset}`,
+      },
+    });
+    if (!sliceRes.ok && sliceRes.status !== 206) {
+      return null;
+    }
+    const sliceBuf = await sliceRes.arrayBuffer();
+    if (sliceBuf.byteLength === 0) {
+      return null;
+    }
+    chunks.push(sliceBuf);
+    nextOffset += sliceBuf.byteLength;
+  }
+
+  const finalBlob = new Blob(chunks, { type: contentType });
+  return finalBlob.size > 0 ? finalBlob : null;
+}
+
+/**
+ * Checks IndexedDB for an already-cached video Blob for this school + URL.
+ * Returns a local blob: ObjectURL (0 MB network cost) or null if not cached yet.
+ */
+export async function getCachedLoadingVideoBlobUrl(
+  sourceUrl?: string | null,
+  schoolId?: string | null
+): Promise<{ objectUrl: string; sizeBytes: number } | null> {
+  const canonicalUrl = canonicalizeVideoUrl(sourceUrl);
+  if (!canonicalUrl) return null;
+
+  try {
+    const record = await loadingVideoStore.getItem<CachedLoadingVideoRecord>(
+      getCacheKey(schoolId, canonicalUrl)
+    );
+    if (
+      record &&
+      record.sourceUrl === canonicalUrl &&
+      record.blob instanceof Blob &&
+      record.blob.size > 0
+    ) {
+      return {
+        objectUrl: URL.createObjectURL(record.blob),
+        sizeBytes: record.blob.size,
+      };
+    }
+  } catch (err) {
+    console.warn("[loadingVideoCache] IndexedDB read failed:", err);
+  }
+  return null;
+}
+
+/**
+ * Caches the loading screen video into IndexedDB so repeat launches use 0 MB data.
+ * Accepts an optional preloaded Blob (e.g. immediately after admin uploads a file).
+ */
+export async function cacheLoadingVideo(
+  sourceUrl?: string | null,
+  schoolId?: string | null,
+  preloadedBlob?: Blob | null
+): Promise<boolean> {
+  const canonicalUrl = canonicalizeVideoUrl(sourceUrl);
+  if (!canonicalUrl) return false;
+
+  const key = getCacheKey(schoolId, canonicalUrl);
+  const dedupeKey = key;
+  const existingTask = inFlightVideoCaches.get(dedupeKey);
+  if (existingTask) return existingTask;
+
+  const task = (async () => {
+    try {
+      const existing = await loadingVideoStore.getItem<CachedLoadingVideoRecord>(key);
+      if (
+        existing &&
+        existing.sourceUrl === canonicalUrl &&
+        existing.blob instanceof Blob &&
+        existing.blob.size > 0
+      ) {
+        return true;
+      }
+
+      const blob =
+        preloadedBlob instanceof Blob && preloadedBlob.size > 0
+          ? preloadedBlob
+          : await fetchCompleteVideoBlob(canonicalUrl);
+
+      if (!blob || blob.size === 0 || blob.size > MAX_VIDEO_BYTES) {
+        return false;
+      }
+
+      const record: CachedLoadingVideoRecord = {
+        sourceUrl: canonicalUrl,
+        blob,
+        mimeType: blob.type || "video/mp4",
+        sizeBytes: blob.size,
+        cachedAt: Date.now(),
+      };
+      await loadingVideoStore.setItem(key, record);
+      return true;
+    } catch (err) {
+      console.warn("[loadingVideoCache] Failed caching loading video:", err);
+      return false;
+    } finally {
+      inFlightVideoCaches.delete(dedupeKey);
+    }
+  })();
+
+  inFlightVideoCaches.set(dedupeKey, task);
+  return task;
+}
+
+export async function clearCachedLoadingVideo(
+  schoolId?: string | null,
+  sourceUrl?: string | null
+): Promise<void> {
+  try {
+    const canonicalUrl = canonicalizeVideoUrl(sourceUrl);
+    if (canonicalUrl) {
+      await loadingVideoStore.removeItem(getCacheKey(schoolId, canonicalUrl));
+      return;
+    }
+    const prefix = getSchoolCachePrefix(schoolId);
+    const allKeys = await loadingVideoStore.keys();
+    await Promise.all(
+      allKeys
+        .filter((k) => k === prefix || k.startsWith(`${prefix}::`))
+        .map((k) => loadingVideoStore.removeItem(k))
+    );
+  } catch {}
+}
+
+export async function resolvePlayableLoadingVideoUrl(
+  sourceUrl?: string | null,
+  schoolId?: string | null
+): Promise<{ url: string; isObjectUrl: boolean } | null> {
+  const canonicalUrl = canonicalizeVideoUrl(sourceUrl);
+  if (!canonicalUrl) return null;
+
+  const cached = await getCachedLoadingVideoBlobUrl(canonicalUrl, schoolId);
+  if (cached?.objectUrl) {
+    return { url: cached.objectUrl, isObjectUrl: true };
+  }
+
+  if (isFirebaseVaultMediaUrl(canonicalUrl)) {
+    const ok = await cacheLoadingVideo(canonicalUrl, schoolId);
+    if (ok) {
+      const ready = await getCachedLoadingVideoBlobUrl(canonicalUrl, schoolId);
+      if (ready?.objectUrl) {
+        return { url: ready.objectUrl, isObjectUrl: true };
+      }
+    }
+    return null;
+  }
+
+  void cacheLoadingVideo(canonicalUrl, schoolId);
+  return { url: canonicalUrl, isObjectUrl: false };
+}

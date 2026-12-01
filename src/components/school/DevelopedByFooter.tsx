@@ -7,6 +7,7 @@ interface DevelopedByCreditProps {
   schoolId?: string;
   schoolName?: string;
   schoolLogoUrl?: string;
+  developerName?: string;
   hideSchool?: boolean;
   compact?: boolean;
 }
@@ -17,18 +18,25 @@ export const DevelopedByCredit: React.FC<DevelopedByCreditProps> = ({
   schoolId,
   schoolName,
   schoolLogoUrl,
+  developerName,
   hideSchool = false,
   compact = false,
 }) => {
   const [logoFailed, setLogoFailed] = useState(false);
 
   const brand = useMemo(
-    () =>
-      hideSchool
-        ? null
-        : resolveActiveSchoolBrand({ schoolId, schoolName, schoolLogoUrl }),
-    [hideSchool, schoolId, schoolName, schoolLogoUrl]
+    () => resolveActiveSchoolBrand({ schoolId, schoolName, schoolLogoUrl, developerName }),
+    [schoolId, schoolName, schoolLogoUrl, developerName]
   );
+
+  const devNameParts = useMemo(() => {
+    const raw = (brand?.developerName || developerName || "NADIM ANWAR").trim();
+    const parts = raw.split(/\s+/).filter(Boolean);
+    return {
+      lead: parts.length > 1 ? parts.slice(0, -1).join(" ") : "",
+      tail: parts.length > 0 ? parts[parts.length - 1] : "ANWAR",
+    };
+  }, [brand?.developerName, developerName]);
 
   const schoolWords = useMemo(() => {
     if (!brand?.name) return [];
@@ -242,15 +250,17 @@ export const DevelopedByCredit: React.FC<DevelopedByCreditProps> = ({
           DEVELOPED BY
         </span>
         <span className="inline-flex items-center gap-[0.35em] text-[7.5px] sm:text-[8.5px] font-black tracking-[0.18em] uppercase">
-          <span
-            className={`inline-block sp-credit-anim ${firstAuthorClass}`}
-            style={{
-              opacity: 0,
-              animation: "spCreditAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 220ms forwards",
-            }}
-          >
-            NADIM
-          </span>
+          {devNameParts.lead && (
+            <span
+              className={`inline-block sp-credit-anim ${firstAuthorClass}`}
+              style={{
+                opacity: 0,
+                animation: "spCreditAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 220ms forwards",
+              }}
+            >
+              {devNameParts.lead}
+            </span>
+          )}
           <span
             className={`inline-block sp-credit-anim ${secondAuthorToneClass}`}
             style={{
@@ -259,7 +269,7 @@ export const DevelopedByCredit: React.FC<DevelopedByCreditProps> = ({
                 "spCreditAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 340ms forwards, spCreditGoldSweep 4.8s ease-in-out 1.1s infinite",
             }}
           >
-            ANWAR
+            {devNameParts.tail}
           </span>
         </span>
       </div>

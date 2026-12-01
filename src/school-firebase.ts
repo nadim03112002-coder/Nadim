@@ -13033,7 +13033,7 @@ export const resolveAuthorizedUpiReceivers = (
   if (configured.length > 0) return configured;
   // Backward-compatible default when admin hasn't customized receivers yet: Admin + Accountant
   return [
-    { id: "admin", role: "admin", name: "School Admin / Principal" },
+    { id: "admin", role: "admin", name: "School Admin" },
     { id: "accountant_admin", role: "accountant", name: "School Accountant" },
   ];
 };

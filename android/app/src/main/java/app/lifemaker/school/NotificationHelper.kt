@@ -76,12 +76,17 @@ object NotificationHelper {
 
     fun sanitizeAppUrl(rawUrl: String?): String {
         val base = BuildConfig.APP_BASE_URL.trimEnd('/')
+        val allowedHost = try {
+            Uri.parse(base).host?.lowercase() ?: "lmps27.vercel.app"
+        } catch (_: Exception) {
+            "lmps27.vercel.app"
+        }
         val clean = rawUrl?.trim().orEmpty()
         if (clean.isEmpty()) return base
         if (clean.startsWith("/")) return "$base$clean"
         return try {
             val parsed = Uri.parse(clean)
-            if (parsed.scheme == "https" && parsed.host.equals("lmps27.vercel.app", ignoreCase = true)) {
+            if (parsed.scheme == "https" && parsed.host.equals(allowedHost, ignoreCase = true)) {
                 clean
             } else {
                 base

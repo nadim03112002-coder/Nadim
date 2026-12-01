@@ -83,6 +83,7 @@ export interface LiveBusGoogleMapProps {
   showOpenInMapsButton?: boolean;
   connectBusToHome?: boolean;
   fitAllOnLoad?: boolean;
+  focusPoint?: { lat: number; lng: number; zoom?: number; seq?: number } | null;
   onAreaNamesResolved?: (areaByBusId: Record<string, string>) => void;
   googleMapsApiKey?: string;
 }
@@ -285,6 +286,7 @@ interface LeafletMapProps {
   showOpenInMapsButton?: boolean;
   connectBusToHome?: boolean;
   fitAllOnLoad?: boolean;
+  focusPoint?: { lat: number; lng: number; zoom?: number; seq?: number } | null;
   areaNameByBusId?: Record<string, string>;
   stoppedLabelByBusId?: Record<string, string>;
   canSwitchToGoogle?: boolean;
@@ -310,6 +312,7 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
   showOpenInMapsButton = true,
   connectBusToHome = false,
   fitAllOnLoad = false,
+  focusPoint = null,
   areaNameByBusId = EMPTY_STRING_RECORD,
   stoppedLabelByBusId = EMPTY_STRING_RECORD,
   canSwitchToGoogle = false,
@@ -585,14 +588,23 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
           lineJoin: "round",
         }).addTo(layer);
 
-        L.polyline(latlngs, {
+        const mainLine = L.polyline(latlngs, {
           color,
           weight: isSelectedRoute ? 4 : 2.5,
-          opacity: isSelectedRoute ? 0.92 : 0.55,
+          opacity: isSelectedRoute ? 0.92 : 0.68,
           dashArray: isSelectedRoute ? undefined : "6, 6",
           lineCap: "round",
           lineJoin: "round",
-        }).addTo(layer);
+        });
+        const routeTitle = route.routeName || route.busNumber || `Route ${rIdx + 1}`;
+        mainLine.bindPopup(`
+          <div style="font-family:system-ui,sans-serif;min-width:160px;color:#0f172a;">
+            <div style="font-weight:900;font-size:13px;color:${color};">${escapeHtml(routeTitle)}</div>
+            ${route.busNumber ? `<div style="font-size:11px;color:#475569;margin-top:2px;">🚌 ${escapeHtml(route.busNumber)}</div>` : ""}
+            <div style="font-size:11px;color:#334155;margin-top:4px;font-weight:700;">📍 ${validStops.length} Route Points</div>
+          </div>
+        `);
+        mainLine.addTo(layer);
       }
 
       // Draw each Stop Pin with Number & Readable Name Badge
@@ -954,7 +966,19 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
     busesWithCoords.length,
   ]);
 
-  // 8. Fit Bounds on First Load or "All" Click (includes Buses + Home Pins + Route Stops)
+  // 7b. Smoothly focus on an explicit student/stop point when requested
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusPoint || !isValidLatLng(focusPoint.lat, focusPoint.lng)) return;
+    setFollowSelected(false);
+    map.setView(
+      [Number(focusPoint.lat), Number(focusPoint.lng)],
+      focusPoint.zoom || Math.max(map.getZoom(), 16),
+      { animate: true }
+    );
+  }, [focusPoint?.seq, focusPoint?.lat, focusPoint?.lng]);
+
+  // 8. Fit Bounds on First Load or "All" Click (includes Buses + Home Pins + Route Stops + School)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -965,13 +989,11 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
     homePins.forEach((h) => {
       if (isValidLatLng(h.lat, h.lng)) points.push([h.lat, h.lng]);
     });
-    if (points.length <= 1) {
-      routes.forEach((r) => {
-        (r.stops || []).forEach((s) => {
-          if (isValidLatLng(s.lat, s.lng)) points.push([s.lat, s.lng]);
-        });
+    routes.forEach((r) => {
+      (r.stops || []).forEach((s) => {
+        if (isValidLatLng(s.lat, s.lng)) points.push([s.lat, s.lng]);
       });
-    }
+    });
     if (schoolPin && isValidLatLng(schoolPin.lat, schoolPin.lng)) {
       points.push([schoolPin.lat, schoolPin.lng]);
     }
@@ -988,7 +1010,7 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
       map.fitBounds(bounds, { padding: [52, 52], maxZoom: 16 });
       initialFitDoneRef.current = true;
     } catch {}
-  }, [fitTrigger, busesWithCoords.length, homePins.length, routes.length]);
+  }, [fitTrigger, busesWithCoords.length, homePins.length, routes.length, schoolPin?.lat, schoolPin?.lng]);
 
   const openTarget =
     selectedBus && hasValidCoords(selectedBus)
@@ -1078,6 +1100,13 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
                 )}
               </div>
             )
+          ) : (routes.length > 0 || homePins.length > 0 || schoolPin) ? (
+            <div className="pointer-events-none px-2.5 py-1.5 rounded-xl bg-slate-950/90 border border-emerald-500/40 text-[11px] font-bold text-emerald-200 shadow-lg flex items-center gap-1.5 backdrop-blur-md">
+              <MapPin size={12} className="text-emerald-400 shrink-0" />
+              <span>
+                {routes.length} Route{routes.length === 1 ? "" : "s"} • {homePins.length} Student Stop{homePins.length === 1 ? "" : "s"}
+              </span>
+            </div>
           ) : (
             <div className="pointer-events-none px-2.5 py-1.5 rounded-xl bg-slate-950/90 border border-amber-500/40 text-[11px] font-bold text-amber-200 shadow-lg flex items-center gap-1.5 backdrop-blur-md">
               <Navigation size={12} className="text-amber-400 shrink-0" />
@@ -1129,7 +1158,7 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
           </button>
         )}
 
-        {(busesWithCoords.length > 1 || homePins.length > 0) && (
+        {(busesWithCoords.length > 1 || homePins.length > 0 || routes.length > 0 || schoolPin) && (
           <button
             type="button"
             onClick={() => {
@@ -1137,11 +1166,11 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
               setFitTrigger((c) => c + 1);
             }}
             className="px-2.5 py-1.5 rounded-xl bg-slate-950/90 hover:bg-slate-800 text-white border border-slate-700 text-[11px] font-bold flex items-center gap-1 shadow-lg backdrop-blur-md cursor-pointer transition"
-            title="Fit All on Map"
+            title="Fit All Routes & Stops on Map"
           >
             <Maximize2 size={13} className="text-emerald-400" />
             <span className="hidden sm:inline">
-              {busesWithCoords.length > 1 ? "All Buses" : "Fit View"}
+              {busesWithCoords.length > 1 ? "All Buses" : "Fit All"}
             </span>
           </button>
         )}
@@ -1358,6 +1387,7 @@ interface GoogleMapContentProps {
   showOpenInMapsButton?: boolean;
   readOnly?: boolean;
   stoppedLabelByBusId?: Record<string, string>;
+  focusPoint?: { lat: number; lng: number; zoom?: number; seq?: number } | null;
 }
 
 const GoogleMapContent: React.FC<GoogleMapContentProps> = ({
@@ -1376,6 +1406,7 @@ const GoogleMapContent: React.FC<GoogleMapContentProps> = ({
   showOpenInMapsButton = true,
   readOnly = false,
   stoppedLabelByBusId = EMPTY_STRING_RECORD,
+  focusPoint = null,
 }) => {
   const map = useMap();
   const polylinesRef = useRef<google.maps.Polyline[]>([]);
@@ -1406,6 +1437,12 @@ const GoogleMapContent: React.FC<GoogleMapContentProps> = ({
   }, [map, followSelected, selectedBus?.busId, selectedBus?.latitude, selectedBus?.longitude]);
 
   useEffect(() => {
+    if (!map || !focusPoint || !isValidLatLng(focusPoint.lat, focusPoint.lng)) return;
+    map.panTo({ lat: Number(focusPoint.lat), lng: Number(focusPoint.lng) });
+    map.setZoom(focusPoint.zoom || 16);
+  }, [map, focusPoint?.seq, focusPoint?.lat, focusPoint?.lng]);
+
+  useEffect(() => {
     if (!map) return;
     if (initialFitDoneRef.current && fitTrigger === 0) return;
 
@@ -1414,6 +1451,14 @@ const GoogleMapContent: React.FC<GoogleMapContentProps> = ({
     homePins.forEach((h) => {
       if (isValidLatLng(h.lat, h.lng)) pts.push({ lat: h.lat, lng: h.lng });
     });
+    routes.forEach((r) => {
+      (r.stops || []).forEach((s) => {
+        if (isValidLatLng(s.lat, s.lng)) pts.push({ lat: Number(s.lat), lng: Number(s.lng) });
+      });
+    });
+    if (schoolPin && isValidLatLng(schoolPin.lat, schoolPin.lng)) {
+      pts.push({ lat: schoolPin.lat, lng: schoolPin.lng });
+    }
     if (pts.length === 0) return;
 
     if (pts.length === 1) {
@@ -1429,7 +1474,7 @@ const GoogleMapContent: React.FC<GoogleMapContentProps> = ({
       map.fitBounds(bounds, 56);
       initialFitDoneRef.current = true;
     }
-  }, [map, fitTrigger, busesWithCoords.length, homePins.length]);
+  }, [map, fitTrigger, busesWithCoords.length, homePins.length, routes.length, schoolPin?.lat, schoolPin?.lng]);
 
   // Draw Planned Route Polylines + Breadcrumb Trails + 1 KM Home Circle
   useEffect(() => {
@@ -1602,6 +1647,7 @@ interface GoogleViewportProps {
   showOpenInMapsButton?: boolean;
   connectBusToHome?: boolean;
   stoppedLabelByBusId?: Record<string, string>;
+  focusPoint?: { lat: number; lng: number; zoom?: number; seq?: number } | null;
   onFallbackToLeaflet: () => void;
 }
 
@@ -1620,6 +1666,7 @@ const GoogleMapViewportInner: React.FC<GoogleViewportProps> = ({
   showOpenInMapsButton,
   connectBusToHome,
   stoppedLabelByBusId = {},
+  focusPoint = null,
   onFallbackToLeaflet,
 }) => {
   const apiStatus = useApiLoadingStatus();
@@ -1712,6 +1759,7 @@ const GoogleMapViewportInner: React.FC<GoogleViewportProps> = ({
           showOpenInMapsButton={showOpenInMapsButton}
           readOnly={readOnly}
           stoppedLabelByBusId={stoppedLabelByBusId}
+          focusPoint={focusPoint}
         />
       </GoogleMap>
 
@@ -1807,6 +1855,7 @@ export const LiveBusGoogleMap: React.FC<LiveBusGoogleMapProps> = ({
   showOpenInMapsButton = true,
   connectBusToHome = false,
   fitAllOnLoad = false,
+  focusPoint = null,
   onAreaNamesResolved,
   googleMapsApiKey,
 }) => {
@@ -2006,6 +2055,7 @@ export const LiveBusGoogleMap: React.FC<LiveBusGoogleMapProps> = ({
           showOpenInMapsButton={showOpenInMapsButton}
           connectBusToHome={connectBusToHome}
           stoppedLabelByBusId={stoppedLabelByBusId}
+          focusPoint={focusPoint}
           onFallbackToLeaflet={() => {
             setGoogleFailed(true);
             setEngine("leaflet");
@@ -2031,6 +2081,7 @@ export const LiveBusGoogleMap: React.FC<LiveBusGoogleMapProps> = ({
       showOpenInMapsButton={showOpenInMapsButton}
       connectBusToHome={connectBusToHome}
       fitAllOnLoad={fitAllOnLoad}
+      focusPoint={focusPoint}
       areaNameByBusId={areaNameByBusId}
       stoppedLabelByBusId={stoppedLabelByBusId}
       canSwitchToGoogle={canUseGoogle}

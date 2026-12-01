@@ -607,6 +607,14 @@ export async function getTelegramBotHealth(token: string): Promise<{
   }
 }
 
+function safeDecodeURIComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 export async function readUploadPayloadFromRequest(req: any): Promise<{
   buffer: Buffer;
   fileName: string;
@@ -614,15 +622,19 @@ export async function readUploadPayloadFromRequest(req: any): Promise<{
   caption?: string;
   chatId?: string;
   fallbackChatIds?: string[];
+  schoolId?: string;
 } | { error: string; status: number }> {
   const headerFileName = req.headers?.["x-file-name"]
-    ? decodeURIComponent(String(req.headers["x-file-name"]))
+    ? safeDecodeURIComponent(String(req.headers["x-file-name"]))
     : "";
   const headerCaption = req.headers?.["x-caption"]
-    ? decodeURIComponent(String(req.headers["x-caption"]))
+    ? safeDecodeURIComponent(String(req.headers["x-caption"]))
     : undefined;
   const headerChatId = req.headers?.["x-chat-id"]
     ? String(req.headers["x-chat-id"]).trim()
+    : undefined;
+  const headerSchoolId = req.headers?.["x-school-id"]
+    ? String(req.headers["x-school-id"]).trim()
     : undefined;
   const headerChatFallbacks = req.headers?.["x-chat-fallbacks"]
     ? String(req.headers["x-chat-fallbacks"])
@@ -642,6 +654,7 @@ export async function readUploadPayloadFromRequest(req: any): Promise<{
       caption: headerCaption,
       chatId: headerChatId,
       fallbackChatIds: headerChatFallbacks,
+      schoolId: headerSchoolId,
     };
   }
 
@@ -653,6 +666,7 @@ export async function readUploadPayloadFromRequest(req: any): Promise<{
       caption: headerCaption,
       chatId: headerChatId,
       fallbackChatIds: headerChatFallbacks,
+      schoolId: headerSchoolId,
     };
   }
 
@@ -672,6 +686,7 @@ export async function readUploadPayloadFromRequest(req: any): Promise<{
       caption: req.body.caption ? String(req.body.caption) : headerCaption,
       chatId: req.body.chatId ? String(req.body.chatId).trim() : headerChatId,
       fallbackChatIds: bodyFallbacks,
+      schoolId: req.body.schoolId ? String(req.body.schoolId).trim() : headerSchoolId,
     };
   }
 
@@ -683,6 +698,7 @@ export async function readUploadPayloadFromRequest(req: any): Promise<{
       caption: headerCaption,
       chatId: headerChatId,
       fallbackChatIds: headerChatFallbacks,
+      schoolId: headerSchoolId,
     };
   }
 
@@ -727,6 +743,7 @@ export async function readUploadPayloadFromRequest(req: any): Promise<{
         fallbackChatIds: Array.isArray(parsed?.fallbackChatIds)
           ? parsed.fallbackChatIds.map((s: any) => String(s || "").trim()).filter(Boolean)
           : headerChatFallbacks,
+        schoolId: parsed?.schoolId ? String(parsed.schoolId).trim() : headerSchoolId,
       };
     } catch {
       return { error: "Invalid JSON upload payload", status: 400 };
@@ -740,6 +757,7 @@ export async function readUploadPayloadFromRequest(req: any): Promise<{
     caption: headerCaption,
     chatId: headerChatId,
     fallbackChatIds: headerChatFallbacks,
+    schoolId: headerSchoolId,
   };
 }
 
@@ -750,6 +768,7 @@ export async function uploadBufferToTelegram(opts: {
   caption?: string;
   chatId?: string;
   fallbackChatIds?: string[];
+  schoolId?: string;
   allowVaultFallback?: boolean;
 }): Promise<
   | {
@@ -802,6 +821,7 @@ export async function uploadBufferToTelegram(opts: {
         buffer: opts.buffer,
         fileName: safeName,
         mimeType: detectedMime,
+        schoolId: opts.schoolId,
       });
       if (saved.ok) {
         const permanentUrl = `/api/telegram/file?mediaId=${encodeURIComponent(saved.mediaId)}&name=${encodeURIComponent(safeName)}`;
@@ -1035,6 +1055,7 @@ const EXT_MIME_MAP: Record<string, string> = {
   m4a: "audio/mp4",
   aac: "audio/aac",
   flac: "audio/flac",
+  apk: "application/vnd.android.package-archive",
 };
 
 export function detectMimeType(opts: {

@@ -32,10 +32,16 @@ import {
   ArrowLeft,
   ArrowRight,
   Images,
+  Smartphone,
+  Download,
+  RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
+import { authFetch } from "../../utils/authFetch";
+import { LoadingVideoPreview } from "./LoadingVideoPreview";
 import {
   hasCustomWebsiteCmsAccess,
+  isSchoolUltraPlan,
   sortSchoolClasses,
   type AdmissionOfferConfig,
   type AdmissionOfferImage,
@@ -79,6 +85,20 @@ import {
   type SocialPlatformKey,
 } from "../../utils/safeBrowserActions";
 import { renderSocialPlatformIcon } from "./SchoolSocialIcons";
+import {
+  TELEGRAM_MAX_FILE_SIZE_BYTES,
+  resolveTelegramUrl,
+  uploadToTelegramStorage,
+  uploadVideoToTelegram,
+} from "../../services/telegramStorageService";
+import {
+  buildSchoolApkFileName,
+  getSchoolApkAbsoluteUrl,
+  isLegacyTwaApkUrl,
+  sanitizeAndroidPackageSlug,
+} from "../../utils/schoolApkUtils";
+import { persistActiveSchoolBrand } from "../../utils/activeSchoolBrand";
+import { cacheLoadingVideo, clearCachedLoadingVideo } from "../../utils/loadingVideoCache";
 
 interface Props {
   school: School;
@@ -284,6 +304,153 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
   const [youtubeUrl, setYoutubeUrl] = useState<string>(existingCfg.youtubeUrl || "");
   const [facebookUrl, setFacebookUrl] = useState<string>(existingCfg.facebookUrl || "");
   const [whatsappGroupUrl, setWhatsappGroupUrl] = useState<string>(existingCfg.whatsappGroupUrl || "");
+  const [customApkUrl, setCustomApkUrl] = useState<string>(
+    existingCfg.customApkUrl || school.erpAppUrl || ""
+  );
+  const [customApkFileName, setCustomApkFileName] = useState<string>(
+    existingCfg.customApkFileName || buildSchoolApkFileName(school.name)
+  );
+  const [apkVersionName, setApkVersionName] = useState<string>(
+    school.latestApkVersionName || "1.1.0"
+  );
+  const [apkVersionCode, setApkVersionCode] = useState<number>(
+    Number(school.latestApkVersionCode || 2)
+  );
+  const [apkUpdateNotes, setApkUpdateNotes] = useState<string>(school.apkUpdateNotes || "");
+  const [apkUploadProgress, setApkUploadProgress] = useState<number>(0);
+  const [loadingScreenVideoUrl, setLoadingScreenVideoUrl] = useState<string>(
+    existingCfg.loadingScreenVideoUrl || ""
+  );
+  const [loadingScreenRepeatVideoUrl, setLoadingScreenRepeatVideoUrl] = useState<string>(
+    existingCfg.loadingScreenRepeatVideoUrl || ""
+  );
+  const [loadingScreenVideoEnabled, setLoadingScreenVideoEnabled] = useState<boolean>(
+    existingCfg.loadingScreenVideoEnabled !== false
+  );
+  const [videoUploadProgress, setVideoUploadProgress] = useState<number>(0);
+  const [copiedApkLink, setCopiedApkLink] = useState<boolean>(false);
+  const [apkBuildStatus, setApkBuildStatus] = useState<string>(school.apkBuildStatus || "idle");
+  const [apkBuildRunUrl, setApkBuildRunUrl] = useState<string>(school.apkBuildRunUrl || "");
+  const [apkBuildError, setApkBuildError] = useState<string>(school.apkBuildError || "");
+  const [autoBuildingApk, setAutoBuildingApk] = useState<boolean>(false);
+  const [syncingApkBuild, setSyncingApkBuild] = useState<boolean>(false);
+  const canCustomizeApkDeveloper = Boolean(isSuperAdmin || isSchoolUltraPlan(school));
+  const [apkDeveloperName, setApkDeveloperName] = useState<string>(school.apkDeveloperName || "");
+  const [savingApkDevName, setSavingApkDevName] = useState<boolean>(false);
+
+  const handleSaveApkDeveloperName = async () => {
+    if (!canCustomizeApkDeveloper) {
+      toast.error("APK Developer ka naam sirf ULTRA Plan users ya Super Admin hi badal sakte hain.");
+      return;
+    }
+    setSavingApkDevName(true);
+    try {
+      const res = await authFetch("/api/school-apk/developer-name", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          schoolId: school.id,
+          developerName: apkDeveloperName.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        toast.error(data?.message || "Developer name save nahi ho paya.");
+      } else {
+        const cleanDev = data.developerName || "";
+        setApkDeveloperName(cleanDev);
+        onSchoolUpdated?.({ ...school, apkDeveloperName: cleanDev });
+        persistActiveSchoolBrand({ id: school.id, developerName: cleanDev });
+        toast.success(
+          cleanDev
+            ? `Developer Credit "${cleanDev}" save ho gaya! Naya APK build karne par app mein dikhega.`
+            : "Developer Credit default (NADIM ANWAR) par reset ho gaya."
+        );
+      }
+    } catch (e: any) {
+      toast.error(e?.message || "Failed to update APK developer name.");
+    } finally {
+      setSavingApkDevName(false);
+    }
+  };
+
+  const handleAutoBuildSchoolApk = async () => {
+    setAutoBuildingApk(true);
+    setApkBuildError("");
+    try {
+      const res = await authFetch("/api/school-apk/trigger-build", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          schoolId: school.id,
+          schoolName: schoolName || school.name,
+          schoolCode: school.code,
+          customDomain: school.customDomain || "",
+          applicationId: school.androidPackageId || `app.lifemaker.${sanitizeAndroidPackageSlug(schoolName || school.name, school.code)}`,
+          schoolLogoUrl: school.logoUrl || "",
+          ...(canCustomizeApkDeveloper ? { developerName: apkDeveloperName.trim() } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        const msg = data?.message || "Auto-build start nahi ho paya.";
+        setApkBuildError(msg);
+        toast.error(msg);
+      } else {
+        setApkBuildStatus("building");
+        if (data.runUrl) setApkBuildRunUrl(data.runUrl);
+        toast.success(data.message || "Native Android APK build start ho gaya!");
+      }
+    } catch (e: any) {
+      const msg = e?.message || "Network error starting APK build.";
+      setApkBuildError(msg);
+      toast.error(msg);
+    } finally {
+      setAutoBuildingApk(false);
+    }
+  };
+
+  const handleSyncSchoolApkBuild = async () => {
+    setSyncingApkBuild(true);
+    try {
+      const res = await authFetch("/api/school-apk/sync-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ schoolId: school.id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        toast.error(data?.message || "Build status check failed.");
+      } else {
+        if (data.buildStatus) setApkBuildStatus(data.buildStatus);
+        if (data.runUrl) setApkBuildRunUrl(data.runUrl);
+        setApkBuildError(data.error || "");
+        if (data.apkUrl) {
+          const fileName = customApkFileName || buildSchoolApkFileName(schoolName || school.name);
+          setCustomApkUrl(data.apkUrl);
+          setCustomApkFileName(fileName);
+          onSchoolUpdated?.({
+            ...school,
+            erpAppUrl: data.apkUrl,
+            apkBuildStatus: "ready",
+            apkBuildRunUrl: data.runUrl || apkBuildRunUrl,
+            websiteConfig: {
+              ...(school.websiteConfig || {}),
+              customApkUrl: data.apkUrl,
+              customApkFileName: fileName,
+            },
+          });
+          toast.success("Native APK ready hai aur website download link par set ho gaya!");
+        } else {
+          toast.info(`Build status: ${data.buildStatus || "building"}`);
+        }
+      }
+    } catch (e: any) {
+      toast.error(e?.message || "Failed to sync APK build status.");
+    } finally {
+      setSyncingApkBuild(false);
+    }
+  };
 
   // Gallery & Memories
   const [galleryItems, setGalleryItems] = useState<SchoolGalleryItem[]>([]);
@@ -489,6 +656,134 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
     });
   };
 
+  const handleUploadCustomApk = async (file: File | undefined) => {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".apk")) {
+      toast.error("कृपया केवल .apk Android App फ़ाइल ही अपलोड करें।");
+      return;
+    }
+    if (file.size > TELEGRAM_MAX_FILE_SIZE_BYTES) {
+      toast.error("APK साइज 19.5 MB से कम होना चाहिए (या MediaFire/HTTPS लिंक पेस्ट करें)।");
+      return;
+    }
+    setUploadingKey("school_apk");
+    setApkUploadProgress(0);
+    try {
+      const targetName = buildSchoolApkFileName(schoolName || school.name, file.name);
+      const uploaded = await uploadToTelegramStorage(file, {
+        fileName: targetName,
+        type: "document",
+        onProgress: (pct) => setApkUploadProgress(pct),
+      });
+      if (!uploaded?.url) throw new Error("Upload URL missing");
+      setCustomApkUrl(uploaded.url);
+      setCustomApkFileName(targetName);
+      toast.success(`स्कूल का पर्सनल APK अपलोड हो गया (${targetName})! अब Save Website Changes दबाएँ।`);
+    } catch (err: any) {
+      toast.error(err?.message || "APK अपलोड नहीं हो सका। कृपया Direct URL डालें।");
+    } finally {
+      setUploadingKey(null);
+    }
+  };
+
+  const handleUploadLoadingVideo = async (
+    file: File | undefined,
+    slot: "first" | "repeat" = "first"
+  ) => {
+    if (!file) return;
+    if (!file.type.startsWith("video/") && !/\.(mp4|webm|mov|m4v)$/i.test(file.name)) {
+      toast.error("Kripya valid video file (.MP4 / .WebM / .MOV) chunein.");
+      return;
+    }
+    if (file.size > TELEGRAM_MAX_FILE_SIZE_BYTES) {
+      toast.error("Video size 19.5 MB se kam hona chahiye.");
+      return;
+    }
+    const uploadKey = slot === "repeat" ? "loading_repeat_video" : "loading_video";
+    setUploadingKey(uploadKey);
+    setVideoUploadProgress(8);
+    try {
+      const uploadedUrl = await uploadVideoToTelegram(
+        file,
+        file.name,
+        `SCHOOL+ ${slot === "repeat" ? "Repeat (2nd+)" : "1st Install"} Video — ${school.name}`,
+        (pct) => setVideoUploadProgress(pct),
+        school.id
+      );
+      if (!uploadedUrl) throw new Error("Upload URL missing");
+      if (slot === "repeat") {
+        setLoadingScreenRepeatVideoUrl(uploadedUrl);
+      } else {
+        setLoadingScreenVideoUrl(uploadedUrl);
+      }
+      setLoadingScreenVideoEnabled(true);
+      await cacheLoadingVideo(uploadedUrl, school.id, file);
+
+      const nextFirstUrl = slot === "first" ? uploadedUrl : loadingScreenVideoUrl.trim();
+      const nextRepeatUrl = slot === "repeat" ? uploadedUrl : loadingScreenRepeatVideoUrl.trim();
+      const nextCfg: SchoolWebsiteConfig = {
+        ...existingCfg,
+        loadingScreenVideoUrl: nextFirstUrl,
+        loadingScreenRepeatVideoUrl: nextRepeatUrl,
+        loadingScreenVideoEnabled: true,
+        updatedAt: new Date().toISOString(),
+      };
+      await updateSchool(school.id, { websiteConfig: nextCfg });
+      onSchoolUpdated?.({ ...school, websiteConfig: nextCfg });
+      persistActiveSchoolBrand({
+        id: school.id,
+        loadingVideoUrl: nextFirstUrl,
+        loadingRepeatVideoUrl: nextRepeatUrl,
+      });
+      toast.success(
+        slot === "repeat"
+          ? "2nd / Repeat Video upload aur offline cache mein save ho gaya!"
+          : "1st Install Video upload aur offline cache mein save ho gaya!"
+      );
+    } catch (err: any) {
+      toast.error(err?.message || "Video upload nahi ho saka.");
+    } finally {
+      setUploadingKey(null);
+    }
+  };
+
+  const handleRemoveLoadingVideo = async (slot: "first" | "repeat" = "first") => {
+    const removedUrl = slot === "repeat" ? loadingScreenRepeatVideoUrl : loadingScreenVideoUrl;
+    const nextFirstUrl = slot === "first" ? "" : loadingScreenVideoUrl.trim();
+    const nextRepeatUrl = slot === "repeat" ? "" : loadingScreenRepeatVideoUrl.trim();
+    if (slot === "repeat") {
+      setLoadingScreenRepeatVideoUrl("");
+    } else {
+      setLoadingScreenVideoUrl("");
+    }
+    const stillHasAnyVideo = Boolean(nextFirstUrl || nextRepeatUrl);
+    if (!stillHasAnyVideo) {
+      setLoadingScreenVideoEnabled(false);
+    }
+    await clearCachedLoadingVideo(school.id, removedUrl || undefined);
+    try {
+      const nextCfg: SchoolWebsiteConfig = {
+        ...existingCfg,
+        loadingScreenVideoUrl: nextFirstUrl,
+        loadingScreenRepeatVideoUrl: nextRepeatUrl,
+        loadingScreenVideoEnabled: stillHasAnyVideo ? loadingScreenVideoEnabled : false,
+        updatedAt: new Date().toISOString(),
+      };
+      await updateSchool(school.id, { websiteConfig: nextCfg });
+      onSchoolUpdated?.({ ...school, websiteConfig: nextCfg });
+      persistActiveSchoolBrand({
+        id: school.id,
+        loadingVideoUrl: stillHasAnyVideo && loadingScreenVideoEnabled ? nextFirstUrl : "",
+        loadingRepeatVideoUrl: stillHasAnyVideo && loadingScreenVideoEnabled ? nextRepeatUrl : "",
+      });
+      toast.success(
+        slot === "repeat" ? "2nd / Repeat Video hata diya gaya." : "1st Install Video hata diya gaya."
+      );
+    } catch {
+      toast.error("Video hatane mein error aaya.");
+    }
+  };
+
   const handleSaveGlobalDeveloper = async () => {
     if (!isSuperAdmin) return;
     setSavingGlobalDev(true);
@@ -565,6 +860,13 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
             caption: (im.caption || "").trim(),
           })),
         },
+        customApkUrl: customApkUrl.trim(),
+        customApkFileName: buildSchoolApkFileName(schoolName.trim() || school.name, customApkFileName),
+        loadingScreenVideoUrl: loadingScreenVideoUrl.trim(),
+        loadingScreenRepeatVideoUrl: loadingScreenRepeatVideoUrl.trim(),
+        loadingScreenVideoEnabled:
+          Boolean(loadingScreenVideoUrl.trim() || loadingScreenRepeatVideoUrl.trim()) &&
+          loadingScreenVideoEnabled,
         updatedAt: new Date().toISOString(),
       };
 
@@ -586,12 +888,27 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
         email: email.trim(),
         address: address.trim(),
         isDefaultPublicWebsite: isDefaultPublic,
+        erpAppUrl: customApkUrl.trim() || (!isLegacyTwaApkUrl(school.erpAppUrl) ? school.erpAppUrl : "") || "",
+        latestApkVersionCode: Number(apkVersionCode) || school.latestApkVersionCode || 2,
+        latestApkVersionName: apkVersionName.trim() || school.latestApkVersionName || "1.1.0",
+        apkUpdateNotes: apkUpdateNotes.trim(),
         websiteConfig: nextCfg,
       };
 
       await updateSchool(school.id, patch);
       const updatedSchool: School = { ...school, ...patch };
       onSchoolUpdated?.(updatedSchool);
+      persistActiveSchoolBrand({
+        id: school.id,
+        loadingVideoUrl:
+          nextCfg.loadingScreenVideoEnabled && nextCfg.loadingScreenVideoUrl
+            ? nextCfg.loadingScreenVideoUrl
+            : "",
+        loadingRepeatVideoUrl:
+          nextCfg.loadingScreenVideoEnabled && nextCfg.loadingScreenRepeatVideoUrl
+            ? nextCfg.loadingScreenRepeatVideoUrl
+            : "",
+      });
 
       try {
         if (isDefaultPublic) {
@@ -2509,6 +2826,483 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
               })}
             </div>
           </div>
+
+          {/* PERSONAL SCHOOL ANDROID APP (.APK) UPLOAD & DOWNLOAD LINK */}
+          {(() => {
+            const resolvedApkFile = buildSchoolApkFileName(schoolName || school.name, customApkFileName);
+            const liveApkLink = getSchoolApkAbsoluteUrl({
+              id: school.id,
+              code: school.code,
+              name: schoolName || school.name,
+            });
+            const isUploadingApk = uploadingKey === "school_apk";
+            return (
+              <div className="bg-gradient-to-br from-emerald-50/90 via-white to-teal-50/60 dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 border border-emerald-200 dark:border-emerald-800/70 rounded-2xl p-5 sm:p-6 space-y-4 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      <Smartphone className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                      <span>Personal School Android App (.APK) on Website</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                      यहाँ से अपने स्कूल की पर्सनल <strong>.apk</strong> फ़ाइल अपलोड या लिंक करें — वेबसाइट से डाउनलोड करने पर मोबाइल के Downloads फ़ोल्डर में सीधे <strong>{resolvedApkFile}</strong> फ़ाइल दिखेगी।
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleAutoBuildSchoolApk()}
+                      disabled={autoBuildingApk || syncingApkBuild || isUploadingApk}
+                      className="px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-60"
+                    >
+                      {autoBuildingApk ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-4 h-4" />
+                      )}
+                      <span>{autoBuildingApk ? "Starting Build..." : "Auto-Build Native APK"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSyncSchoolApkBuild()}
+                      disabled={syncingApkBuild || autoBuildingApk}
+                      className="px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 font-black inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      title="Refresh GitHub Actions APK Build Status"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${syncingApkBuild ? "animate-spin" : ""}`} />
+                      <span>Refresh Status</span>
+                    </button>
+                    <label
+                      className={`px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs ${
+                        isUploadingApk ? "opacity-75 pointer-events-none" : ""
+                      }`}
+                    >
+                      {isUploadingApk ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Upload className="w-4 h-4" />
+                      )}
+                      <span>{isUploadingApk ? `Uploading ${apkUploadProgress}%` : "Upload School .APK"}</span>
+                      <input
+                        type="file"
+                        accept=".apk,application/vnd.android.package-archive"
+                        className="hidden"
+                        disabled={isUploadingApk}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = "";
+                          void handleUploadCustomApk(f);
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {(school.customDomain || apkBuildStatus !== "idle" || apkBuildRunUrl || apkBuildError) && (
+                  <div className="p-3 rounded-xl bg-white/90 dark:bg-slate-950/90 border border-emerald-200 dark:border-emerald-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                    <div className="space-y-0.5">
+                      {school.customDomain && (
+                        <div className="font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                          <Globe className="w-3.5 h-3.5 text-indigo-500" />
+                          <span>Assigned Domain:</span>
+                          <code className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{school.customDomain}</code>
+                        </div>
+                      )}
+                      {apkBuildError && (
+                        <div className="text-red-600 dark:text-red-400 font-semibold">{apkBuildError}</div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className={`px-2 py-0.5 rounded-full font-black uppercase text-[10px] ${
+                        apkBuildStatus === "ready"
+                          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"
+                          : apkBuildStatus === "building" || apkBuildStatus === "queued"
+                          ? "bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300"
+                          : apkBuildStatus === "failed"
+                          ? "bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-300"
+                          : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                      }`}>
+                        Build: {apkBuildStatus}
+                      </span>
+                      {apkBuildRunUrl && (
+                        <a
+                          href={apkBuildRunUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-indigo-600 dark:text-indigo-400 font-bold inline-flex items-center gap-1 hover:underline"
+                        >
+                          <span>Build Logs</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* CUSTOM APK DEVELOPER CREDIT NAME (ULTRA + SUPER ADMIN ONLY) */}
+                <div
+                  className={`p-3.5 rounded-xl border space-y-2 ${
+                    canCustomizeApkDeveloper
+                      ? "bg-white dark:bg-slate-950 border-indigo-200 dark:border-indigo-800/80"
+                      : "bg-slate-100/90 dark:bg-slate-900/80 border-slate-200 dark:border-slate-800"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-black text-slate-800 dark:text-slate-100">
+                      <Code2 className="w-4 h-4 text-indigo-500" />
+                      <span>Custom APK Developer Credit (&ldquo;DEVELOPED BY ...&rdquo;)</span>
+                    </div>
+                    {canCustomizeApkDeveloper ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
+                        <Crown className="w-3 h-3" />
+                        <span>{isSuperAdmin && !isSchoolUltraPlan(school) ? "Super Admin Override" : "ULTRA Unlocked"}</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                        <Lock className="w-3 h-3" />
+                        <span>Locked · ULTRA Only</span>
+                      </span>
+                    )}
+                  </div>
+
+                  {canCustomizeApkDeveloper ? (
+                    <>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          maxLength={40}
+                          value={apkDeveloperName}
+                          onChange={(e) => setApkDeveloperName(e.target.value)}
+                          placeholder="Default: NADIM ANWAR (apna naam ya brand likhein)"
+                          className="flex-1 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-slate-900 dark:text-white font-semibold"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveApkDeveloperName()}
+                          disabled={savingApkDevName}
+                          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
+                        >
+                          {savingApkDevName ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                          <span>{savingApkDevName ? "Saving..." : "Save Dev Name"}</span>
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Live Preview:{" "}
+                        <strong className="font-mono text-indigo-600 dark:text-indigo-300">
+                          DEVELOPED BY {(apkDeveloperName.trim() || "NADIM ANWAR").toUpperCase()}
+                        </strong>{" "}
+                        · Yeh naam aapke Android APK splash screen, web loading screen aur website developer card par dikhega.
+                      </p>
+                    </>
+                  ) : (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex-1 space-y-1">
+                        <input
+                          type="text"
+                          readOnly
+                          disabled
+                          value={school.apkDeveloperName || "NADIM ANWAR (Default Platform Credit)"}
+                          className="w-full px-3.5 py-2 rounded-xl bg-white/70 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 font-semibold cursor-not-allowed"
+                        />
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          🔒 APK Developer ka naam badalna Lite aur Elite plans mein locked hai — sirf <strong>ULTRA Plan</strong> users ya Super Admin hi isse change kar sakte hain.
+                        </p>
+                      </div>
+                      {onUpgradePlan && (
+                        <button
+                          type="button"
+                          onClick={onUpgradePlan}
+                          className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          <Crown className="w-3.5 h-3.5" />
+                          <span>Upgrade to ULTRA</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="font-bold text-slate-700 dark:text-slate-200 block mb-1">
+                      Hosted APK URL / Play Store / MediaFire Link
+                    </label>
+                    <input
+                      type="url"
+                      value={customApkUrl}
+                      onChange={(e) => setCustomApkUrl(e.target.value)}
+                      placeholder="https://... (Built Native Android .apk URL)"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white font-semibold"
+                    />
+                    {(!customApkUrl.trim() || isLegacyTwaApkUrl(customApkUrl)) && (
+                      <div className="mt-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700/70 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
+                        <p className="font-bold">
+                          {isLegacyTwaApkUrl(customApkUrl)
+                            ? "⚠️ Yeh purana DOC-20261109-WA0000.apk ek TWA/PWA link hai (sirf notifications). Website par serve nahi kiya jayega."
+                            : "📲 Real Native Android APK kaise bana kar yahan lagayein:"}
+                        </p>
+                        <p className="font-mono text-[10px]">
+                          GitHub → Actions → Build SCHOOL+ Android APK → school_name: "{schoolName || school.name}" · school_code: "{school.code || school.id}" · application_id: "app.lifemaker.{sanitizeAndroidPackageSlug(schoolName || school.name, school.code)}" → Build download karke upar "Upload School .APK" par upload karein.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 dark:text-slate-200 block mb-1">
+                      APK Filename (Shown in Mobile Downloads)
+                    </label>
+                    <input
+                      type="text"
+                      value={customApkFileName}
+                      onChange={(e) => setCustomApkFileName(e.target.value)}
+                      placeholder={`${buildSchoolApkFileName(school.name)}`}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white font-mono"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="font-bold text-slate-700 dark:text-slate-200 block mb-1">
+                        Version Name
+                      </label>
+                      <input
+                        type="text"
+                        value={apkVersionName}
+                        onChange={(e) => setApkVersionName(e.target.value)}
+                        placeholder="1.1.0"
+                        className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-700 dark:text-slate-200 block mb-1">
+                        Version Code
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={apkVersionCode}
+                        onChange={(e) => setApkVersionCode(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white font-bold tabular-nums"
+                      />
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="font-bold text-slate-700 dark:text-slate-200 block mb-1">
+                      Release / Install Note
+                    </label>
+                    <input
+                      type="text"
+                      value={apkUpdateNotes}
+                      onChange={(e) => setApkUpdateNotes(e.target.value)}
+                      placeholder="Official Android App for Parents, Teachers & School Bus Tracking"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-white dark:bg-slate-950 border border-emerald-200 dark:border-emerald-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                      Direct Website APK Download Endpoint ({resolvedApkFile})
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300 truncate">
+                      {liveApkLink}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          navigator.clipboard?.writeText(liveApkLink);
+                          setCopiedApkLink(true);
+                          setTimeout(() => setCopiedApkLink(false), 1800);
+                        } catch {}
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedApkLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedApkLink ? "Copied" : "Copy Link"}</span>
+                    </button>
+                    <a
+                      href={liveApkLink}
+                      download={resolvedApkFile}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download .APK</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* LOADING SCREEN INTRO VIDEOS (1st INSTALL + 2nd REPEAT) */}
+          {(() => {
+            const isUploadingFirst = uploadingKey === "loading_video";
+            const isUploadingRepeat = uploadingKey === "loading_repeat_video";
+            const anyUploading = isUploadingFirst || isUploadingRepeat;
+            const hasAnyVideo = Boolean(loadingScreenVideoUrl || loadingScreenRepeatVideoUrl);
+            return (
+              <div className="bg-gradient-to-br from-indigo-50/90 via-white to-amber-50/50 dark:from-indigo-950/30 dark:via-slate-900 dark:to-slate-900 border border-indigo-200 dark:border-indigo-800/70 rounded-2xl p-5 sm:p-6 space-y-4 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      <Video className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                      <span>App Open Videos (1st Install + 2nd Repeat)</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                      <strong>1st Video:</strong> App install hone ke baad pehli baar (ya app data clear hone ke baad wapis pehli baar) full screen par chalega.{" "}
+                      <strong>2nd Video:</strong> 2nd open se hamesha aur app se back jaakar wapis aane par chalega (jab tak data clear na ho).
+                    </p>
+                  </div>
+                  {hasAnyVideo && (
+                    <label className="inline-flex items-center gap-2 font-bold text-slate-800 dark:text-slate-100 cursor-pointer shrink-0 bg-white dark:bg-slate-950 px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800/60">
+                      <input
+                        type="checkbox"
+                        checked={loadingScreenVideoEnabled}
+                        onChange={(e) => setLoadingScreenVideoEnabled(e.target.checked)}
+                        className="w-4 h-4 accent-indigo-600"
+                      />
+                      <span>Startup Videos Active</span>
+                    </label>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* SLOT 1: 1st Install / Data Clear Video */}
+                  <div className="space-y-3 p-4 rounded-xl bg-white dark:bg-slate-950 border border-indigo-200 dark:border-indigo-800/70">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="inline-block px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-200 text-[10px] font-black uppercase tracking-wide">
+                          1st Open / Install
+                        </span>
+                        <h4 className="font-black text-slate-900 dark:text-white mt-1">
+                          1st Time Video (App Install / Data Clear)
+                        </h4>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Sirf 1st baar ya app data clear karne ke baad chalega.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        className={`px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs ${
+                          anyUploading ? "opacity-65 pointer-events-none" : ""
+                        }`}
+                      >
+                        {isUploadingFirst ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {isUploadingFirst
+                            ? `Uploading ${videoUploadProgress}%`
+                            : loadingScreenVideoUrl
+                            ? "Change 1st Video"
+                            : "Upload 1st Video"}
+                        </span>
+                        <input
+                          type="file"
+                          accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+                          className="hidden"
+                          disabled={anyUploading}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = "";
+                            void handleUploadLoadingVideo(f, "first");
+                          }}
+                        />
+                      </label>
+                      {loadingScreenVideoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveLoadingVideo("first")}
+                          className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 font-bold inline-flex items-center gap-1 hover:bg-rose-100 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+                    {loadingScreenVideoUrl && (
+                      <LoadingVideoPreview
+                        videoUrl={loadingScreenVideoUrl}
+                        schoolId={school.id}
+                        className="w-full max-h-44 rounded-xl bg-black border border-slate-200 dark:border-slate-800 object-contain"
+                      />
+                    )}
+                  </div>
+
+                  {/* SLOT 2: 2nd Open & Repeat Return Video */}
+                  <div className="space-y-3 p-4 rounded-xl bg-white dark:bg-slate-950 border border-amber-200 dark:border-amber-800/70">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="inline-block px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 text-[10px] font-black uppercase tracking-wide">
+                          2nd+ Open &amp; Back Return
+                        </span>
+                        <h4 className="font-black text-slate-900 dark:text-white mt-1">
+                          2nd Time / Repeat Open Video
+                        </h4>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          2nd open se hamesha &amp; app se back jaakar wapis aane par chalega.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        className={`px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-black inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs ${
+                          anyUploading ? "opacity-65 pointer-events-none" : ""
+                        }`}
+                      >
+                        {isUploadingRepeat ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {isUploadingRepeat
+                            ? `Uploading ${videoUploadProgress}%`
+                            : loadingScreenRepeatVideoUrl
+                            ? "Change 2nd Video"
+                            : "Upload 2nd Video"}
+                        </span>
+                        <input
+                          type="file"
+                          accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
+                          className="hidden"
+                          disabled={anyUploading}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = "";
+                            void handleUploadLoadingVideo(f, "repeat");
+                          }}
+                        />
+                      </label>
+                      {loadingScreenRepeatVideoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveLoadingVideo("repeat")}
+                          className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 font-bold inline-flex items-center gap-1 hover:bg-rose-100 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </div>
+                    {loadingScreenRepeatVideoUrl && (
+                      <LoadingVideoPreview
+                        videoUrl={loadingScreenRepeatVideoUrl}
+                        schoolId={school.id}
+                        className="w-full max-h-44 rounded-xl bg-black border border-slate-200 dark:border-slate-800 object-contain"
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>

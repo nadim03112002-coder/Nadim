@@ -63,6 +63,7 @@ import {
   Video,
   Sparkles,
   Crown,
+  Download,
 } from "lucide-react";
 import {
   DEFAULT_SCHOOL_ID,
@@ -129,6 +130,12 @@ import campusHeroImg from "../../assets/images/school_campus_hero_1794756374517.
 import smartLabImg from "../../assets/images/smart_classroom_lab_1794756374079.jpg";
 import sportsArenaImg from "../../assets/images/school_sports_arena_1794756373791.jpg";
 import { resolveTelegramUrl } from "../../services/telegramStorageService";
+import { SchoolOfficialAppSection } from "./SchoolOfficialAppSection";
+import {
+  buildSchoolApkFileName,
+  getSchoolDirectApkDownloadPath,
+  hasCustomNativeApkConfigured,
+} from "../../utils/schoolApkUtils";
 import { lazyWithRetry } from "../../utils/lazyWithRetry";
 const EntranceTestModal = lazyWithRetry(
   () => import("./EntranceTestModal").then((m) => ({ default: m.EntranceTestModal })),
@@ -2310,6 +2317,36 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                           )}
                         </button>
                       )}
+                      {hasCustomNativeApkConfigured(school) ? (
+                        <a
+                          href={getSchoolDirectApkDownloadPath(school)}
+                          download={buildSchoolApkFileName(school.name, websiteCfg.customApkFileName)}
+                          onClick={() => {
+                            toast.success(
+                              `Downloading ${buildSchoolApkFileName(school.name, websiteCfg.customApkFileName)} — Phone ke Downloads folder me dikhega`
+                            );
+                          }}
+                          className={`${
+                            showEntranceExamOnSite ? "col-span-2 sm:col-span-1" : ""
+                          } px-4 py-2.5 sm:py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer shadow-md shadow-emerald-500/20`}
+                        >
+                          <Download className="w-4 h-4 shrink-0" />
+                          <span>Download App (.APK)</span>
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            document.getElementById("official-school-app")?.scrollIntoView({ behavior: "smooth" });
+                          }}
+                          className={`${
+                            showEntranceExamOnSite ? "col-span-2 sm:col-span-1" : ""
+                          } px-4 py-2.5 sm:py-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer`}
+                        >
+                          <Download className="w-4 h-4 shrink-0" />
+                          <span>School App (.APK)</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -3566,6 +3603,15 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
             )}
           </section>
 
+          {/* Official Per-School Android App (.APK) Download Section */}
+          <SchoolOfficialAppSection
+            school={school}
+            logoUrl={savedLogo}
+            hasValidLogo={hasValidLogo}
+            bannerColor={bannerColor}
+            id="official-school-app"
+          />
+
           {/* Principal Message (Editorial Broadsheet — Separated from Director) */}
           <section className="max-w-6xl mx-auto px-4">
             <div className="bg-[#070D19] text-white rounded-2xl p-6 sm:p-10 border border-slate-800 grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
@@ -3695,13 +3741,13 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
               });
             }
 
-            // Global Developer is ALWAYS displayed identically across all schools until Life Maker updates it
+            const customApkDevName = (school.apkDeveloperName || "").trim();
             roleCards.push({
               id: "developer",
               role: "Developer",
-              name: globalDeveloper.name,
-              photoUrl: globalDeveloper.photoUrl,
-              subText: globalDeveloper.organization,
+              name: customApkDevName || globalDeveloper.name,
+              photoUrl: customApkDevName ? "" : globalDeveloper.photoUrl,
+              subText: customApkDevName ? school.name : globalDeveloper.organization,
               isDeveloper: true,
             });
 
@@ -5341,6 +5387,14 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
               )}
             </div>
           </div>
+
+          <SchoolOfficialAppSection
+            school={school}
+            logoUrl={savedLogo}
+            hasValidLogo={hasValidLogo}
+            bannerColor={bannerColor}
+            id="contact-school-app"
+          />
         </div>
       )}
 
@@ -5688,6 +5742,16 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
             >
               Verify Documents
             </button>
+            {hasCustomNativeApkConfigured(school) && (
+              <a
+                href={getSchoolDirectApkDownloadPath(school)}
+                download={buildSchoolApkFileName(school.name, websiteCfg.customApkFileName)}
+                className="text-emerald-400 hover:text-emerald-300 font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download App (.APK)</span>
+              </a>
+            )}
             {isAuthenticated && onSwitchToPortal ? (
               <button
                 type="button"

@@ -14,6 +14,7 @@ import { safeOpenExternalUrl, getDynamicAcademicSessionLabel } from "../../utils
 import { buildStaffIdCardQrUrl } from "../../utils/qrVerifyUrl";
 import { exportElementToPdf } from "../../utils/universalPdfExport";
 import { EasyScanQrPanel } from "./EasyScanQrPanel";
+import { resolveSchoolAdminIdentity } from "../../utils/schoolRolePermissions";
 
 interface Props {
   isOpen: boolean;
@@ -45,14 +46,16 @@ export const AdminIdCardModal: React.FC<Props> = ({
   const schoolLogo = getSavedSchoolLogo(school?.logoUrl, school?.id);
   const affiliation = school?.affiliation || school?.tagline || "Affiliated Educational Center";
   const sessionLabel = formatAcademicSession(school?.session || getDynamicAcademicSessionLabel());
-  const principalName = customAdminName || school?.principalName || "Principal / School Admin";
-  const principalTitle = customDesignation || "Principal & School Administrator";
+  const adminIdentity = resolveSchoolAdminIdentity(school);
+  const principalName = customAdminName || adminIdentity.name;
+  const principalTitle =
+    customDesignation || (adminIdentity.isConfigured ? adminIdentity.roleTitle : "School Administrator");
   const signatureUrl = school?.principalSignatureUrl;
   const directorSignatureUrl = school?.directorSignatureUrl;
 
   const adminId = "ADMIN-01";
-  const phone = customAdminPhone || school?.phone || school?.mobile || "—";
-  const email = customAdminEmail || school?.email || school?.adminEmail || "—";
+  const phone = customAdminPhone || adminIdentity.phone || school?.phone || school?.mobile || "—";
+  const email = customAdminEmail || adminIdentity.email || school?.email || school?.adminEmail || "—";
   const bloodGroup = (school as any)?.principalBloodGroup || "—";
   const address = school?.address || "Main Campus";
 
@@ -108,7 +111,7 @@ export const AdminIdCardModal: React.FC<Props> = ({
   const handleShareWhatsApp = () => {
     const text =
       `*🏛️ ${schoolName.toUpperCase()}*\n` +
-      `*👑 OFFICIAL SCHOOL ADMINISTRATOR & PRINCIPAL ID CARD*\n\n` +
+      `*👑 OFFICIAL SCHOOL ADMINISTRATOR ID CARD*\n\n` +
       `👤 *Name:* ${principalName}\n` +
       `🏷️ *Designation:* ${principalTitle}\n` +
       `🆔 *Admin ID:* ${adminId}\n` +
@@ -137,7 +140,7 @@ export const AdminIdCardModal: React.FC<Props> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="font-black text-sm sm:text-base text-white">
-                  Official School Admin &amp; Principal ID Card
+                  Official School Admin ID Card
                 </h3>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-slate-950">
                   AUTHORITY
@@ -406,7 +409,7 @@ export const AdminIdCardModal: React.FC<Props> = ({
                     </div>
                     <div className="absolute -bottom-2 inset-x-0 flex justify-center">
                       <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[8px] font-black uppercase tracking-wider shadow-sm">
-                        PRINCIPAL
+                        ADMIN
                       </span>
                     </div>
                   </div>

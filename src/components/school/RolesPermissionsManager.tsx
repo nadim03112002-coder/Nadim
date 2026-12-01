@@ -264,8 +264,8 @@ export const RolesPermissionsManager: React.FC<Props> = ({
   const [adminFormName, setAdminFormName] = useState("");
   const [adminFormPhone, setAdminFormPhone] = useState("");
   const [adminFormEmail, setAdminFormEmail] = useState("");
-  const [adminFormRole, setAdminFormRole] = useState<AdminProfileRole>("principal");
-  const [adminFormDesignation, setAdminFormDesignation] = useState("Principal");
+  const [adminFormRole, setAdminFormRole] = useState<AdminProfileRole>("school_admin");
+  const [adminFormDesignation, setAdminFormDesignation] = useState("School Admin");
   const [adminFormPermissions, setAdminFormPermissions] = useState<AdminProfilePermissions>({
     ...DEFAULT_ADMIN_FULL_PERMISSIONS,
   });
@@ -529,7 +529,7 @@ export const RolesPermissionsManager: React.FC<Props> = ({
     });
   }, [adminProfiles, searchQuery]);
 
-  const resetAdminForm = (defaultRole: AdminProfileRole = "principal") => {
+  const resetAdminForm = (defaultRole: AdminProfileRole = "school_admin") => {
     const preset = ADMIN_ROLE_PRESETS.find((p) => p.id === defaultRole) || ADMIN_ROLE_PRESETS[0];
     setEditingAdminId(null);
     setAdminFormName("");
@@ -581,9 +581,13 @@ export const RolesPermissionsManager: React.FC<Props> = ({
     if (toastMessage) toast.success(toastMessage);
   };
 
-  const buildRoleSyncPatch = (profile: SchoolAdminProfile): Partial<School> => {
+  const buildRoleSyncPatch = (profile: SchoolAdminProfile, activateNow = false): Partial<School> => {
     const patch: Partial<School> = {};
-    if (profile.role === "principal" && (!school.principalName || profile.isPrimaryHead)) {
+    if (profile.role === "school_admin" || (activateNow && profile.role !== "principal" && profile.role !== "vice_principal" && profile.role !== "accountant")) {
+      patch.adminName = profile.name;
+      if (profile.phone) patch.adminPhone = profile.phone;
+    }
+    if (profile.role === "principal" && !school.principalName) {
       patch.principalName = profile.name;
       if (profile.phone) patch.principalPhone = profile.phone;
     } else if (profile.role === "manager" && (!school.managerName || profile.isPrimaryHead)) {
@@ -632,7 +636,7 @@ export const RolesPermissionsManager: React.FC<Props> = ({
       const nextActiveId = adminFormActivateNow
         ? profileId
         : resolvedActiveAdminId || profileId;
-      const roleSyncPatch = buildRoleSyncPatch(nextProfile);
+      const roleSyncPatch = buildRoleSyncPatch(nextProfile, adminFormActivateNow);
 
       await saveAdminProfilesToSchool(
         nextProfiles,
@@ -644,7 +648,7 @@ export const RolesPermissionsManager: React.FC<Props> = ({
       );
       setExpandedAdminId(profileId);
       setShowAdminForm(false);
-      resetAdminForm("principal");
+      resetAdminForm("school_admin");
     } catch (err) {
       console.error("[RolesPermissionsManager] Failed to save admin profile:", err);
       toast.error("Admin Profile सेव करने में त्रुटि आई।");
@@ -691,10 +695,18 @@ export const RolesPermissionsManager: React.FC<Props> = ({
       const nextProfiles = adminProfiles.filter((p) => p.id !== profile.id);
       const nextActiveId =
         resolvedActiveAdminId === profile.id ? nextProfiles[0]?.id || "" : resolvedActiveAdminId;
+      const nextActiveProfile = nextProfiles.find((p) => p.id === nextActiveId);
+      const extraPatch: Partial<School> = {};
+      if (school.adminName && school.adminName === profile.name) {
+        extraPatch.adminName =
+          nextActiveProfile && nextActiveProfile.role !== "principal"
+            ? nextActiveProfile.name
+            : "";
+      }
       await saveAdminProfilesToSchool(
         nextProfiles,
         nextActiveId,
-        undefined,
+        extraPatch,
         `🗑️ ${profile.name} की Admin Profile हटाई गई`
       );
       setConfirmDeleteAdminId(null);
@@ -861,14 +873,14 @@ export const RolesPermissionsManager: React.FC<Props> = ({
                 if (showAdminForm && !editingAdminId) {
                   setShowAdminForm(false);
                 } else {
-                  resetAdminForm("principal");
+                  resetAdminForm("school_admin");
                   setShowAdminForm(true);
                 }
               }}
               className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs"
             >
               <Plus className="w-4 h-4" />
-              <span>नई Admin / Principal Profile जोड़ें</span>
+              <span>नई Admin / Sub-Admin Profile जोड़ें</span>
             </button>
           )}
         </div>
@@ -882,23 +894,23 @@ export const RolesPermissionsManager: React.FC<Props> = ({
             <div className="space-y-1">
               <p className="text-xs sm:text-sm font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
                 <UserCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span>Admin कौन चला रहा है? Principal, Manager, Director या Accountant तय करें</span>
+                <span>Main School Admin व Sub-Admin (Principal / Manager / Director) अलग-अलग तय करें</span>
               </p>
               <p className="text-[11px] sm:text-xs text-emerald-800/80 dark:text-emerald-300/80">
-                यहाँ से अलग-अलग Admin प्रोफाइल जोड़ें — हर Admin का नाम, पद और उनके पास कौन-कौन से Powers (फीस, छूट सीमा, रसीद रद्द, स्टाफ, बस, सेटिंग्स) रहेंगे चुनें।
+                जो Admin Profile Active होगी, कॉल, अकाउंट डायरेक्टरी और पोर्टल पर वही नाम और पद दिखेगा। यदि Principal केवल Sub-Admin हैं तो पहले School Admin प्रोफाइल जोड़ें और Principal की अलग Sub-Admin प्रोफाइल बनाएं।
               </p>
             </div>
             {!showAdminForm && (
               <button
                 type="button"
                 onClick={() => {
-                  resetAdminForm("principal");
+                  resetAdminForm("school_admin");
                   setShowAdminForm(true);
                 }}
                 className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-auto"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Add Principal / Admin</span>
+                <span>Add Admin / Sub-Admin</span>
               </button>
             )}
           </div>

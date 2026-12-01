@@ -1369,11 +1369,11 @@ export const DirectAdmissionModal: React.FC<Props> = ({
           busNumber: draft.usesBus ? selectedRouteObj?.busNumber : undefined,
           driverName: draft.usesBus ? selectedRouteObj?.driverName : undefined,
           driverPhone: draft.usesBus ? selectedRouteObj?.driverPhone : undefined,
-          ...(draft.usesBus && typeof draft.homeLat === "number" && typeof draft.homeLng === "number"
+          ...(typeof draft.homeLat === "number" && typeof draft.homeLng === "number"
             ? {
                 homeLat: draft.homeLat,
                 homeLng: draft.homeLng,
-                homeAddress: toUpperFormText(draft.busStop || address.trim()) || undefined,
+                homeAddress: toUpperFormText((draft.usesBus ? draft.busStop : "") || address.trim()) || undefined,
               }
             : {}),
           submittedDocs,
@@ -1408,27 +1408,27 @@ export const DirectAdmissionModal: React.FC<Props> = ({
 
         const saved = await saveStudent(sObj);
         if (
-          draft.usesBus &&
           typeof draft.homeLat === "number" &&
           typeof draft.homeLng === "number" &&
           Number.isFinite(draft.homeLat) &&
-          Number.isFinite(draft.homeLng)
+          Number.isFinite(draft.homeLng) &&
+          (Math.abs(draft.homeLat) > 0.001 || Math.abs(draft.homeLng) > 0.001)
         ) {
           const pinRec: StudentHomePin = {
             studentId: saved.id,
             studentName: saved.name,
             rollNo: saved.rollNo,
             className: saved.className || "",
-            busRoute: saved.busRoute || selectedRouteObj?.routeName || "",
-            busStop: saved.busStop || `${saved.name.split(" ")[0]} Stop`,
-            busNumber: saved.busNumber || selectedRouteObj?.busNumber || "",
+            busRoute: draft.usesBus ? (saved.busRoute || selectedRouteObj?.routeName || "") : "",
+            busStop: draft.usesBus ? (saved.busStop || `${saved.name.split(" ")[0]} Stop`) : "",
+            busNumber: draft.usesBus ? (saved.busNumber || selectedRouteObj?.busNumber || "") : "",
             homeLat: draft.homeLat,
             homeLng: draft.homeLng,
-            homeAddress: saved.homeAddress || saved.busStop || "",
+            homeAddress: saved.homeAddress || address.trim() || "",
             updatedAt: new Date().toISOString(),
           };
           void saveStudentStopLocationPin(school.id, pinRec, {
-            busId: selectedRouteObj?.busId,
+            busId: draft.usesBus ? selectedRouteObj?.busId : undefined,
             overwriteStopCoord: false,
           }).catch(() => {});
         }
@@ -2426,24 +2426,28 @@ export const DirectAdmissionModal: React.FC<Props> = ({
                   </span>
                 </label>
               </div>
-              {usesBus && (
-                <StudentStopLocationFields
-                  schoolId={school.id}
-                  busRoute={busRoute}
-                  busStop={busStop}
-                  homeLat={homeLat}
-                  homeLng={homeLng}
-                  busFee={busFee}
-                  showBusFee
-                  onChange={(patch) => {
-                    if (patch.busRoute !== undefined) setBusRoute(patch.busRoute);
-                    if (patch.busStop !== undefined) setBusStop(patch.busStop);
-                    if (patch.busFee !== undefined) setBusFee(patch.busFee);
-                    if ("homeLat" in patch) setHomeLat(patch.homeLat);
-                    if ("homeLng" in patch) setHomeLng(patch.homeLng);
-                  }}
-                />
-              )}
+              <StudentStopLocationFields
+                schoolId={school.id}
+                schoolName={school.name}
+                schoolCode={school.code}
+                schoolLat={school.latitude}
+                schoolLng={school.longitude}
+                googleMapsApiKey={school.googleMapsApiKey}
+                busRoute={busRoute}
+                busStop={busStop}
+                homeLat={homeLat}
+                homeLng={homeLng}
+                busFee={busFee}
+                showBusFee={usesBus}
+                homeOnlyMode={!usesBus}
+                onChange={(patch) => {
+                  if (patch.busRoute !== undefined) setBusRoute(patch.busRoute);
+                  if (patch.busStop !== undefined) setBusStop(patch.busStop);
+                  if (patch.busFee !== undefined) setBusFee(patch.busFee);
+                  if ("homeLat" in patch) setHomeLat(patch.homeLat);
+                  if ("homeLng" in patch) setHomeLng(patch.homeLng);
+                }}
+              />
             </div>
           </div>
 
