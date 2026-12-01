@@ -133,7 +133,7 @@ export function resolveActiveSchoolBrand(overrides?: {
         if (!resolvedId && parsedUser?.schoolId) {
           resolvedId = String(parsedUser.schoolId).trim();
         }
-        if (!resolvedName && parsedUser?.schoolName) {
+        if (!resolvedName && (!overrides?.schoolId || parsedUser?.schoolId === overrides.schoolId) && parsedUser?.schoolName) {
           resolvedName = String(parsedUser.schoolName).trim();
         }
       }
@@ -147,24 +147,29 @@ export function resolveActiveSchoolBrand(overrides?: {
           ).trim();
       }
 
-      if (!resolvedName) {
-        resolvedName = String(localStorage.getItem(ACTIVE_SCHOOL_NAME_KEY) || "").trim();
-      }
+      const storedActiveId = String(localStorage.getItem("nst_active_school_id") || "").trim();
+      const canUseActiveStorage = !resolvedId || !storedActiveId || storedActiveId === resolvedId;
 
-      if (!resolvedTagline) {
-        resolvedTagline = String(localStorage.getItem(ACTIVE_SCHOOL_TAGLINE_KEY) || "").trim();
-      }
+      if (canUseActiveStorage) {
+        if (!resolvedName) {
+          resolvedName = String(localStorage.getItem(ACTIVE_SCHOOL_NAME_KEY) || "").trim();
+        }
 
-      if (!resolvedDevName) {
-        resolvedDevName = String(localStorage.getItem(ACTIVE_SCHOOL_DEV_NAME_KEY) || "").trim();
-      }
+        if (!resolvedTagline) {
+          resolvedTagline = String(localStorage.getItem(ACTIVE_SCHOOL_TAGLINE_KEY) || "").trim();
+        }
 
-      if (!resolvedVideoUrl) {
-        resolvedVideoUrl = String(localStorage.getItem(ACTIVE_SCHOOL_VIDEO_KEY) || "").trim();
-      }
+        if (!resolvedDevName) {
+          resolvedDevName = String(localStorage.getItem(ACTIVE_SCHOOL_DEV_NAME_KEY) || "").trim();
+        }
 
-      if (!resolvedRepeatVideoUrl) {
-        resolvedRepeatVideoUrl = String(localStorage.getItem(ACTIVE_SCHOOL_REPEAT_VIDEO_KEY) || "").trim();
+        if (overrides?.loadingVideoUrl === undefined && !resolvedVideoUrl) {
+          resolvedVideoUrl = String(localStorage.getItem(ACTIVE_SCHOOL_VIDEO_KEY) || "").trim();
+        }
+
+        if (overrides?.loadingRepeatVideoUrl === undefined && !resolvedRepeatVideoUrl) {
+          resolvedRepeatVideoUrl = String(localStorage.getItem(ACTIVE_SCHOOL_REPEAT_VIDEO_KEY) || "").trim();
+        }
       }
     } catch {}
   }
@@ -190,11 +195,14 @@ export function resolveActiveSchoolBrand(overrides?: {
         if (!resolvedDevName && matched.apkDeveloperName) {
           resolvedDevName = String(matched.apkDeveloperName).trim();
         }
-        if (matched.websiteConfig?.loadingScreenVideoEnabled !== false) {
-          if (!resolvedVideoUrl && matched.websiteConfig?.loadingScreenVideoUrl) {
+        if (matched.websiteConfig?.loadingScreenVideoEnabled === false) {
+          if (overrides?.loadingVideoUrl === undefined) resolvedVideoUrl = "";
+          if (overrides?.loadingRepeatVideoUrl === undefined) resolvedRepeatVideoUrl = "";
+        } else {
+          if (overrides?.loadingVideoUrl === undefined && !resolvedVideoUrl && matched.websiteConfig?.loadingScreenVideoUrl) {
             resolvedVideoUrl = String(matched.websiteConfig.loadingScreenVideoUrl).trim();
           }
-          if (!resolvedRepeatVideoUrl && matched.websiteConfig?.loadingScreenRepeatVideoUrl) {
+          if (overrides?.loadingRepeatVideoUrl === undefined && !resolvedRepeatVideoUrl && matched.websiteConfig?.loadingScreenRepeatVideoUrl) {
             resolvedRepeatVideoUrl = String(matched.websiteConfig.loadingScreenRepeatVideoUrl).trim();
           }
         }

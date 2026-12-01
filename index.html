@@ -7,8 +7,8 @@
          and the OS status/navigation bar are themed correctly from first paint.
          Keep in sync with the manifest theme_color/background_color in vite.config.ts
          and with the dynamic theme-color updates in StudentDashboard.tsx. -->
-    <meta name="theme-color" content="#070B14" />
-    <meta name="background-color" content="#070B14" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="background-color" content="#000000" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -74,29 +74,115 @@
       });
     </script>
   </head>
-  <body style="margin:0;background-color:#070B14;">
+  <body style="margin:0;">
     <script>
-      try {
-        var brandRaw = localStorage.getItem('nst_active_school_brand');
-        var brandObj = brandRaw ? JSON.parse(brandRaw) : null;
-        var hasCachedVid = Boolean(
-          (brandObj && (brandObj.loadingVideoUrl || brandObj.loadingRepeatVideoUrl)) ||
-          (localStorage.getItem('nst_loading_screen_video_enabled') !== 'false' &&
-           (localStorage.getItem('nst_loading_screen_video_url') ||
-            localStorage.getItem('nst_active_school_loading_video_url') ||
-            localStorage.getItem('nst_active_school_loading_repeat_video_url')))
-        );
-        if (hasCachedVid) {
-          document.documentElement.classList.add('nst-video-oled-active');
-          document.documentElement.style.backgroundColor = '#000000';
-          document.body.classList.add('nst-video-oled-active');
-          document.body.style.backgroundColor = '#000000';
-          var tm = document.querySelector('meta[name="theme-color"]');
-          var bm = document.querySelector('meta[name="background-color"]');
-          if (tm) tm.setAttribute('content', '#000000');
-          if (bm) bm.setAttribute('content', '#000000');
-        }
-      } catch (e) {}
+      (function () {
+        try {
+          var path = (window.location && window.location.pathname) || '/';
+          var qs = (window.location && window.location.search) || '';
+          if (path.indexOf('/verify') === 0 || path.indexOf('/admission') === 0 || qs.indexOf('driverConsole=1') !== -1 || qs.indexOf('driver=1') !== -1) {
+            return;
+          }
+
+          var cleanStr = function (v) { return (typeof v === 'string' ? v.trim() : ''); };
+          var schoolId = '';
+          try {
+            var uRaw = localStorage.getItem('nst_current_user');
+            if (uRaw) {
+              var uObj = JSON.parse(uRaw);
+              if (uObj && uObj.schoolId) schoolId = cleanStr(String(uObj.schoolId));
+            }
+          } catch (e) {}
+          if (!schoolId) {
+            schoolId = cleanStr(localStorage.getItem('nst_active_school_id') || localStorage.getItem('selectedPublicSchoolId') || '');
+          }
+
+          var seenFirst =
+            (schoolId && localStorage.getItem('nst_first_boot_video_seen_' + schoolId) === '1') ||
+            localStorage.getItem('nst_first_boot_video_seen_device') === '1';
+
+          var enabledFlag = localStorage.getItem('nst_loading_screen_video_enabled');
+          if (enabledFlag === 'false') return;
+
+          var firstUrl = cleanStr(localStorage.getItem('nst_active_school_loading_video_url') || localStorage.getItem('nst_loading_screen_video_url') || '');
+          var repeatUrl = cleanStr(localStorage.getItem('nst_active_school_loading_repeat_video_url') || '');
+          var rawUrl = seenFirst ? (repeatUrl || firstUrl) : (firstUrl || repeatUrl);
+          if (!rawUrl) return;
+
+          var normalizeUrl = function (u) {
+            if (!u) return '';
+            if (u.indexOf('/api/telegram/file') !== -1 && (u.indexOf('fileId=') !== -1 || u.indexOf('mediaId=') !== -1)) {
+              return u.slice(u.indexOf('/api/telegram/file'));
+            }
+            return u;
+          };
+
+          var urlsToWarm = [];
+          var cMain = normalizeUrl(rawUrl);
+          var cFirst = normalizeUrl(firstUrl);
+          if (cMain) urlsToWarm.push(cMain);
+          if (cFirst && cFirst !== cMain) urlsToWarm.push(cFirst);
+
+          var storeCache = (window.__spPreloadedVideoCache = window.__spPreloadedVideoCache || {});
+          var fnvHash = function (str) {
+            var h = 2166136261;
+            for (var i = 0; i < str.length; i++) {
+              h ^= str.charCodeAt(i);
+              h = Math.imul(h, 16777619);
+            }
+            return (h >>> 0).toString(36);
+          };
+
+          if (window.indexedDB) {
+            try {
+              var abortCreated = false;
+              var req = window.indexedDB.open('nst_school_media_idb');
+              req.onupgradeneeded = function (ev) {
+                abortCreated = true;
+                try { ev.target.transaction.abort(); } catch (e) {}
+              };
+              req.onsuccess = function () {
+                if (abortCreated) return;
+                var db = req.result;
+                if (!db.objectStoreNames || !db.objectStoreNames.contains('loading_videos')) {
+                  try { db.close(); } catch (e) {}
+                  return;
+                }
+                try {
+                  var tx = db.transaction('loading_videos', 'readonly');
+                  var store = tx.objectStore('loading_videos');
+                  var sid = schoolId || 'default';
+                  urlsToWarm.forEach(function (targetUrl) {
+                    var exactKey = 'loading_video:' + sid + '::' + fnvHash(targetUrl);
+                    var getReq = store.get(exactKey);
+                    getReq.onsuccess = function () {
+                      var rec = getReq.result;
+                      if (rec && rec.blob && rec.blob.size > 0) {
+                        storeCache[targetUrl] = rec.blob;
+                      }
+                    };
+                  });
+                  var curReq = store.openCursor();
+                  curReq.onsuccess = function (e) {
+                    var cursor = e.target.result;
+                    if (cursor) {
+                      var v = cursor.value;
+                      if (v && v.sourceUrl && v.blob && v.blob.size > 0 && !storeCache[v.sourceUrl]) {
+                        storeCache[v.sourceUrl] = v.blob;
+                      }
+                      cursor.continue();
+                    } else {
+                      try { db.close(); } catch (err) {}
+                    }
+                  };
+                } catch (e) {
+                  try { db.close(); } catch (err) {}
+                }
+              };
+            } catch (e) {}
+          }
+        } catch (e) {}
+      })();
     </script>
     <div id="root">
     </div>

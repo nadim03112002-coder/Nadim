@@ -1,5 +1,5 @@
 import localforage from "localforage";
-import { doc, getDoc } from "firebase/firestore";
+import { doc, getDoc, getDocFromCache } from "firebase/firestore";
 import { ref, get } from "firebase/database";
 import { db, rtdb } from "../firebase";
 import { resolveTelegramUrl } from "../services/telegramStorageService";
@@ -21,6 +21,7 @@ interface CachedLoadingVideoRecord {
 const SLICE_BYTES = 2 * 1024 * 1024; // Matches /api/telegram/file 2MB serverless slice ceiling
 const MAX_VIDEO_BYTES = 20 * 1024 * 1024;
 const inFlightVideoCaches = new Map<string, Promise<boolean>>();
+const inMemoryBlobCache = new Map<string, Blob>();
 
 const hashVideoUrl = (url: string): string => {
   let h = 2166136261;
@@ -81,15 +82,41 @@ function parseFirebaseVaultUrl(rawUrl: string): {
   }
 }
 
+function withVaultTimeout<T>(promise: Promise<T>, ms = 3200): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Media vault timeout (${ms}ms)`)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function fetchFirebaseVaultVideoBlob(sourceUrl: string): Promise<Blob | null> {
   const parsed = parseFirebaseVaultUrl(sourceUrl);
   if (!parsed) return null;
   const { scheme, schoolId, mediaId } = parsed;
 
+  const getFirestoreDocFast = async (docPath: string) => {
+    if (!db) return null;
+    const dRef = doc(db, docPath);
+    try {
+      const cached = await getDocFromCache(dRef);
+      if (cached.exists()) return cached;
+    } catch {}
+    return await withVaultTimeout(getDoc(dRef), 3200);
+  };
+
   const tryFirestore = async (): Promise<Blob | null> => {
     if (!db) return null;
-    const metaSnap = await getDoc(doc(db, `schools/${schoolId}/media_vault/${mediaId}`));
-    if (!metaSnap.exists()) return null;
+    const metaSnap = await getFirestoreDocFast(`schools/${schoolId}/media_vault/${mediaId}`);
+    if (!metaSnap || !metaSnap.exists()) return null;
     const meta = metaSnap.data() as any;
     const mimeType = String(meta?.mimeType || "video/mp4");
     if (meta?.data && typeof meta.data === "string") {
@@ -98,13 +125,13 @@ async function fetchFirebaseVaultVideoBlob(sourceUrl: string): Promise<Blob | nu
     const count = Number(meta?.chunkCount || 0);
     if (!Number.isInteger(count) || count < 1 || count > 128) return null;
     const parts: BlobPart[] = [];
-    for (let i = 0; i < count; i += 3) {
-      const batch = Array.from({ length: Math.min(3, count - i) }, (_, off) => i + off);
+    for (let i = 0; i < count; i += 10) {
+      const batch = Array.from({ length: Math.min(10, count - i) }, (_, off) => i + off);
       const snaps = await Promise.all(
-        batch.map((idx) => getDoc(doc(db, `schools/${schoolId}/media_vault/${mediaId}__c${idx}`)))
+        batch.map((idx) => getFirestoreDocFast(`schools/${schoolId}/media_vault/${mediaId}__c${idx}`))
       );
       for (const s of snaps) {
-        if (!s.exists()) return null;
+        if (!s || !s.exists()) return null;
         const cData = (s.data() as any)?.data;
         if (!cData || typeof cData !== "string") return null;
         parts.push(base64ToUint8Array(cData));
@@ -116,7 +143,7 @@ async function fetchFirebaseVaultVideoBlob(sourceUrl: string): Promise<Blob | nu
 
   const tryRtdb = async (): Promise<Blob | null> => {
     if (!rtdb) return null;
-    const rootSnap = await get(ref(rtdb, `schools/${schoolId}/media_vault/${mediaId}`));
+    const rootSnap = await withVaultTimeout(get(ref(rtdb, `schools/${schoolId}/media_vault/${mediaId}`)), 3200);
     if (!rootSnap.exists()) return null;
     const val = rootSnap.val() as any;
     const meta = val?.meta || val;
@@ -140,9 +167,21 @@ async function fetchFirebaseVaultVideoBlob(sourceUrl: string): Promise<Blob | nu
 
   try {
     if (scheme === "fbmedia") {
-      return (await tryFirestore()) || (await tryRtdb());
+      try {
+        const fsBlob = await tryFirestore();
+        if (fsBlob) return fsBlob;
+      } catch (fsErr) {
+        console.warn("[loadingVideoCache] Firestore vault read failed/timed out:", fsErr);
+      }
+      return await tryRtdb();
     }
-    return (await tryRtdb()) || (await tryFirestore());
+    try {
+      const rtdbBlob = await tryRtdb();
+      if (rtdbBlob) return rtdbBlob;
+    } catch (rtdbErr) {
+      console.warn("[loadingVideoCache] RTDB vault read failed/timed out:", rtdbErr);
+    }
+    return await tryFirestore();
   } catch (err) {
     console.warn("[loadingVideoCache] Firebase vault video read failed:", err);
     return null;
@@ -217,6 +256,51 @@ async function fetchCompleteVideoBlob(sourceUrl: string): Promise<Blob | null> {
   return finalBlob.size > 0 ? finalBlob : null;
 }
 
+const extractMediaToken = (url: string): string => {
+  const vaultParsed = parseFirebaseVaultUrl(url);
+  if (vaultParsed) return `${vaultParsed.scheme}://${vaultParsed.schoolId}/${vaultParsed.mediaId}`;
+  return "";
+};
+
+const isMatchingVideoSource = (candidateUrl?: string | null, targetCanonical?: string): boolean => {
+  if (!candidateUrl || !targetCanonical) return false;
+  if (candidateUrl === targetCanonical) return true;
+  const tToken = extractMediaToken(targetCanonical);
+  if (tToken && extractMediaToken(candidateUrl) === tToken) return true;
+  return false;
+};
+
+export function getCachedLoadingVideoBlobUrlSync(
+  sourceUrl?: string | null,
+  _schoolId?: string | null
+): { objectUrl: string; sizeBytes: number } | null {
+  const canonicalUrl = canonicalizeVideoUrl(sourceUrl);
+  if (!canonicalUrl) return null;
+
+  let blob = inMemoryBlobCache.get(canonicalUrl);
+  if ((!blob || blob.size === 0) && typeof window !== "undefined") {
+    const preCache = (window as any).__spPreloadedVideoCache as Record<string, Blob> | undefined;
+    if (preCache && typeof preCache === "object") {
+      const directPre = preCache[canonicalUrl];
+      if (directPre instanceof Blob && directPre.size > 0) {
+        blob = directPre;
+        inMemoryBlobCache.set(canonicalUrl, blob);
+      } else {
+        for (const [k, b] of Object.entries(preCache)) {
+          if (b instanceof Blob && b.size > 0 && isMatchingVideoSource(k, canonicalUrl)) {
+            blob = b;
+            inMemoryBlobCache.set(canonicalUrl, blob);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (!blob || blob.size === 0) return null;
+  return { objectUrl: URL.createObjectURL(blob), sizeBytes: blob.size };
+}
+
 /**
  * Checks IndexedDB for an already-cached video Blob for this school + URL.
  * Returns a local blob: ObjectURL (0 MB network cost) or null if not cached yet.
@@ -228,16 +312,30 @@ export async function getCachedLoadingVideoBlobUrl(
   const canonicalUrl = canonicalizeVideoUrl(sourceUrl);
   if (!canonicalUrl) return null;
 
+  const syncHit = getCachedLoadingVideoBlobUrlSync(canonicalUrl, schoolId);
+  if (syncHit) return syncHit;
+
   try {
-    const record = await loadingVideoStore.getItem<CachedLoadingVideoRecord>(
-      getCacheKey(schoolId, canonicalUrl)
-    );
+    const exactKey = getCacheKey(schoolId, canonicalUrl);
+    let record = await loadingVideoStore.getItem<CachedLoadingVideoRecord>(exactKey);
+    if (!record || !isMatchingVideoSource(record.sourceUrl, canonicalUrl) || !(record.blob instanceof Blob) || record.blob.size === 0) {
+      const allKeys = await loadingVideoStore.keys();
+      for (const k of allKeys) {
+        if (!k.startsWith("loading_video:")) continue;
+        const candidate = await loadingVideoStore.getItem<CachedLoadingVideoRecord>(k);
+        if (candidate && isMatchingVideoSource(candidate.sourceUrl, canonicalUrl) && candidate.blob instanceof Blob && candidate.blob.size > 0) {
+          record = candidate;
+          break;
+        }
+      }
+    }
     if (
       record &&
-      record.sourceUrl === canonicalUrl &&
+      isMatchingVideoSource(record.sourceUrl, canonicalUrl) &&
       record.blob instanceof Blob &&
       record.blob.size > 0
     ) {
+      inMemoryBlobCache.set(canonicalUrl, record.blob);
       return {
         objectUrl: URL.createObjectURL(record.blob),
         sizeBytes: record.blob.size,

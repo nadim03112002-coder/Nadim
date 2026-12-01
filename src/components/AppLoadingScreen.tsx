@@ -6,7 +6,12 @@ import { resolveTelegramUrl } from '../services/telegramStorageService';
 import { DEFAULT_LIFE_MAKER_SCHOOL, getLocalSchools } from '../school-firebase';
 import { getSavedSchoolLogo, isAppLogo } from '../utils/schoolLogoUtils';
 import { resolveActiveSchoolBrand } from '../utils/activeSchoolBrand';
-import { cacheLoadingVideo, getCachedLoadingVideoBlobUrl, isFirebaseVaultMediaUrl } from '../utils/loadingVideoCache';
+import {
+  cacheLoadingVideo,
+  getCachedLoadingVideoBlobUrl,
+  getCachedLoadingVideoBlobUrlSync,
+  isFirebaseVaultMediaUrl,
+} from '../utils/loadingVideoCache';
 import { TypewriterSchoolTitle, acquireLoadingOverlayLock } from './school/PremiumLoadingState';
 
 export type SplashTransitionMode = 'boot' | 'to_app' | 'to_website';
@@ -27,16 +32,20 @@ interface AppLoadingScreenProps {
   loadingScreenSlotUnlocks?: Record<string, boolean>;
   loadingScreenUnlocks?: Record<string, number>;
   loadingScreenVideoUrl?: string;
+  fallbackVideoUrl?: string;
   schoolId?: string;
   schoolName?: string;
   schoolLogoUrl?: string;
   schoolTagline?: string;
+  developerName?: string;
   schoolCode?: string;
   schoolAddress?: string;
 }
 
 const BOOT_TOTAL_MS = 2250;
 const SWITCH_TOTAL_MS = 1250;
+const BLACK_POSTER_DATA_URI =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
 export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
   onComplete,
@@ -46,10 +55,12 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
   isPreview = false,
   transitionMode = 'boot',
   loadingScreenVideoUrl,
+  fallbackVideoUrl,
   schoolId,
   schoolName,
   schoolLogoUrl,
   schoolTagline,
+  developerName,
 }) => {
   const [videoFailed, setVideoFailed] = useState(false);
   const [logoImgFailed, setLogoImgFailed] = useState(false);
@@ -76,6 +87,8 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         schoolName,
         schoolLogoUrl,
         schoolTagline,
+        developerName,
+        loadingVideoUrl: loadingScreenVideoUrl,
       });
       if (quickBrand.name) {
         return quickBrand;
@@ -96,7 +109,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
           tagline: '',
           logoUrl: '/branding/schoolplus-splash-logo.png?v=7',
           hasCustomLogo: false,
-          developerName: '',
+          developerName: (developerName || '').trim(),
           loadingVideoUrl: '',
         };
       }
@@ -123,7 +136,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         tagline: finalTagline,
         logoUrl: hasCustom ? savedLogo : '/branding/schoolplus-splash-logo.png?v=7',
         hasCustomLogo: hasCustom,
-        developerName: (matched.apkDeveloperName || '').trim(),
+        developerName: (developerName || matched.apkDeveloperName || '').trim(),
         loadingVideoUrl: matchedVideo,
       };
     } catch {
@@ -133,15 +146,17 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         tagline: (schoolTagline || '').trim(),
         logoUrl: schoolLogoUrl || '/branding/schoolplus-splash-logo.png?v=7',
         hasCustomLogo: Boolean(schoolLogoUrl && !isAppLogo(schoolLogoUrl)),
-        developerName: '',
+        developerName: (developerName || '').trim(),
         loadingVideoUrl: '',
       };
     }
-  }, [schoolId, schoolName, schoolLogoUrl, schoolTagline, isPreview]);
+  }, [schoolId, schoolName, schoolLogoUrl, schoolTagline, developerName, loadingScreenVideoUrl, isPreview]);
 
   const resolvedVideoUrl = (() => {
+    if (loadingScreenVideoUrl !== undefined) {
+      return loadingScreenVideoUrl.trim();
+    }
     if (!isBootMode) return '';
-    if (loadingScreenVideoUrl && loadingScreenVideoUrl.trim()) return loadingScreenVideoUrl.trim();
     if (resolvedSchool.loadingVideoUrl && resolvedSchool.loadingVideoUrl.trim()) {
       return resolvedSchool.loadingVideoUrl.trim();
     }
@@ -154,12 +169,30 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     }
   })();
 
+  const hasConfiguredBootVideo = Boolean(resolvedVideoUrl);
   const hasActiveVideo = Boolean(resolvedVideoUrl && !videoFailed);
-  const [playableVideoSrc, setPlayableVideoSrc] = useState<string>('');
+  const cachedObjectUrlRef = useRef<string>('');
+  const [playableVideoSrc, setPlayableVideoSrc] = useState<string>(() => {
+    if (!resolvedVideoUrl) return '';
+    const syncHit = getCachedLoadingVideoBlobUrlSync(
+      resolvedVideoUrl,
+      resolvedSchool.schoolId || schoolId || 'default'
+    );
+    if (syncHit?.objectUrl) {
+      cachedObjectUrlRef.current = syncHit.objectUrl;
+      return syncHit.objectUrl;
+    }
+    if (!isFirebaseVaultMediaUrl(resolvedVideoUrl)) {
+      return resolvedVideoUrl.startsWith('/api/telegram/file')
+        ? resolveTelegramUrl(resolvedVideoUrl)
+        : getOptimizedVideoUrl(resolvedVideoUrl);
+    }
+    return '';
+  });
   const [videoReadyToPlay, setVideoReadyToPlay] = useState<boolean>(false);
   const [videoProgress, setVideoProgress] = useState<number>(0);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
-  const cachedObjectUrlRef = useRef<string>('');
+  const unmuteAttemptedSrcRef = useRef<string>('');
 
   const onCompleteRef = useRef(onComplete);
   useEffect(() => {
@@ -195,21 +228,36 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     }
   }, [typingCompleted]);
 
-  // Resolve IndexedDB cached Blob URL first (0 MB on repeat opens); stream & cache on first run
+  // Resolve 0ms memory/IndexedDB/HTTP stream and fast fallback on Firebase vault quota/network error
   useEffect(() => {
     if (!hasActiveVideo || !resolvedVideoUrl) {
       setPlayableVideoSrc('');
       return;
     }
 
-    let cancelled = false;
     const cacheSchoolKey = resolvedSchool.schoolId || schoolId || 'default';
     const isVaultScheme = isFirebaseVaultMediaUrl(resolvedVideoUrl);
     const fallbackStreamUrl = resolvedVideoUrl.startsWith('/api/telegram/file')
       ? resolveTelegramUrl(resolvedVideoUrl)
       : getOptimizedVideoUrl(resolvedVideoUrl);
 
-    setPlayableVideoSrc('');
+    let cancelled = false;
+
+    const syncHit = getCachedLoadingVideoBlobUrlSync(resolvedVideoUrl, cacheSchoolKey);
+    if (syncHit?.objectUrl) {
+      if (cachedObjectUrlRef.current && cachedObjectUrlRef.current !== syncHit.objectUrl) {
+        try { URL.revokeObjectURL(cachedObjectUrlRef.current); } catch {}
+      }
+      cachedObjectUrlRef.current = syncHit.objectUrl;
+      setPlayableVideoSrc(syncHit.objectUrl);
+      return;
+    }
+
+    if (!isVaultScheme) {
+      setPlayableVideoSrc(fallbackStreamUrl);
+    } else {
+      setPlayableVideoSrc('');
+    }
     setVideoReadyToPlay(false);
     setVideoProgress(0);
 
@@ -222,6 +270,11 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         return;
       }
       if (cached?.objectUrl) {
+        const curVid = videoElRef.current;
+        if (!isVaultScheme && curVid && curVid.readyState >= 2 && !curVid.paused) {
+          try { URL.revokeObjectURL(cached.objectUrl); } catch {}
+          return;
+        }
         if (cachedObjectUrlRef.current && cachedObjectUrlRef.current !== cached.objectUrl) {
           try { URL.revokeObjectURL(cachedObjectUrlRef.current); } catch {}
         }
@@ -243,11 +296,33 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
           }
           cachedObjectUrlRef.current = assembled.objectUrl;
           setPlayableVideoSrc(assembled.objectUrl);
-        } else {
-          setVideoFailed(true);
+          return;
         }
+
+        const altUrl = String(fallbackVideoUrl || '').trim();
+        if (altUrl && altUrl !== resolvedVideoUrl) {
+          const altCached = await getCachedLoadingVideoBlobUrl(altUrl, cacheSchoolKey);
+          if (!cancelled && altCached?.objectUrl) {
+            if (cachedObjectUrlRef.current && cachedObjectUrlRef.current !== altCached.objectUrl) {
+              try { URL.revokeObjectURL(cachedObjectUrlRef.current); } catch {}
+            }
+            cachedObjectUrlRef.current = altCached.objectUrl;
+            setPlayableVideoSrc(altCached.objectUrl);
+            return;
+          }
+          if (!isFirebaseVaultMediaUrl(altUrl) && !cancelled) {
+            setPlayableVideoSrc(
+              altUrl.startsWith('/api/telegram/file')
+                ? resolveTelegramUrl(altUrl)
+                : getOptimizedVideoUrl(altUrl)
+            );
+            return;
+          }
+        }
+
+        setVideoFailed(true);
+        if (!isPreview) finishBootOverlay();
       } else {
-        setPlayableVideoSrc(fallbackStreamUrl);
         void cacheLoadingVideo(resolvedVideoUrl, cacheSchoolKey);
       }
     })();
@@ -255,7 +330,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [hasActiveVideo, resolvedVideoUrl, resolvedSchool.schoolId, schoolId]);
+  }, [hasActiveVideo, resolvedVideoUrl, fallbackVideoUrl, resolvedSchool.schoolId, schoolId, isPreview]);
 
   useEffect(() => {
     return () => {
@@ -266,20 +341,22 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     };
   }, []);
 
-  // Safety timeouts when boot video is active (never hang if network/codec fails)
+  // Fast safety timeout: never trap the user on an unbuffered black screen if network/Firestore fails
   useEffect(() => {
     if (isPreview || !hasActiveVideo) return;
     if (!videoReadyToPlay) {
+      const waitMs = isFirebaseVaultMediaUrl(resolvedVideoUrl) ? 4500 : 7500;
       const bufferSafety = window.setTimeout(() => {
+        setVideoFailed(true);
         finishBootOverlay();
-      }, 20000);
+      }, waitMs);
       return () => window.clearTimeout(bufferSafety);
     }
     const maxPlaySafety = window.setTimeout(() => {
       finishBootOverlay();
     }, 120000);
     return () => window.clearTimeout(maxPlaySafety);
-  }, [isPreview, hasActiveVideo, videoReadyToPlay]);
+  }, [isPreview, hasActiveVideo, videoReadyToPlay, resolvedVideoUrl]);
 
   // Smooth 60fps progress tracking while video plays
   useEffect(() => {
@@ -410,15 +487,29 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     };
   }, []);
 
-  const attemptAutoPlayWithAudio = (vid: HTMLVideoElement | null) => {
+  const ensureMutedPlay = (vid: HTMLVideoElement | null) => {
     if (!vid) return;
+    try {
+      if (vid.paused && !vid.ended) {
+        vid.muted = true;
+        vid.play().catch(() => {});
+      }
+    } catch {}
+  };
+
+  const tryUnmuteRunningVideo = (vid: HTMLVideoElement | null) => {
+    if (!vid) return;
+    const activeSrc = vid.currentSrc || vid.src || playableVideoSrc;
+    if (activeSrc && unmuteAttemptedSrcRef.current === activeSrc) {
+      return;
+    }
+    unmuteAttemptedSrcRef.current = activeSrc || 'attempted';
     try {
       vid.muted = false;
       vid.volume = 1;
       const playPromise = vid.play();
       if (playPromise && typeof playPromise.catch === 'function') {
         playPromise.catch(() => {
-          // If browser blocks unmuted autoplay before first gesture, start playing muted and unmute on first interaction
           try {
             vid.muted = true;
             vid.play().catch(() => {});
@@ -445,7 +536,9 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
           } catch {}
         });
       }
-    } catch {}
+    } catch {
+      ensureMutedPlay(vid);
+    }
   };
 
   if (isUnmounted && !isPreview) {
@@ -459,7 +552,10 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         className={`nst-isolated-modal fixed inset-0 z-[10000050] w-full h-full min-h-[100dvh] min-h-[100vh] flex items-center justify-center overflow-hidden p-0 m-0 select-none transition-[opacity,transform] duration-[440ms] ease-[cubic-bezier(0.16,1,0.3,1)] ${
           isExiting ? 'opacity-0 scale-[1.02] pointer-events-none' : 'opacity-100 scale-100'
         }`}
-        style={{ background: '#000000', backgroundColor: '#000000' }}
+        style={{
+          background: '#000000',
+          backgroundColor: '#000000',
+        }}
       >
         <style>{`
           @keyframes spVideoSweepBar {
@@ -469,6 +565,15 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
           @keyframes spBottomBars {
             0%, 100% { transform: scaleY(0.45); opacity: 0.45; }
             50% { transform: scaleY(1); opacity: 1; }
+          }
+          video.sp-intro-video::-webkit-media-controls,
+          video.sp-intro-video::-webkit-media-controls-enclosure,
+          video.sp-intro-video::-webkit-media-controls-panel,
+          video.sp-intro-video::-webkit-media-controls-start-playback-button {
+            display: none !important;
+            -webkit-appearance: none !important;
+            opacity: 0 !important;
+            pointer-events: none !important;
           }
           @media (prefers-reduced-motion: reduce) {
             .sp-video-bottom-anim {
@@ -483,30 +588,32 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
             ref={videoElRef}
             key={playableVideoSrc}
             src={playableVideoSrc}
+            poster={BLACK_POSTER_DATA_URI}
             autoPlay
-            muted={false}
+            muted
             loop={isPreview}
             playsInline
             preload="auto"
+            disablePictureInPicture
+            controlsList="nodownload noplaybackrate nofullscreen"
             onLoadedData={(e) => {
-              setVideoReadyToPlay(true);
-              if (!videoStartedNotifiedRef.current) {
-                videoStartedNotifiedRef.current = true;
-                onVideoStartedRef.current?.();
-              }
-              attemptAutoPlayWithAudio(e.currentTarget);
+              ensureMutedPlay(e.currentTarget);
             }}
             onCanPlay={(e) => {
+              ensureMutedPlay(e.currentTarget);
+            }}
+            onPlaying={(e) => {
               setVideoReadyToPlay(true);
               if (!videoStartedNotifiedRef.current) {
                 videoStartedNotifiedRef.current = true;
                 onVideoStartedRef.current?.();
               }
-              attemptAutoPlayWithAudio(e.currentTarget);
+              tryUnmuteRunningVideo(e.currentTarget);
             }}
             onTimeUpdate={(e) => {
               const vid = e.currentTarget;
               if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
+                if (!videoReadyToPlay) setVideoReadyToPlay(true);
                 setVideoProgress(Math.min(Math.max((vid.currentTime / vid.duration) * 100, 0), 100));
               }
             }}
@@ -521,7 +628,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
                 finishBootOverlay();
               }
             }}
-            className="w-full h-full max-w-full max-h-full object-contain block"
+            className="sp-intro-video w-full h-full max-w-full max-h-full object-contain block bg-black"
             style={{ background: '#000000', backgroundColor: '#000000' }}
           />
         )}
@@ -594,12 +701,26 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     return videoOnlyNode;
   }
 
+  // Never show the old SCHOOL+ / DEVELOPED BY fallback splash when a boot video was configured
+  if (hasConfiguredBootVideo && !isPreview) {
+    return null;
+  }
+
   const hasCustomSchoolAvatar =
     Boolean(resolvedSchool.name) &&
     Boolean(resolvedSchool.hasCustomLogo) &&
     !logoImgFailed;
 
   const displayTitle = resolvedSchool.name || 'SCHOOL+';
+
+  const devNameParts = useMemo(() => {
+    const raw = (resolvedSchool.developerName || developerName || 'NADIM ANWAR').trim();
+    const parts = raw.split(/\s+/).filter(Boolean);
+    return {
+      lead: parts.length > 1 ? parts.slice(0, -1).join(' ') : '',
+      tail: parts.length > 0 ? parts[parts.length - 1] : 'ANWAR',
+    };
+  }, [resolvedSchool.developerName, developerName]);
 
   const toggleOledTheme = () => {
     setUseOledBlack((prev) => {
@@ -780,7 +901,50 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
           </div>
         </div>
 
-        {isPreview ? (
+        <div className="flex flex-col items-center gap-1.5">
+          <div
+            className="w-16 h-[1px] bg-gradient-to-r from-transparent via-amber-400/70 to-transparent origin-center sp-splash-anim"
+            style={{
+              opacity: 0,
+              animation: `spCreditHairlineFlow 680ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 220 : 120}ms forwards`,
+            }}
+          />
+          <div className="inline-flex items-center justify-center gap-[0.42em] whitespace-nowrap">
+            <span
+              className="text-[7px] sm:text-[7.5px] font-bold tracking-[0.24em] uppercase text-slate-400 sp-splash-anim"
+              style={{
+                opacity: 0,
+                animation: `spCreditPrefixReveal 720ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 260 : 140}ms forwards`,
+              }}
+            >
+              DEVELOPED BY
+            </span>
+            <span className="inline-flex items-center gap-[0.35em] text-[8px] sm:text-[9px] font-black tracking-[0.18em] uppercase">
+              {devNameParts.lead && (
+                <span
+                  className="inline-block text-slate-100 drop-shadow-[0_2px_8px_rgba(255,255,255,0.18)] sp-splash-anim"
+                  style={{
+                    opacity: 0,
+                    animation: `spCreditAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 340 : 190}ms forwards`,
+                  }}
+                >
+                  {devNameParts.lead}
+                </span>
+              )}
+              <span
+                className="inline-block sp-splash-gold sp-splash-anim"
+                style={{
+                  opacity: 0,
+                  animation: `spCreditAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 420 : 240}ms forwards, spCreditGoldSweep 4.8s ease-in-out 1.1s infinite`,
+                }}
+              >
+                {devNameParts.tail}
+              </span>
+            </span>
+          </div>
+        </div>
+
+        {isPreview && (
           <div className="w-full max-w-sm space-y-2 px-3 pb-1">
             <button
               type="button"
@@ -804,59 +968,6 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
               >
                 ✓ Apply
               </button>
-            </div>
-          </div>
-        ) : (
-          <div className="min-h-[2.25rem] flex flex-col items-center justify-center text-center">
-            <div
-              className="w-20 h-[1px] mb-1.5 bg-gradient-to-r from-transparent via-amber-400/80 to-transparent origin-center sp-splash-anim"
-              style={{
-                opacity: 0,
-                animation: `spCreditHairlineFlow 680ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 100 : 40}ms forwards`,
-              }}
-            />
-            <div className="inline-flex items-center justify-center gap-[0.45em] whitespace-nowrap">
-              <span
-                className="text-[7px] sm:text-[8px] font-bold tracking-[0.24em] uppercase text-slate-400 sp-splash-anim"
-                style={{
-                  opacity: 0,
-                  animation: `spCreditPrefixReveal 700ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 180 : 100}ms forwards`,
-                }}
-              >
-                DEVELOPED BY
-              </span>
-              <span className="inline-flex items-center gap-[0.36em] text-[9px] sm:text-[11px] font-black tracking-[0.18em] uppercase">
-                {(() => {
-                  const rawDev = (resolvedSchool.developerName || 'NADIM ANWAR').trim();
-                  const parts = rawDev.split(/\s+/).filter(Boolean);
-                  const lead = parts.length > 1 ? parts.slice(0, -1).join(' ') : '';
-                  const tail = parts.length > 0 ? parts[parts.length - 1] : 'ANWAR';
-                  return (
-                    <>
-                      {lead && (
-                        <span
-                          className="inline-block text-slate-100 drop-shadow-[0_2px_8px_rgba(255,255,255,0.2)] sp-splash-anim"
-                          style={{
-                            opacity: 0,
-                            animation: `spCreditAuthorGlide 720ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 300 : 180}ms forwards`,
-                          }}
-                        >
-                          {lead}
-                        </span>
-                      )}
-                      <span
-                        className="inline-block sp-splash-gold sp-splash-anim"
-                        style={{
-                          opacity: 0,
-                          animation: `spCreditAuthorGlide 720ms cubic-bezier(0.16, 1, 0.3, 1) ${isBootMode ? 420 : 280}ms forwards, spCreditGoldSweep 4.8s ease-in-out ${isBootMode ? 1150 : 950}ms infinite`,
-                        }}
-                      >
-                        {tail}
-                      </span>
-                    </>
-                  );
-                })()}
-              </span>
             </div>
           </div>
         )}

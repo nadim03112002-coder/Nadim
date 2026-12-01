@@ -410,8 +410,8 @@ class MainActivity : AppCompatActivity() {
             devView.text = "DEVELOPED BY ${devName.uppercase(Locale.US)}"
         }
 
-        splashOverlay.visibility = View.VISIBLE
-        startSplashAnimations()
+        webView.setBackgroundColor(android.graphics.Color.BLACK)
+        splashOverlay.visibility = View.GONE
 
         webAppBridge = WebAppBridge(this)
 
@@ -910,6 +910,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun getDefaultVideoPoster(): Bitmap {
+                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+                    eraseColor(android.graphics.Color.BLACK)
+                }
+            }
+
             override fun onPermissionRequest(request: PermissionRequest?) {
                 if (request == null) return
                 val originHost = request.origin?.host?.lowercase(Locale.US) ?: ""

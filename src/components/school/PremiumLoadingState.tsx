@@ -476,51 +476,50 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
         {actions && <div className="mt-4 flex flex-wrap items-center justify-center gap-2">{actions}</div>}
       </div>
 
-      {!isCard && (
+      {!isCard && isFullscreen && (
         <div className="relative z-10 w-full flex flex-col items-center justify-center text-center gap-4 pt-4 pb-[env(safe-area-inset-bottom,0px)]">
-          {isFullscreen && (
-            <div className="flex flex-col items-center gap-2">
-              <p className={`inline-flex items-center gap-2 text-[11px] font-medium tracking-wide ${statusClass}`}>
-                <span className="inline-flex items-end gap-[2.5px] h-3" aria-hidden="true">
-                  <span className="w-[2px] h-full rounded-full bg-amber-400/90 animate-pulse" />
-                  <span className="w-[2px] h-2/3 rounded-full bg-amber-400/75 animate-pulse" />
-                  <span className="w-[2px] h-full rounded-full bg-amber-400/90 animate-pulse" />
-                </span>
-                <span>{title || "Opening app..."}</span>
-              </p>
-              <div className="w-40 sm:w-48 h-[2.5px] rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden">
-                <div
-                  className={`w-2/5 h-full rounded-full bg-gradient-to-r ${accentGradient} sp-prem-sweep`}
-                  style={{ animation: "spSweepBar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite" }}
-                />
-              </div>
+          <div className="flex flex-col items-center gap-2">
+            <p className={`inline-flex items-center gap-2 text-[11px] font-medium tracking-wide ${statusClass}`}>
+              <span className="inline-flex items-end gap-[2.5px] h-3" aria-hidden="true">
+                <span className="w-[2px] h-full rounded-full bg-amber-400/90 animate-pulse" />
+                <span className="w-[2px] h-2/3 rounded-full bg-amber-400/75 animate-pulse" />
+                <span className="w-[2px] h-full rounded-full bg-amber-400/90 animate-pulse" />
+              </span>
+              <span>{title || "Opening app..."}</span>
+            </p>
+            <div className="w-40 sm:w-48 h-[2.5px] rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden">
+              <div
+                className={`w-2/5 h-full rounded-full bg-gradient-to-r ${accentGradient} sp-prem-sweep`}
+                style={{ animation: "spSweepBar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite" }}
+              />
             </div>
-          )}
-          <div className="min-h-[2.25rem] flex flex-col items-center justify-center">
+          </div>
+
+          <div className="flex flex-col items-center gap-1.5">
             <div
-              className="w-16 h-[1px] mb-1.5 bg-gradient-to-r from-transparent via-amber-400/75 to-transparent origin-center sp-prem-credit-anim"
+              className="w-16 h-[1px] bg-gradient-to-r from-transparent via-amber-400/70 to-transparent origin-center sp-prem-credit-anim"
               style={{
                 opacity: 0,
-                animation: "spPremHairlineFlow 680ms cubic-bezier(0.16, 1, 0.3, 1) 60ms forwards",
+                animation: "spPremHairlineFlow 680ms cubic-bezier(0.16, 1, 0.3, 1) 180ms forwards",
               }}
             />
-            <div className="inline-flex items-center justify-center gap-[0.45em] whitespace-nowrap">
+            <div className="inline-flex items-center justify-center gap-[0.42em] whitespace-nowrap">
               <span
-                className={`text-[6.5px] sm:text-[7.5px] font-bold tracking-[0.24em] uppercase sp-prem-credit-anim ${creditPrefixClass}`}
+                className={`text-[7px] sm:text-[7.5px] font-bold tracking-[0.24em] uppercase sp-prem-credit-anim ${creditPrefixClass}`}
                 style={{
                   opacity: 0,
-                  animation: "spPremPrefixReveal 720ms cubic-bezier(0.16, 1, 0.3, 1) 140ms forwards",
+                  animation: "spPremPrefixReveal 720ms cubic-bezier(0.16, 1, 0.3, 1) 220ms forwards",
                 }}
               >
                 DEVELOPED BY
               </span>
-              <span className="inline-flex items-center gap-[0.36em] text-[8.5px] sm:text-[10px] font-black tracking-[0.18em] uppercase">
+              <span className="inline-flex items-center gap-[0.35em] text-[8px] sm:text-[9px] font-black tracking-[0.18em] uppercase">
                 {devNameParts.lead && (
                   <span
                     className={`inline-block sp-prem-credit-anim ${creditFirstClass}`}
                     style={{
                       opacity: 0,
-                      animation: "spPremAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 240ms forwards",
+                      animation: "spPremAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 280ms forwards",
                     }}
                   >
                     {devNameParts.lead}
@@ -531,7 +530,7 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
                   style={{
                     opacity: 0,
                     animation:
-                      "spPremAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 360ms forwards, spPremGoldSweep 4.8s ease-in-out 1.1s infinite",
+                      "spPremAuthorGlide 760ms cubic-bezier(0.16, 1, 0.3, 1) 340ms forwards, spPremGoldSweep 4.8s ease-in-out 1.1s infinite",
                   }}
                 >
                   {devNameParts.tail}

@@ -498,6 +498,7 @@ export function App() {
     })()
   );
   const bootVideoCompletedRef = useRef<boolean>(false);
+  const [bootSplashSchoolOverride, setBootSplashSchoolOverride] = useState<SchoolEntity | null>(null);
   const [homeRevealActive, setHomeRevealActive] = useState<boolean>(false);
 
   useEffect(() => {
@@ -506,10 +507,16 @@ export function App() {
     return () => window.clearTimeout(t);
   }, [homeRevealActive]);
 
-  // Safety cleanup in case index.html pre-paint OLED class remained active when no video overlay is shown
+  // Safety cleanup in case index.html pre-paint OLED class/video remained active when no video overlay is shown
   useEffect(() => {
     if (showBootSplash && bootVideoUrl) return;
     if (typeof document === 'undefined') return;
+    try {
+      const preboot = (window as any)?.__spPreboot;
+      if (preboot && typeof preboot.dismiss === 'function') {
+        preboot.dismiss();
+      }
+    } catch {}
     document.documentElement.classList.remove('nst-video-oled-active');
     document.body?.classList.remove('nst-video-oled-active');
     if (document.documentElement.style.backgroundColor === 'rgb(0, 0, 0)' || document.documentElement.style.backgroundColor === '#000000') {
@@ -741,20 +748,71 @@ export function App() {
     }
   }, [user, activePublicSchool?.id, activePublicSchool?.name, routePath, showPublicWebsite, view]);
 
-  const handleSelectPublicSchool = (schoolId: string) => {
+  const handleSelectPublicSchool = (schoolId: string, options?: { skipSplash?: boolean }) => {
     if (isDomainLocked) return;
-    setSelectedPublicSchoolId(schoolId);
+    const prevSchoolId = activePublicSchool?.id || '';
+    const q = (schoolId || '').trim().toLowerCase();
+    const targetSchool = visiblePublicSchools.find(
+      (s) =>
+        (s.id || '').toLowerCase() === q ||
+        (s.code || '').toLowerCase() === q ||
+        (s.websiteConfig?.customSlug || '').toLowerCase() === q
+    );
+    const resolvedTargetId = targetSchool?.id || schoolId;
+
+    setSelectedPublicSchoolId(resolvedTargetId);
     try {
-      localStorage.setItem('selectedPublicSchoolId', schoolId);
+      localStorage.setItem('selectedPublicSchoolId', resolvedTargetId);
       const url = new URL(window.location.href);
       if (url.searchParams.has('school') || url.searchParams.has('schoolId') || url.searchParams.has('s')) {
-        url.searchParams.set('school', schoolId);
+        url.searchParams.set('school', resolvedTargetId);
         url.searchParams.delete('schoolId');
         url.searchParams.delete('s');
         window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
-        setUrlSchoolParam(schoolId);
+        setUrlSchoolParam(resolvedTargetId);
       }
     } catch {}
+
+    if (targetSchool && resolvedTargetId !== prevSchoolId) {
+      const targetCfg = targetSchool.websiteConfig;
+      const targetVideoEnabled = targetCfg?.loadingScreenVideoEnabled !== false;
+      const targetFirstVideo = targetVideoEnabled ? String(targetCfg?.loadingScreenVideoUrl || '').trim() : '';
+      const targetRepeatVideo = targetVideoEnabled ? String(targetCfg?.loadingScreenRepeatVideoUrl || '').trim() : '';
+
+      persistActiveSchoolBrand({
+        id: targetSchool.id,
+        name: targetSchool.name,
+        tagline: targetSchool.tagline || targetCfg?.heroSubheadline || '',
+        developerName: targetSchool.apkDeveloperName || '',
+        loadingVideoUrl: targetFirstVideo,
+        loadingRepeatVideoUrl: targetRepeatVideo,
+      });
+
+      const chosenForTarget = selectLaunchBootVideo({
+        schoolId: targetSchool.id,
+        firstVideoUrl: targetFirstVideo,
+        repeatVideoUrl: targetRepeatVideo,
+      });
+
+      try {
+        if (!chosenForTarget.url) {
+          localStorage.removeItem('nst_loading_screen_video_url');
+        } else {
+          localStorage.setItem('nst_loading_screen_video_url', targetFirstVideo || targetRepeatVideo);
+        }
+      } catch {}
+
+      if (targetFirstVideo) void cacheLoadingVideo(targetFirstVideo, targetSchool.id);
+      if (targetRepeatVideo) void cacheLoadingVideo(targetRepeatVideo, targetSchool.id);
+
+      if (!options?.skipSplash) {
+        bootVideoCompletedRef.current = false;
+        bootVideoSlotRef.current = chosenForTarget.slot;
+        setBootVideoUrl(chosenForTarget.url || '');
+        setBootSplashSchoolOverride(targetSchool);
+        setShowBootSplash(true);
+      }
+    }
   };
 
   useEffect(() => {
@@ -865,15 +923,25 @@ export function App() {
     const videoEnabled = activeCfg?.loadingScreenVideoEnabled !== false;
     const activeFirstVideoUrl = videoEnabled ? String(activeCfg?.loadingScreenVideoUrl || '').trim() : '';
     const activeRepeatVideoUrl = videoEnabled ? String(activeCfg?.loadingScreenRepeatVideoUrl || '').trim() : '';
-    const targetSchoolId = user?.schoolId || activePublicSchool.id;
+    const isViewingPublicWebsite = !user || showPublicWebsite || routePath === '/admission';
+    const targetSchoolId = isViewingPublicWebsite
+      ? activePublicSchool.id
+      : user?.schoolId || activePublicSchool.id;
     persistActiveSchoolBrand({
       id: targetSchoolId,
-      name: user?.schoolName || activePublicSchool.name,
+      name: isViewingPublicWebsite
+        ? activePublicSchool.name
+        : user?.schoolName || activePublicSchool.name,
       tagline: activePublicSchool.tagline || activeCfg?.heroSubheadline || '',
       developerName: activePublicSchool.apkDeveloperName || '',
       loadingVideoUrl: activeFirstVideoUrl,
       loadingRepeatVideoUrl: activeRepeatVideoUrl,
     });
+    try {
+      if (!activeFirstVideoUrl && !activeRepeatVideoUrl) {
+        localStorage.removeItem('nst_loading_screen_video_url');
+      }
+    } catch {}
     if (activeFirstVideoUrl) {
       void cacheLoadingVideo(activeFirstVideoUrl, targetSchoolId);
     }
@@ -970,10 +1038,11 @@ export function App() {
       if (Date.now() - lastFilePickerClickAt < 60000) return;
       const cfg = activePublicSchool?.websiteConfig;
       const enabled = cfg?.loadingScreenVideoEnabled !== false;
+      const isViewingPublicWebsite = !user || showPublicWebsite || routePath === '/admission';
       const brandNow = resolveActiveSchoolBrand({
-        schoolId: user?.schoolId || activePublicSchool?.id,
-        loadingVideoUrl: enabled ? cfg?.loadingScreenVideoUrl : '',
-        loadingRepeatVideoUrl: enabled ? cfg?.loadingScreenRepeatVideoUrl : '',
+        schoolId: isViewingPublicWebsite ? activePublicSchool?.id : (user?.schoolId || activePublicSchool?.id),
+        loadingVideoUrl: enabled ? String(cfg?.loadingScreenVideoUrl || '').trim() : '',
+        loadingRepeatVideoUrl: enabled ? String(cfg?.loadingScreenRepeatVideoUrl || '').trim() : '',
       });
       const repeatPick = selectLaunchBootVideo({
         schoolId: brandNow.schoolId,
@@ -984,6 +1053,7 @@ export function App() {
       if (!repeatPick.url) return;
       bootVideoCompletedRef.current = false;
       bootVideoSlotRef.current = repeatPick.slot;
+      setBootSplashSchoolOverride(isViewingPublicWebsite ? activePublicSchool : null);
       setBootVideoUrl(repeatPick.url);
       setShowBootSplash(true);
     };
@@ -1769,23 +1839,41 @@ export function App() {
   }
 
   const renderBootSplash = () => {
-    if (!showBootSplash || !bootVideoUrl) return null;
-    const activeSid = user?.schoolId || activePublicSchool?.id;
+    if (!showBootSplash) return null;
+    const isWebsiteContext = !user || showPublicWebsite || routePath === '/admission';
+    const splashSchool = bootSplashSchoolOverride || activePublicSchool;
+    const activeSid = isWebsiteContext
+      ? splashSchool?.id || user?.schoolId
+      : user?.schoolId || splashSchool?.id;
+    const activeName = isWebsiteContext
+      ? splashSchool?.name || user?.schoolName
+      : user?.schoolName || splashSchool?.name;
+    const hasVideo = Boolean(bootVideoUrl);
+    const splashCfg = splashSchool?.websiteConfig;
+    const altVideoUrl =
+      splashCfg?.loadingScreenVideoEnabled !== false
+        ? [splashCfg?.loadingScreenVideoUrl, splashCfg?.loadingScreenRepeatVideoUrl]
+            .map((u) => String(u || '').trim())
+            .find((u) => u && u !== bootVideoUrl) || ''
+        : '';
     return (
       <AppLoadingScreen
-        key={`${bootVideoSlotRef.current}:${bootVideoUrl}`}
-        transitionMode="boot"
+        key={`${activeSid || 'default'}:${bootVideoSlotRef.current}:${bootVideoUrl || 'default_splash'}`}
+        transitionMode={hasVideo ? 'boot' : 'to_website'}
         loadingScreenVideoUrl={bootVideoUrl}
+        fallbackVideoUrl={altVideoUrl}
         schoolId={activeSid}
-        schoolName={user?.schoolName || activePublicSchool?.name}
-        schoolLogoUrl={activePublicSchool?.logoUrl}
-        schoolTagline={activePublicSchool?.tagline || activePublicSchool?.websiteConfig?.heroSubheadline}
+        schoolName={activeName}
+        schoolLogoUrl={splashSchool?.logoUrl}
+        schoolTagline={splashSchool?.tagline || splashSchool?.websiteConfig?.heroSubheadline}
+        developerName={splashSchool?.apkDeveloperName || ''}
         onVideoStarted={() => {
-          markFirstBootVideoSeen(activeSid);
+          if (hasVideo) markFirstBootVideoSeen(activeSid);
         }}
         onComplete={() => {
-          markFirstBootVideoSeen(activeSid);
+          if (hasVideo) markFirstBootVideoSeen(activeSid);
           bootVideoCompletedRef.current = true;
+          setBootSplashSchoolOverride(null);
           setShowBootSplash(false);
           setHomeRevealActive(true);
         }}
@@ -1794,7 +1882,7 @@ export function App() {
   };
 
   const renderSchoolLoader = (subtitle: string, lightBg = false) => {
-    if (showBootSplash && bootVideoUrl) {
+    if (showBootSplash) {
       return null;
     }
     const loaderThemeClass = lightBg
@@ -2126,7 +2214,7 @@ export function App() {
                 forceAdminView={user.role === 'SCHOOL_ADMIN' || user.role === 'ADMIN' || user.role === 'SUPERADMIN' || user.role === 'PRINCIPAL'}
                 onVisitWebsite={handleVisitWebsiteFromPortal}
                 onOpenPublicAdmission={(sid) => {
-                  if (sid) handleSelectPublicSchool(sid);
+                  if (sid) handleSelectPublicSchool(sid, { skipSplash: true });
                   setShowBootSplash(false);
                   setShowPublicWebsite(true);
                   navigateToPath('/admission');

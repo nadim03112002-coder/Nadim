@@ -3,17 +3,19 @@
     android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/brand_surface">
+    android:background="#000000">
 
     <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
         android:id="@+id/swipeRefreshLayout"
         android:layout_width="match_parent"
-        android:layout_height="match_parent">
+        android:layout_height="match_parent"
+        android:background="#000000">
 
         <WebView
             android:id="@+id/webView"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:background="#000000"
             android:overScrollMode="never" />
 
     </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
@@ -35,12 +37,12 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
-    <!-- Animated Native SCHOOL+ Letter-by-Letter Splash Overlay -->
+    <!-- Kept gone so WebView intro video launches cleanly without a competing native splash curtain -->
     <LinearLayout
         android:id="@+id/splashOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@drawable/splash_gradient_bg"
+        android:background="#000000"
         android:gravity="center"
         android:orientation="vertical"
         android:padding="24dp"
