@@ -134,7 +134,10 @@ import { SchoolOfficialAppSection } from "./SchoolOfficialAppSection";
 import {
   buildSchoolApkFileName,
   getSchoolDirectApkDownloadPath,
+  getSchoolNativeSafeApkHref,
   hasCustomNativeApkConfigured,
+  isAndroidNativeWebView,
+  triggerAndroidApkDownloadHandoff,
 } from "../../utils/schoolApkUtils";
 import { lazyWithRetry } from "../../utils/lazyWithRetry";
 const EntranceTestModal = lazyWithRetry(
@@ -2319,11 +2322,24 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                       )}
                       {hasCustomNativeApkConfigured(school) ? (
                         <a
-                          href={getSchoolDirectApkDownloadPath(school)}
-                          download={buildSchoolApkFileName(school.name, websiteCfg.customApkFileName)}
-                          onClick={() => {
+                          href={getSchoolNativeSafeApkHref(school)}
+                          download={
+                            isAndroidNativeWebView()
+                              ? undefined
+                              : buildSchoolApkFileName(school.name, websiteCfg.customApkFileName)
+                          }
+                          onClick={(e) => {
+                            const apkName = buildSchoolApkFileName(school.name, websiteCfg.customApkFileName);
+                            if (isAndroidNativeWebView()) {
+                              e.preventDefault();
+                              triggerAndroidApkDownloadHandoff(getSchoolDirectApkDownloadPath(school), school);
+                              toast.success(
+                                `Chrome me ${apkName} download start ho raha hai — Phone ke Downloads / Files folder me save hoga`
+                              );
+                              return;
+                            }
                             toast.success(
-                              `Downloading ${buildSchoolApkFileName(school.name, websiteCfg.customApkFileName)} — Phone ke Downloads folder me dikhega`
+                              `Downloading ${apkName} — Phone ke Downloads folder me dikhega`
                             );
                           }}
                           className={`${
@@ -5744,8 +5760,24 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
             </button>
             {hasCustomNativeApkConfigured(school) && (
               <a
-                href={getSchoolDirectApkDownloadPath(school)}
-                download={buildSchoolApkFileName(school.name, websiteCfg.customApkFileName)}
+                href={getSchoolNativeSafeApkHref(school)}
+                download={
+                  isAndroidNativeWebView()
+                    ? undefined
+                    : buildSchoolApkFileName(school.name, websiteCfg.customApkFileName)
+                }
+                onClick={(e) => {
+                  const apkName = buildSchoolApkFileName(school.name, websiteCfg.customApkFileName);
+                  if (isAndroidNativeWebView()) {
+                    e.preventDefault();
+                    triggerAndroidApkDownloadHandoff(getSchoolDirectApkDownloadPath(school), school);
+                    toast.success(
+                      `Chrome me ${apkName} download start ho raha hai — Phone ke Downloads / Files folder me save hoga`
+                    );
+                    return;
+                  }
+                  toast.success(`Downloading ${apkName} — Phone ke Downloads folder me dikhega`);
+                }}
                 className="text-emerald-400 hover:text-emerald-300 font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />

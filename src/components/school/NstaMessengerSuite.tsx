@@ -111,6 +111,10 @@ import { formatMonthLabel } from "../../utils/feeFifoAllocation";
 import { getSchoolFeeDiscountSlabs, computeSlabDiscountAmount } from "../../utils/feeDiscountSlabs";
 import { sendSchoolPushNotification } from "../../utils/schoolPushClient";
 import { speakNotification, stopVoiceNotification } from "../../utils/voiceNotifyEngine";
+import {
+  isParentFeeAmountVoiceEnabled,
+  formatPrivacySafeFeeNotification,
+} from "../../utils/schoolCallerId";
 import { buildStudentIdCardQrUrl, buildStudentVerificationToken } from "../../utils/qrVerifyUrl";
 import { exportElementToPdf } from "../../utils/universalPdfExport";
 import { OfficialFeeReceiptModal } from "./OfficialFeeReceiptModal";
@@ -705,6 +709,15 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       return true;
     }
   });
+  const [feeAmountVoiceEnabled, setFeeAmountVoiceEnabled] = useState<boolean>(() =>
+    isParentFeeAmountVoiceEnabled()
+  );
+
+  useEffect(() => {
+    const onFeePrivacyChange = () => setFeeAmountVoiceEnabled(isParentFeeAmountVoiceEnabled());
+    window.addEventListener("nst-fee-privacy-setting-changed", onFeePrivacyChange);
+    return () => window.removeEventListener("nst-fee-privacy-setting-changed", onFeePrivacyChange);
+  }, []);
 
   const toggleVoiceAnnounce = () => {
     setIsVoiceAnnounceEnabled((prev) => {
@@ -2272,8 +2285,9 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       if (msgMs < mountedAtMsRef.current - 5000) continue;
       if (nowMs - msgMs > 60_000) continue;
 
-      // 3. Only School Desk & Class Group live announcements belong on voice readout
+      // 3. Only School Desk & Class Group live announcements belong on voice readout (skip call log summary bubbles)
       if (m.threadType === "TEACHER_CHAT" || m.threadType === "STUDENT_CHAT") continue;
+      if (m.attachmentType === "CALL" || m.callData) continue;
 
       // 4. Strict recipient/role privacy check — only speak if this notification belongs to THIS user!
       if (!isMessageForCurrentUser(m)) continue;
@@ -2290,14 +2304,37 @@ export const NstaMessengerSuite: React.FC<Props> = ({
           : latest.senderRole === "TEACHER"
           ? "शिक्षक"
           : "छात्र");
-      const spokenBody = latest.feeSlip
-        ? `${latest.feeSlip.type === "FEE_RECEIPT" ? "फीस रसीद" : "फीस स्लिप"} ${latest.feeSlip.monthLabel || ""} प्राप्त हुई है।`
-        : latest.attachmentType === "WELCOME"
-        ? "स्कूल का आधिकारिक स्वागत संदेश प्राप्त हुआ है।"
-        : latest.text || "नया संदेश आया है";
-      speakNotification(`${speakerName} का संदेश`, spokenBody, {
-        dedupeKey: `nsta_msg_${latest.id}`,
-      });
+      if (latest.feeSlip) {
+        const isReceiptMsg = latest.feeSlip.type === "FEE_RECEIPT";
+        const slipAmt = Number(
+          (isReceiptMsg ? latest.feeSlip.amount : latest.feeSlip.balanceDue) ||
+            latest.feeSlip.amount ||
+            0
+        );
+        const rawFeeBody = `${latest.feeSlip.monthLabel ? `${latest.feeSlip.monthLabel} की ` : ""}${
+          isReceiptMsg ? "फीस रसीद" : "फीस स्लिप"
+        }${slipAmt > 0 ? `, राशि ${slipAmt.toLocaleString("en-IN")} रुपये` : ""} प्राप्त हुई है।`;
+        const safeFee = formatPrivacySafeFeeNotification({
+          type: isReceiptMsg ? "FEE_RECEIPT" : "MONTHLY_FEE",
+          title: `${speakerName} का संदेश`,
+          body: rawFeeBody,
+          monthLabel: latest.feeSlip.monthLabel,
+          dueDate: latest.feeSlip.dueDate,
+          slipType: latest.feeSlip.type,
+          audience: currentUserRole === "STUDENT" ? "PARENT" : "STAFF",
+        });
+        speakNotification(safeFee.title, safeFee.body, {
+          dedupeKey: `nsta_msg_${latest.id}`,
+        });
+      } else {
+        const spokenBody =
+          latest.attachmentType === "WELCOME"
+            ? "स्कूल का आधिकारिक स्वागत संदेश प्राप्त हुआ है।"
+            : latest.text || "नया संदेश आया है";
+        speakNotification(`${speakerName} का संदेश`, spokenBody, {
+          dedupeKey: `nsta_msg_${latest.id}`,
+        });
+      }
     }
   }, [
     allSchoolMsgs,
@@ -2396,11 +2433,15 @@ export const NstaMessengerSuite: React.FC<Props> = ({
         ? last.deletedForEveryone
           ? "🚫 Message deleted"
           : last.feeSlip
-          ? `${last.feeSlip.type === "FEE_RECEIPT" ? "✅ Fee Receipt" : "📄 A6 Fee Slip"} · ₹${(
-              last.feeSlip.amount ||
-              last.feeSlip.balanceDue ||
-              0
-            ).toLocaleString("en-IN")}`
+          ? currentUserRole === "STUDENT" && !feeAmountVoiceEnabled
+            ? last.feeSlip.type === "FEE_RECEIPT"
+              ? "✅ फीस रसीद आ गई है — खोलकर देखें"
+              : "📄 फीस स्लिप आ गया है — खोलकर देखें"
+            : `${last.feeSlip.type === "FEE_RECEIPT" ? "✅ Fee Receipt" : "📄 A6 Fee Slip"} · ₹${(
+                last.feeSlip.amount ||
+                last.feeSlip.balanceDue ||
+                0
+              ).toLocaleString("en-IN")}`
           : last.text || (last.attachmentType ? `📎 ${last.attachmentType}` : "Message")
         : fallbackText;
       const preview =
@@ -2732,6 +2773,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
     studentVisibleTeachers,
     safeStudents,
     websiteDeskVisitors,
+    feeAmountVoiceEnabled,
   ]);
 
   const homeChatsList = useMemo(() => {
@@ -7126,7 +7168,52 @@ export const NstaMessengerSuite: React.FC<Props> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        const speakText = msg.text || (msg.feeSlip ? `फीस रसीद: ${msg.feeSlip.monthLabel}, राशि ₹${msg.feeSlip.amount || msg.feeSlip.balanceDue}` : "नया संदेश");
+                        const callSpokenText =
+                          msg.attachmentType === "CALL" && msg.callData
+                            ? `${
+                                msg.callData.mode === "group"
+                                  ? "क्लास ग्रुप कॉल"
+                                  : msg.callData.callType === "video"
+                                  ? "वीडियो कॉल"
+                                  : "वॉइस कॉल"
+                              }, ${
+                                msg.callData.status === "missed"
+                                  ? "मिस्ड कॉल"
+                                  : msg.callData.status === "rejected"
+                                  ? "कॉल अस्वीकार की गई"
+                                  : msg.callData.durationSec
+                                  ? `${msg.callData.durationSec} सेकंड बात हुई`
+                                  : "कॉल समाप्त हुई"
+                              }`
+                            : "";
+                        if (msg.feeSlip) {
+                          const isReceiptMsg = msg.feeSlip.type === "FEE_RECEIPT";
+                          const slipAmt = Number(
+                            (isReceiptMsg ? msg.feeSlip.amount : msg.feeSlip.balanceDue) ||
+                              msg.feeSlip.amount ||
+                              0
+                          );
+                          const rawFeeBody = `${
+                            msg.feeSlip.monthLabel ? `${msg.feeSlip.monthLabel} की ` : ""
+                          }${isReceiptMsg ? "फीस रसीद" : "फीस स्लिप"}${
+                            slipAmt > 0 ? `, राशि ${slipAmt.toLocaleString("en-IN")} रुपये` : ""
+                          } प्राप्त हुई है।`;
+                          const safeFee = formatPrivacySafeFeeNotification({
+                            type: isReceiptMsg ? "FEE_RECEIPT" : "MONTHLY_FEE",
+                            title: msg.senderName || "स्कूल फीस",
+                            body: rawFeeBody,
+                            monthLabel: msg.feeSlip.monthLabel,
+                            dueDate: msg.feeSlip.dueDate,
+                            slipType: msg.feeSlip.type,
+                            audience: currentUserRole === "STUDENT" ? "PARENT" : "STAFF",
+                          });
+                          speakNotification(safeFee.title, safeFee.body, { force: true });
+                          return;
+                        }
+                        const speakText =
+                          callSpokenText ||
+                          msg.text ||
+                          "नया संदेश";
                         speakNotification(msg.senderName || "संदेश", speakText, { force: true });
                       }}
                       className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-black/20 text-slate-400 hover:text-emerald-400 transition cursor-pointer"

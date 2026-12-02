@@ -354,12 +354,17 @@ async function dispatchWebPush(
   try {
     await ensureVapidConfigured();
     const effectiveIcon = payload.icon || payload.senderPhoto || "/icons/icon-512.png?v=4";
+    const notifTypeUp = String(payload.type || "SCHOOL_ALERT").toUpperCase();
+    const isIncomingCallPush = notifTypeUp === "CALL_INCOMING";
     const suppressVoice =
       payload.voiceSpeak === false ||
       payload.voiceSpeak === "0" ||
       String(payload.voiceSpeak ?? "").toLowerCase() === "false" ||
-      String(payload.threadType || "").toUpperCase() === "TEACHER_CHAT" ||
-      String(payload.url || "").includes("subTab=teacher");
+      (!isIncomingCallPush &&
+        (String(payload.threadType || "").toUpperCase() === "TEACHER_CHAT" ||
+          String(payload.threadType || "").toUpperCase() === "STUDENT_CHAT" ||
+          String(payload.url || "").includes("subTab=teacher") ||
+          String(payload.url || "").includes("subTab=friend")));
     const sanitizedExtra: Record<string, string> = {};
     if (payload.extraData && typeof payload.extraData === "object") {
       for (const [ek, ev] of Object.entries(payload.extraData)) {
@@ -368,7 +373,6 @@ async function dispatchWebPush(
         }
       }
     }
-    const notifTypeUp = String(payload.type || "SCHOOL_ALERT").toUpperCase();
     const callTag =
       sanitizedExtra.callId && notifTypeUp === "CALL_INCOMING"
         ? `nsta-call-${sanitizedExtra.callId}`
@@ -582,12 +586,17 @@ async function dispatchFcmToUsers(
     Array.from(tokenTargets.entries()).map(async ([fcmToken, target]) => {
       const keys = target.keys;
       const isNativeAndroid = target.platform === "android_native";
+      const notifTypeUpper = String(payload.type || "DEFAULT").trim().toUpperCase();
+      const isIncomingCallPush = notifTypeUpper === "CALL_INCOMING";
       const suppressVoice =
         payload.voiceSpeak === false ||
         payload.voiceSpeak === "0" ||
         String(payload.voiceSpeak ?? "").toLowerCase() === "false" ||
-        String(payload.threadType || "").toUpperCase() === "TEACHER_CHAT" ||
-        String(payload.url || "").includes("subTab=teacher");
+        (!isIncomingCallPush &&
+          (String(payload.threadType || "").toUpperCase() === "TEACHER_CHAT" ||
+            String(payload.threadType || "").toUpperCase() === "STUDENT_CHAT" ||
+            String(payload.url || "").includes("subTab=teacher") ||
+            String(payload.url || "").includes("subTab=friend")));
       const sanitizedExtra: Record<string, string> = {};
       if (payload.extraData && typeof payload.extraData === "object") {
         for (const [ek, ev] of Object.entries(payload.extraData)) {
@@ -619,7 +628,6 @@ async function dispatchFcmToUsers(
           : {}),
       };
 
-      const notifTypeUpper = String(payload.type || "DEFAULT").trim().toUpperCase();
       const isSilentControl =
         notifTypeUpper === "CALL_CANCELLED" ||
         notifTypeUpper === "CALL_ENDED" ||
@@ -913,8 +921,13 @@ export default async function handler(req: any, res: any) {
     if (method === "GET" && rawPath === "school-asset") {
       const origin = getRequestOrigin(req);
       const schoolQuery = String(req.query?.school || req.query?.schoolId || req.query?.s || "").trim();
+      const jobId = String(req.query?.jobId || "").trim();
+      const strict = String(req.query?.strict || "") === "1";
       const type = String(req.query?.type || "icon") === "og" ? "og" : "icon";
-      const asset = await resolveSchoolAssetPayload({ schoolQuery, origin, type });
+      const asset = await resolveSchoolAssetPayload({ schoolQuery, origin, type, jobId, strict });
+      if ("notFound" in asset) {
+        return res.status(404).json({ ok: false, error: "School logo asset unavailable" });
+      }
       if ("redirectUrl" in asset) {
         res.setHeader("Cache-Control", "public, max-age=300");
         return res.redirect(302, asset.redirectUrl);
@@ -1490,6 +1503,11 @@ export default async function handler(req: any, res: any) {
               schoolId: targetSchoolId,
               url: `/?schoolPortal=1&schoolId=${encodeURIComponent(targetSchoolId)}&studentId=${encodeURIComponent(st.id)}&schoolTab=fees`,
               urgent: true,
+              extraData: {
+                monthLabel: monthLabel || mCode || "",
+                dueDate: "5 तारीख तक",
+                slipType: "A6_DEMAND_SLIP",
+              },
             });
             if (ok) {
               delivered++;
@@ -1534,6 +1552,11 @@ export default async function handler(req: any, res: any) {
             schoolId: st.schoolId,
             url: `/?schoolPortal=1&studentId=${encodeURIComponent(st.id)}&schoolTab=fees`,
             urgent: true,
+            extraData: {
+              monthLabel: autoMonthLabel || mCode || "",
+              dueDate: "5 तारीख तक",
+              slipType: "A6_DEMAND_SLIP",
+            },
           });
           if (ok) {
             record.notifiedMonthsByStudent = {

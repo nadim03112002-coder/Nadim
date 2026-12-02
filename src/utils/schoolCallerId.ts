@@ -22,6 +22,7 @@ export const PARENT_CALLER_OVERLAY_KEY = "nst_parent_caller_overlay_v1";
 export const PARENT_OUTGOING_CALL_ID_KEY = "nst_parent_outgoing_call_id_v1";
 export const PARENT_AUTO_CALL_LOG_SYNC_KEY = "nst_parent_auto_call_log_sync_v1";
 export const PARENT_CALLER_STAFF_PRIVACY_KEY = "nst_parent_caller_staff_privacy_v1";
+export const PARENT_FEE_AMOUNT_VOICE_KEY = "nst_parent_fee_amount_voice_enabled";
 export const CACHED_PARENT_CALLER_DIR_KEY = "nst_cached_parent_caller_dir_v1";
 export const CACHED_ENQUIRY_CALLER_DIR_KEY = "nst_cached_enquiry_caller_dir_v1";
 
@@ -170,6 +171,8 @@ interface CallerIdAndroidBridge {
   getMissedSchoolCalls?: () => string;
   dismissMissedSchoolCall?: (phone: string, callDateMs: number) => void;
   clearAllMissedSchoolCalls?: () => void;
+  isParentFeeAmountVoiceEnabled?: () => boolean;
+  setParentFeeAmountVoiceEnabled?: (enabled: boolean) => void;
 }
 
 function getBridge(): CallerIdAndroidBridge | undefined {
@@ -374,6 +377,161 @@ export function setCallerVoiceAnnounceEnabled(enabled: boolean): boolean {
     );
   } catch {}
   return enabled;
+}
+
+const FEE_PRIVACY_SW_CACHE_NAME = "nsta-prefs-v1";
+const FEE_PRIVACY_SW_CACHE_URL = "/__nsta_fee_privacy__";
+
+export function syncFeePrivacyToSwCache(enabled: boolean): void {
+  if (typeof window === "undefined" || typeof caches === "undefined") return;
+  try {
+    void caches
+      .open(FEE_PRIVACY_SW_CACHE_NAME)
+      .then((cache) =>
+        cache.put(
+          FEE_PRIVACY_SW_CACHE_URL,
+          new Response(JSON.stringify({ showAmount: Boolean(enabled) }), {
+            headers: { "Content-Type": "application/json" },
+          })
+        )
+      )
+      .catch(() => {});
+  } catch {}
+}
+
+export function isParentFeeAmountVoiceEnabled(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const stored = localStorage.getItem(PARENT_FEE_AMOUNT_VOICE_KEY);
+    if (stored === "true") return true;
+    if (stored === "false") return false;
+    const bridge = getBridge();
+    if (bridge && typeof bridge.isParentFeeAmountVoiceEnabled === "function") {
+      return Boolean(bridge.isParentFeeAmountVoiceEnabled());
+    }
+  } catch {}
+  return false;
+}
+
+export function setParentFeeAmountVoiceEnabled(enabled: boolean): boolean {
+  const next = Boolean(enabled);
+  if (typeof window !== "undefined") {
+    try {
+      localStorage.setItem(PARENT_FEE_AMOUNT_VOICE_KEY, next ? "true" : "false");
+    } catch {}
+    syncFeePrivacyToSwCache(next);
+    try {
+      const bridge = getBridge();
+      if (bridge && typeof bridge.setParentFeeAmountVoiceEnabled === "function") {
+        bridge.setParentFeeAmountVoiceEnabled(next);
+      }
+    } catch {}
+    try {
+      window.dispatchEvent(
+        new CustomEvent("nst-fee-privacy-setting-changed", { detail: { enabled: next } })
+      );
+    } catch {}
+  }
+  return next;
+}
+
+function resolvePrivacyDueDatePhrase(dueDate?: string, rawBody?: string): string {
+  const candidates = [String(dueDate || "").trim(), String(rawBody || "").trim()];
+  for (const src of candidates) {
+    if (!src) continue;
+    const tarikhMatch = src.match(/(\d{1,2})\s*(?:तारीख|tarikh|tareekh)/i);
+    if (tarikhMatch) {
+      const day = Number(tarikhMatch[1]);
+      if (day >= 1 && day <= 31) return `${day} तारीख तक`;
+    }
+    const nthMatch = src.match(/\b(\d{1,2})(?:st|nd|rd|th)\s+of\s+month/i);
+    if (nthMatch) {
+      const day = Number(nthMatch[1]);
+      if (day >= 1 && day <= 31) return `${day} तारीख तक`;
+    }
+  }
+  return "5 तारीख तक";
+}
+
+export function formatPrivacySafeFeeNotification(params: {
+  type?: string;
+  title?: string;
+  body?: string;
+  monthLabel?: string;
+  dueDate?: string;
+  slipType?: string;
+  audience?: string;
+  userId?: string;
+}): { title: string; body: string; isFeeAlert: boolean; masked: boolean } {
+  const rawTitle = String(params.title || "");
+  const rawBody = String(params.body || "");
+  const upperType = String(params.type || "").trim().toUpperCase();
+  const isFeeType = upperType === "MONTHLY_FEE" || upperType === "FEE_RECEIPT";
+
+  if (!isFeeType) {
+    return { title: rawTitle, body: rawBody, isFeeAlert: false, masked: false };
+  }
+
+  const upperAudience = String(params.audience || "").trim().toUpperCase();
+  const upperUser = String(params.userId || "").trim().toUpperCase();
+  if (upperAudience === "STAFF" || upperUser === "STAFF_ADMIN") {
+    return { title: rawTitle, body: rawBody, isFeeAlert: true, masked: false };
+  }
+
+  if (isParentFeeAmountVoiceEnabled()) {
+    return { title: rawTitle, body: rawBody, isFeeAlert: true, masked: false };
+  }
+
+  const combinedLower = `${rawTitle} ${rawBody}`.toLowerCase();
+  const isRejectedAlert =
+    combinedLower.includes("अस्वीकृत") ||
+    combinedLower.includes("अस्वीकार") ||
+    combinedLower.includes("reject");
+
+  if (isRejectedAlert) {
+    return {
+      title: "⚠️ स्कूल फीस पेमेंट अपडेट",
+      body: "आपकी फीस पेमेंट से जुड़ा ज़रूरी अपडेट आया है। कृपया ऐप खोलकर विवरण देखें।",
+      isFeeAlert: true,
+      masked: true,
+    };
+  }
+
+  const monthClean = String(params.monthLabel || "").trim();
+  const upperSlip = String(params.slipType || "").trim().toUpperCase();
+  const isReceipt =
+    upperSlip === "FEE_RECEIPT" ||
+    (upperType === "FEE_RECEIPT" && upperSlip !== "A6_DEMAND_SLIP" && upperSlip !== "FEE_REMINDER");
+
+  if (isReceipt) {
+    const monthPart = monthClean ? `${monthClean} की ` : "";
+    return {
+      title: "✅ स्कूल फीस रसीद",
+      body: `${monthPart}फीस रसीद आ गई है। पूरा विवरण ऐप में देखें।`,
+      isFeeAlert: true,
+      masked: true,
+    };
+  }
+
+  const duePhrase = resolvePrivacyDueDatePhrase(params.dueDate, rawBody);
+  const monthPart = monthClean ? `${monthClean} का ` : "";
+  return {
+    title: "📄 स्कूल फीस सूचना",
+    body: `${monthPart}फीस स्लिप आ गया है, कृपया ${duePhrase} पैसा जमा करें। पूरी राशि ऐप में देखें।`,
+    isFeeAlert: true,
+    masked: true,
+  };
+}
+
+if (typeof window !== "undefined") {
+  try {
+    const currentEnabled = isParentFeeAmountVoiceEnabled();
+    syncFeePrivacyToSwCache(currentEnabled);
+    const bridge = getBridge();
+    if (bridge && typeof bridge.setParentFeeAmountVoiceEnabled === "function") {
+      bridge.setParentFeeAmountVoiceEnabled(currentEnabled);
+    }
+  } catch {}
 }
 
 export function getNativeCallerIdStatus(): NativeCallerIdStatus {
@@ -821,16 +979,69 @@ export function normalizePhoneLast10(raw?: string): string {
   return "";
 }
 
+const HINDI_SPOKEN_MONTHS = [
+  "जनवरी",
+  "फरवरी",
+  "मार्च",
+  "अप्रैल",
+  "मई",
+  "जून",
+  "जुलाई",
+  "अगस्त",
+  "सितंबर",
+  "अक्टूबर",
+  "नवंबर",
+  "दिसंबर",
+];
+
 function formatShortSpokenDate(ymd?: string): string {
   if (!ymd) return "";
   const clean = ymd.trim();
   const match = clean.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match) return clean;
-  const dateObj = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const monthIdx = Number(match[2]) - 1;
+  const dayNum = Number(match[3]);
+  const dateObj = new Date(Number(match[1]), monthIdx, dayNum);
   if (Number.isNaN(dateObj.getTime())) return clean;
   const today = getTodayLocalYmd();
-  if (clean === today) return "aaj";
-  return dateObj.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  if (clean === today) return "आज";
+  const monthName = HINDI_SPOKEN_MONTHS[monthIdx];
+  return monthName ? `${dayNum} ${monthName}` : dateObj.toLocaleDateString("hi-IN", { day: "numeric", month: "short" });
+}
+
+function normalizeHindiConnectorsForSpeech(raw?: string): string {
+  let text = String(raw || "").trim();
+  if (!text) return "";
+  text = text
+    .replace(/\s*[•·—–|]+\s*/g, ", ")
+    .replace(/\s*\/\s*/g, ", ")
+    .replace(/[()[\]]/g, " ")
+    .replace(/\bke\b/gi, "के")
+    .replace(/\bki\b/gi, "की")
+    .replace(/\bka\b/gi, "का")
+    .replace(/\baur\b/gi, "और")
+    .replace(/\bji\b/gi, "जी")
+    .replace(/\bse\b/gi, "से")
+    .replace(/\baaj\b/gi, "आज")
+    .replace(/\bSir\b/g, "सर")
+    .replace(/\bMadam\b/gi, "मैडम")
+    .replace(/\bClass Teacher\b/gi, "क्लास टीचर")
+    .replace(/\bSchool Admin\b/gi, "स्कूल एडमिन")
+    .replace(/\bVice Principal\b/gi, "वाइस प्रिंसिपल")
+    .replace(/\bPrincipal\b/gi, "प्रिंसिपल")
+    .replace(/\bDirector\b/gi, "डायरेक्टर")
+    .replace(/\bManager\b/gi, "मैनेजर")
+    .replace(/\bAccountant\b/gi, "अकाउंटेंट")
+    .replace(/\bSchool Staff\b/gi, "स्कूल स्टाफ")
+    .replace(/\bTeacher\b/gi, "टीचर")
+    .replace(/\bStudent\b/gi, "स्टूडेंट")
+    .replace(/\bFather\b/gi, "पिता")
+    .replace(/\bMother\b/gi, "माता")
+    .replace(/\bParent\b/gi, "पेरेंट")
+    .replace(/\bClass\b/gi, "क्लास")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text;
 }
 
 let lastSyncedDirectorySignature = "";
@@ -1538,46 +1749,47 @@ export function buildIncomingParentCallerSpeechText(
   const resolvedOpts = { ...getParentCallerIdOptions(), ...opts };
 
   if (info.kind === "ENQUIRY") {
-    const summary = String(info.studentSummary || "").trim();
-    const caller = String(info.name || "Parent").trim();
+    const summary = normalizeHindiConnectorsForSpeech(info.studentSummary);
+    const caller = normalizeHindiConnectorsForSpeech(info.name || "अभिभावक") || "अभिभावक";
     return summary
-      ? `New admission enquiry, ${summary} ke liye ${caller} call kar rahe hain.`
-      : `New admission enquiry, ${caller} call kar rahe hain.`;
+      ? `नया एडमिशन इन्क्वायरी, ${summary} के लिए ${caller} कॉल कर रहे हैं।`
+      : `नया एडमिशन इन्क्वायरी, ${caller} कॉल कर रहे हैं।`;
   }
 
-  const summary = String(info.studentSummary || "").trim();
-  const rel = String(info.relationLabel || "Parent").trim() || "Parent";
+  const summary = normalizeHindiConnectorsForSpeech(info.studentSummary);
+  const rel = normalizeHindiConnectorsForSpeech(info.relationLabel || "पेरेंट") || "पेरेंट";
+  const callerName = normalizeHindiConnectorsForSpeech(info.name || "पेरेंट") || "पेरेंट";
   const absentPrefix =
     info.absentToday && summary
-      ? `Dhyan dein, aaj ${summary} school me absent hain. `
+      ? `ध्यान दें, आज ${summary} स्कूल में अनुपस्थित हैं। `
       : "";
   const callerPhrase = summary
-    ? `${summary} ke ${rel} call kar rahe hain`
-    : `${String(info.name || "Parent").trim()} call kar rahe hain`;
+    ? `${summary} के ${rel} कॉल कर रहे हैं`
+    : `${callerName} कॉल कर रहे हैं`;
 
   const due = Number(info.dueAmount || 0);
   const dueClause = resolvedOpts.staffPrivacyMode
-    ? ", fee vivaran screen par dekhein"
+    ? ", फीस विवरण स्क्रीन पर देखें"
     : resolvedOpts.dueVoiceEnabled
       ? due > 0
-        ? `, ₹${due.toLocaleString("en-IN")} fee baki hai`
-        : ", sab fee clear hai"
+        ? `, ${due.toLocaleString("en-IN")} रुपये फीस बाकी है`
+        : ", सभी फीस जमा है"
       : "";
 
   const extraParts: string[] = [];
   if (resolvedOpts.scheduleVoiceEnabled && !resolvedOpts.staffPrivacyMode) {
     if (info.promiseDate) {
-      extraParts.push(`promise date ${formatShortSpokenDate(info.promiseDate)}`);
+      extraParts.push(`प्रॉमिस तारीख ${formatShortSpokenDate(info.promiseDate)}`);
     }
     if (info.nextCallDate) {
-      extraParts.push(`next call ${formatShortSpokenDate(info.nextCallDate)}`);
+      extraParts.push(`अगली कॉल ${formatShortSpokenDate(info.nextCallDate)}`);
     }
     if (info.solvedToday) {
-      extraParts.push("aaj ka case solve hai");
+      extraParts.push("आज का मामला सुलझ गया है");
     }
   }
-  const extraClause = extraParts.length > 0 ? `. ${extraParts.join(", ")}` : "";
-  return `${absentPrefix}${callerPhrase}${dueClause}${extraClause}.`;
+  const extraClause = extraParts.length > 0 ? `। ${extraParts.join(", ")}` : "";
+  return `${absentPrefix}${callerPhrase}${dueClause}${extraClause}।`;
 }
 
 export function buildFormalParentFeeReminderSpeech(params: {
@@ -1586,7 +1798,7 @@ export function buildFormalParentFeeReminderSpeech(params: {
   dueAmount?: number;
   promiseDate?: string;
 }): string {
-  const school = String(params.schoolName || "").trim() || "LIFE MAKER PUBLIC SCHOOL";
+  const school = String(params.schoolName || "").trim() || "स्कूल";
   const child = String(params.childName || "").trim() || "आरव शर्मा";
   const amt = Math.max(0, Number(params.dueAmount ?? 2400));
   const todayYmd = getTodayLocalYmd();
@@ -1595,7 +1807,7 @@ export function buildFormalParentFeeReminderSpeech(params: {
   if (pDate && pDate !== todayYmd) {
     datePhrase = `${formatShortSpokenDate(pDate)} निर्धारित है`;
   }
-  return `नमस्कार, ${school} से सूचना है। आपके बच्चे ${child} की ₹${amt.toLocaleString("en-IN")} फीस बाकी है। आपकी पिछली बातचीत के अनुसार फीस जमा करने की तारीख ${datePhrase}।`;
+  return `नमस्कार, ${school} से सूचना है। आपके बच्चे ${child} की ${amt.toLocaleString("en-IN")} रुपये फीस बाकी है। आपकी पिछली बातचीत के अनुसार फीस जमा करने की तारीख ${datePhrase}।`;
 }
 
 export function announceParentHindiReminder(params: {
@@ -1615,6 +1827,19 @@ export function announceParentHindiReminder(params: {
 
 const recentParentAnnouncementMap = new Map<string, number>();
 
+function cleanSpeechOutputText(raw: string): string {
+  return String(raw || "")
+    .replace(/₹\s*([0-9,]+)/g, "$1 रुपये")
+    .replace(/Rs\.?\s*([0-9,]+)/gi, "$1 रुपये")
+    .replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F900}-\u{1F9FF}\u{1F018}-\u{1F0F5}\u{1F200}-\u{1F270}]/gu, " ")
+    .replace(/\s*[•·—–|]+\s*/g, ", ")
+    .replace(/\(\s*/g, ", ")
+    .replace(/\s*\)/g, " ")
+    .replace(/[*_#~`[\]]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function speakRawTextWithNativeOrBrowser(
   speechText: string,
   dedupeKey?: string,
@@ -1622,7 +1847,7 @@ export function speakRawTextWithNativeOrBrowser(
 ): boolean {
   if (typeof window === "undefined") return false;
   if (!force && !isCallerVoiceAnnounceEnabled()) return false;
-  const cleanText = String(speechText || "").trim();
+  const cleanText = cleanSpeechOutputText(speechText);
   if (!cleanText) return false;
 
   const dKey = dedupeKey || `caller_${Date.now()}`;
@@ -1649,11 +1874,12 @@ export function speakRawTextWithNativeOrBrowser(
       } catch {}
     }
     const utter = new SpeechSynthesisUtterance(cleanText);
-    utter.rate = 0.96;
+    utter.rate = 0.95;
     utter.pitch = 1.0;
     utter.volume = 1.0;
     const voices = window.speechSynthesis.getVoices();
     const preferred =
+      voices.find((v) => (v.lang === "hi-IN" || v.lang.startsWith("hi")) && v.name.toLowerCase().includes("google")) ||
       voices.find((v) => v.lang === "hi-IN" || v.lang.startsWith("hi")) ||
       voices.find((v) => v.lang === "en-IN") ||
       voices[0];
@@ -1813,27 +2039,52 @@ export function triggerTestParentCallerPreview(
   return baseSample;
 }
 
+const recentHandledCallVoiceMap = new Map<string, number>();
+
+export function markCallVoiceHandled(callId?: string): void {
+  const clean = String(callId || "").trim();
+  if (!clean) return;
+  const now = Date.now();
+  recentHandledCallVoiceMap.set(clean, now);
+  if (recentHandledCallVoiceMap.size > 40) {
+    for (const [k, ts] of recentHandledCallVoiceMap.entries()) {
+      if (now - ts > 60_000) recentHandledCallVoiceMap.delete(k);
+    }
+  }
+}
+
+export function wasCallVoiceRecentlyHandled(callId?: string, windowMs = 6000): boolean {
+  const clean = String(callId || "").trim();
+  if (!clean) return false;
+  const prev = recentHandledCallVoiceMap.get(clean);
+  if (!prev) return false;
+  return Date.now() - prev < windowMs;
+}
+
 export function buildIncomingCallerSpeechText(params: {
   callerName: string;
   callerRole?: string;
   schoolName?: string;
   callType?: "voice" | "video" | "sim";
 }): string {
-  const school = String(params.schoolName || "").trim() || "School";
-  const caller = String(params.callerName || "").trim() || "School Staff";
-  const roleClean = String(params.callerRole || "").trim();
+  const school = String(params.schoolName || "").trim() || "स्कूल";
+  const rawCaller = String(params.callerName || "").trim() || "स्कूल स्टाफ";
+  const caller = normalizeHindiConnectorsForSpeech(rawCaller) || rawCaller;
+  const roleClean = normalizeHindiConnectorsForSpeech(params.callerRole);
   const roleSuffix =
-    roleClean && !caller.toLowerCase().includes(roleClean.toLowerCase())
-      ? ` (${roleClean})`
+    roleClean &&
+    !caller.toLowerCase().includes(roleClean.toLowerCase()) &&
+    !rawCaller.toLowerCase().includes(String(params.callerRole || "").trim().toLowerCase())
+      ? `, ${roleClean}`
       : "";
 
   if (params.callType === "video") {
-    return `Dhyan dein, ${school} se ${caller}${roleSuffix} aapko video call kar rahe hain.`;
+    return `ध्यान दें, ${school} से ${caller}${roleSuffix} आपको वीडियो कॉल कर रहे हैं।`;
   }
   if (params.callType === "sim") {
-    return `Dhyan dein, ${school} se ${caller}${roleSuffix} aapko call kar rahe hain.`;
+    return `ध्यान दें, ${school} से ${caller}${roleSuffix} आपको कॉल कर रहे हैं।`;
   }
-  return `Dhyan dein, ${school} se ${caller}${roleSuffix} aapko voice call kar rahe hain.`;
+  return `ध्यान दें, ${school} से ${caller}${roleSuffix} आपको वॉइस कॉल कर रहे हैं।`;
 }
 
 export function announceIncomingVoiceCaller(params: {

@@ -70,7 +70,12 @@ object ParentCallerAlertHelper {
         AppPrefs.setActiveRingingCaller(context, match, direction = "INCOMING")
 
         val roleSuffix = if (match.role.isNotBlank()) " (${match.role})" else ""
-        val spoken = "Dhyan dein, ${match.schoolName} se ${match.name}$roleSuffix aapko call kar rahe hain."
+        val spoken = VoiceAnnouncer.buildNstaIncomingCallSpeech(
+            schoolName = match.schoolName,
+            callerName = match.name,
+            callerRole = match.role,
+            callType = "sim"
+        )
         val title = "✓ ${match.schoolName} • ${match.name}"
         val body = "${match.name}$roleSuffix aapko call kar rahe hain (Verified School Call)"
 
@@ -248,32 +253,38 @@ object ParentCallerAlertHelper {
     }
 
     private fun buildEnquirySpokenText(match: CallerDirectoryMatch): String {
-        val targetInfo = if (match.studentSummary.isNotBlank()) {
-            "${match.studentSummary} ke liye "
+        val spokenSummary = VoiceAnnouncer.normalizeConnectorsForSpeech(match.studentSummary)
+        val spokenCaller = VoiceAnnouncer.normalizeConnectorsForSpeech(match.name).ifBlank { match.name }
+        val targetInfo = if (spokenSummary.isNotBlank()) {
+            "$spokenSummary के लिए "
         } else {
             ""
         }
-        return "New admission enquiry, ${targetInfo}${match.name} call kar rahe hain."
+        return "नया एडमिशन इन्क्वायरी, ${targetInfo}${spokenCaller} कॉल कर रहे हैं।"
     }
 
     private fun buildParentSpokenText(context: Context, match: CallerDirectoryMatch): String {
-        val rel = match.relationLabel.ifBlank { "Parent" }
-        val absentPrefix = if (match.absentToday && match.studentSummary.isNotBlank()) {
-            "Dhyan dein, aaj ${match.studentSummary} school me absent hain. "
+        val spokenSummary = VoiceAnnouncer.normalizeConnectorsForSpeech(match.studentSummary)
+        val spokenRel = VoiceAnnouncer.normalizeConnectorsForSpeech(match.relationLabel.ifBlank { "पेरेंट" })
+            .ifBlank { "पेरेंट" }
+        val spokenCaller = VoiceAnnouncer.normalizeConnectorsForSpeech(match.name).ifBlank { match.name }
+
+        val absentPrefix = if (match.absentToday && spokenSummary.isNotBlank()) {
+            "ध्यान दें, आज $spokenSummary स्कूल में अनुपस्थित हैं। "
         } else {
             ""
         }
-        val callerPhrase = if (match.studentSummary.isNotBlank()) {
-            "${match.studentSummary} ke $rel call kar rahe hain"
+        val callerPhrase = if (spokenSummary.isNotBlank()) {
+            "$spokenSummary के $spokenRel कॉल कर रहे हैं"
         } else {
-            "${match.name} call kar rahe hain"
+            "$spokenCaller कॉल कर रहे हैं"
         }
 
         val dueClause = if (AppPrefs.isParentDueVoiceEnabled(context)) {
             if (match.dueAmount > 0L) {
-                ", ₹${AppPrefs.formatIndianRupees(match.dueAmount)} fee baki hai"
+                ", ${AppPrefs.formatIndianRupees(match.dueAmount)} रुपये फीस बाकी है"
             } else {
-                ", sab fee clear hai"
+                ", सभी फीस जमा है"
             }
         } else {
             ""
@@ -282,17 +293,17 @@ object ParentCallerAlertHelper {
         val extraParts = mutableListOf<String>()
         if (AppPrefs.isParentScheduleVoiceEnabled(context)) {
             if (match.promiseDate.isNotBlank()) {
-                extraParts.add("promise date ${AppPrefs.formatShortDateLabel(match.promiseDate)}")
+                extraParts.add("प्रॉमिस तारीख ${AppPrefs.formatSpokenHindiDateLabel(match.promiseDate)}")
             }
             if (match.nextCallDate.isNotBlank()) {
-                extraParts.add("next call ${AppPrefs.formatShortDateLabel(match.nextCallDate)}")
+                extraParts.add("अगली कॉल ${AppPrefs.formatSpokenHindiDateLabel(match.nextCallDate)}")
             }
             if (match.solvedToday) {
-                extraParts.add("aaj ka case solve hai")
+                extraParts.add("आज का मामला सुलझ गया है")
             }
         }
 
-        val extraClause = if (extraParts.isNotEmpty()) ". ${extraParts.joinToString(", ")}" else ""
-        return "$absentPrefix$callerPhrase$dueClause$extraClause."
+        val extraClause = if (extraParts.isNotEmpty()) "। ${extraParts.joinToString(", ")}" else ""
+        return "$absentPrefix$callerPhrase$dueClause$extraClause।"
     }
 }

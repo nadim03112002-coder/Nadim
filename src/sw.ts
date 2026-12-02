@@ -124,11 +124,85 @@ const closeCallNotifications = async (callId: string) => {
   } catch {}
 };
 
-const showNstaNotification = (payload: NstaPushPayload) => {
+const readShowFeeAmountPref = async (): Promise<boolean> => {
+  try {
+    const cache = await caches.open('nsta-prefs-v1');
+    const resp = await cache.match('/__nsta_fee_privacy__');
+    if (!resp) return false;
+    const parsed = (await resp.json()) as { showAmount?: boolean } | null;
+    return parsed?.showAmount === true;
+  } catch {
+    return false;
+  }
+};
+
+const resolveDuePhraseSw = (dueDate?: string, rawBody?: string): string => {
+  for (const src of [String(dueDate || '').trim(), String(rawBody || '').trim()]) {
+    if (!src) continue;
+    const tm = src.match(/(\d{1,2})\s*(?:तारीख|tarikh|tareekh)/i);
+    if (tm) {
+      const d = Number(tm[1]);
+      if (d >= 1 && d <= 31) return `${d} तारीख तक`;
+    }
+    const nm = src.match(/\b(\d{1,2})(?:st|nd|rd|th)\s+of\s+month/i);
+    if (nm) {
+      const d = Number(nm[1]);
+      if (d >= 1 && d <= 31) return `${d} तारीख तक`;
+    }
+  }
+  return '5 तारीख तक';
+};
+
+const applyFeePrivacySw = async (
+  type: string,
+  data: Record<string, string>,
+  rawTitle: string,
+  rawBody: string
+): Promise<{ title: string; body: string }> => {
+  if (type !== 'MONTHLY_FEE' && type !== 'FEE_RECEIPT') {
+    return { title: rawTitle, body: rawBody };
+  }
+  const aud = String(data.audience || '').trim().toUpperCase();
+  const uid = String(data.userId || '').trim().toUpperCase();
+  if (aud === 'STAFF' || uid === 'STAFF_ADMIN') {
+    return { title: rawTitle, body: rawBody };
+  }
+  const showAmount = await readShowFeeAmountPref();
+  if (showAmount) {
+    return { title: rawTitle, body: rawBody };
+  }
+  const combined = `${rawTitle} ${rawBody}`.toLowerCase();
+  if (combined.includes('अस्वीकृत') || combined.includes('अस्वीकार') || combined.includes('reject')) {
+    return {
+      title: '⚠️ स्कूल फीस पेमेंट अपडेट',
+      body: 'आपकी फीस पेमेंट से जुड़ा ज़रूरी अपडेट आया है। कृपया ऐप खोलकर विवरण देखें।',
+    };
+  }
+  const monthClean = String(data.monthLabel || '').trim();
+  const upperSlip = String(data.slipType || '').trim().toUpperCase();
+  const isReceipt =
+    upperSlip === 'FEE_RECEIPT' ||
+    (type === 'FEE_RECEIPT' && upperSlip !== 'A6_DEMAND_SLIP' && upperSlip !== 'FEE_REMINDER');
+  if (isReceipt) {
+    const monthPart = monthClean ? `${monthClean} की ` : '';
+    return {
+      title: '✅ स्कूल फीस रसीद',
+      body: `${monthPart}फीस रसीद आ गई है। पूरा विवरण ऐप में देखें।`,
+    };
+  }
+  const duePhrase = resolveDuePhraseSw(data.dueDate, rawBody);
+  const monthPart = monthClean ? `${monthClean} का ` : '';
+  return {
+    title: '📄 स्कूल फीस सूचना',
+    body: `${monthPart}फीस स्लिप आ गया है, कृपया ${duePhrase} पैसा जमा करें। पूरी राशि ऐप में देखें।`,
+  };
+};
+
+const showNstaNotification = async (payload: NstaPushPayload) => {
   const data = payload.data || {};
   const notification = payload.notification || {};
-  const title = notification.title || data.title || 'NSTA Study App';
-  const body = notification.body || data.body || 'New notification received!';
+  const rawTitle = notification.title || data.title || 'NSTA Study App';
+  const rawBody = notification.body || data.body || 'New notification received!';
   const type = String(data.type || 'DEFAULT').toUpperCase();
   const url = data.url || '/';
   const callId = extractCallId(data);
@@ -136,6 +210,8 @@ const showNstaNotification = (payload: NstaPushPayload) => {
   if (type === 'CALL_CANCELLED' || type === 'CALL_ENDED' || type === 'CALL_ACCEPTED' || type === 'UPI_PROOF_RESOLVED') {
     return closeCallNotifications(callId);
   }
+
+  const { title, body } = await applyFeePrivacySw(type, data, rawTitle, rawBody);
 
   const toAbsoluteUrl = (path: string) => {
     if (!path) return '';
@@ -236,6 +312,9 @@ self.addEventListener('notificationclick', (event) => {
       if (notifTitle) u.searchParams.set('speakTitle', notifTitle.slice(0, 140));
       if (notifBody) u.searchParams.set('speakBody', notifBody.slice(0, 260));
       if (notifData.id) u.searchParams.set('speakId', String(notifData.id));
+      if (notifData.type || notifData.notifType) {
+        u.searchParams.set('notifType', String(notifData.type || notifData.notifType));
+      }
       openTargetUrl = u.pathname + u.search + u.hash;
     }
   } catch (_) {}

@@ -35,7 +35,12 @@ import {
   resolveTelegramUrl,
   uploadVideoToTelegram,
 } from "../../services/telegramStorageService";
-import { cacheLoadingVideo, clearCachedLoadingVideo } from "../../utils/loadingVideoCache";
+import {
+  cacheLoadingVideo,
+  clearCachedLoadingVideo,
+  probeVideoPlayability,
+  syncNativeBootBrandingPayload,
+} from "../../utils/loadingVideoCache";
 import { LoadingVideoPreview } from "./LoadingVideoPreview";
 import { persistActiveSchoolBrand } from "../../utils/activeSchoolBrand";
 import { ErrorNoticeBoard } from "../admin/ErrorNoticeBoard";
@@ -53,6 +58,7 @@ import { LanguageToggleButton } from "./LanguageToggleButton";
 import { QualityTestingChecklistModal, getQaChecklistCompletedCount } from "./QualityTestingChecklistModal";
 import { authFetch } from "../../utils/authFetch";
 import { buildAndroidPackageId, normalizeSchoolDomain } from "../../utils/schoolDomainUtils";
+import { prepareSchoolLogoPayloadForApk } from "../../utils/schoolApkUtils";
 
 interface Props {
   adminUid: string;
@@ -1478,18 +1484,24 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
 
       // 4. Automatically trigger Native Android APK build if enabled
       if (shouldAutoBuild) {
-        authFetch("/api/school-apk/trigger-build", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            schoolId: school.id,
-            schoolName: school.name,
-            schoolCode: school.code,
-            customDomain: cleanDomain,
-            applicationId: androidPackageId,
-            developerName: cleanDevName,
-          }),
-        })
+        prepareSchoolLogoPayloadForApk(school)
+          .then(({ logoUrl: resolvedLogo, logoDataUrl }) =>
+            authFetch("/api/school-apk/trigger-build", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                schoolId: school.id,
+                schoolName: school.name,
+                schoolCode: school.code,
+                customDomain: cleanDomain,
+                applicationId: androidPackageId,
+                logoUrl: resolvedLogo,
+                schoolLogoUrl: resolvedLogo,
+                ...(logoDataUrl ? { logoDataUrl } : {}),
+                developerName: cleanDevName,
+              }),
+            })
+          )
           .then(async (res) => {
             const payload = await res.json().catch(() => ({}));
             if (res.ok && payload?.ok) {
@@ -1757,7 +1769,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         schoolName: schoolObj.name,
         schoolId: schoolObj.id,
       });
-      const resolvedLogo = schoolObj.logoUrl || schoolObj.websiteConfig?.logoUrl || "";
+      const { logoUrl: resolvedLogo, logoDataUrl } = await prepareSchoolLogoPayloadForApk(schoolObj);
       const res = await authFetch("/api/school-apk/trigger-build", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1769,6 +1781,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
           applicationId: cleanPkg,
           logoUrl: resolvedLogo,
           schoolLogoUrl: resolvedLogo,
+          ...(logoDataUrl ? { logoDataUrl } : {}),
           developerName: (manageApkDeveloperName || schoolObj.apkDeveloperName || "").trim(),
         }),
       });
@@ -1853,6 +1866,14 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
       toast.error("Video size 19.5 MB se kam hona chahiye.");
       return;
     }
+    const playCheck = await probeVideoPlayability(file);
+    if (!playCheck.ok) {
+      toast.error(
+        playCheck.error ||
+          "Yeh video format sabhi phones par nahi chalega. Kripya MP4 (H.264) upload karein."
+      );
+      return;
+    }
     setManageVideoUploading(slot);
     setManageVideoProgress(8);
     try {
@@ -1864,7 +1885,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         schoolObj.id
       );
       if (!uploadedUrl) throw new Error("Upload URL missing");
-      await cacheLoadingVideo(uploadedUrl, schoolObj.id, file);
+      await cacheLoadingVideo(uploadedUrl, schoolObj.id, file, slot);
       const nextFirstUrl =
         slot === "first" ? uploadedUrl : String(schoolObj.websiteConfig?.loadingScreenVideoUrl || "").trim();
       const nextRepeatUrl =
@@ -1886,10 +1907,19 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         loadingVideoUrl: nextFirstUrl,
         loadingRepeatVideoUrl: nextRepeatUrl,
       });
+      syncNativeBootBrandingPayload({
+        schoolId: schoolObj.id,
+        schoolName: schoolObj.name,
+        schoolLogoUrl: schoolObj.logoUrl,
+        developerName: schoolObj.apkDeveloperName,
+        loadingVideoEnabled: true,
+        firstVideoUrl: nextFirstUrl,
+        repeatVideoUrl: nextRepeatUrl,
+      });
       toast.success(
         slot === "repeat"
-          ? "2nd / Repeat Video upload aur IndexedDB cache mein save ho gaya!"
-          : "1st Install Video upload aur IndexedDB cache mein save ho gaya!"
+          ? "2nd / Repeat Video upload aur offline cache mein save ho gaya!"
+          : "1st Install Video upload aur offline cache mein save ho gaya!"
       );
     } catch (e: any) {
       toast.error(e?.message || "Video upload nahi ho paya.");
@@ -1912,13 +1942,14 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
     const nextRepeatUrl =
       slot === "repeat" ? "" : String(schoolObj.websiteConfig?.loadingScreenRepeatVideoUrl || "").trim();
     const stillHasAny = Boolean(nextFirstUrl || nextRepeatUrl);
+    const nextEnabled = stillHasAny
+      ? schoolObj.websiteConfig?.loadingScreenVideoEnabled !== false
+      : false;
     const nextCfg = {
       ...(schoolObj.websiteConfig || {}),
       loadingScreenVideoUrl: nextFirstUrl,
       loadingScreenRepeatVideoUrl: nextRepeatUrl,
-      loadingScreenVideoEnabled: stillHasAny
-        ? schoolObj.websiteConfig?.loadingScreenVideoEnabled !== false
-        : false,
+      loadingScreenVideoEnabled: nextEnabled,
       updatedAt: new Date().toISOString(),
     };
     await updateSchool(schoolObj.id, { websiteConfig: nextCfg });
@@ -1926,8 +1957,17 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
     setSchools(prev => prev.map(sc => sc.id === schoolObj.id ? { ...sc, websiteConfig: nextCfg } : sc));
     persistActiveSchoolBrand({
       id: schoolObj.id,
-      loadingVideoUrl: nextCfg.loadingScreenVideoEnabled ? nextFirstUrl : "",
-      loadingRepeatVideoUrl: nextCfg.loadingScreenVideoEnabled ? nextRepeatUrl : "",
+      loadingVideoUrl: nextEnabled ? nextFirstUrl : "",
+      loadingRepeatVideoUrl: nextEnabled ? nextRepeatUrl : "",
+    });
+    syncNativeBootBrandingPayload({
+      schoolId: schoolObj.id,
+      schoolName: schoolObj.name,
+      schoolLogoUrl: schoolObj.logoUrl,
+      developerName: schoolObj.apkDeveloperName,
+      loadingVideoEnabled: nextEnabled,
+      firstVideoUrl: nextEnabled ? nextFirstUrl : "",
+      repeatVideoUrl: nextEnabled ? nextRepeatUrl : "",
     });
     toast.success(
       slot === "repeat" ? "2nd / Repeat Video hata diya gaya." : "1st Install Video hata diya gaya."

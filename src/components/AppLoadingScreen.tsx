@@ -191,8 +191,8 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
   });
   const [videoReadyToPlay, setVideoReadyToPlay] = useState<boolean>(false);
   const [videoProgress, setVideoProgress] = useState<number>(0);
+  const [isMuted, setIsMuted] = useState<boolean>(true);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
-  const unmuteAttemptedSrcRef = useRef<string>('');
 
   const onCompleteRef = useRef(onComplete);
   useEffect(() => {
@@ -227,6 +227,11 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
       typingCompletedAtRef.current = performance.now();
     }
   }, [typingCompleted]);
+
+  useEffect(() => {
+    setVideoFailed(false);
+    videoStartedNotifiedRef.current = false;
+  }, [resolvedVideoUrl]);
 
   // Resolve 0ms memory/IndexedDB/HTTP stream and fast fallback on Firebase vault quota/network error
   useEffect(() => {
@@ -271,7 +276,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
       }
       if (cached?.objectUrl) {
         const curVid = videoElRef.current;
-        if (!isVaultScheme && curVid && curVid.readyState >= 2 && !curVid.paused) {
+        if (!isVaultScheme && curVid && curVid.readyState >= 1) {
           try { URL.revokeObjectURL(cached.objectUrl); } catch {}
           return;
         }
@@ -281,6 +286,29 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         cachedObjectUrlRef.current = cached.objectUrl;
         setPlayableVideoSrc(cached.objectUrl);
       } else if (isVaultScheme) {
+        const altUrl = String(fallbackVideoUrl || '').trim();
+        const tryAltCached = async () => {
+          if (!altUrl || altUrl === resolvedVideoUrl) return false;
+          const altCached = await getCachedLoadingVideoBlobUrl(altUrl, cacheSchoolKey);
+          if (!cancelled && altCached?.objectUrl) {
+            if (cachedObjectUrlRef.current && cachedObjectUrlRef.current !== altCached.objectUrl) {
+              try { URL.revokeObjectURL(cachedObjectUrlRef.current); } catch {}
+            }
+            cachedObjectUrlRef.current = altCached.objectUrl;
+            setPlayableVideoSrc(altCached.objectUrl);
+            return true;
+          }
+          if (!isFirebaseVaultMediaUrl(altUrl) && !cancelled) {
+            setPlayableVideoSrc(
+              altUrl.startsWith('/api/telegram/file')
+                ? resolveTelegramUrl(altUrl)
+                : getOptimizedVideoUrl(altUrl)
+            );
+            return true;
+          }
+          return false;
+        };
+
         const fetched = await cacheLoadingVideo(resolvedVideoUrl, cacheSchoolKey);
         if (cancelled) return;
         const assembled = fetched ? await getCachedLoadingVideoBlobUrl(resolvedVideoUrl, cacheSchoolKey) : null;
@@ -299,26 +327,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
           return;
         }
 
-        const altUrl = String(fallbackVideoUrl || '').trim();
-        if (altUrl && altUrl !== resolvedVideoUrl) {
-          const altCached = await getCachedLoadingVideoBlobUrl(altUrl, cacheSchoolKey);
-          if (!cancelled && altCached?.objectUrl) {
-            if (cachedObjectUrlRef.current && cachedObjectUrlRef.current !== altCached.objectUrl) {
-              try { URL.revokeObjectURL(cachedObjectUrlRef.current); } catch {}
-            }
-            cachedObjectUrlRef.current = altCached.objectUrl;
-            setPlayableVideoSrc(altCached.objectUrl);
-            return;
-          }
-          if (!isFirebaseVaultMediaUrl(altUrl) && !cancelled) {
-            setPlayableVideoSrc(
-              altUrl.startsWith('/api/telegram/file')
-                ? resolveTelegramUrl(altUrl)
-                : getOptimizedVideoUrl(altUrl)
-            );
-            return;
-          }
-        }
+        if (await tryAltCached()) return;
 
         setVideoFailed(true);
         if (!isPreview) finishBootOverlay();
@@ -477,16 +486,6 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     };
   }, [hasActiveVideo, isExiting, isUnmounted]);
 
-  const unmuteUnlockCleanupRef = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    return () => {
-      if (unmuteUnlockCleanupRef.current) {
-        unmuteUnlockCleanupRef.current();
-        unmuteUnlockCleanupRef.current = null;
-      }
-    };
-  }, []);
-
   const ensureMutedPlay = (vid: HTMLVideoElement | null) => {
     if (!vid) return;
     try {
@@ -497,47 +496,18 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     } catch {}
   };
 
-  const tryUnmuteRunningVideo = (vid: HTMLVideoElement | null) => {
+  const handleToggleSound = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const vid = videoElRef.current;
     if (!vid) return;
-    const activeSrc = vid.currentSrc || vid.src || playableVideoSrc;
-    if (activeSrc && unmuteAttemptedSrcRef.current === activeSrc) {
-      return;
-    }
-    unmuteAttemptedSrcRef.current = activeSrc || 'attempted';
-    try {
-      vid.muted = false;
+    const nextMuted = !isMuted;
+    vid.muted = nextMuted;
+    if (!nextMuted) {
       vid.volume = 1;
-      const playPromise = vid.play();
-      if (playPromise && typeof playPromise.catch === 'function') {
-        playPromise.catch(() => {
-          try {
-            vid.muted = true;
-            vid.play().catch(() => {});
-            if (!unmuteUnlockCleanupRef.current && typeof window !== 'undefined') {
-              const unlockAudio = () => {
-                if (videoElRef.current) {
-                  videoElRef.current.muted = false;
-                  videoElRef.current.volume = 1;
-                  videoElRef.current.play().catch(() => {});
-                }
-                cleanup();
-              };
-              const cleanup = () => {
-                window.removeEventListener('pointerdown', unlockAudio, true);
-                window.removeEventListener('touchstart', unlockAudio, true);
-                window.removeEventListener('keydown', unlockAudio, true);
-                unmuteUnlockCleanupRef.current = null;
-              };
-              window.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
-              window.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
-              window.addEventListener('keydown', unlockAudio, { capture: true, passive: true });
-              unmuteUnlockCleanupRef.current = cleanup;
-            }
-          } catch {}
-        });
-      }
-    } catch {
-      ensureMutedPlay(vid);
+    }
+    setIsMuted(nextMuted);
+    if (vid.paused && !vid.ended) {
+      vid.play().catch(() => {});
     }
   };
 
@@ -586,29 +556,29 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         {playableVideoSrc && (
           <video
             ref={videoElRef}
-            key={playableVideoSrc}
             src={playableVideoSrc}
             poster={BLACK_POSTER_DATA_URI}
             autoPlay
-            muted
+            muted={isMuted}
             loop={isPreview}
             playsInline
             preload="auto"
             disablePictureInPicture
             controlsList="nodownload noplaybackrate nofullscreen"
             onLoadedData={(e) => {
+              setVideoReadyToPlay(true);
               ensureMutedPlay(e.currentTarget);
             }}
             onCanPlay={(e) => {
+              setVideoReadyToPlay(true);
               ensureMutedPlay(e.currentTarget);
             }}
-            onPlaying={(e) => {
+            onPlaying={() => {
               setVideoReadyToPlay(true);
               if (!videoStartedNotifiedRef.current) {
                 videoStartedNotifiedRef.current = true;
                 onVideoStartedRef.current?.();
               }
-              tryUnmuteRunningVideo(e.currentTarget);
             }}
             onTimeUpdate={(e) => {
               const vid = e.currentTarget;
@@ -631,6 +601,16 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
             className="sp-intro-video w-full h-full max-w-full max-h-full object-contain block bg-black"
             style={{ background: '#000000', backgroundColor: '#000000' }}
           />
+        )}
+
+        {playableVideoSrc && (
+          <button
+            type="button"
+            onClick={handleToggleSound}
+            className="fixed top-[max(1rem,env(safe-area-inset-top,16px))] right-4 z-30 rounded-full bg-black/55 border border-white/20 px-3 py-1.5 text-[11px] font-bold text-white/90 backdrop-blur-md active:scale-95 transition-transform cursor-pointer"
+          >
+            {isMuted ? '🔇 Tap for Sound' : '🔊 Sound On'}
+          </button>
         )}
 
         {/* Subtle bottom loading / progress indicator */}
@@ -739,7 +719,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
           className={`relative ${sizeClasses} rounded-[28px] p-3 bg-white border border-white/25 shadow-[0_28px_68px_rgba(0,0,0,0.58)] flex items-center justify-center overflow-hidden`}
         >
           <img
-            src={resolvedSchool.logoUrl}
+            src={resolveTelegramUrl(resolvedSchool.logoUrl)}
             alt={resolvedSchool.name}
             referrerPolicy="no-referrer"
             onError={() => setLogoImgFailed(true)}

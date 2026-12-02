@@ -141,6 +141,21 @@ class WebAppBridge(private val activity: MainActivity) {
     }
 
     @JavascriptInterface
+    fun isParentFeeAmountVoiceEnabled(): Boolean {
+        if (!isTrustedHostActive) return false
+        return AppPrefs.isParentFeeAmountVoiceEnabled(activity.applicationContext)
+    }
+
+    @JavascriptInterface
+    fun setParentFeeAmountVoiceEnabled(enabled: Boolean) {
+        if (!isTrustedHostActive) return
+        AppPrefs.setParentFeeAmountVoiceEnabled(activity.applicationContext, enabled)
+        activity.runOnUiThread {
+            activity.pushCallerIdStatusToWebView()
+        }
+    }
+
+    @JavascriptInterface
     fun setParentCallerIdOptions(jsonStr: String?) {
         if (!isTrustedHostActive) return
         val clean = jsonStr?.trim().orEmpty()
@@ -426,6 +441,12 @@ class WebAppBridge(private val activity: MainActivity) {
                         if (s.isNotEmpty()) add(s)
                     }
                 }
+            }
+            if (obj.has("parentFeeAmountVoiceEnabled")) {
+                AppPrefs.setParentFeeAmountVoiceEnabled(
+                    activity.applicationContext,
+                    obj.optBoolean("parentFeeAmountVoiceEnabled", false)
+                )
             }
             AppPrefs.saveIdentity(activity.applicationContext, userId, schoolId, studentIds)
             activity.runOnUiThread {
@@ -751,5 +772,28 @@ class WebAppBridge(private val activity: MainActivity) {
         val uri = upiUri?.trim().orEmpty()
         if (uri.isEmpty()) return false
         return activity.launchDedicatedUpiApp(uri, packageName?.trim())
+    }
+
+    @JavascriptInterface
+    fun syncNativeBootBranding(jsonStr: String?) {
+        if (!isTrustedHostActive) return
+        BootMediaCacheHelper.syncFromWebPayload(activity.applicationContext, jsonStr)
+    }
+
+    @JavascriptInterface
+    fun saveNativeBootVideoBase64(slot: String?, base64Data: String?, sourceUrl: String?) {
+        if (!isTrustedHostActive) return
+        BootMediaCacheHelper.saveBase64BootVideo(
+            activity.applicationContext,
+            slot,
+            base64Data,
+            sourceUrl
+        )
+    }
+
+    @JavascriptInterface
+    fun wasNativeBootSplashPlayed(): Boolean {
+        if (!isTrustedHostActive) return false
+        return activity.wasNativeBootVideoPlayedThisLaunch
     }
 }

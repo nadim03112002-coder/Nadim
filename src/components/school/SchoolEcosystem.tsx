@@ -48,6 +48,7 @@ import { toast } from "sonner";
 import { getDemoSchoolDataset, isDemoDataEnabled, setDemoDataEnabled } from "./demoDataStore";
 import { syncLinkedStudentsToPushSubscription } from "../../utils/schoolPushClient";
 import { speakNotification } from "../../utils/voiceNotifyEngine";
+import { formatPrivacySafeFeeNotification } from "../../utils/schoolCallerId";
 import { QrScannerModal } from "../QrScannerModal";
 import { PremiumLoadingState } from "./PremiumLoadingState";
 import { useBackHandler } from "../../utils/backNavigation";
@@ -1048,8 +1049,13 @@ export const SchoolEcosystem: React.FC<Props> = ({
           String(data.url || "").includes("subTab=teacher") ||
           String(data.url || "").includes("subTab=friend");
         if (!suppressVoice && (data.title || data.body)) {
-          speakNotification(data.title || "स्कूल सूचना", data.body || "", {
-            dedupeKey: data.id || `tap_${data.title || ""}_${data.body || ""}`,
+          const safeFee = formatPrivacySafeFeeNotification({
+            type: data.notifType,
+            title: data.title,
+            body: data.body,
+          });
+          speakNotification(safeFee.title || "स्कूल सूचना", safeFee.body || "", {
+            dedupeKey: data.id || `tap_${safeFee.title || ""}_${safeFee.body || ""}`,
           });
         }
         if (data.studentId && data.schoolId) {

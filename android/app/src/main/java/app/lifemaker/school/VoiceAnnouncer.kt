@@ -258,6 +258,17 @@ object VoiceAnnouncer {
         val hiRes = engine.isLanguageAvailable(hindiLocale)
         if (hiRes >= TextToSpeech.LANG_AVAILABLE) {
             engine.language = hindiLocale
+            try {
+                val voices = engine.voices
+                val localHiVoice = voices?.firstOrNull { v ->
+                    v.locale?.language.equals("hi", ignoreCase = true) && !v.isNetworkConnectionRequired
+                } ?: voices?.firstOrNull { v ->
+                    v.locale?.language.equals("hi", ignoreCase = true)
+                }
+                if (localHiVoice != null) {
+                    engine.voice = localHiVoice
+                }
+            } catch (_: Exception) {}
         } else if (engine.isLanguageAvailable(indianEnglish) >= TextToSpeech.LANG_AVAILABLE) {
             engine.language = indianEnglish
         }
@@ -411,10 +422,93 @@ object VoiceAnnouncer {
         return false
     }
 
+    private val bulletDashRegex = Regex("\\s*[•·—–|]+\\s*")
+    private val parenOpenRegex = Regex("\\(\\s*")
+    private val parenCloseRegex = Regex("\\s*\\)")
+    private val newlineRegex = Regex("\\r?\\n+")
+    private val slashRegex = Regex("\\s*/\\s*")
+
+    fun normalizeConnectorsForSpeech(raw: String?): String {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return ""
+        return text
+            .replace(bulletDashRegex, ", ")
+            .replace(slashRegex, ", ")
+            .replace("(", " ")
+            .replace(")", " ")
+            .replace(Regex("\\bke\\b", RegexOption.IGNORE_CASE), "के")
+            .replace(Regex("\\bki\\b", RegexOption.IGNORE_CASE), "की")
+            .replace(Regex("\\bka\\b", RegexOption.IGNORE_CASE), "का")
+            .replace(Regex("\\baur\\b", RegexOption.IGNORE_CASE), "और")
+            .replace(Regex("\\bji\\b", RegexOption.IGNORE_CASE), "जी")
+            .replace(Regex("\\bse\\b", RegexOption.IGNORE_CASE), "से")
+            .replace(Regex("\\baaj\\b", RegexOption.IGNORE_CASE), "आज")
+            .replace(Regex("\\bSir\\b"), "सर")
+            .replace(Regex("\\bMadam\\b"), "मैडम")
+            .replace(Regex("\\bClass Teacher\\b", RegexOption.IGNORE_CASE), "क्लास टीचर")
+            .replace(Regex("\\bSchool Admin\\b", RegexOption.IGNORE_CASE), "स्कूल एडमिन")
+            .replace(Regex("\\bVice Principal\\b", RegexOption.IGNORE_CASE), "वाइस प्रिंसिपल")
+            .replace(Regex("\\bPrincipal\\b", RegexOption.IGNORE_CASE), "प्रिंसिपल")
+            .replace(Regex("\\bDirector\\b", RegexOption.IGNORE_CASE), "डायरेक्टर")
+            .replace(Regex("\\bManager\\b", RegexOption.IGNORE_CASE), "मैनेजर")
+            .replace(Regex("\\bAccountant\\b", RegexOption.IGNORE_CASE), "अकाउंटेंट")
+            .replace(Regex("\\bSchool Staff\\b", RegexOption.IGNORE_CASE), "स्कूल स्टाफ")
+            .replace(Regex("\\bTeacher\\b", RegexOption.IGNORE_CASE), "टीचर")
+            .replace(Regex("\\bStudent\\b", RegexOption.IGNORE_CASE), "स्टूडेंट")
+            .replace(Regex("\\bFather\\b", RegexOption.IGNORE_CASE), "पिता")
+            .replace(Regex("\\bMother\\b", RegexOption.IGNORE_CASE), "माता")
+            .replace(Regex("\\bParent\\b", RegexOption.IGNORE_CASE), "पेरेंट")
+            .replace(Regex("\\bClass\\b", RegexOption.IGNORE_CASE), "क्लास")
+            .replace(spaceRegex, " ")
+            .trim()
+    }
+
+    fun buildNstaIncomingCallSpeech(
+        schoolName: String?,
+        callerName: String?,
+        callerRole: String?,
+        callType: String?
+    ): String {
+        val cleanSchool = schoolName?.trim().orEmpty().ifBlank { "स्कूल" }
+        val rawCaller = callerName?.trim().orEmpty().ifBlank { "स्कूल स्टाफ" }
+        val spokenCaller = normalizeConnectorsForSpeech(rawCaller).ifBlank { rawCaller }
+        val rawRole = callerRole?.trim().orEmpty()
+        val spokenRole = normalizeConnectorsForSpeech(rawRole)
+        val roleSuffix = if (
+            spokenRole.isNotEmpty() &&
+            !spokenCaller.contains(spokenRole, ignoreCase = true) &&
+            !rawCaller.contains(rawRole, ignoreCase = true)
+        ) {
+            ", $spokenRole"
+        } else {
+            ""
+        }
+        val modeHindi = when (callType?.trim()?.lowercase()) {
+            "video" -> "वीडियो कॉल"
+            "sim" -> "कॉल"
+            else -> "वॉइस कॉल"
+        }
+        return "ध्यान दें, $cleanSchool से $spokenCaller$roleSuffix आपको $modeHindi कर रहे हैं।"
+    }
+
     fun cleanTextForSpeech(text: String): String {
         var clean = text
         clean = rupeesRegex.replace(clean, "$1 रुपये")
         clean = rsRegex.replace(clean, "$1 रुपये")
+        clean = clean
+            .replace(Regex("\\bClass Group Call\\b", RegexOption.IGNORE_CASE), "क्लास ग्रुप कॉल")
+            .replace(Regex("\\bVideo Call\\b", RegexOption.IGNORE_CASE), "वीडियो कॉल")
+            .replace(Regex("\\bVoice Call\\b", RegexOption.IGNORE_CASE), "वॉइस कॉल")
+            .replace(Regex("\\bMissed Call\\b", RegexOption.IGNORE_CASE), "मिस्ड कॉल")
+            .replace(Regex("\\bCall Ended\\b", RegexOption.IGNORE_CASE), "कॉल समाप्त हुई")
+            .replace(Regex("\\bCall Cancelled\\b", RegexOption.IGNORE_CASE), "कॉल रद्द हुई")
+            .replace(Regex("\\bClass Teacher\\b", RegexOption.IGNORE_CASE), "क्लास टीचर")
+            .replace(Regex("\\bSchool Admin\\b", RegexOption.IGNORE_CASE), "स्कूल एडमिन")
+        clean = newlineRegex.replace(clean, "। ")
+        clean = bulletDashRegex.replace(clean, ", ")
+        clean = parenOpenRegex.replace(clean, ", ")
+        clean = parenCloseRegex.replace(clean, " ")
+        clean = clean.replace(" & ", " और ")
         clean = emojiAndSymbolRegex.replace(clean, " ")
         clean = spaceRegex.replace(clean, " ").trim()
         return clean

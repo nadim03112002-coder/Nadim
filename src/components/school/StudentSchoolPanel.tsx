@@ -3219,6 +3219,10 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         body: `${activeStudent.name} (${formatClassLabel(studentClassLabel)}, Roll #${activeStudent.rollNo}): ${dueStr}`,
         url: `/?schoolPortal=1&studentId=${encodeURIComponent(activeStudent.id)}&schoolTab=fees`,
         urgent: true,
+        extraData: {
+          dueDate: "5 तारीख तक",
+          slipType: "A6_DEMAND_SLIP",
+        },
       });
       if (res.delivered > 0) {
         setPushFeedback({

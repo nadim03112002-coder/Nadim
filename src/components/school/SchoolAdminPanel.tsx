@@ -3268,6 +3268,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         icon: school?.logoUrl || undefined,
         url: "/?schoolPortal=1&schoolTab=messenger&subTab=school",
         urgent: true,
+        extraData: {
+          monthLabel: opts.label || "",
+          dueDate: "5 तारीख तक",
+          slipType: "A6_DEMAND_SLIP",
+        },
       }).catch(() => {});
       setSentNstaSlipIds((prev) => ({ ...prev, [opts.studentId]: true }));
       toast.success(`${opts.studentName} को बकाया फीस स्लिप NSTA Messenger पर भेज दी गई!`);
@@ -5948,6 +5953,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 ),
                 url: "/?schoolPortal=1&openFeeReminder=1",
                 urgent: true,
+                extraData: {
+                  monthLabel: monthLbl,
+                  dueDate: "5 तारीख तक",
+                  slipType: "FEE_REMINDER",
+                },
               }).catch(() => {});
 
               // Also drop an official desk reminder slip for top 30 unpaid students

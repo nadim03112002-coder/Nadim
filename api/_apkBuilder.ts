@@ -648,6 +648,19 @@ export async function saveSchoolApkDeveloperName(input: {
   };
 }
 
+function isDefaultPlatformLogoUrl(raw?: string | null): boolean {
+  const lower = String(raw || "").trim().toLowerCase();
+  if (!lower) return false;
+  return (
+    lower.includes("/icons/icon-") ||
+    lower.includes("/branding/") ||
+    lower.includes("schoolplus-splash-logo") ||
+    lower.includes("nsta-logo") ||
+    lower.includes("icon-512") ||
+    lower.includes("icon-192")
+  );
+}
+
 export async function triggerSchoolApkBuild(input: {
   schoolId: string;
   schoolName?: string;
@@ -656,6 +669,7 @@ export async function triggerSchoolApkBuild(input: {
   applicationId?: string;
   logoUrl?: string;
   schoolLogoUrl?: string;
+  logoDataUrl?: string;
   developerName?: string;
   isSuperAdminCaller?: boolean;
   versionName?: string;
@@ -713,6 +727,13 @@ export async function triggerSchoolApkBuild(input: {
     ? originBase
     : "https://lmps27.vercel.app";
 
+  // Asset & callback endpoints must hit a publicly reachable app origin (never an unverified custom domain)
+  const assetOrigin = isSafeHttpsUrl(originBase)
+    ? originBase
+    : isSafeHttpsUrl(appBaseUrl)
+    ? appBaseUrl
+    : "https://lmps27.vercel.app";
+
   const applicationId = buildAndroidPackageId({
     customPackageId: input.applicationId || profile.androidPackageId,
     schoolCode,
@@ -727,29 +748,64 @@ export async function triggerSchoolApkBuild(input: {
     input.versionName || profile.latestApkVersionName || `1.${nextVersionCode}.0`
   ).trim();
 
-  // Resolve public HTTPS URL for school logo so GitHub runner can fetch and render launcher icon
-  const rawLogo = String(
-    input.logoUrl || input.schoolLogoUrl || profile.logoUrl || profile.websiteConfig?.logoUrl || ""
-  ).trim();
-  let schoolLogoUrl = "";
-  if (rawLogo) {
-    if (
-      rawLogo.startsWith("data:") ||
-      rawLogo.startsWith("/api/") ||
-      rawLogo.includes("api.telegram.org/file/bot")
-    ) {
-      schoolLogoUrl = `${appBaseUrl}/api/school-asset?type=icon&school=${encodeURIComponent(
-        schoolCode || schoolId
-      )}&size=512`;
-    } else if (isSafeHttpsUrl(rawLogo)) {
-      schoolLogoUrl = rawLogo;
-    }
+  // Validate client-supplied rasterized PNG data URL (if any) & pick the cleanest non-default school logo URL
+  const rawLogoDataUrl = String(input.logoDataUrl || "").trim();
+  const cleanLogoDataUrl =
+    /^data:image\/(?!svg)[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+$/i.test(rawLogoDataUrl) &&
+    rawLogoDataUrl.length <= 950_000
+      ? rawLogoDataUrl
+      : "";
+
+  const logoCandidates = [
+    input.logoUrl,
+    input.schoolLogoUrl,
+    profile.logoUrl,
+    profile.websiteConfig?.logoUrl,
+  ]
+    .map((v) => String(v || "").trim())
+    .filter((v) => Boolean(v) && !isDefaultPlatformLogoUrl(v));
+
+  const rawLogo =
+    logoCandidates.find((v) => !v.includes("api.telegram.org/file/bot")) ||
+    logoCandidates[0] ||
+    "";
+
+  // Heal missing or expired-Telegram school logoUrl when a valid new logo payload arrives
+  const existingProfileLogo = String(profile.logoUrl || "").trim();
+  const existingLogoMissingOrExpired =
+    !existingProfileLogo ||
+    isDefaultPlatformLogoUrl(existingProfileLogo) ||
+    existingProfileLogo.includes("api.telegram.org/file/bot");
+
+  if (rawLogo && !rawLogo.startsWith("data:") && !rawLogo.includes("api.telegram.org/file/bot") && rawLogo !== existingProfileLogo) {
+    void persistSchoolApkBuildPatch(schoolId, { logoUrl: rawLogo });
+  } else if (existingLogoMissingOrExpired && cleanLogoDataUrl && cleanLogoDataUrl.length <= 250_000) {
+    void persistSchoolApkBuildPatch(schoolId, { logoUrl: cleanLogoDataUrl });
   }
 
   const jobId = `apk_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
   const callbackUrl = isSafeHttpsUrl(originBase)
     ? `${originBase}/api/school-apk/build-webhook`
     : "https://lmps27.vercel.app/api/school-apk/build-webhook";
+
+  // Resolve a public HTTPS URL for GitHub Actions to fetch the exact school logo (no fallback to default SCHOOL+ icon)
+  let schoolLogoUrl = "";
+  const needsProxyAssetEndpoint =
+    Boolean(cleanLogoDataUrl) ||
+    rawLogo.startsWith("data:") ||
+    rawLogo.startsWith("/") ||
+    rawLogo.startsWith("fbmedia://") ||
+    rawLogo.startsWith("rtdbmedia://") ||
+    rawLogo.includes("api.telegram.org/file/bot") ||
+    rawLogo.includes("drive.google.com");
+
+  if (needsProxyAssetEndpoint) {
+    schoolLogoUrl = `${assetOrigin}/api/school-asset?type=icon&school=${encodeURIComponent(
+      schoolId
+    )}&jobId=${encodeURIComponent(jobId)}&strict=1&size=512`;
+  } else if (isSafeHttpsUrl(rawLogo)) {
+    schoolLogoUrl = rawLogo;
+  }
 
   await rtdbAdminPut(`apk_build_jobs/${jobId}`, {
     jobId,
@@ -758,11 +814,25 @@ export async function triggerSchoolApkBuild(input: {
     schoolCode,
     applicationId,
     appBaseUrl,
+    ...(cleanLogoDataUrl ? { logoDataUrl: cleanLogoDataUrl } : {}),
+    ...(rawLogo && !rawLogo.startsWith("data:") ? { logoUrl: rawLogo } : {}),
+    ...(schoolLogoUrl ? { schoolLogoUrl } : {}),
     versionCode: nextVersionCode,
     versionName: nextVersionName,
     status: "queued",
     createdAt: new Date().toISOString(),
   });
+
+  // Always ensure the remote workflow matches the latest template (so icon generation & scripts stay up to date)
+  const syncState = await ensureGithubWorkflowReady(cfg, cfg.branch, true);
+  let targetBranch = syncState.branch || cfg.branch;
+  if (inMemorySavedBuilderConfig && targetBranch && inMemorySavedBuilderConfig.branch !== targetBranch) {
+    inMemorySavedBuilderConfig = { ...inMemorySavedBuilderConfig, branch: targetBranch };
+  }
+
+  let workflowSyncNote =
+    syncState.syncError && syncState.needsWorkflowSync ? syncState.syncError : "";
+  const androidDirMissing = syncState.hasAndroidDir === false;
 
   const dispatchInputs = {
     school_id: schoolId,
@@ -787,38 +857,25 @@ export async function triggerSchoolApkBuild(input: {
     return filtered;
   };
 
-  let targetBranch = cfg.branch;
-  let dispatchRes = await githubFetch(
-    cfg,
-    `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ref: targetBranch,
-        inputs: dispatchInputs,
-      }),
-    }
-  );
+  let dispatchRes: Response = new Response(null, { status: 400 });
+  if (!androidDirMissing) {
+    const safeInputs = filterInputs(syncState.supportedInputs);
+    dispatchRes = await githubFetch(
+      cfg,
+      `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ref: targetBranch,
+          inputs: safeInputs,
+        }),
+      }
+    );
 
-  // Recover automatically on 404 or 422 (missing workflow_dispatch, outdated workflow, wrong branch, disabled workflow)
-  let workflowSyncNote = "";
-  let androidDirMissing = false;
-  if (!dispatchRes.ok && (dispatchRes.status === 422 || dispatchRes.status === 404)) {
-    const syncState = await ensureGithubWorkflowReady(cfg, targetBranch, true);
-    targetBranch = syncState.branch || targetBranch;
-    if (inMemorySavedBuilderConfig && targetBranch && inMemorySavedBuilderConfig.branch !== targetBranch) {
-      inMemorySavedBuilderConfig = { ...inMemorySavedBuilderConfig, branch: targetBranch };
-    }
-    if (syncState.hasAndroidDir === false) {
-      androidDirMissing = true;
-    }
-    if (syncState.syncError && syncState.needsWorkflowSync) {
-      workflowSyncNote = syncState.syncError;
-    }
-
-    if (!androidDirMissing) {
-      const safeInputs = filterInputs(syncState.supportedInputs);
+    // GitHub occasionally needs ~2.5s extra after pushing an updated workflow file before dispatches stops returning 422/404
+    if (!dispatchRes.ok && (dispatchRes.status === 422 || dispatchRes.status === 404)) {
+      await new Promise((r) => setTimeout(r, syncState.syncedWorkflow ? 2500 : 1200));
       dispatchRes = await githubFetch(
         cfg,
         `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
@@ -831,23 +888,6 @@ export async function triggerSchoolApkBuild(input: {
           }),
         }
       );
-
-      // GitHub occasionally needs ~2s extra after pushing a workflow file before dispatches stops returning 422
-      if (!dispatchRes.ok && (dispatchRes.status === 422 || dispatchRes.status === 404) && syncState.syncedWorkflow) {
-        await new Promise((r) => setTimeout(r, 2500));
-        dispatchRes = await githubFetch(
-          cfg,
-          `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              ref: targetBranch,
-              inputs: safeInputs,
-            }),
-          }
-        );
-      }
     }
   }
 

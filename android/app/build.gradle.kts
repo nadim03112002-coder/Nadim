@@ -21,6 +21,7 @@ android {
             .trimEnd('/')
             .replace("\"", "")
         val customSchoolCode = (System.getenv("ANDROID_SCHOOL_CODE") ?: "").trim().replace("\"", "")
+        val customSchoolName = (System.getenv("SCHOOL_NAME") ?: "").trim().replace("\"", "")
         val customDeveloperName = (System.getenv("ANDROID_DEVELOPER_NAME")?.takeIf { it.isNotBlank() } ?: "NADIM ANWAR")
             .trim()
             .replace("\"", "")
@@ -41,6 +42,7 @@ android {
         buildConfigField("boolean", "HAS_GOOGLE_SERVICES", hasGoogleServices.toString())
         buildConfigField("String", "APP_BASE_URL", "\"$customBaseUrl\"")
         buildConfigField("String", "DEFAULT_SCHOOL_CODE", "\"$customSchoolCode\"")
+        buildConfigField("String", "SCHOOL_NAME", "\"$customSchoolName\"")
         buildConfigField("String", "DEVELOPER_NAME", "\"$customDeveloperName\"")
         buildConfigField("String", "RTDB_BASE_URL", "\"https://nst2512-6a2e4-default-rtdb.asia-southeast1.firebasedatabase.app\"")
     }

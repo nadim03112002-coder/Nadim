@@ -2193,6 +2193,11 @@ export const AccountantPanel: React.FC<Props> = ({
                       icon: school?.logoUrl || undefined,
                       url: "/?schoolPortal=1&schoolTab=messenger&subTab=school",
                       urgent: true,
+                      extraData: {
+                        monthLabel: opts.label || "",
+                        dueDate: "5 तारीख तक",
+                        slipType: "A6_DEMAND_SLIP",
+                      },
                     }).catch(() => {});
                     setSentNstaSlipIds((prev) => ({ ...prev, [opts.studentId]: true }));
                     toast.success(`${opts.studentName} को फीस स्लिप NSTA Messenger पर भेज दी गई!`);
@@ -3473,6 +3478,10 @@ export const AccountantPanel: React.FC<Props> = ({
                                 icon: school?.logoUrl || undefined,
                                 url: "/?schoolPortal=1&schoolTab=messenger&subTab=school",
                                 urgent: true,
+                                extraData: {
+                                  dueDate: "5 तारीख तक",
+                                  slipType: "A6_DEMAND_SLIP",
+                                },
                               }).catch(() => {});
                               setSentNstaSlipIds((prev) => ({ ...prev, [student.id]: true }));
                               toast.success(`${student.name} को बकाया फीस स्लिप NSTA Messenger पर भेज दी गई!`);

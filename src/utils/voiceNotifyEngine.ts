@@ -6,7 +6,11 @@
  */
 import {
   announceIncomingVoiceCaller,
+  formatPrivacySafeFeeNotification,
   isCallerVoiceAnnounceEnabled,
+  markCallVoiceHandled,
+  stopIncomingVoiceCallerSpeech,
+  wasCallVoiceRecentlyHandled,
 } from "./schoolCallerId";
 
 export interface VoiceNotifyConfig {
@@ -49,17 +53,32 @@ export const cleanTextForSpeech = (text: string): string => {
   clean = clean.replace(/₹\s*([0-9,]+)/g, "$1 रुपये");
   clean = clean.replace(/Rs\.?\s*([0-9,]+)/gi, "$1 रुपये");
 
-  // Clean common abbreviations
+  // Clean common abbreviations & call phrases so Hindi TTS pronounces them clearly
   clean = clean.replace(/\bAdm\.?\s*No\.?:?\s*([a-zA-Z0-9_-]+)/gi, "एडमिशन नंबर $1");
   clean = clean.replace(/\bRoll\s*No\.?:?\s*([0-9]+)/gi, "रोल नंबर $1");
   clean = clean.replace(/\bStd\.?\b/gi, "कक्षा");
   clean = clean.replace(/\bSec\.?\b/gi, "सेक्शन");
+  clean = clean.replace(/\bClass Group Call\b/gi, "क्लास ग्रुप कॉल");
+  clean = clean.replace(/\bVideo Call\b/gi, "वीडियो कॉल");
+  clean = clean.replace(/\bVoice Call\b/gi, "वॉइस कॉल");
+  clean = clean.replace(/\bMissed Call\b/gi, "मिस्ड कॉल");
+  clean = clean.replace(/\bCall Ended\b/gi, "कॉल समाप्त हुई");
+  clean = clean.replace(/\bCall Cancelled\b/gi, "कॉल रद्द हुई");
+  clean = clean.replace(/\bClass Teacher\b/gi, "क्लास टीचर");
+  clean = clean.replace(/\bSchool Admin\b/gi, "स्कूल एडमिन");
 
   // Clean emojis and special symbols
   clean = clean.replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F900}-\u{1F9FF}\u{1F018}-\u{1F0F5}\u{1F200}-\u{1F270}]/gu, " ");
 
+  // Turn separators and parens into clean micro-pauses so TTS doesn't read punctuation awkwardly
+  clean = clean.replace(/\r?\n+/g, "। ");
+  clean = clean.replace(/\s*[•·—–|]+\s*/g, ", ");
+  clean = clean.replace(/\(\s*/g, ", ");
+  clean = clean.replace(/\s*\)/g, " ");
+  clean = clean.replace(/\s*&\s*/g, " और ");
+
   // Strip Markdown characters (*, _, #, ~, `, [, ])
-  clean = clean.replace(/[*_#~`[\]()]/g, " ");
+  clean = clean.replace(/[*_#~`[\]]/g, " ");
 
   // Collapse consecutive whitespaces
   clean = clean.replace(/\s+/g, " ").trim();
@@ -338,7 +357,6 @@ if (typeof window !== "undefined") {
   // 1. Listen for foreground push/in-app notifications
   window.addEventListener("nst_foreground_notification", (event: any) => {
     const detail = event?.detail;
-    if (detail?.alreadySpoken || detail?.suppressVoice) return;
     const rawVoice =
       detail?.voiceSpeak ??
       detail?.payload?.voiceSpeak ??
@@ -363,26 +381,34 @@ if (typeof window !== "undefined") {
       return;
     }
 
+    if (detail?.alreadySpoken || detail?.suppressVoice) return;
+
     if (notifType === "CALL_INCOMING") {
       if (voiceExplicitlyOff || !isCallerVoiceAnnounceEnabled()) return;
-      const extra = detail?.extraData || detail?.payload?.data || {};
-      const callUrl = String(detail?.url || extra?.url || "");
+      const extra = detail?.extraData || detail?.payload?.extraData || detail?.payload?.data || {};
+      const callId = String(extra?.callId || "").trim();
+      if (callId && wasCallVoiceRecentlyHandled(callId, 6000)) {
+        return;
+      }
+      const callUrl = String(detail?.url || detail?.payload?.url || extra?.url || "");
       const rawCallType = String(detail?.callType || extra?.callType || "").trim().toLowerCase();
       const resolvedCallType: "voice" | "video" | "sim" =
         rawCallType === "video" || String(detail?.title || "").toLowerCase().includes("video")
           ? "video"
-          : rawCallType === "voice" || callUrl.includes("callId=") || Boolean(extra?.callId)
+          : rawCallType === "voice" || callUrl.includes("callId=") || Boolean(callId)
           ? "voice"
           : "sim";
       const callerName = String(
-        extra?.callerName || detail?.senderName || detail?.title || "School Staff"
+        extra?.callerName || detail?.senderName || detail?.payload?.senderName || detail?.title || "स्कूल स्टाफ"
       ).trim();
       const callerRole = String(extra?.callerRole || detail?.callerRole || "").trim();
       const schoolName = String(extra?.schoolName || detail?.schoolName || "").trim();
-      const dedupeKey =
-        extra?.callId
-          ? `call_${extra.callId}`
-          : detail?.id || detail?.payload?.id || detail?.payload?.data?.id;
+      const dedupeKey = callId
+        ? `call_${callId}`
+        : detail?.id || detail?.payload?.id || detail?.payload?.data?.id;
+      if (callId) {
+        markCallVoiceHandled(callId);
+      }
       if (callerName || detail?.body) {
         announceIncomingVoiceCaller({
           callerName,
@@ -417,8 +443,19 @@ if (typeof window !== "undefined") {
       return;
     }
     if (detail && (detail.title || detail.body)) {
-      speakNotification(detail.title || "नया नोटिफिकेशन", detail.body, {
-        dedupeKey: detail.id || detail.payload?.id || detail.payload?.data?.id,
+      const extra = detail?.extraData || detail?.payload?.extraData || detail?.payload?.data || {};
+      const safeFee = formatPrivacySafeFeeNotification({
+        type: notifType,
+        title: detail.title,
+        body: detail.body,
+        monthLabel: extra?.monthLabel || detail?.monthLabel,
+        dueDate: extra?.dueDate || detail?.dueDate,
+        slipType: extra?.slipType || detail?.slipType,
+        audience: extra?.audience || detail?.audience,
+        userId: detail?.userId || extra?.userId,
+      });
+      speakNotification(safeFee.title || "नया नोटिफिकेशन", safeFee.body, {
+        dedupeKey: detail.id || detail.payload?.id || detail?.payload?.data?.id,
         force: Boolean(detail.force),
       });
     }

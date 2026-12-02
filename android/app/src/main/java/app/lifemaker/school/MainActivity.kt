@@ -47,9 +47,12 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -74,9 +77,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var splashOverlay: LinearLayout
+    private lateinit var splashLogoImage: ImageView
+    private lateinit var splashSchoolTitle: TextView
+    private lateinit var nativeBootVideoContainer: FrameLayout
+    private lateinit var nativeBootVideoView: VideoView
     private lateinit var offlineOverlay: LinearLayout
     private lateinit var networkBanner: TextView
-    private var splashLetterViews: List<TextView> = emptyList()
     private lateinit var webAppBridge: WebAppBridge
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
@@ -85,7 +91,13 @@ class MainActivity : AppCompatActivity() {
     private var lastBackPressedAt: Long = 0L
     private var splashStartedAt: Long = 0L
     private var isHidingSplash: Boolean = false
+    private var isHidingBootVideo: Boolean = false
+    private var bootVideoSafetyRunnable: Runnable? = null
     private var hasMainFrameError: Boolean = false
+    @Volatile
+    var wasNativeBootVideoPlayedThisLaunch: Boolean = false
+    @Volatile
+    var isNativeBootVideoShowing: Boolean = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var wasOfflineBannerShown: Boolean = false
     private var activeOfflineCallTrackingId: String? = null
@@ -393,25 +405,22 @@ class MainActivity : AppCompatActivity() {
         swipeRefresh = findViewById(R.id.swipeRefreshLayout)
         webView = findViewById(R.id.webView)
         splashOverlay = findViewById(R.id.splashOverlay)
+        splashLogoImage = findViewById(R.id.splashLogoImage)
+        splashSchoolTitle = findViewById(R.id.splashSchoolTitle)
+        nativeBootVideoContainer = findViewById(R.id.nativeBootVideoContainer)
+        nativeBootVideoView = findViewById(R.id.nativeBootVideoView)
         offlineOverlay = findViewById(R.id.offlineOverlay)
         networkBanner = findViewById(R.id.networkBanner)
-        splashLetterViews = listOf(
-            findViewById(R.id.splashLetterS),
-            findViewById(R.id.splashLetterC),
-            findViewById(R.id.splashLetterH),
-            findViewById(R.id.splashLetterO1),
-            findViewById(R.id.splashLetterO2),
-            findViewById(R.id.splashLetterL),
-            findViewById(R.id.splashLetterPlus)
-        )
         val retryButton = findViewById<Button>(R.id.retryButton)
         findViewById<TextView>(R.id.splashDeveloperCredit)?.let { devView ->
-            val devName = BuildConfig.DEVELOPER_NAME.trim().ifBlank { "NADIM ANWAR" }
+            val devName = AppPrefs.getCachedSchoolDeveloperName(applicationContext)
+                .ifBlank { BuildConfig.DEVELOPER_NAME.trim() }
+                .ifBlank { "NADIM ANWAR" }
             devView.text = "DEVELOPED BY ${devName.uppercase(Locale.US)}"
         }
 
         webView.setBackgroundColor(android.graphics.Color.BLACK)
-        splashOverlay.visibility = View.GONE
+        startNativeBootExperience()
 
         webAppBridge = WebAppBridge(this)
 
@@ -424,6 +433,7 @@ class MainActivity : AppCompatActivity() {
             hasMainFrameError = false
             offlineOverlay.visibility = View.GONE
             splashOverlay.visibility = View.GONE
+            nativeBootVideoContainer.visibility = View.GONE
             webView.reload()
         }
 
@@ -458,38 +468,164 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startSplashAnimations() {
+    private fun startNativeBootExperience() {
+        val videoCandidate = BootMediaCacheHelper.resolvePlayableBootVideoFile(applicationContext)
+        if (videoCandidate != null) {
+            val (videoFile, slot) = videoCandidate
+            splashOverlay.visibility = View.GONE
+            nativeBootVideoContainer.visibility = View.VISIBLE
+            nativeBootVideoContainer.alpha = 1f
+            nativeBootVideoContainer.scaleX = 1f
+            nativeBootVideoContainer.scaleY = 1f
+            isHidingBootVideo = false
+            isNativeBootVideoShowing = true
+            wasNativeBootVideoPlayedThisLaunch = true
+
+            val prepareSafety = Runnable {
+                if (!isFinishing && !isDestroyed && isNativeBootVideoShowing && !nativeBootVideoView.isPlaying) {
+                    BootMediaCacheHelper.deleteCorruptVideoFile(applicationContext, slot)
+                    wasNativeBootVideoPlayedThisLaunch = false
+                    hideNativeBootVideoSmoothly()
+                }
+            }
+            bootVideoSafetyRunnable = prepareSafety
+            nativeBootVideoContainer.postDelayed(prepareSafety, 4000L)
+
+            try {
+                nativeBootVideoView.setOnPreparedListener { mp ->
+                    bootVideoSafetyRunnable?.let { nativeBootVideoContainer.removeCallbacks(it) }
+                    val maxPlaySafety = Runnable {
+                        if (!isFinishing && !isDestroyed && isNativeBootVideoShowing) {
+                            hideNativeBootVideoSmoothly()
+                        }
+                    }
+                    bootVideoSafetyRunnable = maxPlaySafety
+                    nativeBootVideoContainer.postDelayed(maxPlaySafety, 90000L)
+
+                    try {
+                        val vw = mp.videoWidth
+                        val vh = mp.videoHeight
+                        val cw = nativeBootVideoContainer.width
+                        val ch = nativeBootVideoContainer.height
+                        if (vw > 0 && vh > 0 && cw > 0 && ch > 0) {
+                            val videoAspect = vw.toFloat() / vh.toFloat()
+                            val containerAspect = cw.toFloat() / ch.toFloat()
+                            val lp = nativeBootVideoView.layoutParams as? FrameLayout.LayoutParams
+                            if (lp != null) {
+                                if (videoAspect > containerAspect) {
+                                    lp.width = cw
+                                    lp.height = (cw / videoAspect).toInt().coerceAtLeast(1)
+                                } else {
+                                    lp.height = ch
+                                    lp.width = (ch * videoAspect).toInt().coerceAtLeast(1)
+                                }
+                                lp.gravity = android.view.Gravity.CENTER
+                                nativeBootVideoView.layoutParams = lp
+                            }
+                        }
+                    } catch (_: Exception) {}
+
+                    try {
+                        mp.isLooping = false
+                        mp.start()
+                        if (slot == "first") {
+                            AppPrefs.setSeenNativeFirstBootVideo(applicationContext, true)
+                        }
+                    } catch (_: Exception) {
+                        wasNativeBootVideoPlayedThisLaunch = false
+                        hideNativeBootVideoSmoothly()
+                    }
+                }
+
+                nativeBootVideoView.setOnCompletionListener {
+                    if (slot == "first") {
+                        AppPrefs.setSeenNativeFirstBootVideo(applicationContext, true)
+                    }
+                    hideNativeBootVideoSmoothly()
+                }
+
+                nativeBootVideoView.setOnErrorListener { _, _, _ ->
+                    bootVideoSafetyRunnable?.let { nativeBootVideoContainer.removeCallbacks(it) }
+                    BootMediaCacheHelper.deleteCorruptVideoFile(applicationContext, slot)
+                    wasNativeBootVideoPlayedThisLaunch = false
+                    hideNativeBootVideoSmoothly()
+                    true
+                }
+
+                nativeBootVideoView.setVideoPath(videoFile.absolutePath)
+                return
+            } catch (_: Exception) {
+                bootVideoSafetyRunnable?.let { nativeBootVideoContainer.removeCallbacks(it) }
+                wasNativeBootVideoPlayedThisLaunch = false
+                isNativeBootVideoShowing = false
+                nativeBootVideoContainer.visibility = View.GONE
+            }
+        }
+
+        showSchoolLogoSplash()
+    }
+
+    private fun showSchoolLogoSplash() {
+        nativeBootVideoContainer.visibility = View.GONE
+        isNativeBootVideoShowing = false
+
+        val cachedBmp = BootMediaCacheHelper.loadCachedSchoolLogoBitmap(applicationContext)
+        if (cachedBmp != null) {
+            splashLogoImage.setImageBitmap(cachedBmp)
+        } else {
+            splashLogoImage.setImageResource(R.drawable.splash_logo)
+        }
+
+        val resolvedSchoolName = BuildConfig.SCHOOL_NAME.trim()
+            .ifBlank { AppPrefs.getCachedSchoolName(applicationContext) }
+            .ifBlank { getString(R.string.app_name) }
+        splashSchoolTitle.text = resolvedSchoolName
+
         splashStartedAt = System.currentTimeMillis()
         isHidingSplash = false
-        splashLetterViews.forEachIndexed { index, letterView ->
-            letterView.animate().cancel()
-            letterView.alpha = 0f
-            letterView.translationY = 40f
-            letterView.scaleX = if (index == splashLetterViews.lastIndex) 0.35f else 0.8f
-            letterView.scaleY = if (index == splashLetterViews.lastIndex) 0.35f else 0.8f
-            letterView.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setStartDelay(index * 65L)
-                .setDuration(if (index == splashLetterViews.lastIndex) 420L else 320L)
-                .setInterpolator(android.view.animation.OvershootInterpolator(1.35f))
-                .start()
-        }
+        splashOverlay.alpha = 1f
+        splashOverlay.scaleX = 1f
+        splashOverlay.scaleY = 1f
+        splashOverlay.visibility = View.VISIBLE
+    }
+
+    private fun hideNativeBootVideoSmoothly() {
+        if (!isNativeBootVideoShowing || isHidingBootVideo) return
+        isHidingBootVideo = true
+        bootVideoSafetyRunnable?.let { nativeBootVideoContainer.removeCallbacks(it) }
+        bootVideoSafetyRunnable = null
+        try {
+            if (nativeBootVideoView.isPlaying) {
+                nativeBootVideoView.stopPlayback()
+            }
+        } catch (_: Exception) {}
+        nativeBootVideoContainer.animate()
+            .alpha(0f)
+            .scaleX(1.02f)
+            .scaleY(1.02f)
+            .setDuration(260L)
+            .withEndAction {
+                nativeBootVideoContainer.visibility = View.GONE
+                nativeBootVideoContainer.alpha = 1f
+                nativeBootVideoContainer.scaleX = 1f
+                nativeBootVideoContainer.scaleY = 1f
+                isNativeBootVideoShowing = false
+                isHidingBootVideo = false
+            }
+            .start()
     }
 
     private fun hideSplashSmoothly() {
         if (splashOverlay.visibility != View.VISIBLE || isHidingSplash) return
         isHidingSplash = true
         val elapsed = System.currentTimeMillis() - splashStartedAt
-        val waitMs = (950L - elapsed).coerceAtLeast(0L)
+        val waitMs = (850L - elapsed).coerceAtLeast(0L)
         splashOverlay.postDelayed({
             if (isFinishing || isDestroyed || splashOverlay.visibility != View.VISIBLE) return@postDelayed
             splashOverlay.animate()
                 .alpha(0f)
-                .scaleX(1.03f)
-                .scaleY(1.03f)
+                .scaleX(1.02f)
+                .scaleY(1.02f)
                 .setDuration(260L)
                 .withEndAction {
                     splashOverlay.visibility = View.GONE
@@ -528,6 +664,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         isAppInForeground = false
+        if (isNativeBootVideoShowing) {
+            hideNativeBootVideoSmoothly()
+        }
         val activeCall = activeNstaCallJson
         if (activeCall != null) {
             val phase = activeCall.optString("phase", "").trim().lowercase()
@@ -838,7 +977,9 @@ class MainActivity : AppCompatActivity() {
 
                 // External URLs (upi:, phonepe:, tez:, paytmmp:, tel:, mailto:, WhatsApp, external websites) open safely via OS Intent
                 return try {
-                    startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
                     true
                 } catch (_: Exception) {
                     true
@@ -902,8 +1043,9 @@ class MainActivity : AppCompatActivity() {
                 if (request?.isForMainFrame == true) {
                     hasMainFrameError = true
                     swipeRefresh.isRefreshing = false
-                    splashLetterViews.forEach { it.animate().cancel() }
                     splashOverlay.visibility = View.GONE
+                    nativeBootVideoContainer.visibility = View.GONE
+                    isNativeBootVideoShowing = false
                     offlineOverlay.visibility = View.VISIBLE
                 }
             }
@@ -1047,12 +1189,35 @@ class MainActivity : AppCompatActivity() {
             try {
                 val parsed = Uri.parse(url)
                 if (parsed.scheme != "https" && parsed.scheme != "http") return@setDownloadListener
-                val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                val lowerUrl = url.lowercase(Locale.US)
+                val isApkRequest =
+                    lowerUrl.contains("/api/school-apk") ||
+                    lowerUrl.endsWith(".apk") ||
+                    contentDisposition?.contains(".apk", ignoreCase = true) == true ||
+                    mimeType.equals("application/vnd.android.package-archive", ignoreCase = true)
+
+                if (lowerUrl.contains("/api/school-apk")) {
+                    openUrlInChromeBrowser(url)
+                    return@setDownloadListener
+                }
+
+                var fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                if (isApkRequest && !fileName.endsWith(".apk", ignoreCase = true)) {
+                    fileName = fileName.substringBeforeLast('.', fileName).ifBlank { "SCHOOL-App" } + ".apk"
+                }
+                val resolvedMime = if (isApkRequest) {
+                    "application/vnd.android.package-archive"
+                } else {
+                    mimeType
+                }
                 val req = DownloadManager.Request(parsed).apply {
-                    setMimeType(mimeType)
+                    if (!resolvedMime.isNullOrBlank()) setMimeType(resolvedMime)
                     addRequestHeader("User-Agent", userAgent)
-                    val cookies = CookieManager.getInstance().getCookie(url)
-                    if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
+                    val parsedHost = parsed.host?.lowercase(Locale.US)
+                    if (isTrustedAppHost(parsedHost)) {
+                        val cookies = CookieManager.getInstance().getCookie(url)
+                        if (!cookies.isNullOrEmpty()) addRequestHeader("Cookie", cookies)
+                    }
                     setTitle(fileName)
                     setDescription("SCHOOL+ Download")
                     setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -1062,7 +1227,7 @@ class MainActivity : AppCompatActivity() {
                 dm.enqueue(req)
                 Toast.makeText(this, "Downloading: $fileName", Toast.LENGTH_SHORT).show()
             } catch (_: Exception) {
-                Toast.makeText(this, "Download unavailable", Toast.LENGTH_SHORT).show()
+                openUrlInChromeBrowser(url)
             }
         }
     }
@@ -1760,6 +1925,7 @@ class MainActivity : AppCompatActivity() {
             put("parentOverlayEnabled", AppPrefs.isParentOverlayEnabled(applicationContext))
             put("outgoingCallEnabled", AppPrefs.isOutgoingCallIdEnabled(applicationContext))
             put("autoCallLogSyncEnabled", AppPrefs.isAutoCallLogSyncEnabled(applicationContext))
+            put("parentFeeAmountVoiceEnabled", AppPrefs.isParentFeeAmountVoiceEnabled(applicationContext))
             put("canDrawOverlays", ParentCallOverlayService.canDrawOverlays(applicationContext))
         }
     }
@@ -2137,7 +2303,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        splashLetterViews.forEach { it.animate().cancel() }
+        bootVideoSafetyRunnable?.let { nativeBootVideoContainer.removeCallbacks(it) }
+        try {
+            nativeBootVideoView.stopPlayback()
+        } catch (_: Exception) {}
         unregisterBatteryReceiver()
         unregisterNetworkObserver()
         webView.destroy()

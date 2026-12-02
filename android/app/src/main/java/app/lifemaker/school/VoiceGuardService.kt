@@ -207,8 +207,67 @@ class VoiceGuardService : Service() {
         val threadType = item.optString("threadType").trim().uppercase()
         val notifType = item.optString("type").trim().uppercase()
         val isIncomingCall = notifType == "CALL_INCOMING"
+        val isCallControlClear =
+            notifType == "CALL_CANCELLED" || notifType == "CALL_ENDED" || notifType == "CALL_ACCEPTED"
         val isWalkieMsg = notifType == "WALKIE_VOICE" || notifType == "WALKIE_TTS"
         val voiceExplicitlyOff = voiceSpeakRaw == "false" || voiceSpeakRaw == "0"
+
+        val extraObj = item.optJSONObject("extraData")
+        fun getExtraOrRoot(key: String): String {
+            val fromExtra = extraObj?.optString(key, "")?.trim().orEmpty()
+            return if (fromExtra.isNotEmpty()) fromExtra else item.optString(key, "").trim()
+        }
+
+        if (isCallControlClear) {
+            val resolvedCallId = getExtraOrRoot("callId").ifBlank {
+                try {
+                    android.net.Uri.parse(targetUrl).getQueryParameter("callId").orEmpty().trim()
+                } catch (_: Exception) {
+                    ""
+                }
+            }
+            VoiceAnnouncer.stopSpeaking()
+            if (resolvedCallId.isNotEmpty()) {
+                NotificationHelper.cancelNstaCallNotification(applicationContext, resolvedCallId)
+            }
+            NotificationHelper.cancelNstaCallNotification(applicationContext, notifId)
+            val reason = getExtraOrRoot("reason").lowercase()
+            if (notifType == "CALL_CANCELLED" && reason == "missed") {
+                val callerName = getExtraOrRoot("callerName").ifBlank { title }
+                val callerRole = getExtraOrRoot("callerRole")
+                val schoolName = getExtraOrRoot("schoolName").ifBlank { "School" }
+                val callType = getExtraOrRoot("callType").ifBlank { "voice" }
+                val missedObj = JSONObject().apply {
+                    put("callId", resolvedCallId)
+                    put("callerName", callerName)
+                    put("callerRole", callerRole)
+                    put("schoolName", schoolName)
+                    put("callType", callType)
+                    put("phase", "missed")
+                    put("statusText", "Call miss ho gayi — wapas call karne ke liye tap karein")
+                    put("url", targetUrl.ifBlank { "/?schoolPortal=1&schoolTab=messenger" })
+                }
+                ParentCallOverlayService.showNstaCall(applicationContext, missedObj)
+            } else {
+                ParentCallOverlayService.hideNstaCall(applicationContext, resolvedCallId)
+            }
+            try {
+                sendBroadcast(Intent(ParentCallOverlayService.ACTION_NSTA_CALL_NATIVE_ACTION).apply {
+                    setPackage(packageName)
+                    putExtra(ParentCallOverlayService.EXTRA_NSTA_CALL_ID, resolvedCallId)
+                    putExtra(
+                        ParentCallOverlayService.EXTRA_NATIVE_ACTION,
+                        when (notifType) {
+                            "CALL_ACCEPTED" -> "remote_accepted"
+                            "CALL_CANCELLED" -> "remote_cancelled"
+                            else -> "remote_ended"
+                        }
+                    )
+                })
+            } catch (_: Exception) {}
+            deleteProcessedNotification(inboxKey, notifKey)
+            return
+        }
 
         if (isWalkieMsg) {
             if (AppPrefs.isWithinWalkieSchoolHoursNow(applicationContext)) {
@@ -233,21 +292,65 @@ class VoiceGuardService : Service() {
                 )
             }
         } else if (isIncomingCall) {
+            val extraCallId = getExtraOrRoot("callId")
+            val isNstaCall = targetUrl.contains("callId=") || extraCallId.isNotBlank()
+            val resolvedCallId = extraCallId.ifBlank {
+                try {
+                    android.net.Uri.parse(targetUrl).getQueryParameter("callId").orEmpty().trim()
+                } catch (_: Exception) {
+                    notifId
+                }.ifBlank { notifId }
+            }
+            val callerName = getExtraOrRoot("callerName").ifBlank { item.optString("senderName").trim() }.ifBlank { title }
+            val callerRole = getExtraOrRoot("callerRole")
+            val schoolName = getExtraOrRoot("schoolName").ifBlank { "School" }
+            val callType = getExtraOrRoot("callType").lowercase().ifBlank {
+                if (title.contains("video", ignoreCase = true) || body.contains("video", ignoreCase = true) || body.contains("वीडियो")) "video" else "voice"
+            }
+
             if (!voiceExplicitlyOff && AppPrefs.isCallerVoiceAnnounceEnabled(applicationContext)) {
+                val speechText = VoiceAnnouncer.buildNstaIncomingCallSpeech(
+                    schoolName = schoolName,
+                    callerName = callerName,
+                    callerRole = callerRole,
+                    callType = if (isNstaCall) callType else "sim"
+                )
                 VoiceAnnouncer.speakIncomingCall(
                     context = applicationContext,
-                    rawText = "$title. $body",
-                    dedupeKey = notifId
+                    rawText = speechText,
+                    dedupeKey = "call_${resolvedCallId}",
+                    bypassGlobalCooldown = true
                 )
             }
-            if (targetUrl.contains("callId=")) {
+            if (isNstaCall) {
+                val resolvedDeepLink = targetUrl.ifBlank { "/?schoolPortal=1&schoolTab=messenger&callId=$resolvedCallId" }
+                val overlayJson = JSONObject().apply {
+                    put("callId", resolvedCallId)
+                    put("callerName", callerName)
+                    put("callerRole", callerRole)
+                    put("schoolName", schoolName)
+                    put("callType", callType)
+                    put("phase", "ringing_incoming")
+                    put("statusText", body.ifBlank { if (callType == "video") "Incoming Video Call" else "Incoming Voice Call" })
+                    put("url", resolvedDeepLink)
+                }
+                ParentCallOverlayService.showNstaCall(applicationContext, overlayJson)
                 NotificationHelper.showIncomingNstaCallNotification(
                     context = applicationContext,
                     notifKey = notifId,
                     title = title,
                     body = body,
-                    deepLinkUrl = targetUrl
+                    deepLinkUrl = resolvedDeepLink,
+                    explicitCallId = resolvedCallId
                 )
+                try {
+                    sendBroadcast(Intent(ParentCallOverlayService.ACTION_NSTA_CALL_NATIVE_ACTION).apply {
+                        setPackage(packageName)
+                        putExtra(ParentCallOverlayService.EXTRA_NSTA_CALL_ID, resolvedCallId)
+                        putExtra(ParentCallOverlayService.EXTRA_NATIVE_ACTION, "incoming_push")
+                        putExtra(ParentCallOverlayService.EXTRA_NATIVE_CALL_URL, resolvedDeepLink)
+                    })
+                } catch (_: Exception) {}
             } else {
                 NotificationHelper.showIncomingCallerBanner(
                     context = applicationContext,
@@ -264,11 +367,22 @@ class VoiceGuardService : Service() {
                 targetUrl.contains("subTab=teacher") ||
                 targetUrl.contains("subTab=friend")
 
+            val (safeTitle, safeBody) = AppPrefs.formatPrivacySafeFeeNotification(
+                context = applicationContext,
+                type = notifType,
+                title = title,
+                body = body,
+                monthLabel = getExtraOrRoot("monthLabel"),
+                dueDate = getExtraOrRoot("dueDate"),
+                slipType = getExtraOrRoot("slipType"),
+                audience = getExtraOrRoot("audience"),
+                userId = getExtraOrRoot("userId")
+            )
             if (!suppressVoice) {
                 VoiceAnnouncer.speak(
                     context = applicationContext,
-                    title = title,
-                    body = body,
+                    title = safeTitle,
+                    body = safeBody,
                     dedupeKey = notifId
                 )
             }
@@ -276,8 +390,8 @@ class VoiceGuardService : Service() {
             NotificationHelper.showVoiceNotification(
                 context = applicationContext,
                 notifKey = notifId,
-                title = title,
-                body = body,
+                title = safeTitle,
+                body = safeBody,
                 deepLinkUrl = targetUrl
             )
         }

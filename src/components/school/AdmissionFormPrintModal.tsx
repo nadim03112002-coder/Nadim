@@ -2997,6 +2997,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
         body: activeShareInfo.nstaText,
         type: mode === "receipt_only" ? "FEE_RECEIPT" : "NSTA_MESSAGE",
         url: "/?schoolPortal=1&schoolTab=messenger",
+        ...(mode === "receipt_only" ? { extraData: { slipType: "FEE_RECEIPT" } } : {}),
       }).catch(() => {});
 
       toast.success(`✅ ${fullName} के NSTA Messenger में PDF भेज दिया गया!`);

@@ -28,11 +28,13 @@ import {
   announceIncomingVoiceCaller,
   announceParentHindiReminder,
   findCachedParentCallerByPhone,
+  formatPrivacySafeFeeNotification,
   getAllCachedParentCallers,
   getCachedDirectoryMeta,
   getNativeCallerIdStatus,
   getParentCallerIdOptions,
   isCallerVoiceAnnounceEnabled,
+  isParentFeeAmountVoiceEnabled,
   openAndroidBatteryOptimizationSettings,
   previewNativeVerifiedSchoolCallOverlay,
   requestAndroidOverlayPermission,
@@ -40,12 +42,14 @@ import {
   requestNativeOfflineCallerIdPermission,
   setCallerVoiceAnnounceEnabled,
   setParentCallerIdOptions,
+  setParentFeeAmountVoiceEnabled,
   syncNativeSimCallLogsToSchool,
   triggerTestParentCallerPreview,
   type CachedParentCallerInfo,
   type NativeCallerIdStatus,
   type ParentCallerIdOptions,
 } from "../../utils/schoolCallerId";
+import { speakNotification } from "../../utils/voiceNotifyEngine";
 
 import { EliteFeatureLockCard } from "./EliteFeatureLockCard";
 
@@ -67,6 +71,9 @@ export const CallerIdSettingsCard: React.FC<Props> = ({
   onUpgradeToElite,
 }) => {
   const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => isCallerVoiceAnnounceEnabled());
+  const [feeAmountVoiceEnabled, setFeeAmountVoiceEnabled] = useState<boolean>(() =>
+    isParentFeeAmountVoiceEnabled()
+  );
   const [parentOpts, setParentOpts] = useState<ParentCallerIdOptions>(() =>
     getParentCallerIdOptions()
   );
@@ -86,6 +93,7 @@ export const CallerIdSettingsCard: React.FC<Props> = ({
 
   const refresh = () => {
     setVoiceEnabled(isCallerVoiceAnnounceEnabled());
+    setFeeAmountVoiceEnabled(isParentFeeAmountVoiceEnabled());
     setParentOpts(getParentCallerIdOptions());
     setNativeStatus(getNativeCallerIdStatus());
     setDirMeta(getCachedDirectoryMeta());
@@ -98,11 +106,13 @@ export const CallerIdSettingsCard: React.FC<Props> = ({
     refresh();
     const onStatus = () => refresh();
     const onVoiceToggle = () => setVoiceEnabled(isCallerVoiceAnnounceEnabled());
+    const onFeePrivacyToggle = () => setFeeAmountVoiceEnabled(isParentFeeAmountVoiceEnabled());
     const onParentOpts = () => setParentOpts(getParentCallerIdOptions());
     const onFocus = () => refresh();
     window.addEventListener("android-caller-id-status", onStatus);
     window.addEventListener("android-call-log-permission", onStatus);
     window.addEventListener("nst-caller-voice-setting-changed", onVoiceToggle);
+    window.addEventListener("nst-fee-privacy-setting-changed", onFeePrivacyToggle);
     window.addEventListener("nst-parent-caller-options-changed", onParentOpts);
     window.addEventListener("fee-call-followups-updated", onStatus);
     window.addEventListener("focus", onFocus);
@@ -110,6 +120,7 @@ export const CallerIdSettingsCard: React.FC<Props> = ({
       window.removeEventListener("android-caller-id-status", onStatus);
       window.removeEventListener("android-call-log-permission", onStatus);
       window.removeEventListener("nst-caller-voice-setting-changed", onVoiceToggle);
+      window.removeEventListener("nst-fee-privacy-setting-changed", onFeePrivacyToggle);
       window.removeEventListener("nst-parent-caller-options-changed", onParentOpts);
       window.removeEventListener("fee-call-followups-updated", onStatus);
       window.removeEventListener("focus", onFocus);
@@ -134,6 +145,16 @@ export const CallerIdSettingsCard: React.FC<Props> = ({
       next
         ? "Caller Voice Announcement ON — call aane par caller ka naam aur jankari bolega."
         : "Caller Voice Announcement OFF — sirf normal ringtone bajegi."
+    );
+  };
+
+  const handleToggleFeeAmountVoice = (next: boolean) => {
+    setParentFeeAmountVoiceEnabled(next);
+    setFeeAmountVoiceEnabled(next);
+    toast.success(
+      next
+        ? "Fee Amount Voice ON — ab fee message/voice me exact ₹ paisa bolega aur dikhayega."
+        : "Privacy Mode (OFF) — ab lock-screen aur voice me ₹ paisa nahi bolega, sirf fee slip aane ki jankari dega."
     );
   };
 
@@ -445,9 +466,79 @@ export const CallerIdSettingsCard: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Parent / Student Verified School Call Floating Card Options */}
+      {/* Parent / Student Fee Amount Privacy + Verified School Call Card Options */}
       {mode === "student" && (
-        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+        <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          {/* Fee Amount Notification & Voice Privacy Toggle */}
+          <div className="rounded-xl border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/30 p-3 space-y-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                    Fee Notice व Voice में ₹ राशि बताएं
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      feeAmountVoiceEnabled
+                        ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300"
+                        : "bg-amber-500/20 text-amber-800 dark:text-amber-300"
+                    }`}
+                  >
+                    {feeAmountVoiceEnabled ? "ON · राशि बताएगा" : "OFF · प्राइवेसी चालू"}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                  {feeAmountVoiceEnabled
+                    ? "चालू (ON): लॉक-स्क्रीन नोटिफिकेशन और वॉइस में बकाया/जमा ₹ राशि बोलकर और लिखकर बताएगा।"
+                    : "प्राइवेसी चालू (OFF): किसी के सामने फोन ₹ राशि नहीं बोलेगा — सिर्फ कहेगा 'फीस स्लिप आ गया है, कृपया 5 तारीख तक पैसा जमा करें'। पूरी राशि सिर्फ ऐप खोलने पर दिखेगी।"}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={feeAmountVoiceEnabled}
+                aria-label="Fee Notice aur Voice me paisa batayein ya chhupayein"
+                onClick={() => handleToggleFeeAmountVoice(!feeAmountVoiceEnabled)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out mt-0.5 ${
+                  feeAmountVoiceEnabled ? "bg-emerald-600" : "bg-slate-400 dark:bg-slate-600"
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ease-in-out ${
+                    feeAmountVoiceEnabled ? "translate-x-5" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-amber-200/70 dark:border-amber-800/50">
+              <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                App ke andar Fee Slip &amp; Passbook me ₹ hamesha dikhega
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const preview = formatPrivacySafeFeeNotification({
+                    type: "MONTHLY_FEE",
+                    title: `💰 ${resolvedSchool} · Monthly Fee Reminder`,
+                    body: "नवंबर माह की स्कूल फीस ₹1,850 बकाया है। कृपया 5 तारीख तक जमा करें।",
+                    monthLabel: "November",
+                    dueDate: "5 तारीख तक",
+                    slipType: "A6_DEMAND_SLIP",
+                  });
+                  speakNotification(preview.title, preview.body, {
+                    dedupeKey: `test_fee_privacy_${Date.now()}`,
+                    force: true,
+                  });
+                  toast.info(preview.body);
+                }}
+                className="min-h-[32px] px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition active:scale-[0.98]"
+              >
+                <Volume2 className="w-3 h-3 shrink-0" />
+                <span>Test Fee Voice</span>
+              </button>
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
             <span>Verified School Call Card (Teacher / Principal SIM Call)</span>
             {dirMeta.staffCount > 0 && (

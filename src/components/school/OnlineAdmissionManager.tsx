@@ -4630,6 +4630,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           body: `${submittedApp.studentName} (${submittedApp.className}) ne ${planSummary.planBadge} me ₹${planSummary.term1PayNow} ka payment screenshot submit kiya hai. Kripya verify karke Accept ya Reject karein.`,
           urgent: true,
           type: "FEE_RECEIPT",
+          extraData: { audience: "STAFF" },
         });
       } catch (pushErr) {
         console.warn("Push notification error:", pushErr);
@@ -5054,6 +5055,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         body: `${savedStudent.name} (${savedStudent.className}) ne ₹${paidTerm1Amt} Razorpay se pay kiya. Roll #${savedStudent.rollNo} auto-assign ho gaya (Receipt: ${paymentMeta.receiptNo}).`,
         urgent: true,
         type: "FEE_RECEIPT",
+        extraData: { audience: "STAFF" },
       });
     } catch {}
 
@@ -5477,6 +5479,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           body: `${app.studentName} (${app.className}) ne naye payment screenshot ke saath apna rejected aavedan dubara bheja hai (₹${fees.totalPayable}).`,
           urgent: true,
           type: "FEE_RECEIPT",
+          extraData: { audience: "STAFF" },
         });
       } catch {}
 

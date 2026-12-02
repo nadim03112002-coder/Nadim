@@ -109,13 +109,40 @@ jobs:
             python3 -c "import PIL" 2>/dev/null || python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow || true
             python3 - <<'PY'
           import os, io, urllib.request
-          from PIL import Image
+          from PIL import Image, ImageDraw
           url = os.environ["SCHOOL_LOGO_URL"].strip()
           try:
               req = urllib.request.Request(url, headers={"User-Agent": "SCHOOL-PLUS-APK-Builder"})
-              with urllib.request.urlopen(req, timeout=15) as resp:
+              with urllib.request.urlopen(req, timeout=20) as resp:
                   data = resp.read()
               img = Image.open(io.BytesIO(data)).convert("RGBA")
+              w, h = img.size
+              if w < 8 or h < 8:
+                  raise ValueError(f"Logo image too small: {w}x{h}")
+
+              sample_pts = [
+                  (1, 1), (max(0, w - 2), 1), (1, max(0, h - 2)), (max(0, w - 2), max(0, h - 2)),
+                  (w // 2, 1), (w // 2, max(0, h - 2)), (1, h // 2), (max(0, w - 2), h // 2),
+              ]
+              corner_alphas = [img.getpixel(pt)[3] for pt in sample_pts[:4]]
+              opaque_pts = [img.getpixel(pt)[:3] for pt in sample_pts if img.getpixel(pt)[3] >= 220]
+              if min(corner_alphas) >= 220 and len(opaque_pts) >= 4:
+                  r = sum(p[0] for p in opaque_pts) // len(opaque_pts)
+                  g = sum(p[1] for p in opaque_pts) // len(opaque_pts)
+                  b = sum(p[2] for p in opaque_pts) // len(opaque_pts)
+                  bg_rgb = (r, g, b)
+              else:
+                  bg_rgb = (255, 255, 255)
+              bg_hex = f"#{bg_rgb[0]:02X}{bg_rgb[1]:02X}{bg_rgb[2]:02X}"
+
+              with open("android/app/src/main/res/drawable/ic_launcher_background.xml", "w", encoding="utf-8") as f:
+                  f.write(
+                      '<?xml version="1.0" encoding="utf-8"?>\\n'
+                      '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\\n'
+                      f'    <solid android:color="{bg_hex}" />\\n'
+                      '</shape>\\n'
+                  )
+
               splash = Image.new("RGBA", (512, 512), (255, 255, 255, 0))
               copy = img.copy()
               copy.thumbnail((460, 460), Image.Resampling.LANCZOS)
@@ -124,18 +151,41 @@ jobs:
 
               fg = Image.new("RGBA", (432, 432), (255, 255, 255, 0))
               fg_copy = img.copy()
-              fg_copy.thumbnail((276, 276), Image.Resampling.LANCZOS)
+              fg_copy.thumbnail((284, 284), Image.Resampling.LANCZOS)
               fg.paste(fg_copy, ((432 - fg_copy.width) // 2, (432 - fg_copy.height) // 2), fg_copy)
               fg.save("android/app/src/main/res/drawable/ic_launcher_foreground.png")
 
-              for folder, size in [("mipmap-xxhdpi", 144), ("mipmap-xxxhdpi", 192)]:
-                  canvas = Image.new("RGBA", (size, size), (255, 255, 255, 255))
+              for folder, size in [
+                  ("mipmap-mdpi", 48),
+                  ("mipmap-hdpi", 72),
+                  ("mipmap-xhdpi", 96),
+                  ("mipmap-xxhdpi", 144),
+                  ("mipmap-xxxhdpi", 192),
+              ]:
+                  out_dir = f"android/app/src/main/res/{folder}"
+                  os.makedirs(out_dir, exist_ok=True)
+                  base = Image.new("RGBA", (size, size), (*bg_rgb, 255))
                   ic = img.copy()
-                  ic.thumbnail((int(size * 0.86), int(size * 0.86)), Image.Resampling.LANCZOS)
-                  canvas.paste(ic, ((size - ic.width) // 2, (size - ic.height) // 2), ic)
-                  canvas.save(f"android/app/src/main/res/{folder}/ic_launcher.png")
-                  canvas.save(f"android/app/src/main/res/{folder}/ic_launcher_round.png")
-              print("Generated school launcher & splash icons from logo URL")
+                  ic.thumbnail((max(1, int(size * 0.84)), max(1, int(size * 0.84))), Image.Resampling.LANCZOS)
+                  base.paste(ic, ((size - ic.width) // 2, (size - ic.height) // 2), ic)
+
+                  sq_mask_hi = Image.new("L", (size * 4, size * 4), 0)
+                  sq_draw = ImageDraw.Draw(sq_mask_hi)
+                  sq_draw.rounded_rectangle([0, 0, size * 4 - 1, size * 4 - 1], radius=max(4, int(size * 0.72)), fill=255)
+                  sq_mask = sq_mask_hi.resize((size, size), Image.Resampling.LANCZOS)
+                  sq_out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+                  sq_out.paste(base, (0, 0), sq_mask)
+                  sq_out.save(f"{out_dir}/ic_launcher.png")
+
+                  rd_mask_hi = Image.new("L", (size * 4, size * 4), 0)
+                  rd_draw = ImageDraw.Draw(rd_mask_hi)
+                  rd_draw.ellipse([0, 0, size * 4 - 1, size * 4 - 1], fill=255)
+                  rd_mask = rd_mask_hi.resize((size, size), Image.Resampling.LANCZOS)
+                  rd_out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+                  rd_out.paste(base, (0, 0), rd_mask)
+                  rd_out.save(f"{out_dir}/ic_launcher_round.png")
+
+              print(f"Generated school launcher & splash icons (bg={bg_hex})")
           except Exception as e:
               print(f"Skipping custom icon generation: {e}")
           PY

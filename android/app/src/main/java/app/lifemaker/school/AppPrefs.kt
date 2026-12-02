@@ -88,6 +88,7 @@ object AppPrefs {
     private const val KEY_PARENT_OVERLAY_ENABLED = "parent_overlay_enabled_v1"
     private const val KEY_OUTGOING_CALL_ID_ENABLED = "outgoing_parent_call_id_enabled_v1"
     private const val KEY_AUTO_CALL_LOG_SYNC_ENABLED = "auto_sim_call_log_sync_v1"
+    private const val KEY_PARENT_FEE_AMOUNT_VOICE_ENABLED = "parent_fee_amount_voice_enabled_v1"
     private const val KEY_LAST_INCOMING_PARENT_CALL = "last_incoming_parent_call_v1"
     private const val KEY_ACTIVE_RINGING_CALLER_JSON = "active_ringing_caller_v1"
     private const val KEY_ACTIVE_RINGING_CALL_DIRECTION = "active_ringing_call_direction_v1"
@@ -113,6 +114,14 @@ object AppPrefs {
     private const val KEY_BUS_GPS_AUTH_TOKEN = "bus_gps_auth_token_v1"
     private const val KEY_FIREBASE_AUTH_TOKEN = "firebase_auth_token_v1"
     private const val KEY_PENDING_UPI_PROOFS = "pending_upi_proofs_v1"
+    private const val KEY_BOOT_VIDEO_ENABLED = "native_boot_video_enabled_v1"
+    private const val KEY_BOOT_VIDEO_FIRST_URL = "native_boot_video_first_url_v1"
+    private const val KEY_BOOT_VIDEO_REPEAT_URL = "native_boot_video_repeat_url_v1"
+    private const val KEY_BOOT_VIDEO_SEEN_FIRST = "native_boot_video_seen_first_v1"
+    private const val KEY_CACHED_SCHOOL_ID = "native_cached_school_id_v1"
+    private const val KEY_CACHED_SCHOOL_NAME = "native_cached_school_name_v1"
+    private const val KEY_CACHED_SCHOOL_LOGO_URL = "native_cached_school_logo_url_v1"
+    private const val KEY_CACHED_SCHOOL_DEV_NAME = "native_cached_school_dev_name_v1"
 
     private val SAFE_KEY_REGEX = Regex("[.#$\\[\\]/\\s]")
 
@@ -327,6 +336,85 @@ object AppPrefs {
 
     fun isAutoCallLogSyncEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_AUTO_CALL_LOG_SYNC_ENABLED, true)
+
+    fun isParentFeeAmountVoiceEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_PARENT_FEE_AMOUNT_VOICE_ENABLED, false)
+
+    fun setParentFeeAmountVoiceEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PARENT_FEE_AMOUNT_VOICE_ENABLED, enabled).apply()
+    }
+
+    private fun resolvePrivacyDueDatePhrase(dueDate: String, rawBody: String): String {
+        val tarikhRegex = Regex("""(\d{1,2})\s*(?:तारीख|tarikh|tareekh)""", RegexOption.IGNORE_CASE)
+        val nthRegex = Regex("""\b(\d{1,2})(?:st|nd|rd|th)\s+of\s+month""", RegexOption.IGNORE_CASE)
+        for (src in listOf(dueDate.trim(), rawBody.trim())) {
+            if (src.isEmpty()) continue
+            val m1 = tarikhRegex.find(src)
+            if (m1 != null) {
+                val day = m1.groupValues[1].toIntOrNull()
+                if (day != null && day in 1..31) return "$day तारीख तक"
+            }
+            val m2 = nthRegex.find(src)
+            if (m2 != null) {
+                val day = m2.groupValues[1].toIntOrNull()
+                if (day != null && day in 1..31) return "$day तारीख तक"
+            }
+        }
+        return "5 तारीख तक"
+    }
+
+    fun formatPrivacySafeFeeNotification(
+        context: Context,
+        type: String,
+        title: String,
+        body: String,
+        monthLabel: String = "",
+        dueDate: String = "",
+        slipType: String = "",
+        audience: String = "",
+        userId: String = ""
+    ): Pair<String, String> {
+        val upperType = type.trim().uppercase()
+        if (upperType != "MONTHLY_FEE" && upperType != "FEE_RECEIPT") {
+            return Pair(title, body)
+        }
+        if (audience.trim().equals("STAFF", ignoreCase = true) ||
+            userId.trim().equals("STAFF_ADMIN", ignoreCase = true)
+        ) {
+            return Pair(title, body)
+        }
+        if (isParentFeeAmountVoiceEnabled(context)) {
+            return Pair(title, body)
+        }
+        val combinedLower = "$title $body".lowercase()
+        if (combinedLower.contains("अस्वीकृत") ||
+            combinedLower.contains("अस्वीकार") ||
+            combinedLower.contains("reject")
+        ) {
+            return Pair(
+                "⚠️ स्कूल फीस पेमेंट अपडेट",
+                "आपकी फीस पेमेंट से जुड़ा ज़रूरी अपडेट आया है। कृपया ऐप खोलकर विवरण देखें।"
+            )
+        }
+        val monthClean = monthLabel.trim()
+        val upperSlip = slipType.trim().uppercase()
+        val isReceipt =
+            upperSlip == "FEE_RECEIPT" ||
+                (upperType == "FEE_RECEIPT" && upperSlip != "A6_DEMAND_SLIP" && upperSlip != "FEE_REMINDER")
+        if (isReceipt) {
+            val monthPart = if (monthClean.isNotEmpty()) "$monthClean की " else ""
+            return Pair(
+                "✅ स्कूल फीस रसीद",
+                "${monthPart}फीस रसीद आ गई है। पूरा विवरण ऐप में देखें।"
+            )
+        }
+        val duePhrase = resolvePrivacyDueDatePhrase(dueDate, body)
+        val monthPart = if (monthClean.isNotEmpty()) "$monthClean का " else ""
+        return Pair(
+            "📄 स्कूल फीस सूचना",
+            "${monthPart}फीस स्लिप आ गया है, कृपया $duePhrase पैसा जमा करें। पूरी राशि ऐप में देखें।"
+        )
+    }
 
     fun saveParentCallerIdOptions(context: Context, jsonStr: String) {
         try {
@@ -698,6 +786,31 @@ object AppPrefs {
         }
     }
 
+    fun formatSpokenHindiDateLabel(rawYmd: String): String {
+        val clean = rawYmd.trim()
+        if (clean.isEmpty()) return ""
+        return try {
+            val inFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            val todayStr = inFmt.format(java.util.Date())
+            if (clean == todayStr) return "आज"
+            val parts = clean.split("-")
+            if (parts.size == 3) {
+                val monthIdx = (parts[1].toIntOrNull() ?: 0) - 1
+                val dayNum = parts[2].toIntOrNull()
+                val months = arrayOf(
+                    "जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून",
+                    "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"
+                )
+                if (dayNum != null && monthIdx in months.indices) {
+                    return "$dayNum ${months[monthIdx]}"
+                }
+            }
+            clean
+        } catch (_: Exception) {
+            clean
+        }
+    }
+
     fun normalizePhoneMatchKey(raw: String?): String {
         val digits = raw?.filter { it.isDigit() }.orEmpty()
         if (digits.length >= 10) return digits.takeLast(10)
@@ -948,4 +1061,62 @@ object AppPrefs {
         prefs(context).edit().putString(KEY_PENDING_UPI_PROOFS, next.toString()).apply()
         return count
     }
+
+    fun isNativeBootVideoEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_BOOT_VIDEO_ENABLED, true)
+
+    fun setNativeBootVideoEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_BOOT_VIDEO_ENABLED, enabled).apply()
+    }
+
+    fun getNativeBootFirstVideoUrl(context: Context): String =
+        prefs(context).getString(KEY_BOOT_VIDEO_FIRST_URL, "")?.trim().orEmpty()
+
+    fun setNativeBootFirstVideoUrl(context: Context, url: String?) {
+        prefs(context).edit().putString(KEY_BOOT_VIDEO_FIRST_URL, url?.trim().orEmpty()).apply()
+    }
+
+    fun getNativeBootRepeatVideoUrl(context: Context): String =
+        prefs(context).getString(KEY_BOOT_VIDEO_REPEAT_URL, "")?.trim().orEmpty()
+
+    fun setNativeBootRepeatVideoUrl(context: Context, url: String?) {
+        prefs(context).edit().putString(KEY_BOOT_VIDEO_REPEAT_URL, url?.trim().orEmpty()).apply()
+    }
+
+    fun hasSeenNativeFirstBootVideo(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_BOOT_VIDEO_SEEN_FIRST, false)
+
+    fun setSeenNativeFirstBootVideo(context: Context, seen: Boolean) {
+        prefs(context).edit().putBoolean(KEY_BOOT_VIDEO_SEEN_FIRST, seen).apply()
+    }
+
+    fun saveCachedSchoolSplashBrand(
+        context: Context,
+        schoolId: String?,
+        schoolName: String?,
+        logoUrl: String?,
+        developerName: String?
+    ) {
+        val editor = prefs(context).edit()
+        val sid = schoolId?.trim().orEmpty()
+        val sname = schoolName?.trim().orEmpty()
+        val dname = developerName?.trim().orEmpty()
+        if (sid.isNotEmpty()) editor.putString(KEY_CACHED_SCHOOL_ID, sid)
+        if (sname.isNotEmpty()) editor.putString(KEY_CACHED_SCHOOL_NAME, sname)
+        if (logoUrl != null) editor.putString(KEY_CACHED_SCHOOL_LOGO_URL, logoUrl.trim())
+        if (developerName != null) editor.putString(KEY_CACHED_SCHOOL_DEV_NAME, dname)
+        editor.apply()
+    }
+
+    fun getCachedSchoolId(context: Context): String =
+        prefs(context).getString(KEY_CACHED_SCHOOL_ID, "")?.trim().orEmpty()
+
+    fun getCachedSchoolName(context: Context): String =
+        prefs(context).getString(KEY_CACHED_SCHOOL_NAME, "")?.trim().orEmpty()
+
+    fun getCachedSchoolLogoUrl(context: Context): String =
+        prefs(context).getString(KEY_CACHED_SCHOOL_LOGO_URL, "")?.trim().orEmpty()
+
+    fun getCachedSchoolDeveloperName(context: Context): String =
+        prefs(context).getString(KEY_CACHED_SCHOOL_DEV_NAME, "")?.trim().orEmpty()
 }

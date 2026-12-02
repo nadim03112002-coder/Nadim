@@ -2110,6 +2110,10 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
           body: `${fee.studentName} का ₹${effectivePaid.toLocaleString("en-IN")} शुल्क जमा हो गया है (रसीद: ${receiptNo})। ${remAfter > 0 ? `आंशिक बकाया: ₹${remAfter.toLocaleString("en-IN")}` : advCoveredForSingle.length > 0 ? `Advance Paid (${formatCoveredMonthsList(advCoveredForSingle)}) • Next Slip: ${formatMonthNameOnly(singleAdvPlan.nextFeeSlipMonth)}` : "कोई बकाया नहीं!"}`,
           url: `/?schoolPortal=1&studentId=${encodeURIComponent(fee.studentId)}&schoolTab=fees`,
           urgent: true,
+          extraData: {
+            monthLabel: fee.month || "",
+            slipType: "FEE_RECEIPT",
+          },
         });
       }
       if (openDpsReceipt && effectivePaid > 0) {
@@ -2699,6 +2703,11 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
         icon: school?.logoUrl || undefined,
         url: "/?schoolPortal=1&schoolTab=messenger&subTab=school",
         urgent: true,
+        extraData: {
+          monthLabel: monthLabel || "",
+          dueDate: fee.paid ? "" : "5 तारीख तक",
+          slipType: fee.paid ? "FEE_RECEIPT" : "A6_DEMAND_SLIP",
+        },
       }).catch(() => {});
       setSentNstaIds((prev) => ({ ...prev, [fee.studentId]: true }));
       toast.success(`${fee.studentName} को ${fee.paid ? "रसीद" : "फीस स्लिप"} NSTA Messenger पर भेज दी गई!`);

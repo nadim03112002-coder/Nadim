@@ -95,10 +95,16 @@ import {
   buildSchoolApkFileName,
   getSchoolApkAbsoluteUrl,
   isLegacyTwaApkUrl,
+  prepareSchoolLogoPayloadForApk,
   sanitizeAndroidPackageSlug,
 } from "../../utils/schoolApkUtils";
 import { persistActiveSchoolBrand } from "../../utils/activeSchoolBrand";
-import { cacheLoadingVideo, clearCachedLoadingVideo } from "../../utils/loadingVideoCache";
+import {
+  cacheLoadingVideo,
+  clearCachedLoadingVideo,
+  probeVideoPlayability,
+  syncNativeBootBrandingPayload,
+} from "../../utils/loadingVideoCache";
 
 interface Props {
   school: School;
@@ -378,7 +384,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
     setAutoBuildingApk(true);
     setApkBuildError("");
     try {
-      const resolvedLogo = school.logoUrl || "";
+      const { logoUrl: resolvedLogo, logoDataUrl } = await prepareSchoolLogoPayloadForApk(school);
       const res = await authFetch("/api/school-apk/trigger-build", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -390,6 +396,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
           applicationId: school.androidPackageId || `app.lifemaker.${sanitizeAndroidPackageSlug(schoolName || school.name, school.code)}`,
           logoUrl: resolvedLogo,
           schoolLogoUrl: resolvedLogo,
+          ...(logoDataUrl ? { logoDataUrl } : {}),
           ...(canCustomizeApkDeveloper ? { developerName: apkDeveloperName.trim() } : {}),
         }),
       });
@@ -702,6 +709,14 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
       toast.error("Video size 19.5 MB se kam hona chahiye.");
       return;
     }
+    const playCheck = await probeVideoPlayability(file);
+    if (!playCheck.ok) {
+      toast.error(
+        playCheck.error ||
+          "Yeh video format sabhi phones par nahi chalega. Kripya MP4 (H.264) upload karein."
+      );
+      return;
+    }
     const uploadKey = slot === "repeat" ? "loading_repeat_video" : "loading_video";
     setUploadingKey(uploadKey);
     setVideoUploadProgress(8);
@@ -720,7 +735,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
         setLoadingScreenVideoUrl(uploadedUrl);
       }
       setLoadingScreenVideoEnabled(true);
-      await cacheLoadingVideo(uploadedUrl, school.id, file);
+      await cacheLoadingVideo(uploadedUrl, school.id, file, slot);
 
       const nextFirstUrl = slot === "first" ? uploadedUrl : loadingScreenVideoUrl.trim();
       const nextRepeatUrl = slot === "repeat" ? uploadedUrl : loadingScreenRepeatVideoUrl.trim();
@@ -737,6 +752,15 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
         id: school.id,
         loadingVideoUrl: nextFirstUrl,
         loadingRepeatVideoUrl: nextRepeatUrl,
+      });
+      syncNativeBootBrandingPayload({
+        schoolId: school.id,
+        schoolName: school.name,
+        schoolLogoUrl: school.logoUrl,
+        developerName: school.apkDeveloperName,
+        loadingVideoEnabled: true,
+        firstVideoUrl: nextFirstUrl,
+        repeatVideoUrl: nextRepeatUrl,
       });
       toast.success(
         slot === "repeat"
@@ -765,11 +789,12 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
     }
     await clearCachedLoadingVideo(school.id, removedUrl || undefined);
     try {
+      const nextEnabled = stillHasAnyVideo ? loadingScreenVideoEnabled : false;
       const nextCfg: SchoolWebsiteConfig = {
         ...existingCfg,
         loadingScreenVideoUrl: nextFirstUrl,
         loadingScreenRepeatVideoUrl: nextRepeatUrl,
-        loadingScreenVideoEnabled: stillHasAnyVideo ? loadingScreenVideoEnabled : false,
+        loadingScreenVideoEnabled: nextEnabled,
         updatedAt: new Date().toISOString(),
       };
       await updateSchool(school.id, { websiteConfig: nextCfg });
@@ -778,6 +803,15 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
         id: school.id,
         loadingVideoUrl: stillHasAnyVideo && loadingScreenVideoEnabled ? nextFirstUrl : "",
         loadingRepeatVideoUrl: stillHasAnyVideo && loadingScreenVideoEnabled ? nextRepeatUrl : "",
+      });
+      syncNativeBootBrandingPayload({
+        schoolId: school.id,
+        schoolName: school.name,
+        schoolLogoUrl: school.logoUrl,
+        developerName: school.apkDeveloperName,
+        loadingVideoEnabled: nextEnabled,
+        firstVideoUrl: nextEnabled ? nextFirstUrl : "",
+        repeatVideoUrl: nextEnabled ? nextRepeatUrl : "",
       });
       toast.success(
         slot === "repeat" ? "2nd / Repeat Video hata diya gaya." : "1st Install Video hata diya gaya."
@@ -908,6 +942,21 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
             ? nextCfg.loadingScreenVideoUrl
             : "",
         loadingRepeatVideoUrl:
+          nextCfg.loadingScreenVideoEnabled && nextCfg.loadingScreenRepeatVideoUrl
+            ? nextCfg.loadingScreenRepeatVideoUrl
+            : "",
+      });
+      syncNativeBootBrandingPayload({
+        schoolId: school.id,
+        schoolName: school.name,
+        schoolLogoUrl: school.logoUrl,
+        developerName: school.apkDeveloperName,
+        loadingVideoEnabled: nextCfg.loadingScreenVideoEnabled !== false,
+        firstVideoUrl:
+          nextCfg.loadingScreenVideoEnabled && nextCfg.loadingScreenVideoUrl
+            ? nextCfg.loadingScreenVideoUrl
+            : "",
+        repeatVideoUrl:
           nextCfg.loadingScreenVideoEnabled && nextCfg.loadingScreenRepeatVideoUrl
             ? nextCfg.loadingScreenRepeatVideoUrl
             : "",

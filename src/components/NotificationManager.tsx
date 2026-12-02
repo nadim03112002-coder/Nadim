@@ -2,6 +2,10 @@ import { VAPID_KEY, getFirebaseMessaging, db, rtdb, auth } from '../firebase';
 import { doc, updateDoc } from 'firebase/firestore';
 import { get, ref, set, onValue, remove, update, query as rtdbQuery, orderByChild, limitToLast } from 'firebase/database';
 import { playNotificationTone, speakNotification } from '../utils/voiceNotifyEngine';
+import {
+  formatPrivacySafeFeeNotification,
+  isParentFeeAmountVoiceEnabled,
+} from '../utils/schoolCallerId';
 import { getOrCreatePushDeviceId } from '../utils/schoolPushClient';
 import { sbUpsertFcmToken } from '../services/supabaseDbAdapter';
 import { authFetch } from '../utils/authFetch';
@@ -483,6 +487,7 @@ export const syncNativeAndroidIdentity = async (
       classId,
       className,
       studentIds: extraList,
+      parentFeeAmountVoiceEnabled: isParentFeeAmountVoiceEnabled(),
       ...(authToken ? { authToken } : {}),
     };
 
@@ -547,6 +552,12 @@ const shouldSuppressVoiceForNotification = (data?: Record<string, any>): boolean
   }
   const nType = String(data.type || '').trim().toUpperCase();
   if ((nType === 'WALKIE_VOICE' || nType === 'WALKIE_TTS') && typeof document !== 'undefined' && !document.hidden) {
+    return true;
+  }
+  if (nType === 'CALL_INCOMING') {
+    return false;
+  }
+  if (nType === 'CALL_CANCELLED' || nType === 'CALL_ENDED' || nType === 'CALL_ACCEPTED') {
     return true;
   }
   const threadType = String(data.threadType || '').trim().toUpperCase();
@@ -790,12 +801,32 @@ export const listenToForegroundMessages = async (onMessageReceived?: (payload: a
         return;
       }
 
+      if (fcmType === 'CALL_CANCELLED' || fcmType === 'CALL_ENDED' || fcmType === 'CALL_ACCEPTED') {
+        try { (window as any).LifeMakerAndroid?.stopNativeVoice?.(); } catch {}
+        window.dispatchEvent(new CustomEvent('nst_foreground_notification', {
+          detail: { id: payload?.data?.id || '', type: fcmType, payload, alreadySpoken: true, suppressVoice: true }
+        }));
+        return;
+      }
+
       // 2. Automatically display visual alert so user sees it even when app is open!
-      const title = payload.notification?.title || payload.data?.title || 'NSTA Study Alert';
-      const body = payload.notification?.body || payload.data?.body || 'New update received!';
+      const rawTitle = payload.notification?.title || payload.data?.title || 'NSTA Study Alert';
+      const rawBody = payload.notification?.body || payload.data?.body || 'New update received!';
+      const safeFee = formatPrivacySafeFeeNotification({
+        type: fcmType,
+        title: rawTitle,
+        body: rawBody,
+        monthLabel: payload?.data?.monthLabel,
+        dueDate: payload?.data?.dueDate,
+        slipType: payload?.data?.slipType,
+        audience: payload?.data?.audience,
+        userId: payload?.data?.userId,
+      });
+      const title = safeFee.title;
+      const body = safeFee.body;
       const icon = payload.notification?.icon || payload.data?.icon || '/icons/icon-512.png?v=4';
 
-      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      if (fcmType !== 'CALL_INCOMING' && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
         try {
           if ('serviceWorker' in navigator) {
             getFcmServiceWorkerRegistration().then((reg) => {
@@ -818,15 +849,24 @@ export const listenToForegroundMessages = async (onMessageReceived?: (payload: a
       // Also trigger chime & custom event for in-app toasts & voice readout
       const msgDedupeId = String(payload?.data?.id || payload?.messageId || `${title}|${body}`);
       const suppressVoice = shouldSuppressVoiceForNotification(payload?.data);
-      const spoke = suppressVoice
+      const isIncomingCall = fcmType === 'CALL_INCOMING';
+      const spoke = isIncomingCall || suppressVoice
         ? false
         : speakNotification(title, body, { dedupeKey: msgDedupeId, playTone: true });
-      if (!spoke) {
+      if (!isIncomingCall && !spoke) {
         playNotificationTone();
       }
 
       window.dispatchEvent(new CustomEvent('nst_foreground_notification', {
-        detail: { id: msgDedupeId, title, body, payload, alreadySpoken: true, suppressVoice }
+        detail: {
+          id: msgDedupeId,
+          type: fcmType,
+          title,
+          body,
+          payload,
+          alreadySpoken: isIncomingCall ? false : true,
+          suppressVoice,
+        }
       }));
     });
   } catch (e) {
@@ -1506,6 +1546,28 @@ export const subscribeToUserNotifications = (
       return;
     }
 
+    const rtdbItemType = String(item.type || '').trim().toUpperCase();
+    if (rtdbItemType === 'CALL_CANCELLED' || rtdbItemType === 'CALL_ENDED' || rtdbItemType === 'CALL_ACCEPTED') {
+      try { (window as any).LifeMakerAndroid?.stopNativeVoice?.(); } catch {}
+      try {
+        window.dispatchEvent(
+          new CustomEvent('nst_foreground_notification', {
+            detail: {
+              id: item.id,
+              type: rtdbItemType,
+              payload: item,
+              alreadySpoken: true,
+              suppressVoice: true,
+            },
+          })
+        );
+      } catch (_) {}
+      if (notifKey && inboxOwnerKey) {
+        remove(ref(rtdb, `user_notifications/${inboxOwnerKey}/${notifKey}`)).catch(() => {});
+      }
+      return;
+    }
+
     console.log('[NotificationManager] Delivering new verified notification:', item.title, item.type);
 
     // 1. Invoke custom callback
@@ -1513,18 +1575,33 @@ export const subscribeToUserNotifications = (
       try { onNotificationReceived(item); } catch (_) {}
     }
 
-    // 2. Voice Notification + Audio Chime (for fresh real-time messages & attendance alerts; skip voice TTS for 1-on-1 Teacher Chat)
+    const itemExtra = (item?.extraData && typeof item.extraData === 'object') ? item.extraData : {};
+    const safeRtdbFee = formatPrivacySafeFeeNotification({
+      type: rtdbItemType,
+      title: item.title || 'स्कूल सूचना',
+      body: item.body || '',
+      monthLabel: itemExtra.monthLabel || item.monthLabel,
+      dueDate: itemExtra.dueDate || item.dueDate,
+      slipType: itemExtra.slipType || item.slipType,
+      audience: itemExtra.audience || item.audience,
+      userId: item.userId || itemExtra.userId,
+    });
+    const resolvedTitle = safeRtdbFee.title;
+    const resolvedBody = safeRtdbFee.body;
+
+    // 2. Voice Notification + Audio Chime (for fresh real-time messages & attendance alerts; skip raw readout for CALL_INCOMING so dedicated caller speech handles it cleanly)
     const suppressVoice = shouldSuppressVoiceForNotification(item);
+    const isIncomingCall = rtdbItemType === 'CALL_INCOMING';
     let voiceTriggered = false;
-    if (!suppressVoice) {
+    if (!isIncomingCall && !suppressVoice) {
       try {
-        voiceTriggered = speakNotification(item.title || 'स्कूल सूचना', item.body || '', {
+        voiceTriggered = speakNotification(resolvedTitle || 'स्कूल सूचना', resolvedBody || '', {
           dedupeKey: item.id,
           playTone: true,
         });
       } catch (_) {}
     }
-    if (!voiceTriggered) {
+    if (!isIncomingCall && !voiceTriggered) {
       playNotificationTone();
     }
 
@@ -1533,10 +1610,11 @@ export const subscribeToUserNotifications = (
         new CustomEvent('nst_foreground_notification', {
           detail: {
             id: item.id,
-            title: item.title,
-            body: item.body,
+            type: rtdbItemType,
+            title: resolvedTitle,
+            body: resolvedBody,
             payload: item,
-            alreadySpoken: true,
+            alreadySpoken: isIncomingCall ? false : true,
             suppressVoice,
           },
         })
@@ -1589,31 +1667,31 @@ export const subscribeToUserNotifications = (
 
           const reg = await getFcmServiceWorkerRegistration();
           const swOptions = {
-            body: item.body,
+            body: resolvedBody,
             icon: resolvedIcon,
             badge: resolvedBadge,
             tag: `nst-msg-${item.id}`,
             vibrate: isUrgent ? [250, 100, 250] : [100, 50, 100],
             renotify: true,
             requireInteraction: false,
-            data: { url: item.url || '/', id: item.id, ...item },
+            data: { url: item.url || '/', id: item.id, ...item, title: resolvedTitle, body: resolvedBody },
             actions: [
               { action: 'open', title: 'खोलें (Open)' },
               { action: 'dismiss', title: 'हटाएं' },
             ],
           } as any;
-          reg.showNotification(item.title, swOptions).catch(() => {
-            reg.showNotification(item.title, {
-              body: item.body,
+          reg.showNotification(resolvedTitle, swOptions).catch(() => {
+            reg.showNotification(resolvedTitle, {
+              body: resolvedBody,
               icon: resolvedIcon,
               badge: resolvedBadge,
               tag: `nst-msg-${item.id}`,
-              data: { url: item.url || '/', id: item.id, ...item },
+              data: { url: item.url || '/', id: item.id, ...item, title: resolvedTitle, body: resolvedBody },
             }).catch(() => {});
           });
         } else {
           const directIcon = item.icon || '/icons/icon-512.png?v=4';
-          new Notification(item.title, { body: item.body, icon: directIcon });
+          new Notification(resolvedTitle, { body: resolvedBody, icon: directIcon });
         }
       } catch (err) {
         console.warn('[NotificationManager] Native showNotification warning:', err);

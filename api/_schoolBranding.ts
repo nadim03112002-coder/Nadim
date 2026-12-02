@@ -709,12 +709,55 @@ export function injectSchoolBrandingIntoHtml(
   return html;
 }
 
+function normalizeServerAssetCandidateUrl(raw?: string | null): string {
+  const clean = String(raw || "").trim();
+  if (!clean) return "";
+  const dMatch = clean.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (dMatch && clean.includes("drive.google.com")) {
+    return `https://drive.google.com/uc?export=view&id=${dMatch[1]}`;
+  }
+  const idMatch = clean.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idMatch && clean.includes("drive.google.com")) {
+    return `https://drive.google.com/uc?export=view&id=${idMatch[1]}`;
+  }
+  return clean;
+}
+
 export async function resolveSchoolAssetPayload(opts: {
   schoolQuery?: string;
   origin?: string;
   type?: "icon" | "og";
-}): Promise<{ buffer: Buffer; contentType: string } | { redirectUrl: string }> {
+  jobId?: string;
+  strict?: boolean;
+}): Promise<{ buffer: Buffer; contentType: string } | { redirectUrl: string } | { notFound: true }> {
   const assetType = opts.type === "og" ? "og" : "icon";
+
+  // 0. If triggered from an APK build job, honor the exact job logo payload stored in RTDB first
+  let jobCandidateUrl = "";
+  const cleanJobId = String(opts.jobId || "").trim();
+  if (cleanJobId && /^[a-zA-Z0-9_-]+$/.test(cleanJobId) && assetType === "icon") {
+    const jobData = await fetchJsonWithTimeout<Record<string, any>>(
+      `${RTDB_BASE_URL}/apk_build_jobs/${encodeURIComponent(cleanJobId)}.json`,
+      2500
+    ).catch(() => null);
+    if (jobData && typeof jobData === "object") {
+      const jobDataUrl = String(jobData.logoDataUrl || "").trim();
+      if (jobDataUrl.startsWith("data:image/")) {
+        const match = jobDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/s);
+        if (match) {
+          return {
+            contentType: match[1],
+            buffer: Buffer.from(match[2], "base64"),
+          };
+        }
+      }
+      const rawJobUrl = String(jobData.logoUrl || jobData.schoolLogoUrl || "").trim();
+      if (rawJobUrl) {
+        jobCandidateUrl = rawJobUrl;
+      }
+    }
+  }
+
   const allSchools = await fetchAllPublicSchools(false);
   const activeSchools = allSchools.filter((s) => s.status !== "ARCHIVED" && s.status !== "DELETED");
   const nonDemo = activeSchools.filter((s) => !isDemoSchoolEntry(s));
@@ -732,7 +775,7 @@ export async function resolveSchoolAssetPayload(opts: {
         (s.websiteConfig?.customSlug || "").toLowerCase() === q
     );
   }
-  if (!school) {
+  if (!school && !opts.strict) {
     school =
       pool.find((s) => s.isDefaultPublicWebsite === true) ||
       pool.find(
@@ -746,20 +789,27 @@ export async function resolveSchoolAssetPayload(opts: {
   }
 
   let candidateUrl =
-    assetType === "og"
+    jobCandidateUrl ||
+    (assetType === "og"
       ? school?.websiteConfig?.heroBannerUrl || school?.logoUrl
-      : school?.logoUrl;
+      : school?.logoUrl || (school?.websiteConfig as any)?.logoUrl);
 
   // If Supabase school metadata lacked a logoUrl, check RTDB schools_profiles directly for the latest uploaded logoUrl
-  if (!candidateUrl && school?.id) {
-    const rtdbLogo = await fetchJsonWithTimeout<string>(
-      `${RTDB_BASE_URL}/schools_profiles/${encodeURIComponent(school.id)}/logoUrl.json`,
-      2000
+  const targetSchoolId = school?.id || (opts.schoolQuery || "").trim();
+  if (!candidateUrl && targetSchoolId) {
+    const rtdbProfile = await fetchJsonWithTimeout<Record<string, any>>(
+      `${RTDB_BASE_URL}/schools_profiles/${encodeURIComponent(targetSchoolId)}.json`,
+      2200
     ).catch(() => null);
-    if (typeof rtdbLogo === "string" && rtdbLogo.trim()) {
-      candidateUrl = rtdbLogo.trim();
+    const rtdbLogo = String(
+      rtdbProfile?.logoUrl || rtdbProfile?.websiteConfig?.logoUrl || ""
+    ).trim();
+    if (rtdbLogo) {
+      candidateUrl = rtdbLogo;
     }
   }
+
+  candidateUrl = normalizeServerAssetCandidateUrl(candidateUrl);
 
   if (candidateUrl && candidateUrl.startsWith("data:image/")) {
     const match = candidateUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/s);
@@ -793,8 +843,12 @@ export async function resolveSchoolAssetPayload(opts: {
   if (candidateUrl && (candidateUrl.startsWith("https://") || candidateUrl.startsWith("http://"))) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      const r = await fetch(candidateUrl, { signal: controller.signal });
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const r = await fetch(candidateUrl, {
+        redirect: "follow",
+        headers: { "User-Agent": "SCHOOL-PLUS-Asset-Resolver/1.0" },
+        signal: controller.signal,
+      });
       clearTimeout(timer);
       if (r.ok) {
         const buf = Buffer.from(await r.arrayBuffer());
@@ -816,6 +870,10 @@ export async function resolveSchoolAssetPayload(opts: {
     } catch {
       // Fall through to local fallback
     }
+  }
+
+  if (opts.strict) {
+    return { notFound: true };
   }
 
   return {

@@ -181,6 +181,10 @@ export const PendingUpiApprovalsPanel: React.FC<PendingUpiApprovalsPanelProps> =
         ),
         url: "/?schoolPortal=1",
         urgent: true,
+        extraData: {
+          monthLabel: proof.monthLabel || proof.month || "",
+          slipType: "FEE_RECEIPT",
+        },
       }).catch(() => {});
 
       const receiverTargets = getAuthorizedUpiPushTargetIds(school);
@@ -245,6 +249,10 @@ export const PendingUpiApprovalsPanel: React.FC<PendingUpiApprovalsPanelProps> =
         ),
         url: "/?schoolPortal=1",
         urgent: true,
+        extraData: {
+          monthLabel: proof.monthLabel || proof.month || "",
+          slipType: "A6_DEMAND_SLIP",
+        },
       }).catch(() => {});
 
       const receiverTargets = getAuthorizedUpiPushTargetIds(school);

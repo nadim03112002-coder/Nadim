@@ -22,7 +22,7 @@ import {
   resolveActiveSchoolBrand,
   selectLaunchBootVideo,
 } from './utils/activeSchoolBrand';
-import { cacheLoadingVideo } from './utils/loadingVideoCache';
+import { cacheLoadingVideo, syncNativeBootBrandingPayload } from './utils/loadingVideoCache';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { setErrorLoggerUser, setErrorLoggerContext, setErrorLoggerModule, logErrorToFirebase, extractFunctionName } from './utils/errorLogger';
 import {
@@ -478,6 +478,11 @@ export function App() {
     }).url;
   });
   const [showBootSplash, setShowBootSplash] = useState<boolean>(() => {
+    try {
+      if ((window as any)?.LifeMakerAndroid?.wasNativeBootSplashPlayed?.()) {
+        return false;
+      }
+    } catch {}
     const b = resolveActiveSchoolBrand();
     return Boolean(
       selectLaunchBootVideo({
@@ -497,7 +502,15 @@ export function App() {
       }).slot;
     })()
   );
-  const bootVideoCompletedRef = useRef<boolean>(false);
+  const bootVideoCompletedRef = useRef<boolean>(
+    (() => {
+      try {
+        return Boolean((window as any)?.LifeMakerAndroid?.wasNativeBootSplashPlayed?.());
+      } catch {
+        return false;
+      }
+    })()
+  );
   const [bootSplashSchoolOverride, setBootSplashSchoolOverride] = useState<SchoolEntity | null>(null);
   const [homeRevealActive, setHomeRevealActive] = useState<boolean>(false);
 
@@ -802,8 +815,8 @@ export function App() {
         }
       } catch {}
 
-      if (targetFirstVideo) void cacheLoadingVideo(targetFirstVideo, targetSchool.id);
-      if (targetRepeatVideo) void cacheLoadingVideo(targetRepeatVideo, targetSchool.id);
+      if (targetFirstVideo) void cacheLoadingVideo(targetFirstVideo, targetSchool.id, null, 'first');
+      if (targetRepeatVideo) void cacheLoadingVideo(targetRepeatVideo, targetSchool.id, null, 'repeat');
 
       if (!options?.skipSplash) {
         bootVideoCompletedRef.current = false;
@@ -927,15 +940,25 @@ export function App() {
     const targetSchoolId = isViewingPublicWebsite
       ? activePublicSchool.id
       : user?.schoolId || activePublicSchool.id;
+    const resolvedSchoolNameForBrand = isViewingPublicWebsite
+      ? activePublicSchool.name
+      : user?.schoolName || activePublicSchool.name;
     persistActiveSchoolBrand({
       id: targetSchoolId,
-      name: isViewingPublicWebsite
-        ? activePublicSchool.name
-        : user?.schoolName || activePublicSchool.name,
+      name: resolvedSchoolNameForBrand,
       tagline: activePublicSchool.tagline || activeCfg?.heroSubheadline || '',
       developerName: activePublicSchool.apkDeveloperName || '',
       loadingVideoUrl: activeFirstVideoUrl,
       loadingRepeatVideoUrl: activeRepeatVideoUrl,
+    });
+    syncNativeBootBrandingPayload({
+      schoolId: targetSchoolId,
+      schoolName: resolvedSchoolNameForBrand,
+      schoolLogoUrl: activePublicSchool.logoUrl || '',
+      developerName: activePublicSchool.apkDeveloperName || '',
+      loadingVideoEnabled: videoEnabled,
+      firstVideoUrl: activeFirstVideoUrl,
+      repeatVideoUrl: activeRepeatVideoUrl,
     });
     try {
       if (!activeFirstVideoUrl && !activeRepeatVideoUrl) {
@@ -943,10 +966,10 @@ export function App() {
       }
     } catch {}
     if (activeFirstVideoUrl) {
-      void cacheLoadingVideo(activeFirstVideoUrl, targetSchoolId);
+      void cacheLoadingVideo(activeFirstVideoUrl, targetSchoolId, null, 'first');
     }
     if (activeRepeatVideoUrl) {
-      void cacheLoadingVideo(activeRepeatVideoUrl, targetSchoolId);
+      void cacheLoadingVideo(activeRepeatVideoUrl, targetSchoolId, null, 'repeat');
     }
     const chosenBoot = selectLaunchBootVideo({
       schoolId: targetSchoolId,
@@ -1596,16 +1619,26 @@ export function App() {
         sp.delete('speakTitle');
         sp.delete('speakBody');
         sp.delete('speakId');
+        const launchNotifType = (sp.get('notifType') || '').trim();
+        sp.delete('notifType');
         const cleanedSearch = sp.toString();
         const cleanedUrl = `${window.location.pathname}${cleanedSearch ? `?${cleanedSearch}` : ''}${window.location.hash}`;
         window.history.replaceState(window.history.state, '', cleanedUrl);
 
-        import('./utils/voiceNotifyEngine').then(({ speakNotification }) => {
-          const dedupeKey = speakId || `launch_${speakTitle}_${speakBody}`;
-          const spoke = speakNotification(speakTitle || 'स्कूल सूचना', speakBody, { dedupeKey, force: true });
+        Promise.all([
+          import('./utils/voiceNotifyEngine'),
+          import('./utils/schoolCallerId'),
+        ]).then(([{ speakNotification }, { formatPrivacySafeFeeNotification }]) => {
+          const safeFee = formatPrivacySafeFeeNotification({
+            type: launchNotifType,
+            title: speakTitle,
+            body: speakBody,
+          });
+          const dedupeKey = speakId || `launch_${safeFee.title}_${safeFee.body}`;
+          const spoke = speakNotification(safeFee.title || 'स्कूल सूचना', safeFee.body, { dedupeKey, force: true });
           if (!spoke) {
             const onFirstGesture = () => {
-              speakNotification(speakTitle || 'स्कूल सूचना', speakBody, { dedupeKey: `${dedupeKey}_tap`, force: true });
+              speakNotification(safeFee.title || 'स्कूल सूचना', safeFee.body, { dedupeKey: `${dedupeKey}_tap`, force: true });
             };
             window.addEventListener('pointerdown', onFirstGesture, { once: true, passive: true });
             window.addEventListener('click', onFirstGesture, { once: true, passive: true });
@@ -1632,9 +1665,17 @@ export function App() {
           String(data.url || '').includes('subTab=teacher') ||
           String(data.url || '').includes('subTab=friend');
         if (!suppressVoice && (data.title || data.body)) {
-          import('./utils/voiceNotifyEngine').then(({ speakNotification }) => {
-            speakNotification(data.title || 'स्कूल सूचना', data.body || '', {
-              dedupeKey: data.id || `tap_${data.title || ''}_${data.body || ''}`,
+          Promise.all([
+            import('./utils/voiceNotifyEngine'),
+            import('./utils/schoolCallerId'),
+          ]).then(([{ speakNotification }, { formatPrivacySafeFeeNotification }]) => {
+            const safeFee = formatPrivacySafeFeeNotification({
+              type: data.notifType,
+              title: data.title,
+              body: data.body,
+            });
+            speakNotification(safeFee.title || 'स्कूल सूचना', safeFee.body || '', {
+              dedupeKey: data.id || `tap_${safeFee.title || ''}_${safeFee.body || ''}`,
             });
           }).catch(() => {});
         }

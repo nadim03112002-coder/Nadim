@@ -279,6 +279,10 @@ export const UpiProofVerificationPopup: React.FC<UpiProofVerificationPopupProps>
         ),
         url: "/?schoolPortal=1",
         urgent: true,
+        extraData: {
+          monthLabel: currentProof.monthLabel || currentProof.month || "",
+          slipType: "FEE_RECEIPT",
+        },
       }).catch(() => {});
 
       const receiverTargets = getAuthorizedUpiPushTargetIds(school);
@@ -344,6 +348,10 @@ export const UpiProofVerificationPopup: React.FC<UpiProofVerificationPopupProps>
         ),
         url: "/?schoolPortal=1",
         urgent: true,
+        extraData: {
+          monthLabel: currentProof.monthLabel || currentProof.month || "",
+          slipType: "A6_DEMAND_SLIP",
+        },
       }).catch(() => {});
 
       const receiverTargets = getAuthorizedUpiPushTargetIds(school);

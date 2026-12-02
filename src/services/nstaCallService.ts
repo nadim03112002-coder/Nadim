@@ -7,6 +7,7 @@ import { sendSchoolPushNotification } from "../utils/schoolPushClient";
 import {
   announceIncomingVoiceCaller,
   isCallerVoiceAnnounceEnabled,
+  markCallVoiceHandled,
   stopIncomingVoiceCallerSpeech,
 } from "../utils/schoolCallerId";
 import type { NstaMessage, NstaThreadType } from "../school-types";
@@ -229,6 +230,7 @@ function startRingtoneLoop(announcement?: {
     const useCallerVoice = Boolean(activeRingAnnouncement && isCallerVoiceAnnounceEnabled());
     if (useCallerVoice && activeRingAnnouncement) {
       playTonePulse(523.25, 659.25, 220, 0.08);
+      markCallVoiceHandled(activeRingAnnouncement.callId);
       announceIncomingVoiceCaller({
         callerName: activeRingAnnouncement.callerName,
         callerRole: formatCallerRoleLabel(activeRingAnnouncement.callerRole),
@@ -248,7 +250,7 @@ function startRingtoneLoop(announcement?: {
   };
 
   ringCycle();
-  const intervalMs = activeRingAnnouncement && isCallerVoiceAnnounceEnabled() ? 4500 : 2400;
+  const intervalMs = activeRingAnnouncement && isCallerVoiceAnnounceEnabled() ? 6500 : 2400;
   toneInterval = setInterval(ringCycle, intervalMs);
 }
 
@@ -1606,7 +1608,7 @@ export async function startDirectCall(params: {
     senderId: currentIdentity.userId,
     senderName: currentIdentity.userName,
     title: `${effectiveCallType === "video" ? "📹 Video Call" : "📞 Voice Call"} • ${callerSchoolLabel}`,
-    body: `${callerSchoolLabel} se ${currentIdentity.userName}${callerRoleLabel ? ` (${callerRoleLabel})` : ""} aapko ${effectiveCallType === "video" ? "Video" : "Voice"} Call kar rahe hain — uthane ke liye tap karein.`,
+    body: `${callerSchoolLabel} से ${currentIdentity.userName}${callerRoleLabel ? ` (${callerRoleLabel})` : ""} आपको ${effectiveCallType === "video" ? "वीडियो कॉल" : "वॉइस कॉल"} कर रहे हैं।`,
     type: "CALL_INCOMING",
     threadType: params.threadContext.threadType,
     voiceSpeak: true,

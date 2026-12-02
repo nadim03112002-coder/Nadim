@@ -465,10 +465,13 @@ export async function handleSchoolApkDownload(opts: {
     }
 
     const contentLen = Number(upstreamRes.headers.get("content-length") || 0) || 0;
-    // Vercel serverless response limit is 4.5MB — redirect cleanly to CDN if APK > 4MB
+    // Vercel serverless response limit is 4.5MB — redirect cleanly to resolved direct CDN binary URL if APK > 4MB
     if (isServerless && contentLen > 4 * 1024 * 1024) {
       try { await upstreamRes.body?.cancel(); } catch {}
-      return res.redirect(302, targetDirectUrl);
+      const resolvedCdnUrl =
+        upstreamRes.url && /^https?:\/\//i.test(upstreamRes.url) ? upstreamRes.url : targetDirectUrl;
+      res.setHeader("Cache-Control", "no-store");
+      return res.redirect(302, resolvedCdnUrl);
     }
 
     if (!isServerless && upstreamRes.body) {

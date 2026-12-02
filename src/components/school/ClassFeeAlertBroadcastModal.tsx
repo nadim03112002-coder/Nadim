@@ -279,6 +279,14 @@ export const ClassFeeAlertBroadcastModal: React.FC<ClassFeeAlertBroadcastModalPr
         type: "MONTHLY_FEE",
         url: `/?schoolPortal=1&schoolTab=fees`,
         urgent: true,
+        extraData: {
+          monthLabel: monthLabel || "",
+          dueDate:
+            Array.isArray(savedSlabs) && savedSlabs[0]?.uptoDay
+              ? `${savedSlabs[0].uptoDay} तारीख तक`
+              : "5 तारीख तक",
+          slipType: "A6_DEMAND_SLIP",
+        },
       });
 
       const broadcastEntry = {

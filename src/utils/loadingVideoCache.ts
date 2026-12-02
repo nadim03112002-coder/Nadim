@@ -82,7 +82,20 @@ function parseFirebaseVaultUrl(rawUrl: string): {
   }
 }
 
-function withVaultTimeout<T>(promise: Promise<T>, ms = 3200): Promise<T> {
+const FIRESTORE_VAULT_TIMEOUT_MS = 4500;
+const FIRESTORE_VAULT_BACKOFF_MS = 30000;
+let firestoreVaultBackoffUntil = 0;
+
+function normalizeVideoMimeType(rawMime?: string | null, urlHint?: string | null): string {
+  const ct = String(rawMime || "").split(";")[0].trim().toLowerCase();
+  if (ct.startsWith("video/")) return ct;
+  const hint = String(urlHint || "").toLowerCase();
+  if (hint.includes(".webm")) return "video/webm";
+  if (hint.includes(".mov")) return "video/quicktime";
+  return "video/mp4";
+}
+
+function withVaultTimeout<T>(promise: Promise<T>, ms = FIRESTORE_VAULT_TIMEOUT_MS): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`Media vault timeout (${ms}ms)`)), ms);
     promise.then(
@@ -110,7 +123,15 @@ async function fetchFirebaseVaultVideoBlob(sourceUrl: string): Promise<Blob | nu
       const cached = await getDocFromCache(dRef);
       if (cached.exists()) return cached;
     } catch {}
-    return await withVaultTimeout(getDoc(dRef), 3200);
+    if (Date.now() < firestoreVaultBackoffUntil) {
+      throw new Error("Firestore vault in cooldown");
+    }
+    try {
+      return await withVaultTimeout(getDoc(dRef), FIRESTORE_VAULT_TIMEOUT_MS);
+    } catch (err) {
+      firestoreVaultBackoffUntil = Date.now() + FIRESTORE_VAULT_BACKOFF_MS;
+      throw err;
+    }
   };
 
   const tryFirestore = async (): Promise<Blob | null> => {
@@ -143,7 +164,10 @@ async function fetchFirebaseVaultVideoBlob(sourceUrl: string): Promise<Blob | nu
 
   const tryRtdb = async (): Promise<Blob | null> => {
     if (!rtdb) return null;
-    const rootSnap = await withVaultTimeout(get(ref(rtdb, `schools/${schoolId}/media_vault/${mediaId}`)), 3200);
+    const rootSnap = await withVaultTimeout(
+      get(ref(rtdb, `schools/${schoolId}/media_vault/${mediaId}`)),
+      FIRESTORE_VAULT_TIMEOUT_MS
+    );
     if (!rootSnap.exists()) return null;
     const val = rootSnap.val() as any;
     const meta = val?.meta || val;
@@ -208,7 +232,7 @@ async function fetchCompleteVideoBlob(sourceUrl: string): Promise<Blob | null> {
     return null;
   }
 
-  const contentType = firstRes.headers.get("content-type") || "video/mp4";
+  const contentType = normalizeVideoMimeType(firstRes.headers.get("content-type"), targetUrl);
   const contentRange = firstRes.headers.get("content-range") || "";
   const firstBuf = await firstRes.arrayBuffer();
 
@@ -259,6 +283,14 @@ async function fetchCompleteVideoBlob(sourceUrl: string): Promise<Blob | null> {
 const extractMediaToken = (url: string): string => {
   const vaultParsed = parseFirebaseVaultUrl(url);
   if (vaultParsed) return `${vaultParsed.scheme}://${vaultParsed.schoolId}/${vaultParsed.mediaId}`;
+  const tgFileMatch = url.match(/[?&]fileId=([^&]+)/i);
+  if (tgFileMatch?.[1]) {
+    try { return `tg_file:${decodeURIComponent(tgFileMatch[1])}`; } catch { return `tg_file:${tgFileMatch[1]}`; }
+  }
+  const tgMediaMatch = url.match(/[?&]mediaId=([^&]+)/i);
+  if (tgMediaMatch?.[1]) {
+    try { return `tg_media:${decodeURIComponent(tgMediaMatch[1])}`; } catch { return `tg_media:${tgMediaMatch[1]}`; }
+  }
   return "";
 };
 
@@ -354,7 +386,8 @@ export async function getCachedLoadingVideoBlobUrl(
 export async function cacheLoadingVideo(
   sourceUrl?: string | null,
   schoolId?: string | null,
-  preloadedBlob?: Blob | null
+  preloadedBlob?: Blob | null,
+  slotHint: "first" | "repeat" = "first"
 ): Promise<boolean> {
   const canonicalUrl = canonicalizeVideoUrl(sourceUrl);
   if (!canonicalUrl) return false;
@@ -385,14 +418,37 @@ export async function cacheLoadingVideo(
         return false;
       }
 
+      const safeMime = normalizeVideoMimeType(blob.type, canonicalUrl);
+      const normalizedBlob = blob.type === safeMime ? blob : new Blob([blob], { type: safeMime });
       const record: CachedLoadingVideoRecord = {
         sourceUrl: canonicalUrl,
-        blob,
-        mimeType: blob.type || "video/mp4",
-        sizeBytes: blob.size,
+        blob: normalizedBlob,
+        mimeType: safeMime,
+        sizeBytes: normalizedBlob.size,
         cachedAt: Date.now(),
       };
+      inMemoryBlobCache.set(canonicalUrl, normalizedBlob);
       await loadingVideoStore.setItem(key, record);
+      try {
+        const nativeBridge = typeof window !== "undefined" ? (window as any).LifeMakerAndroid : null;
+        if (
+          nativeBridge &&
+          typeof nativeBridge.saveNativeBootVideoBase64 === "function" &&
+          (isFirebaseVaultMediaUrl(canonicalUrl) || preloadedBlob instanceof Blob) &&
+          normalizedBlob.size <= 8 * 1024 * 1024
+        ) {
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            try {
+              const resStr = typeof reader.result === "string" ? reader.result : "";
+              if (resStr) {
+                nativeBridge.saveNativeBootVideoBase64(slotHint, resStr, canonicalUrl);
+              }
+            } catch {}
+          };
+          reader.readAsDataURL(normalizedBlob);
+        }
+      } catch {}
       return true;
     } catch (err) {
       console.warn("[loadingVideoCache] Failed caching loading video:", err);
@@ -451,4 +507,87 @@ export async function resolvePlayableLoadingVideoUrl(
 
   void cacheLoadingVideo(canonicalUrl, schoolId);
   return { url: canonicalUrl, isObjectUrl: false };
+}
+
+function resolveAbsoluteMediaUrlForNative(rawUrl?: string | null): string {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return "";
+  if (isFirebaseVaultMediaUrl(clean)) return clean;
+  const resolved = resolveTelegramUrl(clean);
+  if (resolved.startsWith("/") && typeof window !== "undefined" && window.location?.origin) {
+    return `${window.location.origin}${resolved}`;
+  }
+  return resolved;
+}
+
+export function syncNativeBootBrandingPayload(payload: {
+  schoolId?: string | null;
+  schoolName?: string | null;
+  schoolLogoUrl?: string | null;
+  developerName?: string | null;
+  loadingVideoEnabled?: boolean;
+  firstVideoUrl?: string | null;
+  repeatVideoUrl?: string | null;
+}): void {
+  if (typeof window === "undefined") return;
+  try {
+    const bridge = (window as any).LifeMakerAndroid;
+    if (!bridge || typeof bridge.syncNativeBootBranding !== "function") return;
+    bridge.syncNativeBootBranding(
+      JSON.stringify({
+        schoolId: String(payload.schoolId || "").trim(),
+        schoolName: String(payload.schoolName || "").trim(),
+        schoolLogoUrl: resolveAbsoluteMediaUrlForNative(payload.schoolLogoUrl),
+        developerName: payload.developerName === undefined ? undefined : String(payload.developerName || "").trim(),
+        loadingVideoEnabled: payload.loadingVideoEnabled !== false,
+        firstVideoUrl: resolveAbsoluteMediaUrlForNative(payload.firstVideoUrl),
+        repeatVideoUrl: resolveAbsoluteMediaUrlForNative(payload.repeatVideoUrl),
+      })
+    );
+  } catch {}
+}
+
+export function probeVideoPlayability(
+  file: File
+): Promise<{ ok: boolean; duration?: number; error?: string }> {
+  if (typeof document === "undefined" || typeof URL === "undefined") {
+    return Promise.resolve({ ok: true });
+  }
+  return new Promise((resolve) => {
+    const objUrl = URL.createObjectURL(file);
+    const vid = document.createElement("video");
+    let settled = false;
+    const finish = (res: { ok: boolean; duration?: number; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try {
+        vid.removeAttribute("src");
+        vid.load();
+      } catch {}
+      try {
+        URL.revokeObjectURL(objUrl);
+      } catch {}
+      resolve(res);
+    };
+    const timer = window.setTimeout(() => {
+      finish({ ok: true });
+    }, 3500);
+    vid.preload = "metadata";
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.onloadedmetadata = () => {
+      const hasVideoTrack = (vid.videoWidth || 0) > 0 && (vid.videoHeight || 0) > 0;
+      const dur = Number.isFinite(vid.duration) ? vid.duration : undefined;
+      if (!hasVideoTrack) {
+        finish({ ok: false, error: "Audio-only ya unsupported video codec (H.265/HEVC)" });
+      } else {
+        finish({ ok: true, duration: dur });
+      }
+    };
+    vid.onerror = () => {
+      finish({ ok: false, error: "Unsupported video codec (kripya MP4 H.264 upload karein)" });
+    };
+    vid.src = objUrl;
+  });
 }

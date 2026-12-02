@@ -1363,6 +1363,10 @@ export const FeeTagadaCallerPage: React.FC<Props> = ({
             type: "MONTHLY_FEE",
             voiceSpeak: true,
             url: `/?schoolPortal=1&schoolId=${encodeURIComponent(schoolId)}&openFeeReminder=1`,
+            extraData: {
+              dueDate: "5 तारीख तक",
+              slipType: "FEE_REMINDER",
+            },
           }).catch(() => {});
         }
       }

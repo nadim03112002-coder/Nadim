@@ -37,145 +37,156 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
-    <!-- Kept gone so WebView intro video launches cleanly without a competing native splash curtain -->
+    <!-- Native Non-Video School Logo Splash (School Logo prominently on TOP/CENTER, School Name below) -->
     <LinearLayout
         android:id="@+id/splashOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#000000"
+        android:background="#070B14"
         android:gravity="center"
         android:orientation="vertical"
-        android:padding="24dp"
+        android:padding="28dp"
         android:visibility="gone">
 
-        <LinearLayout
-            android:id="@+id/splashWordmarkRow"
+        <Space
+            android:layout_width="1dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <FrameLayout
+            android:id="@+id/splashLogoCard"
+            android:layout_width="156dp"
+            android:layout_height="156dp"
+            android:background="@drawable/splash_school_logo_card_bg"
+            android:elevation="10dp"
+            android:padding="14dp">
+
+            <ImageView
+                android:id="@+id/splashLogoImage"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@string/app_name"
+                android:scaleType="fitCenter"
+                android:src="@drawable/splash_logo" />
+
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/splashSchoolTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:layout_marginTop="24dp"
+            android:gravity="center"
+            android:letterSpacing="0.03"
+            android:maxLines="2"
+            android:text="@string/app_name"
+            android:textColor="@color/white"
+            android:textSize="23sp"
+            android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/splashLetterS"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:alpha="0"
-                android:paddingHorizontal="2dp"
-                android:text="S"
-                android:textColor="@color/white"
-                android:textSize="38sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/splashLetterC"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:alpha="0"
-                android:paddingHorizontal="2dp"
-                android:text="C"
-                android:textColor="@color/white"
-                android:textSize="38sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/splashLetterH"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:alpha="0"
-                android:paddingHorizontal="2dp"
-                android:text="H"
-                android:textColor="@color/white"
-                android:textSize="38sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/splashLetterO1"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:alpha="0"
-                android:paddingHorizontal="2dp"
-                android:text="O"
-                android:textColor="@color/white"
-                android:textSize="38sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/splashLetterO2"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:alpha="0"
-                android:paddingHorizontal="2dp"
-                android:text="O"
-                android:textColor="@color/white"
-                android:textSize="38sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/splashLetterL"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:alpha="0"
-                android:paddingHorizontal="2dp"
-                android:text="L"
-                android:textColor="#7DD3FC"
-                android:textSize="38sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/splashLetterPlus"
-                android:layout_width="42dp"
-                android:layout_height="42dp"
-                android:layout_marginStart="6dp"
-                android:alpha="0"
-                android:background="@drawable/splash_logo_card_bg"
-                android:backgroundTint="@color/brand_accent"
-                android:gravity="center"
-                android:text="+"
-                android:textColor="@color/brand_primary"
-                android:textSize="28sp"
-                android:textStyle="bold" />
-
-        </LinearLayout>
+        <View
+            android:layout_width="64dp"
+            android:layout_height="2dp"
+            android:layout_marginTop="12dp"
+            android:background="#B3F59E0B" />
 
         <TextView
             android:id="@+id/splashSubtitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:letterSpacing="0.16"
-            android:text="SMART SCHOOL ERP · LEARN · GROW"
-            android:textColor="#7DD3FC"
+            android:gravity="center"
+            android:letterSpacing="0.14"
+            android:text="OFFICIAL DIGITAL CAMPUS"
+            android:textColor="#94A3B8"
             android:textSize="11sp"
             android:textStyle="bold" />
 
-        <ImageView
-            android:id="@+id/splashLogoImage"
-            android:layout_width="132dp"
-            android:layout_height="132dp"
-            android:layout_marginTop="22dp"
-            android:contentDescription="@string/app_name"
-            android:src="@drawable/splash_logo" />
+        <Space
+            android:layout_width="1dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
 
-        <ProgressBar
-            style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="172dp"
-            android:layout_height="6dp"
-            android:layout_marginTop="26dp"
-            android:indeterminate="true"
-            android:indeterminateTint="@color/brand_accent" />
-
-        <TextView
-            android:id="@+id/splashDeveloperCredit"
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="22dp"
-            android:letterSpacing="0.18"
-            android:text="DEVELOPED BY NADIM ANWAR"
-            android:textColor="#FCD34D"
-            android:textSize="11sp"
-            android:textStyle="bold" />
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Opening app..."
+                android:textColor="#94A3B8"
+                android:textSize="11sp" />
+
+            <ProgressBar
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="164dp"
+                android:layout_height="5dp"
+                android:layout_marginTop="8dp"
+                android:indeterminate="true"
+                android:indeterminateTint="@color/brand_accent" />
+
+            <TextView
+                android:id="@+id/splashDeveloperCredit"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:letterSpacing="0.18"
+                android:text="DEVELOPED BY NADIM ANWAR"
+                android:textColor="#FCD34D"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+        </LinearLayout>
 
     </LinearLayout>
+
+    <!-- Native Full-Screen OLED Black Boot Video Splash (100% reliable local MP4 playback, zero WebView/blob bugs) -->
+    <FrameLayout
+        android:id="@+id/nativeBootVideoContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone">
+
+        <VideoView
+            android:id="@+id/nativeBootVideoView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="center" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="26dp"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Opening app..."
+                android:textColor="#B3FFFFFF"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <ProgressBar
+                android:id="@+id/nativeBootVideoProgress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="156dp"
+                android:layout_height="4dp"
+                android:layout_marginTop="7dp"
+                android:indeterminate="true"
+                android:indeterminateTint="#FBBF24" />
+
+        </LinearLayout>
+
+    </FrameLayout>
 
     <LinearLayout
         android:id="@+id/offlineOverlay"

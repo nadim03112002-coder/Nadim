@@ -21,7 +21,10 @@ import {
   getSchoolApkAbsoluteUrl,
   getSchoolApkQueryKey,
   getSchoolDirectApkDownloadPath,
+  getSchoolNativeSafeApkHref,
   hasCustomNativeApkConfigured,
+  isAndroidNativeWebView,
+  triggerAndroidApkDownloadHandoff,
 } from "../../utils/schoolApkUtils";
 
 interface SchoolApkInfoResponse {
@@ -129,6 +132,12 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
     school.apkUpdateNotes ||
     `Full Native Android App: Parent Call Screening, Live Bus GPS, Hindi Voice Alerts, Fee Passbook & Marksheets for ${school.name}.`;
 
+  const nativeWebView = isAndroidNativeWebView();
+  const effectiveAnchorHref = useMemo(
+    () => getSchoolNativeSafeApkHref(school, downloadPath, isStoreLink),
+    [school, downloadPath, isStoreLink]
+  );
+
   const handleTriggerApkDownload = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (!isNativeApkAvailable) {
       e.preventDefault();
@@ -142,6 +151,12 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
     }
     setDownloadStarted(true);
     setShowInstallGuide(true);
+    if (nativeWebView) {
+      e.preventDefault();
+      triggerAndroidApkDownloadHandoff(downloadPath, school);
+      toast.success(`Chrome me ${fileName} download start ho raha hai — Phone ke Downloads / Files folder me save hoga!`);
+      return;
+    }
     toast.success(`Downloading ${fileName} — Mobile ke Downloads / Files folder me dikhega!`);
   };
 
@@ -240,8 +255,8 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
                 {/* Primary Download & Share Actions */}
                 <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 pt-1">
                   <a
-                    href={downloadPath}
-                    download={isStoreLink ? undefined : fileName}
+                    href={effectiveAnchorHref}
+                    download={isStoreLink || nativeWebView ? undefined : fileName}
                     onClick={handleTriggerApkDownload}
                     className="min-h-[46px] px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 font-black text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition cursor-pointer"
                   >

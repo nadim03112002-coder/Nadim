@@ -197,13 +197,12 @@ class LifeMakerMessagingService : FirebaseMessagingService() {
                 if (title.contains("video", ignoreCase = true) || body.contains("video", ignoreCase = true)) "video" else "voice"
             }
             if (!voiceExplicitlyOff && AppPrefs.isCallerVoiceAnnounceEnabled(applicationContext)) {
-                val speechText = if (isNstaCall) {
-                    val roleTag = if (callerRole.isNotBlank()) " ($callerRole)" else ""
-                    val modeTag = if (callType == "video") "video call" else "voice call"
-                    "Dhyan dein, $schoolName se $callerName$roleTag aapko $modeTag kar rahe hain."
-                } else {
-                    "$title. $body"
-                }
+                val speechText = VoiceAnnouncer.buildNstaIncomingCallSpeech(
+                    schoolName = schoolName,
+                    callerName = callerName,
+                    callerRole = callerRole,
+                    callType = if (isNstaCall) callType else "sim"
+                )
                 VoiceAnnouncer.speakIncomingCall(
                     context = applicationContext,
                     rawText = speechText,
@@ -258,11 +257,22 @@ class LifeMakerMessagingService : FirebaseMessagingService() {
                 targetUrl.orEmpty().contains("subTab=teacher") ||
                 targetUrl.orEmpty().contains("subTab=friend")
 
+            val (safeTitle, safeBody) = AppPrefs.formatPrivacySafeFeeNotification(
+                context = applicationContext,
+                type = notifType,
+                title = title,
+                body = body,
+                monthLabel = data["monthLabel"].orEmpty(),
+                dueDate = data["dueDate"].orEmpty(),
+                slipType = data["slipType"].orEmpty(),
+                audience = data["audience"].orEmpty(),
+                userId = data["userId"].orEmpty()
+            )
             if (!suppressVoice) {
                 VoiceAnnouncer.speak(
                     context = applicationContext,
-                    title = title,
-                    body = body,
+                    title = safeTitle,
+                    body = safeBody,
                     dedupeKey = msgId
                 )
             }
@@ -270,8 +280,8 @@ class LifeMakerMessagingService : FirebaseMessagingService() {
             NotificationHelper.showVoiceNotification(
                 context = applicationContext,
                 notifKey = msgId,
-                title = title,
-                body = body,
+                title = safeTitle,
+                body = safeBody,
                 deepLinkUrl = targetUrl
             )
         }
