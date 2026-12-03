@@ -2,16 +2,17 @@ import React, { useState, useEffect } from "react";
 import { toast } from "sonner";
 import {
   getStudents, saveExam, getExams, deleteExam, generateId,
-  getSubjects, saveSubject
+  getSubjects, saveSubject, getSchool
 } from "../../school-firebase";
 import type { SchoolStudent, ExamEntry, SchoolSubject } from "../../school-types";
 import {
   Plus, Trash2, Save, ChevronLeft, BookOpen, Download, BarChart2,
   CheckCircle2, Sparkles, Filter, Layers, FileSpreadsheet, X, Search,
-  Calendar, Award, AlertCircle, Lock
+  Calendar, Award, AlertCircle, Lock, Send, Loader2
 } from "lucide-react";
 import { detectClassWing } from "./MarksheetGenerator";
 import { isSubjectAllowedForTeacher } from "../../utils/schoolRolePermissions";
+import { publishClassResultNotifications } from "../../utils/schoolAutomationEngine";
 
 function getTotalGrade(pct: number) {
   if (pct >= 91) return "A+";
@@ -79,6 +80,29 @@ export const MarksManager: React.FC<Props> = ({
   const [exams, setExams] = useState<ExamEntry[]>([]);
   const [subjects, setSubjects] = useState<SchoolSubject[]>(initialSubjects);
   const [view, setView] = useState<"list" | "new" | "entry" | "totals" | "master_sheet">("list");
+  const [publishingResult, setPublishingResult] = useState(false);
+
+  const handlePublishClassResult = async (examTitle?: string) => {
+    const resolvedTitle = examTitle || masterExamName || exams[0]?.examName || "Examination Result";
+    setPublishingResult(true);
+    try {
+      const sch = await getSchool(schoolId).catch(() => null);
+      const res = await publishClassResultNotifications({
+        schoolId,
+        schoolName: sch?.name || "School",
+        classId,
+        className,
+        examName: resolvedTitle,
+        students,
+        publishedBy: teacherId,
+      });
+      toast.success(`Result publish ho gaya! ${res.notified} students ko NSTA + Push notification bhej diya gaya.`);
+    } catch {
+      toast.error("Result publish notification bhejne me error aaya.");
+    } finally {
+      setPublishingResult(false);
+    }
+  };
   const [selectedExam, setSelectedExam] = useState<ExamEntry | null>(null);
   const [termFilter, setTermFilter] = useState<string>("all");
   const [subjectFilter, setSubjectFilter] = useState<string>("all");
@@ -891,6 +915,17 @@ export const MarksManager: React.FC<Props> = ({
               >
                 <Save className="w-4 h-4" />
                 <span>{saving ? "Saving All..." : "💾 Save All Subjects Marks"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handlePublishClassResult(masterExamName)}
+                disabled={publishingResult || students.length === 0}
+                className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-sm active:scale-95 transition cursor-pointer"
+                title="Parents ko result published Push + NSTA notification bhejein"
+              >
+                {publishingResult ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                <span>{publishingResult ? "Publishing..." : "Publish & Notify"}</span>
               </button>
             </div>
           </div>

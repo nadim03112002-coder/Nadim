@@ -3,14 +3,22 @@ package app.lifemaker.school
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.Base64
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+
+data class BootVideoCandidate(
+    val uri: Uri,
+    val slot: String,
+    val isBundled: Boolean
+)
 
 object BootMediaCacheHelper {
     private const val FILE_FIRST_VIDEO = "boot_video_first.mp4"
@@ -30,29 +38,112 @@ object BootMediaCacheHelper {
     fun getSchoolLogoFile(context: Context): File =
         File(context.applicationContext.filesDir, FILE_SCHOOL_LOGO)
 
-    fun resolvePlayableBootVideoFile(context: Context): Pair<File, String>? {
+    private fun getBundledRawResId(context: Context, slot: String): Int {
+        val ctx = context.applicationContext
+        val resName = if (slot == "repeat") "boot_video_repeat" else "boot_video_first"
+        val byPkg = try {
+            ctx.resources.getIdentifier(resName, "raw", ctx.packageName)
+        } catch (_: Exception) {
+            0
+        }
+        if (byPkg != 0) return byPkg
+        return try {
+            ctx.resources.getIdentifier(resName, "raw", "app.lifemaker.school")
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun bundledResourceUri(context: Context, resId: Int): Uri {
+        val ctx = context.applicationContext
+        return Uri.parse("android.resource://${ctx.packageName}/$resId")
+    }
+
+    private fun extractVideoSourceToken(rawUrl: String?): String {
+        val clean = rawUrl?.trim().orEmpty()
+        if (clean.isEmpty()) return ""
+        val lower = clean.lowercase(Locale.US)
+        if (lower.startsWith("fbmedia://") || lower.startsWith("rtdbmedia://")) {
+            return lower.trimEnd('/')
+        }
+        return try {
+            val uri = Uri.parse(clean)
+            val mediaId = uri.getQueryParameter("mediaId")?.trim().orEmpty()
+            if (mediaId.isNotEmpty()) return "media:$mediaId"
+            val fileId = uri.getQueryParameter("fileId")?.trim().orEmpty()
+            if (fileId.isNotEmpty()) return "file:$fileId"
+            val idParam = uri.getQueryParameter("id")?.trim().orEmpty()
+            if (idParam.isNotEmpty() && lower.contains("drive.google.com")) return "drive:$idParam"
+            clean.trimEnd('/').lowercase(Locale.US)
+        } catch (_: Exception) {
+            clean.trimEnd('/').lowercase(Locale.US)
+        }
+    }
+
+    fun isSameVideoSource(a: String?, b: String?): Boolean {
+        val cleanA = a?.trim().orEmpty()
+        val cleanB = b?.trim().orEmpty()
+        if (cleanA.isEmpty() || cleanB.isEmpty()) return false
+        if (cleanA.equals(cleanB, ignoreCase = true)) return true
+        val tokenA = extractVideoSourceToken(cleanA)
+        val tokenB = extractVideoSourceToken(cleanB)
+        return tokenA.isNotEmpty() && tokenA == tokenB
+    }
+
+    fun resolvePlayableBootVideoCandidate(context: Context): BootVideoCandidate? {
         val ctx = context.applicationContext
         if (!AppPrefs.isNativeBootVideoEnabled(ctx)) return null
 
         val firstFile = getFirstVideoFile(ctx)
         val repeatFile = getRepeatVideoFile(ctx)
-        val firstValid = isValidVideoFile(firstFile) && AppPrefs.getNativeBootFirstVideoUrl(ctx).isNotEmpty()
-        val repeatValid = isValidVideoFile(repeatFile) && AppPrefs.getNativeBootRepeatVideoUrl(ctx).isNotEmpty()
+        val firstUrl = AppPrefs.getNativeBootFirstVideoUrl(ctx)
+        val repeatUrl = AppPrefs.getNativeBootRepeatVideoUrl(ctx)
+        val bundledFirstRef = BuildConfig.BUNDLED_FIRST_VIDEO_URL.trim()
+        val bundledRepeatRef = BuildConfig.BUNDLED_REPEAT_VIDEO_URL.trim()
+
+        val firstResId = getBundledRawResId(ctx, "first")
+        val repeatResId = getBundledRawResId(ctx, "repeat")
         val seenFirst = AppPrefs.hasSeenNativeFirstBootVideo(ctx)
 
-        return if (!seenFirst) {
-            when {
-                firstValid -> Pair(firstFile, "first")
-                repeatValid -> Pair(repeatFile, "repeat")
-                else -> null
-            }
-        } else {
-            when {
-                repeatValid -> Pair(repeatFile, "repeat")
-                firstValid -> Pair(firstFile, "first")
-                else -> null
-            }
+        val firstCandidate: BootVideoCandidate? = when {
+            firstUrl.isNotEmpty() && !isSameVideoSource(firstUrl, bundledFirstRef) && isValidVideoFile(firstFile) ->
+                BootVideoCandidate(Uri.fromFile(firstFile), "first", isBundled = false)
+            firstResId != 0 && (firstUrl.isEmpty() || isSameVideoSource(firstUrl, bundledFirstRef)) ->
+                BootVideoCandidate(bundledResourceUri(ctx, firstResId), "first", isBundled = true)
+            isValidVideoFile(firstFile) && firstUrl.isNotEmpty() ->
+                BootVideoCandidate(Uri.fromFile(firstFile), "first", isBundled = false)
+            firstResId != 0 ->
+                BootVideoCandidate(bundledResourceUri(ctx, firstResId), "first", isBundled = true)
+            else -> null
         }
+
+        val repeatCandidate: BootVideoCandidate? = when {
+            repeatUrl.isNotEmpty() &&
+                !isSameVideoSource(repeatUrl, bundledRepeatRef) &&
+                !isSameVideoSource(repeatUrl, bundledFirstRef) &&
+                isValidVideoFile(repeatFile) ->
+                BootVideoCandidate(Uri.fromFile(repeatFile), "repeat", isBundled = false)
+            repeatResId != 0 && (repeatUrl.isEmpty() || isSameVideoSource(repeatUrl, bundledRepeatRef)) ->
+                BootVideoCandidate(bundledResourceUri(ctx, repeatResId), "repeat", isBundled = true)
+            isValidVideoFile(repeatFile) && repeatUrl.isNotEmpty() ->
+                BootVideoCandidate(Uri.fromFile(repeatFile), "repeat", isBundled = false)
+            repeatUrl.isNotEmpty() && isSameVideoSource(repeatUrl, bundledFirstRef) && firstResId != 0 ->
+                BootVideoCandidate(bundledResourceUri(ctx, firstResId), "repeat", isBundled = true)
+            else -> null
+        }
+
+        return if (!seenFirst) {
+            firstCandidate ?: repeatCandidate
+        } else {
+            repeatCandidate ?: firstCandidate
+        }
+    }
+
+    fun resolvePlayableBootVideoFile(context: Context): Pair<File, String>? {
+        val candidate = resolvePlayableBootVideoCandidate(context) ?: return null
+        if (candidate.isBundled || candidate.uri.scheme != "file") return null
+        val path = candidate.uri.path ?: return null
+        return Pair(File(path), candidate.slot)
     }
 
     fun loadCachedSchoolLogoBitmap(context: Context): Bitmap? {
@@ -112,6 +203,11 @@ object BootMediaCacheHelper {
             val firstRaw = obj.optString("firstVideoUrl", "").trim()
             val repeatRaw = obj.optString("repeatVideoUrl", "").trim()
 
+            val bundledFirstRef = BuildConfig.BUNDLED_FIRST_VIDEO_URL.trim()
+            val bundledRepeatRef = BuildConfig.BUNDLED_REPEAT_VIDEO_URL.trim()
+            val hasBundledFirst = getBundledRawResId(ctx, "first") != 0
+            val hasBundledRepeat = getBundledRawResId(ctx, "repeat") != 0
+
             val prevFirstUrl = AppPrefs.getNativeBootFirstVideoUrl(ctx)
             val prevRepeatUrl = AppPrefs.getNativeBootRepeatVideoUrl(ctx)
             val prevLogoUrl = AppPrefs.getCachedSchoolLogoUrl(ctx)
@@ -128,35 +224,51 @@ object BootMediaCacheHelper {
                 logoUrl = logoUrlRaw,
                 developerName = if (obj.has("developerName")) devName else null
             )
-            AppPrefs.setNativeBootVideoEnabled(ctx, videoEnabled)
+            // Turn off boot video if Admin disabled it OR cleared both URLs in web portal
+            val effectiveEnabled = videoEnabled && (firstRaw.isNotEmpty() || repeatRaw.isNotEmpty())
+            AppPrefs.setNativeBootVideoEnabled(ctx, effectiveEnabled)
 
             val firstFile = getFirstVideoFile(ctx)
             val repeatFile = getRepeatVideoFile(ctx)
             val logoFile = getSchoolLogoFile(ctx)
 
-            if (!videoEnabled || firstRaw.isEmpty()) {
+            if (!effectiveEnabled || firstRaw.isEmpty()) {
                 AppPrefs.setNativeBootFirstVideoUrl(ctx, "")
                 if (firstFile.exists()) firstFile.delete()
             } else {
                 AppPrefs.setNativeBootFirstVideoUrl(ctx, firstRaw)
-                val absFirst = resolveAbsoluteUrl(firstRaw)
-                if (absFirst.isNotEmpty() && (prevFirstUrl != firstRaw || !isValidVideoFile(firstFile))) {
-                    enqueueDownload(absFirst, firstFile, isVideo = true)
+                val matchesBundledFirst = hasBundledFirst && isSameVideoSource(firstRaw, bundledFirstRef)
+                if (matchesBundledFirst) {
+                    // Already bundled inside APK res/raw/boot_video_first.mp4 — skip network download
+                    if (firstFile.exists()) firstFile.delete()
+                } else {
+                    val absFirst = resolveAbsoluteUrl(firstRaw)
+                    if (absFirst.isNotEmpty() && (!isSameVideoSource(prevFirstUrl, firstRaw) || !isValidVideoFile(firstFile))) {
+                        enqueueDownload(absFirst, firstFile, isVideo = true)
+                    }
                 }
             }
 
-            if (!videoEnabled || repeatRaw.isEmpty()) {
+            if (!effectiveEnabled || repeatRaw.isEmpty()) {
                 AppPrefs.setNativeBootRepeatVideoUrl(ctx, "")
                 if (repeatFile.exists()) repeatFile.delete()
             } else {
                 AppPrefs.setNativeBootRepeatVideoUrl(ctx, repeatRaw)
-                val absRepeat = resolveAbsoluteUrl(repeatRaw)
-                if (absRepeat.isNotEmpty() && (prevRepeatUrl != repeatRaw || !isValidVideoFile(repeatFile))) {
-                    enqueueDownload(absRepeat, repeatFile, isVideo = true)
+                val matchesBundledRepeat =
+                    (hasBundledRepeat && isSameVideoSource(repeatRaw, bundledRepeatRef)) ||
+                    (hasBundledFirst && isSameVideoSource(repeatRaw, bundledFirstRef))
+                if (matchesBundledRepeat) {
+                    // Already bundled inside APK res/raw — skip network download
+                    if (repeatFile.exists()) repeatFile.delete()
+                } else {
+                    val absRepeat = resolveAbsoluteUrl(repeatRaw)
+                    if (absRepeat.isNotEmpty() && (!isSameVideoSource(prevRepeatUrl, repeatRaw) || !isValidVideoFile(repeatFile))) {
+                        enqueueDownload(absRepeat, repeatFile, isVideo = true)
+                    }
                 }
             }
 
-            val lowerLogo = logoUrlRaw.lowercase()
+            val lowerLogo = logoUrlRaw.lowercase(Locale.US)
             val isDefaultPlatformLogo =
                 lowerLogo.isEmpty() ||
                 lowerLogo.contains("schoolplus-splash-logo") ||

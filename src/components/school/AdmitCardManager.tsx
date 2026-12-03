@@ -4,13 +4,14 @@ import QRCode from "react-qr-code";
 import { resolveSchoolSignatory, type School, type SchoolClass, type SchoolStudent, type SchoolSession } from "../../school-types";
 import {
   FileText, Printer, ChevronLeft, Plus, Trash2, Calendar, Clock,
-  CheckSquare, Square, Award, AlertCircle, Building2, Layers, Edit3, User, Shield, Sparkles, UserPlus, PenTool, Palette, Download, Loader2
+  CheckSquare, Square, Award, AlertCircle, Building2, Layers, Edit3, User, Shield, Sparkles, UserPlus, PenTool, Palette, Download, Loader2, Save, Bell
 } from "lucide-react";
 import { toast } from "sonner";
 import { SchoolHeaderEditorModal, type SchoolHeaderDetails } from "./SchoolHeaderEditorModal";
 import { QuickAddStudentModal } from "./QuickAddStudentModal";
 import { TeacherSignatureModal } from "./TeacherSignatureModal";
-import { updateSchool } from "../../school-firebase";
+import { getPublishedAdmitSchedule, savePublishedAdmitSchedule, updateSchool } from "../../school-firebase";
+import { runSchoolAutomationRuleClient } from "../../utils/schoolAutomationEngine";
 import { cleanLogoUrl, isAppLogo, getSavedSchoolLogo, getVisibleSchoolRegNo, formatAcademicSession } from "./feeReceiptUtils";
 import { buildAdmitCardQrUrl } from "../../utils/qrVerifyUrl";
 import { DocumentTemplateStudioModal } from "./DocumentTemplateStudioModal";
@@ -33,6 +34,11 @@ export interface TimetableItem {
   date: string;
   time: string;
   room?: string;
+  sitting?: "1st" | "2nd" | "both";
+  reportingTime?: string;
+  secondSubject?: string;
+  secondTime?: string;
+  secondReportingTime?: string;
 }
 
 export const AdmitCardManager: React.FC<Props> = ({
@@ -160,12 +166,88 @@ export const AdmitCardManager: React.FC<Props> = ({
 
   // Timetable Rows (Fully Editable)
   const [timetable, setTimetable] = useState<TimetableItem[]>([
-    { id: "tt_1", subject: "Mathematics", date: "2026-11-10", time: "09:30 AM - 12:30 PM", room: "Hall A" },
-    { id: "tt_2", subject: "General Science", date: "2026-11-12", time: "09:30 AM - 12:30 PM", room: "Hall A" },
-    { id: "tt_3", subject: "Social Science", date: "2026-11-15", time: "09:30 AM - 12:30 PM", room: "Hall B" },
-    { id: "tt_4", subject: "English Language & Lit.", date: "2026-11-18", time: "09:30 AM - 12:30 PM", room: "Hall B" },
-    { id: "tt_5", subject: "Hindi / Regional Lang.", date: "2026-11-21", time: "09:30 AM - 12:30 PM", room: "Hall A" },
+    { id: "tt_1", subject: "Mathematics", date: "2026-11-10", time: "09:30 AM - 12:30 PM", room: "Hall A", sitting: "1st", reportingTime: "09:00 AM" },
+    { id: "tt_2", subject: "General Science", date: "2026-11-12", time: "09:30 AM - 12:30 PM", room: "Hall A", sitting: "1st", reportingTime: "09:00 AM" },
+    { id: "tt_3", subject: "Social Science", date: "2026-11-15", time: "09:30 AM - 12:30 PM", room: "Hall B", sitting: "1st", reportingTime: "09:00 AM" },
+    { id: "tt_4", subject: "English Language & Lit.", date: "2026-11-18", time: "09:30 AM - 12:30 PM", room: "Hall B", sitting: "1st", reportingTime: "09:00 AM" },
+    { id: "tt_5", subject: "Hindi / Regional Lang.", date: "2026-11-21", time: "09:30 AM - 12:30 PM", room: "Hall A", sitting: "1st", reportingTime: "09:00 AM" },
   ]);
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [sendingExamAlert, setSendingExamAlert] = useState(false);
+  const [lastPublishedAt, setLastPublishedAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!school?.id || !selectedClassId) return;
+    let active = true;
+    getPublishedAdmitSchedule(school.id, selectedClassId)
+      .then((saved) => {
+        if (!active || !saved) {
+          if (active) setLastPublishedAt(null);
+          return;
+        }
+        if (saved.examName) setExamName(saved.examName);
+        if (saved.sessionName) setSessionName(saved.sessionName);
+        if (saved.centerName) setCenterName(saved.centerName);
+        if (Array.isArray(saved.timetable) && saved.timetable.length > 0) {
+          setTimetable(saved.timetable as TimetableItem[]);
+        }
+        setLastPublishedAt(saved.updatedAt || null);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [school?.id, selectedClassId]);
+
+  const handleSavePublishSchedule = async () => {
+    if (!school?.id || !selectedClassId) {
+      toast.error("Please select a class first.");
+      return;
+    }
+    setSavingSchedule(true);
+    try {
+      const saved = await savePublishedAdmitSchedule({
+        id: selectedClassId,
+        schoolId: school.id,
+        classId: selectedClassId,
+        className: currentClass?.name || candidateClass || "Class",
+        examName: examName.trim() || "Examination",
+        sessionName: sessionName.trim() || "2026-27",
+        centerName: centerName.trim(),
+        timetable,
+        updatedAt: new Date().toISOString(),
+        publishedBy: schoolDetails.principalName || "Admin",
+      });
+      setLastPublishedAt(saved.updatedAt);
+      toast.success("Admit Card Timetable & Sitting Schedule cloud par save ho gaya! Shaam ko 6:00 PM auto reminder isi hisab se jayega.");
+    } catch {
+      toast.error("Exam schedule save karne me samasya aayi.");
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  const handleSendTomorrowExamReminder = async () => {
+    if (!school?.id) return;
+    setSendingExamAlert(true);
+    try {
+      await handleSavePublishSchedule();
+      const res = await runSchoolAutomationRuleClient({
+        schoolId: school.id,
+        ruleKey: "admitExamReminder",
+        force: true,
+      });
+      if (res.sentCount > 0) {
+        toast.success(`Kal ke exam ka sitting reminder bhej diya gaya: ${res.summary}`);
+      } else {
+        toast.info(res.summary || "Kal ki date par koi paper set nahi hai.");
+      }
+    } catch {
+      toast.error("Reminder bhejne me error aaya.");
+    } finally {
+      setSendingExamAlert(false);
+    }
+  };
 
   // Load Exam Presets
   const loadTimetablePreset = (presetType: "class10" | "class12sci" | "class12com" | "midterm" | "termend") => {
@@ -240,7 +322,7 @@ export const AdmitCardManager: React.FC<Props> = ({
     const newId = "tt_" + Date.now();
     setTimetable(prev => [
       ...prev,
-      { id: newId, subject: "New Subject", date: "2026-11-25", time: "09:30 AM - 12:30 PM", room: "Hall A" }
+      { id: newId, subject: "New Subject", date: "2026-11-25", time: "09:30 AM - 12:30 PM", room: "Hall A", sitting: "1st", reportingTime: "09:00 AM" }
     ]);
   };
 
@@ -473,31 +555,46 @@ export const AdmitCardManager: React.FC<Props> = ({
                   <tr>
                     <th className="p-1.5 border-r w-9 text-center" style={{ borderColor: isLightHdr ? "#e2e8f0" : "rgba(255,255,255,0.22)" }}>#</th>
                     <th className="p-1.5 border-r" style={{ borderColor: isLightHdr ? "#e2e8f0" : "rgba(255,255,255,0.22)" }}>Subject Name</th>
-                    <th className="p-1.5 border-r w-28" style={{ borderColor: isLightHdr ? "#e2e8f0" : "rgba(255,255,255,0.22)" }}>Exam Date</th>
+                    <th className="p-1.5 border-r w-24" style={{ borderColor: isLightHdr ? "#e2e8f0" : "rgba(255,255,255,0.22)" }}>Exam Date</th>
+                    <th className="p-1.5 border-r w-24" style={{ borderColor: isLightHdr ? "#e2e8f0" : "rgba(255,255,255,0.22)" }}>Sitting</th>
                     <th className="p-1.5 border-r w-40" style={{ borderColor: isLightHdr ? "#e2e8f0" : "rgba(255,255,255,0.22)" }}>Exam Timing</th>
                     <th className="p-1.5 w-20">Room</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {timetable.map((row, idx) => (
-                    <tr
-                      key={row.id}
-                      style={{
-                        backgroundColor:
-                          mode === "striped" && idx % 2 === 1
-                            ? admitColors.surfaceTint
-                            : idx % 2 === 0
-                            ? "#ffffff"
-                            : "#f8fafc",
-                      }}
-                    >
-                      <td className="p-1.5 font-bold text-slate-500 border-r border-slate-200 text-center tabular-nums">{idx + 1}</td>
-                      <td className="p-1.5 font-black text-slate-900 border-r border-slate-200">{row.subject}</td>
-                      <td className="p-1.5 font-bold text-slate-700 border-r border-slate-200 tabular-nums">{row.date}</td>
-                      <td className="p-1.5 font-semibold text-slate-700 border-r border-slate-200 tabular-nums">{row.time}</td>
-                      <td className="p-1.5 font-bold text-slate-700">{row.room || "Room 1"}</td>
-                    </tr>
-                  ))}
+                  {timetable.map((row, idx) => {
+                    const sitLabel = row.sitting === "both" ? "1st + 2nd Sitting" : row.sitting === "2nd" ? "2nd Sitting" : "1st Sitting";
+                    return (
+                      <tr
+                        key={row.id}
+                        style={{
+                          backgroundColor:
+                            mode === "striped" && idx % 2 === 1
+                              ? admitColors.surfaceTint
+                              : idx % 2 === 0
+                              ? "#ffffff"
+                              : "#f8fafc",
+                        }}
+                      >
+                        <td className="p-1.5 font-bold text-slate-500 border-r border-slate-200 text-center tabular-nums">{idx + 1}</td>
+                        <td className="p-1.5 font-black text-slate-900 border-r border-slate-200">
+                          <div>{row.subject}</div>
+                          {row.sitting === "both" && row.secondSubject && (
+                            <div className="text-[10px] font-bold text-indigo-700 mt-0.5">2nd: {row.secondSubject}</div>
+                          )}
+                        </td>
+                        <td className="p-1.5 font-bold text-slate-700 border-r border-slate-200 tabular-nums">{row.date}</td>
+                        <td className="p-1.5 font-bold text-slate-700 border-r border-slate-200">{sitLabel}</td>
+                        <td className="p-1.5 font-semibold text-slate-700 border-r border-slate-200 tabular-nums">
+                          <div>{row.time}</div>
+                          {row.sitting === "both" && row.secondTime && (
+                            <div className="text-[10px] text-slate-600 mt-0.5">{row.secondTime}</div>
+                          )}
+                        </td>
+                        <td className="p-1.5 font-bold text-slate-700">{row.room || "Room 1"}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1329,21 +1426,36 @@ export const AdmitCardManager: React.FC<Props> = ({
                 <tr>
                   <th className="p-2 border-r border-slate-700 w-10 text-center">#</th>
                   <th className="p-2 border-r border-slate-700">Subject Name</th>
-                  <th className="p-2 border-r border-slate-700 w-28">Exam Date</th>
+                  <th className="p-2 border-r border-slate-700 w-24">Exam Date</th>
+                  <th className="p-2 border-r border-slate-700 w-24">Sitting</th>
                   <th className="p-2 border-r border-slate-700 w-44">Exam Timing</th>
                   <th className="p-2 w-24">Room No</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {timetable.map((row, idx) => (
-                  <tr key={row.id} className={idx % 2 === 0 ? "bg-white" : "bg-slate-50"}>
-                    <td className="p-2 font-bold text-slate-500 border-r border-slate-200 text-center">{idx + 1}</td>
-                    <td className="p-2 font-black text-slate-900 border-r border-slate-200">{row.subject}</td>
-                    <td className="p-2 font-bold text-slate-700 border-r border-slate-200">{row.date}</td>
-                    <td className="p-2 font-semibold text-slate-700 border-r border-slate-200">{row.time}</td>
-                    <td className="p-2 font-bold text-slate-700">{row.room || "Room 1"}</td>
-                  </tr>
-                ))}
+                {timetable.map((row, idx) => {
+                  const sitLabel = row.sitting === "both" ? "1st + 2nd Sitting" : row.sitting === "2nd" ? "2nd Sitting" : "1st Sitting";
+                  return (
+                    <tr key={row.id} className={idx % 2 === 0 ? "bg-white" : "bg-slate-50"}>
+                      <td className="p-2 font-bold text-slate-500 border-r border-slate-200 text-center">{idx + 1}</td>
+                      <td className="p-2 font-black text-slate-900 border-r border-slate-200">
+                        <div>{row.subject}</div>
+                        {row.sitting === "both" && row.secondSubject && (
+                          <div className="text-[10px] font-bold text-indigo-700 mt-0.5">2nd: {row.secondSubject}</div>
+                        )}
+                      </td>
+                      <td className="p-2 font-bold text-slate-700 border-r border-slate-200">{row.date}</td>
+                      <td className="p-2 font-bold text-slate-700 border-r border-slate-200">{sitLabel}</td>
+                      <td className="p-2 font-semibold text-slate-700 border-r border-slate-200">
+                        <div>{row.time}</div>
+                        {row.sitting === "both" && row.secondTime && (
+                          <div className="text-[10px] text-slate-600 mt-0.5">{row.secondTime}</div>
+                        )}
+                      </td>
+                      <td className="p-2 font-bold text-slate-700">{row.room || "Room 1"}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1642,14 +1754,41 @@ export const AdmitCardManager: React.FC<Props> = ({
           {activeTab === "timetable" && (
             <div className="space-y-3 pt-2 border-t dark:border-slate-700">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-black text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                  <Edit3 className="w-3.5 h-3.5 text-indigo-600" />
-                  Har Row ka Subject, Date, Time, aur Room live edit karein:
-                </span>
-                <div className="flex items-center gap-2">
+                <div>
+                  <span className="text-xs font-black text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <Edit3 className="w-3.5 h-3.5 text-indigo-600" />
+                    Har Row ka Subject, Date, Sitting (1st / 2nd / Both), Timing aur Room edit karke Save &amp; Publish karein:
+                  </span>
+                  {lastPublishedAt && (
+                    <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 block mt-0.5">
+                      Cloud Published: {new Date(lastPublishedAt).toLocaleString("en-IN")} (Auto 6:00 PM Exam Alerts Active)
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
                   <button
+                    type="button"
+                    onClick={handleSavePublishSchedule}
+                    disabled={savingSchedule}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    {savingSchedule ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    <span>{savingSchedule ? "Saving..." : "Save & Publish Schedule"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSendTomorrowExamReminder}
+                    disabled={sendingExamAlert}
+                    className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-slate-950 rounded-lg text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer"
+                    title="Kal hone wali pariksha ka 1st/2nd sitting alert abhi bhejein"
+                  >
+                    {sendingExamAlert ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bell className="w-3.5 h-3.5" />}
+                    <span>{sendingExamAlert ? "Sending..." : "Notify Tomorrow Exam"}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={addTimetableRow}
-                    className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center gap-1 shadow-sm"
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center gap-1 shadow-sm cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" /> Naya Subject Jodein
                   </button>
@@ -1695,54 +1834,93 @@ export const AdmitCardManager: React.FC<Props> = ({
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-100 dark:bg-slate-700/80 text-slate-700 dark:text-slate-200 font-bold">
                     <tr>
-                      <th className="p-2 w-10 text-center">#</th>
-                      <th className="p-2">Subject Name</th>
+                      <th className="p-2 w-8 text-center">#</th>
+                      <th className="p-2 min-w-[140px]">Subject Name</th>
                       <th className="p-2 w-36">Exam Date</th>
-                      <th className="p-2 w-48">Exam Timing</th>
-                      <th className="p-2 w-28">Room No</th>
-                      <th className="p-2 w-12 text-center">Delete</th>
+                      <th className="p-2 w-32">Sitting</th>
+                      <th className="p-2 min-w-[150px]">Timing &amp; Reporting</th>
+                      <th className="p-2 w-24">Room No</th>
+                      <th className="p-2 w-10 text-center">Del</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-700 bg-white dark:bg-slate-800">
                     {timetable.map((row, idx) => (
                       <tr key={row.id}>
-                        <td className="p-2 text-center font-bold text-slate-400">{idx + 1}</td>
-                        <td className="p-2">
+                        <td className="p-2 text-center font-bold text-slate-400 align-top">{idx + 1}</td>
+                        <td className="p-2 align-top space-y-1.5">
                           <input
                             type="text"
                             value={row.subject}
                             onChange={e => updateTimetableRow(row.id, "subject", e.target.value)}
-                            className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-700 rounded border border-slate-200 dark:border-slate-600 font-bold"
+                            placeholder="1st / Main Subject"
+                            className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-700 rounded border border-slate-200 dark:border-slate-600 font-bold"
                           />
+                          {row.sitting === "both" && (
+                            <input
+                              type="text"
+                              value={row.secondSubject || ""}
+                              onChange={e => updateTimetableRow(row.id, "secondSubject", e.target.value)}
+                              placeholder="2nd Sitting Subject (e.g. Hindi)"
+                              className="w-full px-2 py-1.5 bg-indigo-50/70 dark:bg-indigo-950/40 rounded border border-indigo-200 dark:border-indigo-700 font-bold"
+                            />
+                          )}
                         </td>
-                        <td className="p-2">
+                        <td className="p-2 align-top">
                           <input
                             type="date"
                             value={row.date}
                             onChange={e => updateTimetableRow(row.id, "date", e.target.value)}
-                            className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-700 rounded border border-slate-200 dark:border-slate-600"
+                            className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-700 rounded border border-slate-200 dark:border-slate-600"
                           />
                         </td>
-                        <td className="p-2">
+                        <td className="p-2 align-top">
+                          <select
+                            value={row.sitting || "1st"}
+                            onChange={e => updateTimetableRow(row.id, "sitting", e.target.value)}
+                            className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-700 rounded border border-slate-200 dark:border-slate-600 font-bold"
+                          >
+                            <option value="1st">1st Sitting</option>
+                            <option value="2nd">2nd Sitting</option>
+                            <option value="both">Both Sittings</option>
+                          </select>
+                        </td>
+                        <td className="p-2 align-top space-y-1.5">
                           <input
                             type="text"
                             value={row.time}
                             onChange={e => updateTimetableRow(row.id, "time", e.target.value)}
-                            className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-700 rounded border border-slate-200 dark:border-slate-600"
+                            placeholder="09:30 AM - 12:30 PM"
+                            className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-700 rounded border border-slate-200 dark:border-slate-600"
                           />
+                          <input
+                            type="text"
+                            value={row.reportingTime || ""}
+                            onChange={e => updateTimetableRow(row.id, "reportingTime", e.target.value)}
+                            placeholder="Reporting e.g. 09:00 AM"
+                            className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-700 rounded border border-slate-200 dark:border-slate-600 text-[11px]"
+                          />
+                          {row.sitting === "both" && (
+                            <input
+                              type="text"
+                              value={row.secondTime || ""}
+                              onChange={e => updateTimetableRow(row.id, "secondTime", e.target.value)}
+                              placeholder="2nd Sitting Time e.g. 01:30 PM - 04:30 PM"
+                              className="w-full px-2 py-1.5 bg-indigo-50/70 dark:bg-indigo-950/40 rounded border border-indigo-200 dark:border-indigo-700"
+                            />
+                          )}
                         </td>
-                        <td className="p-2">
+                        <td className="p-2 align-top">
                           <input
                             type="text"
                             value={row.room || "Hall 1"}
                             onChange={e => updateTimetableRow(row.id, "room", e.target.value)}
-                            className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-700 rounded border border-slate-200 dark:border-slate-600"
+                            className="w-full px-2 py-1.5 bg-slate-50 dark:bg-slate-700 rounded border border-slate-200 dark:border-slate-600"
                           />
                         </td>
-                        <td className="p-2 text-center">
+                        <td className="p-2 text-center align-top">
                           <button
                             onClick={() => removeTimetableRow(row.id)}
-                            className="p-1 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded"
+                            className="p-1.5 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded cursor-pointer"
                             title="Hatao"
                           >
                             <Trash2 className="w-3.5 h-3.5" />

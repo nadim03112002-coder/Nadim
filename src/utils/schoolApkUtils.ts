@@ -1,5 +1,10 @@
 import type { School } from "../school-types";
-import { resolveTelegramUrl } from "../services/telegramStorageService";
+import {
+  dataUrlToBlob,
+  resolveTelegramUrl,
+  uploadImageToTelegram,
+} from "../services/telegramStorageService";
+import { setSchoolLogoSync } from "./schoolIndexedDb";
 import { cleanLogoUrl, getSavedSchoolLogo, isAppLogo } from "./schoolLogoUtils";
 
 export function isLegacyTwaApkUrl(url?: string | null): boolean {
@@ -114,11 +119,8 @@ export function triggerAndroidApkDownloadHandoff(
 
 async function rasterizeImageUrlToPngDataUrl(src: string, maxDim = 512): Promise<string> {
   if (typeof window === "undefined" || typeof document === "undefined" || !src) return "";
-  if (/^data:image\/(?!svg)/i.test(src) && src.length <= 450_000) {
-    // Still re-encode oversize data URLs, keep compact PNGs fast
-    if (src.startsWith("data:image/png;base64,") && src.length <= 280_000) {
-      return src;
-    }
+  if (/^data:image\/png;base64,/i.test(src) && src.length <= 280_000) {
+    return src;
   }
   return await new Promise<string>((resolve) => {
     let settled = false;
@@ -127,10 +129,12 @@ async function rasterizeImageUrlToPngDataUrl(src: string, maxDim = 512): Promise
       settled = true;
       resolve(val);
     };
-    const timer = window.setTimeout(() => finish(""), 3000);
+    const timer = window.setTimeout(() => finish(""), 4000);
     const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.referrerPolicy = "no-referrer";
+    if (!src.startsWith("data:") && !src.startsWith("blob:")) {
+      img.crossOrigin = "anonymous";
+      img.referrerPolicy = "no-referrer";
+    }
     img.onload = () => {
       window.clearTimeout(timer);
       try {
@@ -140,21 +144,40 @@ async function rasterizeImageUrlToPngDataUrl(src: string, maxDim = 512): Promise
           finish("");
           return;
         }
-        const scale = Math.min(1, maxDim / Math.max(w, h));
-        const targetW = Math.max(1, Math.round(w * scale));
-        const targetH = Math.max(1, Math.round(h * scale));
-        const canvas = document.createElement("canvas");
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) {
-          finish("");
-          return;
+        const renderAt = (limitDim: number, format: "image/png" | "image/jpeg", quality?: number) => {
+          const scale = Math.min(1, limitDim / Math.max(w, h));
+          const targetW = Math.max(1, Math.round(w * scale));
+          const targetH = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return "";
+          if (format === "image/jpeg") {
+            ctx.fillStyle = "#FFFFFF";
+            ctx.fillRect(0, 0, targetW, targetH);
+          } else {
+            ctx.clearRect(0, 0, targetW, targetH);
+          }
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          return canvas.toDataURL(format, quality);
+        };
+
+        for (const dim of [maxDim, 384, 256, 192]) {
+          const png = renderAt(dim, "image/png");
+          if (png && png.length <= 850_000) {
+            finish(png);
+            return;
+          }
         }
-        ctx.clearRect(0, 0, targetW, targetH);
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        const pngData = canvas.toDataURL("image/png");
-        finish(pngData && pngData.length <= 850_000 ? pngData : "");
+        for (const q of [0.88, 0.76]) {
+          const jpg = renderAt(Math.min(maxDim, 512), "image/jpeg", q);
+          if (jpg && jpg.length <= 850_000) {
+            finish(jpg);
+            return;
+          }
+        }
+        finish("");
       } catch {
         finish("");
       }
@@ -167,15 +190,105 @@ async function rasterizeImageUrlToPngDataUrl(src: string, maxDim = 512): Promise
   });
 }
 
+export async function rasterizeImageFileToPngDataUrl(file: File, maxDim = 512): Promise<string> {
+  if (typeof window === "undefined" || !file) return "";
+  const objectUrl = typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+    ? URL.createObjectURL(file)
+    : "";
+  try {
+    if (objectUrl) {
+      const fromBlob = await rasterizeImageUrlToPngDataUrl(objectUrl, maxDim);
+      if (fromBlob) return fromBlob;
+    }
+    const rawDataUrl = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+      reader.onerror = () => resolve("");
+      reader.readAsDataURL(file);
+    });
+    if (!rawDataUrl) return "";
+    return await rasterizeImageUrlToPngDataUrl(rawDataUrl, maxDim);
+  } finally {
+    if (objectUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      try {
+        URL.revokeObjectURL(objectUrl);
+      } catch {}
+    }
+  }
+}
+
+export async function processSchoolApkLogoUpload(
+  file: File,
+  schoolName?: string,
+  schoolId?: string
+): Promise<{ logoUrl: string; logoDataUrl: string }> {
+  const isImage =
+    file.type.startsWith("image/") ||
+    /\.(png|jpe?g|webp|svg|bmp|gif|avif)$/i.test(file.name || "");
+  if (!isImage) {
+    throw new Error("Kripya valid image file (.PNG, .JPG, .WebP, .SVG) chunein.");
+  }
+
+  const logoDataUrl = await rasterizeImageFileToPngDataUrl(file, 512);
+  if (!logoDataUrl) {
+    throw new Error("Logo image process nahi ho payi. Kripya PNG ya JPG image chunein.");
+  }
+
+  let persistedUrl = "";
+  try {
+    const uploadBlob = dataUrlToBlob(logoDataUrl, logoDataUrl.startsWith("data:image/jpeg") ? "image/jpeg" : "image/png");
+    const safeSlug = sanitizeSchoolApkSlug(schoolName).toLowerCase() || "school";
+    const ext = logoDataUrl.startsWith("data:image/jpeg") ? "jpg" : "png";
+    const tgUrl = await uploadImageToTelegram(
+      uploadBlob,
+      `${safeSlug}-app-logo.${ext}`,
+      `SCHOOL+ App Logo — ${schoolName || "School"}`
+    );
+    if (tgUrl && tgUrl.trim()) {
+      persistedUrl = tgUrl.trim();
+    }
+  } catch {
+    // Fallback to compact embedded data URL when Telegram storage isn't configured
+  }
+
+  if (!persistedUrl) {
+    if (logoDataUrl.length <= 220_000) {
+      persistedUrl = logoDataUrl;
+    } else {
+      const compactPng = await rasterizeImageFileToPngDataUrl(file, 256);
+      persistedUrl = compactPng && compactPng.length <= 240_000 ? compactPng : logoDataUrl;
+    }
+  }
+
+  if (schoolId && persistedUrl) {
+    setSchoolLogoSync(schoolId, persistedUrl);
+  }
+
+  return {
+    logoUrl: persistedUrl,
+    logoDataUrl,
+  };
+}
+
 export async function prepareSchoolLogoPayloadForApk(
   school?: Partial<School> | null,
   overrideLogo?: string
 ): Promise<{ logoUrl: string; logoDataUrl: string }> {
+  const hasExplicitOverride = overrideLogo !== undefined;
   const preferred = String(
-    overrideLogo || school?.logoUrl || (school?.websiteConfig as any)?.logoUrl || ""
+    hasExplicitOverride
+      ? overrideLogo
+      : school?.logoUrl || (school?.websiteConfig as any)?.logoUrl || ""
   ).trim();
-  const saved = getSavedSchoolLogo(preferred, school?.id);
-  const candidateRaw = saved || (preferred && !isAppLogo(preferred) ? preferred : "");
+  const saved = hasExplicitOverride
+    ? cleanLogoUrl(preferred)
+    : getSavedSchoolLogo(preferred, school?.id);
+  const candidateRaw =
+    saved && !isAppLogo(saved)
+      ? saved
+      : preferred && !isAppLogo(preferred)
+      ? preferred
+      : "";
   const cleaned = cleanLogoUrl(candidateRaw);
   const resolved = cleaned ? resolveTelegramUrl(cleaned) : "";
   if (!resolved || isAppLogo(resolved)) {
@@ -185,7 +298,7 @@ export async function prepareSchoolLogoPayloadForApk(
   let logoDataUrl = "";
   try {
     logoDataUrl = await rasterizeImageUrlToPngDataUrl(resolved, 512);
-    if (!logoDataUrl && /^data:image\/[a-zA-Z0-9+.-]+;base64,/i.test(resolved) && resolved.length <= 850_000) {
+    if (!logoDataUrl && /^data:image\/(?!svg)[a-zA-Z0-9+.-]+;base64,/i.test(resolved) && resolved.length <= 850_000) {
       logoDataUrl = resolved;
     }
   } catch {}

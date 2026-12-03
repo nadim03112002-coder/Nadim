@@ -4,6 +4,7 @@ import { PremiumLoadingState } from "./PremiumLoadingState";
 import { useBackHandler } from "../../utils/backNavigation";
 import type {
   AdmissionApplication,
+  AnnualActivityWing,
   ClassSeatConfig,
   ExamEntry,
   NstaMessage,
@@ -16,6 +17,22 @@ import type {
   SchoolWebsiteHighlight,
 } from "../../school-types";
 import { sortSchoolClasses, hasCustomWebsiteCmsAccess, hasEntranceExamAccess, isEntranceExamFeatureEnabled, isSchoolEliteCurriculum } from "../../school-types";
+import {
+  ACADEMIC_MONTHS,
+  ANNUAL_CATEGORY_META,
+  ANNUAL_WING_META,
+  buildStandardAnnualActivityTemplate,
+  resolveAnnualActivityPlan,
+  sortAnnualActivities,
+} from "../../utils/annualActivityMaster";
+import {
+  darkenHex,
+  getContrastInk,
+  hexWithAlpha,
+  resolveFontStacks,
+  resolveRadiusPx,
+  resolveWebsiteTheme,
+} from "../../utils/schoolThemeEngine";
 import {
   MapPin,
   Phone,
@@ -77,6 +94,7 @@ import {
   getLocalTeachers,
   getSchoolGallery,
   getSessions,
+  getStudentFees,
   getStudents,
   getTeachers,
   isDemoRecord,
@@ -243,6 +261,8 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   const [schoolSearchQuery, setSchoolSearchQuery] = useState("");
   const [galleryFilter, setGalleryFilter] = useState<string>("ALL");
   const [wingFilter, setWingFilter] = useState<WingFilter>("ALL");
+  const [publicActivityMonth, setPublicActivityMonth] = useState<number | "ALL">(() => new Date().getMonth() + 1);
+  const [publicActivityWing, setPublicActivityWing] = useState<AnnualActivityWing | "ALL_WINGS">("ALL_WINGS");
   const [erpShowcaseTab, setErpShowcaseTab] = useState<"ALL" | "USP" | "PARENTS">("ALL");
   const [activeMemoryPreview, setActiveMemoryPreview] = useState<any | null>(null);
   const [isEntranceTestOpen, setIsEntranceTestOpen] = useState(false);
@@ -265,9 +285,10 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   const [examsList, setExamsList] = useState<ExamEntry[]>([]);
   const [certificatesList, setCertificatesList] = useState<SchoolCertificate[]>([]);
 
-  // Verification State (QR Code + Manual Lookup)
+  // Verification State (QR Code + Manual Lookup & Home Exam Result Checker)
   const [verifyType, setVerifyType] = useState<"marksheet" | "certificate" | "idcard">("marksheet");
   const [verifySearchQuery, setVerifySearchQuery] = useState("");
+  const [verifyDob, setVerifyDob] = useState("");
   const [verifySearched, setVerifySearched] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [verifiedResult, setVerifiedResult] = useState<any>(null);
@@ -310,6 +331,76 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
     });
     return () => unsub();
   }, []);
+
+  const [liveThemeOverride, setLiveThemeOverride] = useState<{
+    schoolId: string;
+    brandTheme?: School["brandTheme"];
+    websiteTheme?: NonNullable<School["websiteConfig"]>["websiteTheme"];
+  } | null>(null);
+
+  useEffect(() => {
+    const onThemeSync = (evt: Event) => {
+      const detail = (evt as CustomEvent).detail;
+      if (!detail || !school?.id || detail.schoolId !== school.id) return;
+      setLiveThemeOverride({
+        schoolId: detail.schoolId,
+        brandTheme: detail.brandTheme,
+        websiteTheme: detail.websiteTheme,
+      });
+    };
+    window.addEventListener("nst-school-theme-updated", onThemeSync);
+    return () => window.removeEventListener("nst-school-theme-updated", onThemeSync);
+  }, [school?.id]);
+
+  const effectiveThemedSchool = useMemo(() => {
+    if (!school) return school;
+    if (liveThemeOverride && liveThemeOverride.schoolId === school.id) {
+      return {
+        ...school,
+        brandTheme: liveThemeOverride.brandTheme ?? school.brandTheme,
+        websiteConfig: {
+          ...(school.websiteConfig || {}),
+          websiteTheme: liveThemeOverride.websiteTheme ?? school.websiteConfig?.websiteTheme,
+        },
+      };
+    }
+    return school;
+  }, [school, liveThemeOverride]);
+
+  const webTheme = useMemo(() => resolveWebsiteTheme(effectiveThemedSchool), [effectiveThemedSchool]);
+  const webFonts = useMemo(() => resolveFontStacks(webTheme.fontMood), [webTheme.fontMood]);
+  const webRadius = resolveRadiusPx(webTheme.cardRadius);
+  const webAccentInk = getContrastInk(webTheme.accentColor);
+  const webPrimaryInk = getContrastInk(webTheme.primaryColor);
+  const isLightWebsite = webTheme.surfaceMode === "clean_light";
+  const isObsidianWebsite = webTheme.surfaceMode === "dark_obsidian";
+  const heroBgColor = isLightWebsite
+    ? "#F8FAFC"
+    : isObsidianWebsite
+      ? "#09090B"
+      : darkenHex(webTheme.primaryColor, 0.52);
+  const tickerBgColor = isLightWebsite
+    ? webTheme.primaryColor
+    : isObsidianWebsite
+      ? "#09090B"
+      : darkenHex(webTheme.primaryColor, 0.55);
+
+  const publicAnnualPlanState = useMemo(() => {
+    const resolved = resolveAnnualActivityPlan(effectiveThemedSchool);
+    const showOnWeb = resolved.publishedToWebsite !== false;
+    const rawItems =
+      resolved.items.length > 0
+        ? resolved.items.filter((i) => i.showOnWebsite !== false)
+        : buildStandardAnnualActivityTemplate(resolved.sessionLabel || undefined).filter(
+            (i) => i.showOnWebsite !== false
+          );
+    return {
+      visible: showOnWeb,
+      isCustomSaved: resolved.items.length > 0,
+      sessionLabel: resolved.sessionLabel || "",
+      items: sortAnnualActivities(rawItems),
+    };
+  }, [effectiveThemedSchool]);
 
   // Measure fixed top bar height so page content starts right below it with zero overlap
   useLayoutEffect(() => {
@@ -1364,7 +1455,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
     }
   };
 
-  const verifyDecodedQrPayload = (rawQrText: string) => {
+  const verifyDecodedQrPayload = async (rawQrText: string) => {
     const trimmed = String(rawQrText || "").trim();
     if (!trimmed) return;
     setVerifySearched(true);
@@ -1669,11 +1760,22 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
     }
 
     // 4. Direct Roll / Admission / Dispatch number encoded in QR
-    const directFound = lookupManualDocument(trimmed, verifyType);
+    const directFound = await lookupManualDocument(trimmed, verifyType, verifyDob);
     if (directFound) {
       setVerifySearchQuery(trimmed);
       setVerifiedResult({ ...directFound, qrVerified: true });
       toast.success("Record found from QR code!");
+      return;
+    }
+    const matchedStudentRoll = studentsList.some(
+      (s) =>
+        s.rollNo?.toLowerCase() === trimmed.toLowerCase() ||
+        s.admissionNo?.toLowerCase() === trimmed.toLowerCase() ||
+        s.id?.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (matchedStudentRoll && verifyType === "marksheet") {
+      setVerifySearchQuery(trimmed);
+      setVerifiedResult(null);
       return;
     }
 
@@ -1695,7 +1797,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
         (decodedText) => {
           setIsQrScannerOpen(false);
           void stopDocQrScanner();
-          verifyDecodedQrPayload(decodedText);
+          void verifyDecodedQrPayload(decodedText);
         },
         () => {}
       );
@@ -1733,7 +1835,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
       const decoded = await fileScanner.scanFile(file, true);
       await fileScanner.clear();
       setIsQrScannerOpen(false);
-      verifyDecodedQrPayload(decoded);
+      await verifyDecodedQrPayload(decoded);
     } catch {
       setVerifyError("Could not detect a clear QR code in the selected image. Please upload a sharper document QR photo.");
       setQrCameraError("Could not detect a QR code in that image. Try cropping closer to the QR square.");
@@ -1742,7 +1844,11 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
     }
   };
 
-  const lookupManualDocument = (queryText: string, docKind: "marksheet" | "certificate" | "idcard") => {
+  const lookupManualDocument = async (
+    queryText: string,
+    docKind: "marksheet" | "certificate" | "idcard",
+    dobInput?: string
+  ) => {
     const q = queryText.trim().toLowerCase();
     if (!q) return null;
 
@@ -1782,13 +1888,87 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
 
     if (st) {
       if (docKind === "marksheet") {
+        const storedDob = String(st.dateOfBirth || "").trim();
+        const enteredDob = String(dobInput || "").trim();
+        if (storedDob) {
+          if (!enteredDob) {
+            setVerifyError("Kripya Date of Birth (DOB) bhi daalein taaki marks surakshit roop se check ho sakein.");
+            return null;
+          }
+          if (enteredDob !== storedDob) {
+            setVerifyError("Date of Birth (DOB) match nahi hui. Kripya sahi janm tithi daalein.");
+            return null;
+          }
+        }
+
+        const blockIfDue = Boolean(school?.notificationRules?.resultPublished?.blockResultIfFeeDue);
+        if (blockIfDue) {
+          try {
+            const stFees = await getStudentFees(school.id, st.id);
+            const pendingSum = stFees
+              .filter((f) => {
+                if (f.cancelled || f.paid) return false;
+                const rem = Number(
+                  f.balanceDue !== undefined
+                    ? f.balanceDue
+                    : Math.max(0, Number(f.amount || 0) - Number(f.paidAmount || 0))
+                );
+                return rem > 0;
+              })
+              .reduce((sum, f) => {
+                const rem = Number(
+                  f.balanceDue !== undefined
+                    ? f.balanceDue
+                    : Math.max(0, Number(f.amount || 0) - Number(f.paidAmount || 0))
+                );
+                return sum + rem;
+              }, 0);
+            if (pendingSum > 0) {
+              return {
+                found: true,
+                type: "marksheet",
+                feeBlocked: true,
+                pendingDues: pendingSum,
+                officialVerified: true,
+                school: school.name,
+                student: st.name,
+                roll: st.rollNo,
+                regNo: st.admissionNo || st.id.slice(0, 10),
+                class: st.className || "Enrolled Class",
+                session: currentSessionLabel,
+                status: "FEE DUES PENDING",
+                total: `Fee Baki: ₹${pendingSum.toLocaleString("en-IN")}`,
+                date: new Date().toISOString().slice(0, 10),
+              };
+            }
+          } catch {}
+        }
+
         let obtained = 0;
         let max = 0;
+        const subjectRows: Array<{
+          examName: string;
+          subjectName: string;
+          obtained: number;
+          maxMarks: number;
+          absent: boolean;
+        }> = [];
         examsList.forEach((ex) => {
           const mk = ex.studentMarks?.[st.id];
-          if (mk && !mk.absent) {
-            obtained += Number(mk.marks || 0);
-            max += Number(ex.maxMarks || 100);
+          if (mk) {
+            const obtVal = mk.absent ? 0 : Number(mk.marks || 0);
+            const mxVal = Number(ex.maxMarks || 100);
+            subjectRows.push({
+              examName: ex.examName,
+              subjectName: ex.subjectName,
+              obtained: obtVal,
+              maxMarks: mxVal,
+              absent: Boolean(mk.absent),
+            });
+            if (!mk.absent) {
+              obtained += obtVal;
+              max += mxVal;
+            }
           }
         });
         const pct = max > 0 ? Math.round((obtained / max) * 100) : null;
@@ -1798,12 +1978,14 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
           officialVerified: true,
           school: school.name,
           student: st.name,
+          fatherName: st.fatherName || "",
           roll: st.rollNo,
           regNo: st.admissionNo || st.id.slice(0, 10),
           class: st.className || "Enrolled Class",
           session: currentSessionLabel,
           status: pct !== null ? (pct >= 33 ? `PASSED (${pct}%)` : `APPEARED (${pct}%)`) : "Enrolled Academic Record",
           total: max > 0 ? `${obtained} / ${max}` : "Marks Pending Entry",
+          subjectRows,
           date: st.joinDate || new Date().toISOString().slice(0, 10),
         };
       }
@@ -1829,13 +2011,13 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
     return null;
   };
 
-  const handleVerifySearch = (e: React.FormEvent) => {
+  const handleVerifySearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = verifySearchQuery.trim();
     if (!q) return;
     setVerifySearched(true);
     setVerifyError(null);
-    const result = lookupManualDocument(q, verifyType);
+    const result = await lookupManualDocument(q, verifyType, verifyDob);
     setVerifiedResult(result);
   };
 
@@ -1892,7 +2074,20 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   }
 
   return (
-    <div className="nst-isolated-modal min-h-screen bg-[#FAFBFD] dark:bg-[#070D19] text-slate-900 dark:text-slate-100 antialiased selection:bg-amber-400/30">
+    <div
+      className={`nst-isolated-modal min-h-screen antialiased selection:bg-amber-400/30 ${
+        isLightWebsite
+          ? "bg-[#F8FAFC] text-slate-900"
+          : isObsidianWebsite
+            ? "dark bg-[#09090B] text-slate-100"
+            : "bg-[#FAFBFD] dark:bg-[#070D19] text-slate-900 dark:text-slate-100"
+      }`}
+      style={{
+        fontFamily: webFonts.body,
+        ["--web-primary" as any]: webTheme.primaryColor,
+        ["--web-accent" as any]: webTheme.accentColor,
+      }}
+    >
       {/* Pinned Top Bar (Ticker + Brand Header + Nav Tabs) — Fixed on Public Website so it NEVER scrolls away */}
       <div
         ref={pinnedTopBarRef}
@@ -1904,7 +2099,10 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
       >
       {/* Top Slow-Scrolling & Swipeable School Publicity Ticker (Email ID Excluded, Admin Editable) */}
       {topTickerEnabled ? (
-        <div className="bg-[#070D19] text-slate-200 text-[11px] sm:text-xs border-b border-white/10">
+        <div
+          className="text-slate-200 text-[11px] sm:text-xs border-b border-white/10"
+          style={{ backgroundColor: tickerBgColor }}
+        >
           <div className="max-w-6xl mx-auto flex items-center gap-1.5 px-2 sm:px-3">
             {onBack && !onSwitchToPortal && (
               <button
@@ -1986,7 +2184,8 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onOpenAdmission}
-                className="hidden md:inline-flex items-center px-3 py-2 text-amber-400 hover:text-amber-300 font-bold whitespace-nowrap shrink-0 border-l border-white/10 bg-[#070D19] cursor-pointer transition-colors"
+                className="hidden md:inline-flex items-center px-3 py-2 font-bold whitespace-nowrap shrink-0 border-l border-white/10 cursor-pointer transition-opacity hover:opacity-85"
+                style={{ backgroundColor: tickerBgColor, color: webTheme.accentColor }}
               >
                 Apply {sessionLabel} →
               </button>
@@ -1996,7 +2195,10 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
       ) : (
         onBack &&
         !onSwitchToPortal && (
-          <div className="bg-[#070D19] text-slate-200 text-[11px] py-1.5 px-4 border-b border-white/10">
+          <div
+            className="text-slate-200 text-[11px] py-1.5 px-4 border-b border-white/10"
+            style={{ backgroundColor: tickerBgColor }}
+          >
             <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
               <button
                 type="button"
@@ -2063,20 +2265,28 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
 
           {/* Zone 2: Desktop Single-Line Typography Navigation */}
           <nav className="hidden lg:flex items-center gap-6">
-            {NAV_ITEMS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => navigateSection(item.id)}
-                className={`py-2 text-[13px] font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
-                  activeSection === item.id
-                    ? "border-slate-950 text-slate-950 dark:border-amber-400 dark:text-white"
-                    : "border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+            {NAV_ITEMS.map((item) => {
+              const isActive = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigateSection(item.id)}
+                  className={`py-2 text-[13px] font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
+                    isActive
+                      ? "text-slate-950 dark:text-white"
+                      : "border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
+                  }`}
+                  style={
+                    isActive
+                      ? { borderColor: isLightWebsite ? webTheme.primaryColor : webTheme.accentColor }
+                      : undefined
+                  }
+                >
+                  {item.label}
+                </button>
+              );
+            })}
           </nav>
 
           {/* Zone 3: Right Controls */}
@@ -2109,7 +2319,12 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onOpenAdmission}
-                className="px-3 sm:px-4 py-1.5 sm:py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs rounded-lg whitespace-nowrap shrink-0 transition-colors flex items-center gap-1.5 cursor-pointer"
+                className="px-3 sm:px-4 py-1.5 sm:py-2 font-bold text-xs whitespace-nowrap shrink-0 transition-opacity hover:opacity-90 flex items-center gap-1.5 cursor-pointer"
+                style={{
+                  backgroundColor: webTheme.accentColor,
+                  color: webAccentInk,
+                  borderRadius: webRadius,
+                }}
               >
                 <UserPlus className="w-3.5 h-3.5 hidden sm:inline" />
                 <span className="hidden sm:inline">Apply Online</span>
@@ -2121,20 +2336,28 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
 
         {/* Sleek Single-Line Mobile Nav Strip */}
         <div className="lg:hidden border-t border-slate-200/70 dark:border-slate-800 px-3 pr-5 flex items-center justify-between sm:justify-start sm:gap-5 gap-3 overflow-x-auto no-scrollbar">
-          {NAV_ITEMS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => navigateSection(item.id)}
-              className={`py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
-                activeSection === item.id
-                  ? "border-slate-950 text-slate-950 dark:border-amber-400 dark:text-white"
-                  : "border-transparent text-slate-600 dark:text-slate-400"
-              }`}
-            >
-              {item.mobileLabel || item.label}
-            </button>
-          ))}
+          {NAV_ITEMS.map((item) => {
+            const isActive = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateSection(item.id)}
+                className={`py-2.5 text-xs font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
+                  isActive
+                    ? "text-slate-950 dark:text-white"
+                    : "border-transparent text-slate-600 dark:text-slate-400"
+                }`}
+                style={
+                  isActive
+                    ? { borderColor: isLightWebsite ? webTheme.primaryColor : webTheme.accentColor }
+                    : undefined
+                }
+              >
+                {item.mobileLabel || item.label}
+              </button>
+            );
+          })}
         </div>
       </header>
       </div>
@@ -2239,25 +2462,50 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
         <div className="space-y-16 sm:space-y-20 pb-16">
           {/* Prestigious Institutional Hero */}
           <section
-            className="bg-[#070D19] text-white border-b border-white/10 relative overflow-hidden"
+            className={`relative overflow-hidden border-b ${
+              isLightWebsite
+                ? "text-slate-900 border-slate-200"
+                : "text-white border-white/10"
+            }`}
             style={{
-              backgroundImage:
-                "radial-gradient(ellipse 65% 55% at 85% 10%, rgba(245, 158, 11, 0.13), transparent 70%), radial-gradient(ellipse 50% 45% at 10% 90%, rgba(59, 130, 246, 0.1), transparent 70%)",
+              backgroundColor: heroBgColor,
+              backgroundImage: isLightWebsite
+                ? `radial-gradient(ellipse 65% 55% at 85% 10%, ${hexWithAlpha(webTheme.accentColor, 0.14)}, transparent 70%), radial-gradient(ellipse 50% 45% at 10% 90%, ${hexWithAlpha(webTheme.primaryColor, 0.10)}, transparent 70%)`
+                : `radial-gradient(ellipse 65% 55% at 85% 10%, ${hexWithAlpha(webTheme.accentColor, 0.18)}, transparent 70%), radial-gradient(ellipse 50% 45% at 10% 90%, ${hexWithAlpha(webTheme.primaryColor, 0.28)}, transparent 70%)`,
             }}
           >
             <div className="max-w-6xl mx-auto px-4 pt-8 pb-8 lg:pt-14 lg:pb-12 space-y-8 lg:space-y-10">
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-10 items-stretch">
-                <div className="lg:col-span-6 flex flex-col justify-center space-y-4 sm:space-y-5">
+              <div
+                className={
+                  webTheme.heroStyle === "centered_banner" || webTheme.heroStyle === "heritage_crest"
+                    ? "max-w-4xl mx-auto flex flex-col items-center text-center gap-7"
+                    : "grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-10 items-stretch"
+                }
+              >
+                <div
+                  className={
+                    webTheme.heroStyle === "centered_banner" || webTheme.heroStyle === "heritage_crest"
+                      ? "flex flex-col items-center space-y-4 sm:space-y-5"
+                      : "lg:col-span-6 flex flex-col justify-center space-y-4 sm:space-y-5"
+                  }
+                >
                   <div className="space-y-2">
-                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400/12 border border-amber-400/30 text-[11px] sm:text-xs font-bold text-amber-300 tracking-wide">
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                    <div
+                      className="inline-flex items-center gap-2 px-3 py-1 text-[11px] sm:text-xs font-bold tracking-wide border"
+                      style={{
+                        backgroundColor: hexWithAlpha(webTheme.accentColor, isLightWebsite ? 0.12 : 0.16),
+                        borderColor: hexWithAlpha(webTheme.accentColor, 0.35),
+                        color: isLightWebsite ? webTheme.primaryColor : webTheme.accentColor,
+                        borderRadius: webRadius,
+                      }}
+                    >
                       <span>{admissionsOpen ? heroBadge : school.name}</span>
                     </div>
 
                     {school.address && (
-                      <div className="flex items-start gap-1.5 text-white/80">
-                        <MapPin className="w-3.5 h-3.5 text-amber-400/85 shrink-0 mt-0.5" />
-                        <span className="text-xs sm:text-[13px] text-white/80 font-medium leading-snug">
+                      <div className={`flex items-start gap-1.5 ${isLightWebsite ? "text-slate-600" : "text-white/80"}`}>
+                        <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: webTheme.accentColor }} />
+                        <span className={`text-xs sm:text-[13px] font-medium leading-snug ${isLightWebsite ? "text-slate-600" : "text-white/80"}`}>
                           {school.address}
                         </span>
                       </div>
@@ -2265,22 +2513,37 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                   </div>
 
                   <h1
-                    className="text-3xl sm:text-4xl lg:text-[3.25rem] font-bold tracking-tight leading-[1.1] text-white"
-                    style={{ fontFamily: "'Playfair Display', Georgia, serif", textWrap: "balance", color: "#ffffff" }}
+                    className={`text-3xl sm:text-4xl lg:text-[3.25rem] font-bold tracking-tight leading-[1.1] ${
+                      isLightWebsite ? "text-slate-950" : "text-white"
+                    }`}
+                    style={{
+                      fontFamily: webFonts.display,
+                      textWrap: "balance",
+                      color: isLightWebsite ? "#0F172A" : "#ffffff",
+                    }}
                   >
                     {heroHeadline}
                   </h1>
 
-                  <p className="text-sm sm:text-[15px] text-white/80 leading-relaxed max-w-xl">
+                  <p className={`text-sm sm:text-[15px] leading-relaxed max-w-xl ${isLightWebsite ? "text-slate-600" : "text-white/80"}`}>
                     {heroSubheadline}
                   </p>
 
-                  <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3 pt-1">
+                  <div className={`flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3 pt-1 ${
+                    webTheme.heroStyle === "centered_banner" || webTheme.heroStyle === "heritage_crest"
+                      ? "justify-center"
+                      : ""
+                  }`}>
                     {admissionsOpen && onOpenAdmission ? (
                       <button
                         type="button"
                         onClick={onOpenAdmission}
-                        className="px-6 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shadow-lg shadow-amber-500/20 transition-all cursor-pointer"
+                        className="px-6 py-3 font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shadow-lg transition-all hover:opacity-90 cursor-pointer"
+                        style={{
+                          backgroundColor: webTheme.accentColor,
+                          color: webAccentInk,
+                          borderRadius: webRadius,
+                        }}
                       >
                         <UserPlus className="w-4 h-4 shrink-0" />
                         <span>Apply Online ({sessionLabel})</span>
@@ -2291,11 +2554,16 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => navigateSection("campus")}
-                        className={`${showEntranceExamOnSite ? "px-4 py-2.5 sm:py-3" : "w-full sm:w-auto px-5 py-3"} rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-white font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer`}
-                        style={{ color: "#ffffff" }}
+                        className={`${showEntranceExamOnSite ? "px-4 py-2.5 sm:py-3" : "w-full sm:w-auto px-5 py-3"} font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer border`}
+                        style={{
+                          backgroundColor: isLightWebsite ? webTheme.primaryColor : "rgba(255,255,255,0.1)",
+                          borderColor: isLightWebsite ? webTheme.primaryColor : "rgba(255,255,255,0.2)",
+                          color: isLightWebsite ? webPrimaryInk : "#ffffff",
+                          borderRadius: webRadius,
+                        }}
                       >
                         <span>Fees &amp; Seats</span>
-                        <ArrowRight className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        <ArrowRight className="w-3.5 h-3.5 shrink-0" style={{ color: isLightWebsite ? webPrimaryInk : webTheme.accentColor }} />
                       </button>
                       {showEntranceExamOnSite && (
                         <button
@@ -2386,7 +2654,13 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                 </div>
 
                 {/* Right Editorial Campus Frame (matches row height on desktop) */}
-                <div className="lg:col-span-6 flex">
+                <div
+                  className={
+                    webTheme.heroStyle === "centered_banner" || webTheme.heroStyle === "heritage_crest"
+                      ? "w-full max-w-3xl flex"
+                      : "lg:col-span-6 flex"
+                  }
+                >
                   <div className="w-full rounded-2xl overflow-hidden border border-white/20 bg-slate-950 shadow-2xl shadow-black/50 relative aspect-[16/10] lg:aspect-auto lg:min-h-[340px]">
                     <img
                       src={heroBannerFailed ? campusHeroImg : resolveTelegramUrl(heroBannerUrl)}
@@ -3473,10 +3747,13 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => navigateSection("verify")}
+                      onClick={() => {
+                        setVerifyType("marksheet");
+                        navigateSection("verify");
+                      }}
                       className="text-xs font-bold text-indigo-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 cursor-pointer self-start"
                     >
-                      <span>Verify Certificate / Result</span>
+                      <span>Check Exam Result / Verify</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -4321,6 +4598,142 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
             )}
           </section>
 
+          {/* Official Annual Activity Plan (April to March Session Planner) */}
+          {publicAnnualPlanState.visible && publicAnnualPlanState.items.length > 0 && (() => {
+            const filteredActs = publicAnnualPlanState.items.filter((it) => {
+              if (publicActivityMonth !== "ALL" && it.monthIndex !== publicActivityMonth) return false;
+              if (publicActivityWing !== "ALL_WINGS" && it.wing !== publicActivityWing) return false;
+              return true;
+            });
+            return (
+              <section className="bg-white dark:bg-[#0B1324] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+                <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div>
+                    <p className="text-xs font-semibold text-amber-600 dark:text-amber-400">
+                      Co-Curricular &amp; Academic Roadmap · {publicAnnualPlanState.sessionLabel || currentSessionLabel}
+                    </p>
+                    <h3
+                      className="text-xl sm:text-2xl font-bold text-slate-950 dark:text-white mt-0.5"
+                      style={{ fontFamily: webFonts.display }}
+                    >
+                      Annual Activity Calendar (April – March)
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Structured Saturday clubs, competitions, science exhibitions, PTMs &amp; annual celebrations ({publicAnnualPlanState.items.length} planned activities).
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={publicActivityWing}
+                      onChange={(e) => setPublicActivityWing(e.target.value as AnnualActivityWing | "ALL_WINGS")}
+                      className="px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200"
+                    >
+                      <option value="ALL_WINGS">All Classes &amp; Wings</option>
+                      {(Object.keys(ANNUAL_WING_META) as AnnualActivityWing[]).map((w) => (
+                        <option key={w} value={w}>
+                          {ANNUAL_WING_META[w].shortLabel}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Month Tabs */}
+                <div className="px-4 sm:px-6 py-3 bg-slate-50/70 dark:bg-slate-900/50 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  <button
+                    type="button"
+                    onClick={() => setPublicActivityMonth("ALL")}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      publicActivityMonth === "ALL"
+                        ? "text-white"
+                        : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800"
+                    }`}
+                    style={
+                      publicActivityMonth === "ALL"
+                        ? { backgroundColor: webTheme.primaryColor, color: webPrimaryInk }
+                        : undefined
+                    }
+                  >
+                    Full Year ({publicAnnualPlanState.items.length})
+                  </button>
+                  {ACADEMIC_MONTHS.map((m) => {
+                    const count = publicAnnualPlanState.items.filter((x) => x.monthIndex === m.monthIndex).length;
+                    const active = publicActivityMonth === m.monthIndex;
+                    return (
+                      <button
+                        key={m.monthIndex}
+                        type="button"
+                        onClick={() => setPublicActivityMonth(m.monthIndex)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums ${
+                          active
+                            ? "text-white"
+                            : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800"
+                        }`}
+                        style={
+                          active
+                            ? { backgroundColor: webTheme.primaryColor, color: webPrimaryInk }
+                            : undefined
+                        }
+                      >
+                        {m.shortName} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-[540px] overflow-y-auto">
+                  {filteredActs.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-slate-500">
+                      No activities in this filter. Switch to Full Year or All Wings.
+                    </div>
+                  ) : (
+                    filteredActs.map((act) => {
+                      const monthMeta = ACADEMIC_MONTHS.find((m) => m.monthIndex === act.monthIndex);
+                      const catMeta = ANNUAL_CATEGORY_META[act.category];
+                      const wingMeta = ANNUAL_WING_META[act.wing];
+                      return (
+                        <div
+                          key={act.id}
+                          className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50/70 dark:hover:bg-slate-900/50 transition-colors"
+                        >
+                          <div className="flex items-start gap-3.5 min-w-0">
+                            <span className="w-24 shrink-0 text-xs font-mono font-bold tabular-nums text-slate-700 dark:text-amber-400 pt-0.5">
+                              {act.date || act.weekSlot || monthMeta?.shortName}
+                            </span>
+                            <div className="min-w-0 space-y-0.5">
+                              <h4 className="text-sm font-bold text-slate-950 dark:text-white">
+                                {act.title}
+                              </h4>
+                              {act.description && (
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
+                                  {act.description}
+                                </p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
+                                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                  {catMeta?.label}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>{act.targetClasses || wingMeta?.classesHint}</span>
+                                {monthMeta && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{monthMeta.name}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
+            );
+          })()}
+
           {/* Faculty Directory */}
           <section className="space-y-4">
             <h3
@@ -4994,10 +5407,10 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                 <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
               </div>
 
-              {/* Method 02: Manual Roll / Admission / Serial Lookup */}
+              {/* Method 02: Manual Roll / Admission / Serial Lookup & Home Result Checker */}
               <div className="space-y-2.5">
                 <h3 className="text-sm font-bold text-slate-950 dark:text-white">
-                  02. Manual Registry Search
+                  {verifyType === "marksheet" ? "02. Home Exam Result Check (Roll No + DOB)" : "02. Manual Registry Search"}
                 </h3>
                 <form onSubmit={handleVerifySearch} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
                   <input
@@ -5010,14 +5423,28 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                         ? "Certificate Serial No or Roll No..."
                         : "Roll No or Admission No..."
                     }
-                    className="sm:col-span-8 w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-400/50"
+                    className={`${
+                      verifyType === "marksheet" ? "sm:col-span-5" : "sm:col-span-8"
+                    } w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-400/50`}
                   />
+                  {verifyType === "marksheet" && (
+                    <input
+                      type="date"
+                      value={verifyDob}
+                      onChange={(e) => setVerifyDob(e.target.value)}
+                      aria-label="Student Date of Birth"
+                      title="Date of Birth (Janm Tithi)"
+                      className="sm:col-span-4 w-full min-h-[46px] px-3.5 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-400/50"
+                    />
+                  )}
                   <button
                     type="submit"
-                    className="sm:col-span-4 w-full min-h-[46px] px-5 py-2.5 bg-[#070D19] dark:bg-amber-400 hover:bg-slate-800 dark:hover:bg-amber-300 text-white dark:text-slate-950 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
+                    className={`${
+                      verifyType === "marksheet" ? "sm:col-span-3" : "sm:col-span-4"
+                    } w-full min-h-[46px] px-5 py-2.5 bg-[#070D19] dark:bg-amber-400 hover:bg-slate-800 dark:hover:bg-amber-300 text-white dark:text-slate-950 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors`}
                   >
                     <Search className="w-4 h-4 shrink-0" />
-                    <span>Verify Record</span>
+                    <span>{verifyType === "marksheet" ? "Check Result" : "Verify Record"}</span>
                   </button>
                 </form>
               </div>
@@ -5041,12 +5468,22 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
           )}
 
           {verifiedResult && (
-            <div className="bg-white dark:bg-[#0B1324] rounded-2xl border-2 border-emerald-500 overflow-hidden">
-              <div className="px-5 sm:px-6 py-4 bg-emerald-50/70 dark:bg-emerald-950/40 border-b border-emerald-200 dark:border-emerald-900 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-bold text-sm">
-                  <CheckCircle2 className="w-5 h-5 shrink-0" />
+            <div className={`bg-white dark:bg-[#0B1324] rounded-2xl border-2 overflow-hidden ${verifiedResult.feeBlocked ? "border-amber-500" : "border-emerald-500"}`}>
+              <div className={`px-5 sm:px-6 py-4 border-b flex flex-wrap items-center justify-between gap-2 ${
+                verifiedResult.feeBlocked
+                  ? "bg-amber-50/70 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900"
+                  : "bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900"
+              }`}>
+                <div className={`flex items-center gap-2 font-bold text-sm ${
+                  verifiedResult.feeBlocked ? "text-amber-800 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"
+                }`}>
+                  {verifiedResult.feeBlocked ? <Lock className="w-5 h-5 shrink-0" /> : <CheckCircle2 className="w-5 h-5 shrink-0" />}
                   <span>
-                    {verifiedResult.qrVerified ? "Verified Authentic via Document QR Code" : "Verified Authentic Record"}
+                    {verifiedResult.feeBlocked
+                      ? "Fee Dues Pending — Result On Hold"
+                      : verifiedResult.qrVerified
+                      ? "Verified Authentic via Document QR Code"
+                      : "Verified Authentic Record"}
                   </span>
                 </div>
                 <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
@@ -5069,8 +5506,10 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                   <dd className="font-bold text-slate-900 dark:text-white mt-0.5">{verifiedResult.class}</dd>
                 </div>
                 <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
-                  <dt className="text-slate-500 dark:text-slate-400">Verification Status</dt>
-                  <dd className="font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">{verifiedResult.status}</dd>
+                  <dt className="text-slate-500 dark:text-slate-400">Status</dt>
+                  <dd className={`font-bold mt-0.5 ${verifiedResult.feeBlocked ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"}`}>
+                    {verifiedResult.status}
+                  </dd>
                 </div>
                 {verifiedResult.regNo && verifiedResult.regNo !== "—" && (
                   <div>
@@ -5087,7 +5526,64 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                   </div>
                 )}
               </dl>
-              {onOpenVerification && (
+
+              {verifiedResult.feeBlocked && (
+                <div className="px-5 sm:px-6 pb-5">
+                  <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+                    <span>
+                      School niyam ke anusar ₹{Number(verifiedResult.pendingDues || 0).toLocaleString("en-IN")} fee jama hone ke baad complete marksheet unlock hogi.
+                    </span>
+                    {onSwitchToPortal && (
+                      <button
+                        type="button"
+                        onClick={onSwitchToPortal}
+                        className="px-3.5 py-2 rounded-lg bg-amber-400 text-slate-950 font-black text-xs cursor-pointer"
+                      >
+                        Student Portal Kholein
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {!verifiedResult.feeBlocked && Array.isArray(verifiedResult.subjectRows) && verifiedResult.subjectRows.length > 0 && (
+                <div className="px-5 sm:px-6 pb-5">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
+                    Subject-Wise Marks Breakdown
+                  </h4>
+                  <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold">
+                        <tr>
+                          <th className="p-2.5">Exam</th>
+                          <th className="p-2.5">Subject</th>
+                          <th className="p-2.5 text-center">Marks</th>
+                          <th className="p-2.5 text-center">%</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {verifiedResult.subjectRows.map((row: any, rIdx: number) => {
+                          const rowPct = row.maxMarks > 0 ? Math.round((row.obtained / row.maxMarks) * 100) : 0;
+                          return (
+                            <tr key={`${row.examName}-${row.subjectName}-${rIdx}`}>
+                              <td className="p-2.5 font-medium text-slate-600 dark:text-slate-300">{row.examName}</td>
+                              <td className="p-2.5 font-bold text-slate-900 dark:text-white">{row.subjectName}</td>
+                              <td className="p-2.5 text-center font-mono font-bold tabular-nums">
+                                {row.absent ? "AB" : `${row.obtained} / ${row.maxMarks}`}
+                              </td>
+                              <td className="p-2.5 text-center font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                                {row.absent ? "—" : `${rowPct}%`}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {onOpenVerification && !verifiedResult.feeBlocked && (
                 <div className="px-5 sm:px-6 pb-5 flex justify-end">
                   <button
                     type="button"
@@ -5699,10 +6195,16 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
       )}
 
       {/* Quiet Institutional Footer */}
-      <footer className="bg-[#070D19] text-slate-400 py-8 px-4 border-t border-white/10 text-xs">
+      <footer
+        className="py-8 px-4 border-t border-white/10 text-xs"
+        style={{
+          backgroundColor: isObsidianWebsite ? "#09090B" : darkenHex(webTheme.primaryColor, 0.56),
+          color: "#CBD5E1",
+        }}
+      >
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="text-center sm:text-left">
-            <p className="font-bold text-white">{school.name}</p>
+            <p className="font-bold text-white" style={{ fontFamily: webFonts.display }}>{school.name}</p>
             <p className="text-[11px] text-slate-500 mt-0.5">
               {school.address || "Official Institutional Web Portal"}
               {regNo ? ` · Reg. No: ${regNo}` : ""}

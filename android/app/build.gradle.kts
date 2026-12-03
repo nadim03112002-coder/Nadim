@@ -16,15 +16,19 @@ android {
     compileSdk = 34
 
     defaultConfig {
+        val escapeKotlinStr = { s: String -> s.replace("\\", "\\\\").replace("\"", "\\\"") }
         val customAppId = System.getenv("ANDROID_APPLICATION_ID")?.takeIf { it.isNotBlank() } ?: "app.lifemaker.school"
-        val customBaseUrl = (System.getenv("ANDROID_APP_BASE_URL")?.takeIf { it.isNotBlank() } ?: "https://lmps27.vercel.app")
-            .trimEnd('/')
-            .replace("\"", "")
-        val customSchoolCode = (System.getenv("ANDROID_SCHOOL_CODE") ?: "").trim().replace("\"", "")
-        val customSchoolName = (System.getenv("SCHOOL_NAME") ?: "").trim().replace("\"", "")
-        val customDeveloperName = (System.getenv("ANDROID_DEVELOPER_NAME")?.takeIf { it.isNotBlank() } ?: "NADIM ANWAR")
-            .trim()
-            .replace("\"", "")
+        val customBaseUrl = escapeKotlinStr(
+            (System.getenv("ANDROID_APP_BASE_URL")?.takeIf { it.isNotBlank() } ?: "https://lmps27.vercel.app")
+                .trimEnd('/')
+        )
+        val customSchoolCode = escapeKotlinStr((System.getenv("ANDROID_SCHOOL_CODE") ?: "").trim())
+        val customSchoolName = escapeKotlinStr((System.getenv("SCHOOL_NAME") ?: "").trim())
+        val customDeveloperName = escapeKotlinStr(
+            (System.getenv("ANDROID_DEVELOPER_NAME")?.takeIf { it.isNotBlank() } ?: "NADIM ANWAR").trim()
+        )
+        val bundledFirstVideoUrl = escapeKotlinStr((System.getenv("ANDROID_BUNDLED_FIRST_VIDEO_URL") ?: "").trim())
+        val bundledRepeatVideoUrl = escapeKotlinStr((System.getenv("ANDROID_BUNDLED_REPEAT_VIDEO_URL") ?: "").trim())
         val customHost = customBaseUrl
             .removePrefix("https://")
             .removePrefix("http://")
@@ -44,6 +48,8 @@ android {
         buildConfigField("String", "DEFAULT_SCHOOL_CODE", "\"$customSchoolCode\"")
         buildConfigField("String", "SCHOOL_NAME", "\"$customSchoolName\"")
         buildConfigField("String", "DEVELOPER_NAME", "\"$customDeveloperName\"")
+        buildConfigField("String", "BUNDLED_FIRST_VIDEO_URL", "\"$bundledFirstVideoUrl\"")
+        buildConfigField("String", "BUNDLED_REPEAT_VIDEO_URL", "\"$bundledRepeatVideoUrl\"")
         buildConfigField("String", "RTDB_BASE_URL", "\"https://nst2512-6a2e4-default-rtdb.asia-southeast1.firebasedatabase.app\"")
     }
 
@@ -82,6 +88,10 @@ android {
 
     buildFeatures {
         buildConfig = true
+    }
+
+    androidResources {
+        noCompress += listOf("mp4", "webm")
     }
 }
 

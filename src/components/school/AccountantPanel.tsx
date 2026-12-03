@@ -58,6 +58,11 @@ import {
   Package
 } from "lucide-react";
 import { rotateToLandscape, rotateToPortrait, setDesktopMode, useDeviceOrientation } from "../../utils/displayPrefs";
+import {
+  applySchoolBrandThemeToDocument,
+  loadCachedSchoolTheme,
+  persistSchoolThemeCache,
+} from "../../utils/schoolThemeEngine";
 import type {
   School,
   SchoolStudent,
@@ -367,6 +372,29 @@ export const AccountantPanel: React.FC<Props> = ({
       window.removeEventListener("storage", syncTheme);
     };
   }, []);
+
+  useEffect(() => {
+    const activeBrand = school?.brandTheme || loadCachedSchoolTheme(schoolId);
+    if (school?.brandTheme) persistSchoolThemeCache(schoolId, school.brandTheme);
+    if (activeBrand?.lockBaseModeForAll && activeBrand.defaultBaseMode && activeBrand.defaultBaseMode !== appTheme) {
+      setAppTheme(activeBrand.defaultBaseMode);
+      return;
+    }
+    applySchoolBrandThemeToDocument(activeBrand, appTheme);
+  }, [school?.brandTheme, schoolId, appTheme]);
+
+  useEffect(() => {
+    const onThemeSync = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.schoolId && detail.schoolId !== schoolId) return;
+      if (detail?.brandTheme) {
+        setSchool((prev: any) => (prev ? { ...prev, brandTheme: detail.brandTheme } : prev));
+        applySchoolBrandThemeToDocument(detail.brandTheme, appTheme);
+      }
+    };
+    window.addEventListener("nst-school-theme-updated", onThemeSync);
+    return () => window.removeEventListener("nst-school-theme-updated", onThemeSync);
+  }, [schoolId, appTheme]);
 
   useEffect(() => {
     const handleStudentUpdated = (ev: Event) => {
@@ -939,7 +967,7 @@ export const AccountantPanel: React.FC<Props> = ({
           };
           const pageTitle = tabTitleMap[activeTab] || String(activeTab).replace(/_/g, " ");
           return (
-            <header className={`sticky top-0 z-40 border-b backdrop-blur-md px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 shadow-2xs ${
+            <header className={`nst-portal-header sticky top-0 z-40 border-b backdrop-blur-md px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 shadow-2xs ${
               isWhite
                 ? "bg-white/95 border-slate-200 text-slate-900"
                 : isBlack
@@ -987,7 +1015,7 @@ export const AccountantPanel: React.FC<Props> = ({
         }
 
         return (
-          <header className={`sticky top-0 z-40 border-b backdrop-blur-md px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 shadow-2xs ${
+          <header className={`nst-portal-header sticky top-0 z-40 border-b backdrop-blur-md px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 shadow-2xs ${
             isWhite
               ? "bg-white/95 border-slate-200 text-slate-900"
               : isBlack

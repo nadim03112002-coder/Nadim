@@ -5,7 +5,10 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.text.InputFilter
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
@@ -236,6 +239,15 @@ class UninstallPinPromptActivity : Activity() {
             pinInput.requestFocus()
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    OnBackInvokedCallback { goHomeSafe() }
+                )
+            } catch (_: Exception) {}
+        }
+
         unlockBtn.setOnClickListener {
             if (!isPinModeEnabled) {
                 goHomeSafe()
@@ -261,6 +273,7 @@ class UninstallPinPromptActivity : Activity() {
                 ).show()
                 finish()
             } else {
+                AppPrefs.recordTamperAttempt(applicationContext, "Wrong Uninstall PIN Attempt")
                 errorView.text = "Galat Admin PIN! Dobara koshish karein."
                 errorView.visibility = TextView.VISIBLE
                 pinInput.setText("")
@@ -270,6 +283,12 @@ class UninstallPinPromptActivity : Activity() {
         cancelBtn.setOnClickListener {
             goHomeSafe()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        goHomeSafe()
     }
 
     private fun openMainApp() {

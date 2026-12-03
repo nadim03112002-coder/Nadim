@@ -34,6 +34,11 @@ interface LifeMakerDeviceAdminBridge {
   unlockUninstallProtectionTemporarily?: (seconds: number) => boolean;
   syncAdminPinHash?: (pinHash: string) => void;
   hasNativeAdminPin?: () => boolean;
+  isIgnoringBatteryOptimizations?: () => boolean;
+  openBatteryOptimizationSettings?: () => void;
+  getPersistentDeviceId?: () => string;
+  getTamperAttempts?: () => string;
+  clearTamperAttempts?: () => void;
   triggerHaptic?: (kind: string) => void;
 }
 
@@ -358,3 +363,57 @@ export async function verifyAgainstPinHash(pin: string, expectedHash?: string | 
 export async function verifyCustomDeviceAdminPin(pin: string): Promise<boolean> {
   return verifyAgainstPinHash(pin);
 }
+
+export function isAndroidIgnoringBatteryOptimizations(): boolean {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.isIgnoringBatteryOptimizations !== "function") return false;
+  try {
+    return Boolean(bridge.isIgnoringBatteryOptimizations());
+  } catch {
+    return false;
+  }
+}
+
+export function openAndroidBatteryOptimizationSettings(): boolean {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.openBatteryOptimizationSettings !== "function") return false;
+  bridge.triggerHaptic?.("light");
+  bridge.openBatteryOptimizationSettings();
+  return true;
+}
+
+export function getNativePersistentDeviceId(): string {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.getPersistentDeviceId !== "function") return "";
+  try {
+    return String(bridge.getPersistentDeviceId() || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function getNativeTamperAttempts(): Array<{ reason: string; atMs: number }> {
+  const bridge = getBridge();
+  if (!bridge || typeof bridge.getTamperAttempts !== "function") return [];
+  try {
+    const raw = bridge.getTamperAttempts();
+    const parsed = JSON.parse(raw || "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) => ({
+        reason: String(item?.reason || "Tamper Attempt").trim(),
+        atMs: Number(item?.atMs || 0),
+      }))
+      .filter((item) => item.reason.length > 0 && item.atMs > 0);
+  } catch {
+    return [];
+  }
+}
+
+export function clearNativeTamperAttempts(): void {
+  const bridge = getBridge();
+  try {
+    bridge?.clearTamperAttempts?.();
+  } catch {}
+}
+

@@ -4981,3 +4981,78 @@ html.nst-video-oled-active #root {
   }
 }
 
+/* ══════════════════════════════════════════════════════════════
+   CENTRAL SCHOOL BRAND THEME TOKENS (All Portals Sync)
+   ══════════════════════════════════════════════════════════════ */
+:root {
+  --nst-brand-primary: #1E3A8A;
+  --nst-brand-primary-dark: #152963;
+  --nst-brand-primary-ink: #FFFFFF;
+  --nst-brand-accent: #F59E0B;
+  --nst-brand-accent-ink: #0F172A;
+  --nst-brand-gradient: linear-gradient(135deg, #1E3A8A 0%, #152963 58%, #F59E0B 145%);
+  --nst-brand-soft: rgba(30, 58, 138, 0.14);
+  --nst-brand-accent-soft: rgba(245, 158, 11, 0.15);
+  --nst-card-radius: 12px;
+  --nst-font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --nst-font-body: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
+html[data-nst-brand-active="true"] body {
+  font-family: var(--nst-font-body);
+}
+
+html[data-nst-font-mood="classic"] h1,
+html[data-nst-font-mood="classic"] h2,
+html[data-nst-font-mood="classic"] h3 {
+  font-family: var(--nst-font-display);
+}
+
+/* Header Style Sync when School Admin enables Solid or Gradient Header */
+html[data-nst-header-style="solid"] .nst-portal-header {
+  background-color: var(--nst-brand-primary) !important;
+  background-image: none !important;
+  color: var(--nst-brand-primary-ink) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+html[data-nst-header-style="gradient"] .nst-portal-header {
+  background-image: var(--nst-brand-gradient) !important;
+  color: var(--nst-brand-primary-ink) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+html[data-nst-header-style="solid"] .nst-portal-header h1,
+html[data-nst-header-style="gradient"] .nst-portal-header h1,
+html[data-nst-header-style="solid"] .nst-portal-header p,
+html[data-nst-header-style="gradient"] .nst-portal-header p {
+  color: var(--nst-brand-primary-ink) !important;
+}
+
+/* Brand accent propagation across active nav/CTA elements across all portals */
+html[data-nst-brand-active="true"] .nst-brand-btn {
+  background-color: var(--nst-brand-primary) !important;
+  color: var(--nst-brand-primary-ink) !important;
+}
+
+html[data-nst-brand-active="true"] .nst-brand-accent-btn {
+  background-color: var(--nst-brand-accent) !important;
+  color: var(--nst-brand-accent-ink) !important;
+}
+
+html[data-nst-brand-active="true"] :is(button.bg-indigo-600, button.bg-blue-600, a.bg-indigo-600):not(.no-brand-override) {
+  background-color: var(--nst-brand-primary);
+  color: var(--nst-brand-primary-ink);
+  border-color: transparent;
+}
+
+html[data-nst-brand-active="true"] :is(.rounded-2xl, .rounded-xl) {
+  border-radius: var(--nst-card-radius);
+}
+
+@media print {
+  html[data-nst-brand-active="true"] .nst-portal-header {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}

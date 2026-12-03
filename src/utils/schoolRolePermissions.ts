@@ -753,6 +753,7 @@ export function isAdminViewAllowedForProfile(
     viewId === "syllabus_pacing" ||
     viewId === "entrance_test_hub" ||
     viewId === "digital_paper_library" ||
+    viewId === "school_study_room" ||
     viewId === "question_paper_builder" ||
     viewId === "admit_cards" ||
     viewId === "marks" ||

@@ -1,5 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
+  BatteryCharging,
+  BellRing,
   CheckCircle2,
   Clock,
   Copy,
@@ -12,6 +15,7 @@ import {
   ShieldCheck,
   Smartphone,
   Terminal,
+  Trash2,
   Unlock,
   X,
 } from "lucide-react";
@@ -23,8 +27,10 @@ import {
   getCachedSchoolAdminPinHash,
   getCachedUninstallPinRequired,
   hasCustomDeviceAdminPin,
+  isAndroidIgnoringBatteryOptimizations,
   lockAndroidDeviceScreen,
   openAndroidAccessibilityGuardSettings,
+  openAndroidBatteryOptimizationSettings,
   openAndroidDeviceAdminSettings,
   requestAndroidDeviceAdmin,
   saveCustomDeviceAdminPin,
@@ -37,7 +43,21 @@ import {
   verifyAgainstPinHash,
   type AndroidDeviceAdminStatus,
 } from "../../utils/androidDeviceAdmin";
+import { authFetch } from "../../utils/authFetch";
 import { updateSchool } from "../../school-firebase";
+
+interface SchoolDeviceAlertItem {
+  id: string;
+  type: string;
+  severity?: string;
+  title: string;
+  message: string;
+  deviceId?: string;
+  userName?: string;
+  userRole?: string;
+  createdAt?: string;
+  createdAtMs?: number;
+}
 
 interface DeviceAdminProtectionModalProps {
   isOpen: boolean;
@@ -93,9 +113,47 @@ export const DeviceAdminProtectionModal: React.FC<DeviceAdminProtectionModalProp
     | "disable_accessibility_lock"
     | "disable_pin_required"
   >(null);
+  const [batteryExempt, setBatteryExempt] = useState<boolean>(() =>
+    isAndroidIgnoringBatteryOptimizations()
+  );
+  const [deviceAlerts, setDeviceAlerts] = useState<SchoolDeviceAlertItem[]>([]);
+  const [loadingAlerts, setLoadingAlerts] = useState(false);
+
+  const loadSchoolAlerts = async () => {
+    if (!canEditPin || !schoolId) return;
+    setLoadingAlerts(true);
+    try {
+      const res = await authFetch(`/api/device-alerts?schoolId=${encodeURIComponent(schoolId)}`);
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.ok && Array.isArray(data.alerts)) {
+          setDeviceAlerts(data.alerts);
+        }
+      }
+    } catch {}
+    setLoadingAlerts(false);
+  };
+
+  const handleClearSchoolAlerts = async () => {
+    if (!canEditPin || !schoolId) return;
+    try {
+      const res = await authFetch("/api/device-alerts/clear", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ schoolId }),
+      });
+      if (res.ok) {
+        setDeviceAlerts([]);
+        toast.success("Device alerts clear kar diye gaye.");
+      }
+    } catch {
+      toast.error("Alerts clear nahi ho sake.");
+    }
+  };
 
   const refreshStatus = () => {
     setStatus(getAndroidDeviceAdminStatus());
+    setBatteryExempt(isAndroidIgnoringBatteryOptimizations());
     const effective =
       (schoolPinHash || "").trim() ||
       resolvedCloudHash ||
@@ -145,6 +203,9 @@ export const DeviceAdminProtectionModal: React.FC<DeviceAdminProtectionModalProp
 
     void syncCentralPin();
     refreshStatus();
+    if (canEditPin && schoolId) {
+      void loadSchoolAlerts();
+    }
 
     const handleNativeChange = () => {
       refreshStatus();
@@ -683,10 +744,10 @@ export const DeviceAdminProtectionModal: React.FC<DeviceAdminProtectionModalProp
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <p className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5">
-                    <span>🛡️ Step 1: Accessibility Uninstall Guard (Regain Jaisa)</span>
+                    <span>🛡️ Step 1: Accessibility Guard (Uninstall + Force Stop + Clear Data)</span>
                   </p>
                   <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-                    Bina computer ke Uninstall, Force Stop, App Info aur Device Admin band karne wali screen ko turant Back kar deta hai.
+                    Uninstall, Force Stop, Clear Storage/Data aur Device Admin band karne wali screen ko turant block karta hai (APK Update allowed rahega).
                   </p>
                 </div>
                 <span
@@ -919,6 +980,134 @@ export const DeviceAdminProtectionModal: React.FC<DeviceAdminProtectionModalProp
             </div>
           )}
 
+          {/* Battery Optimization & Background Survival */}
+          <div className="rounded-2xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/50 dark:bg-indigo-950/20 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <BatteryCharging className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>Step 3: Background & Notice Guarantee (Battery Exemption)</span>
+                </p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                  Taaki phone Guard Service ko sleep na kare aur bina WhatsApp ke har School Notice/Alert turant pahunche.
+                </p>
+              </div>
+              <span
+                className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black ${
+                  batteryExempt
+                    ? "bg-emerald-600 text-white"
+                    : "bg-amber-500 text-slate-950"
+                }`}
+              >
+                {batteryExempt ? "UNRESTRICTED ✓" : "OPTIMIZED"}
+              </span>
+            </div>
+
+            {status.isNativeApp && !batteryExempt && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!openAndroidBatteryOptimizationSettings()) {
+                    toast.info("Phone Settings → App Battery Usage → Unrestricted chunein.");
+                  }
+                }}
+                className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <BatteryCharging className="w-4 h-4" />
+                <span>Battery Restriction Hatayein (Always ON)</span>
+              </button>
+            )}
+
+            <details className="text-[11px] text-slate-600 dark:text-slate-300">
+              <summary className="font-bold text-indigo-700 dark:text-indigo-300 cursor-pointer">
+                Android 13+ & Vivo / Oppo / Xiaomi Setup Checklist
+              </summary>
+              <ul className="mt-1.5 space-y-1 list-disc pl-4">
+                <li>
+                  <strong>Restricted Settings Error?</strong> Phone Settings → Apps → {schoolName || "SCHOOL+"} → Top-Right 3 Dots (⋮) → <strong>Allow restricted settings</strong> tap karein, fir Accessibility ON karein.
+                </li>
+                <li>
+                  <strong>Redmi / POCO / Vivo / Oppo:</strong> Security / iManager → <strong>Auto-start ON</strong> aur Recents me app ko <strong>Lock (🔒)</strong> karein.
+                </li>
+                <li>
+                  <strong>Clear Data Protection:</strong> Agar koi kisi tarah Clear Data kar bhi de, app khulte hi device auto-reconnect ho jata hai aur School Admin ko alert bhejta hai.
+                </li>
+              </ul>
+            </details>
+          </div>
+
+          {/* Admin Device & Tamper Alerts Feed */}
+          {canEditPin && schoolId && (
+            <div className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/15 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <BellRing className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                  <span className="text-xs font-black text-slate-900 dark:text-white">
+                    Device Security & Uninstall Alerts ({deviceAlerts.length})
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={loadingAlerts}
+                    onClick={() => void loadSchoolAlerts()}
+                    className="p-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                    title="Refresh Alerts"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingAlerts ? "animate-spin" : ""}`} />
+                  </button>
+                  {deviceAlerts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleClearSchoolAlerts()}
+                      className="p-1.5 rounded-lg bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 cursor-pointer"
+                      title="Clear Alerts"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {deviceAlerts.length === 0 ? (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Abhi koi uninstall, force-stop, clear-data ya unregistered token alert nahi hai. Sabhi devices surakshit hain.
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                  {deviceAlerts.slice(0, 15).map((al) => (
+                    <div
+                      key={al.id}
+                      className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 text-[11px] space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-black text-slate-900 dark:text-white flex items-center gap-1">
+                          <AlertTriangle
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              al.severity === "info" ? "text-blue-500" : "text-rose-500"
+                            }`}
+                          />
+                          <span>{al.title}</span>
+                        </span>
+                        <span className="text-[10px] text-slate-400 shrink-0">
+                          {al.createdAtMs ? new Date(al.createdAtMs).toLocaleDateString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : ""}
+                        </span>
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-300 leading-snug">{al.message}</p>
+                      {(al.deviceId || al.userRole) && (
+                        <p className="text-[10px] text-slate-400 font-mono">
+                          {al.userName ? `${al.userName} · ` : ""}
+                          {al.userRole ? `${al.userRole} · ` : ""}
+                          {al.deviceId ? `ID:${al.deviceId.slice(-8)}` : ""}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Optional Level 3: ADB Device Owner Info */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2">
             <h4 className="text-xs font-black text-slate-800 dark:text-white flex items-center gap-1.5">
@@ -931,7 +1120,7 @@ export const DeviceAdminProtectionModal: React.FC<DeviceAdminProtectionModalProp
             <details className="text-[11px] text-slate-600 dark:text-slate-300 pt-1">
               <summary className="font-black text-indigo-700 dark:text-indigo-300 cursor-pointer flex items-center gap-1.5">
                 <Terminal className="w-3.5 h-3.5" />
-                <span>Optional Step 3: School Kiosk ADB Device Owner Command</span>
+                <span>Optional Step 4: School Kiosk ADB Device Owner Command</span>
               </summary>
               <div className="mt-2 space-y-2">
                 <p>

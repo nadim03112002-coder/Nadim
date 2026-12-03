@@ -7,11 +7,12 @@ import {
 import type { School, SchoolTeacher, SchoolStudent, SchoolSubject, ExamEntry } from "../../school-types";
 import {
   Plus, ChevronLeft, Save, Trash2, Award, FileText, Printer,
-  BookOpen, Check, X, BarChart2, Users, AlertCircle, ArrowLeft, Sparkles
+  BookOpen, Check, X, BarChart2, Users, AlertCircle, ArrowLeft, Sparkles, Send, Loader2
 } from "lucide-react";
 import { printHtmlInIframe } from "./AdmissionFormPrintModal";
 import { formatAcademicSession } from "./feeReceiptUtils";
 import { PremiumLoadingState } from "./PremiumLoadingState";
+import { publishClassResultNotifications } from "../../utils/schoolAutomationEngine";
 
 interface Props {
   schoolId: string;
@@ -82,6 +83,7 @@ export const ExamResultsPanel: React.FC<Props> = ({
     maxMarks: "100"
   });
   const [saving, setSaving] = useState(false);
+  const [publishingResult, setPublishingResult] = useState(false);
   const [loading, setLoading] = useState(true);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [isCustomSubject, setIsCustomSubject] = useState(false);
@@ -90,6 +92,27 @@ export const ExamResultsPanel: React.FC<Props> = ({
   const showStatus = (msg: string) => {
     setStatusMsg(msg);
     setTimeout(() => setStatusMsg(null), 3500);
+  };
+
+  const handlePublishResult = async (examTitle?: string) => {
+    const resolvedTitle = examTitle || exams[0]?.examName || "Examination Result";
+    setPublishingResult(true);
+    try {
+      const res = await publishClassResultNotifications({
+        schoolId,
+        schoolName: schoolInfo?.name || schoolName || "School",
+        classId,
+        className,
+        examName: resolvedTitle,
+        students,
+        publishedBy: adminId,
+      });
+      showStatus(`✅ ${resolvedTitle} result publish ho gaya (${res.notified} students ko NSTA + Push bheja gaya)!`);
+    } catch {
+      showStatus("⚠️ Result publish alert bhejne me error aaya.");
+    } finally {
+      setPublishingResult(false);
+    }
   };
 
   useEffect(() => {
@@ -680,13 +703,24 @@ export const ExamResultsPanel: React.FC<Props> = ({
                     {students.length} Students • {exams.length} Exams Recorded
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setView("list")}
-                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300"
-                >
-                  Exams List
-                </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={publishingResult || exams.length === 0}
+                    onClick={() => handlePublishResult()}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {publishingResult ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    <span>{publishingResult ? "Publishing..." : "Publish & Notify"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setView("list")}
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300"
+                  >
+                    Exams List
+                  </button>
+                </div>
               </div>
 
               {(() => {
@@ -759,20 +793,29 @@ export const ExamResultsPanel: React.FC<Props> = ({
           {/* ── VIEW: EXAM LIST (MAIN VIEW SHOWN IN SCREENSHOT) ── */}
           {view === "list" && (
             <div className="p-4 max-w-2xl mx-auto space-y-3 animate-in fade-in duration-150">
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => setView("add")}
-                  className="flex-1 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold flex items-center justify-center gap-2 shadow-xs transition active:scale-95 cursor-pointer text-sm"
+                  className="flex-1 min-w-[120px] py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold flex items-center justify-center gap-2 shadow-xs transition active:scale-95 cursor-pointer text-sm"
                 >
                   <Plus className="w-4 h-4" /> Naya Exam
                 </button>
                 <button
                   type="button"
                   onClick={() => setView("class_result")}
-                  className="flex-1 py-3 bg-slate-700 hover:bg-slate-800 text-white rounded-xl font-bold flex items-center justify-center gap-2 shadow-xs transition active:scale-95 cursor-pointer text-sm"
+                  className="flex-1 min-w-[120px] py-3 bg-slate-700 hover:bg-slate-800 text-white rounded-xl font-bold flex items-center justify-center gap-2 shadow-xs transition active:scale-95 cursor-pointer text-sm"
                 >
                   <BarChart2 className="w-4 h-4" /> Class Result
+                </button>
+                <button
+                  type="button"
+                  disabled={publishingResult || exams.length === 0}
+                  onClick={() => handlePublishResult()}
+                  className="flex-1 min-w-[150px] py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-bold flex items-center justify-center gap-2 shadow-xs transition active:scale-95 cursor-pointer text-sm"
+                >
+                  {publishingResult ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                  <span>{publishingResult ? "Publishing..." : "Publish Result"}</span>
                 </button>
               </div>
 

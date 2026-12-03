@@ -109,6 +109,15 @@ import {
   syncSchoolApkBuildStatus,
   triggerSchoolApkBuild,
 } from "./api/_apkBuilder.js";
+import {
+  bindDeviceSessionHandler,
+  clearSchoolDeviceAlertsHandler,
+  listSchoolDeviceAlertsHandler,
+  logSchoolDeviceAlert,
+  reportDeviceAlertsHandler,
+  restoreDeviceSessionHandler,
+  revokeDeviceSessionHandler,
+} from "./api/_deviceSession.js";
 
 function sanitizePushUrl(raw?: unknown): string {
   const s = String(raw || "/").trim();
@@ -331,7 +340,7 @@ async function dispatchFcmToUsers(
 
   const tokenTargets = new Map<
     string,
-    { keys: string[]; platform: string; studentId?: string; schoolId?: string }
+    { keys: string[]; platform: string; studentId?: string; schoolId?: string; userId?: string; deviceId?: string }
   >();
   for (const [key, entry] of Object.entries(allTokens)) {
     if (!entry?.token) continue;
@@ -378,12 +387,16 @@ async function dispatchFcmToUsers(
         }
         if (!existingTarget.studentId && entryStudentId) existingTarget.studentId = entryStudentId;
         if (!existingTarget.schoolId && entry.schoolId) existingTarget.schoolId = String(entry.schoolId);
+        if (!existingTarget.userId && entryUserId) existingTarget.userId = entryUserId;
+        if (!existingTarget.deviceId && entryDeviceId) existingTarget.deviceId = entryDeviceId;
       } else {
         tokenTargets.set(entry.token, {
           keys: [key],
           platform: String(entry.platform || "pwa"),
           studentId: entryStudentId || undefined,
           schoolId: entry.schoolId ? String(entry.schoolId) : undefined,
+          userId: entryUserId || undefined,
+          deviceId: entryDeviceId || undefined,
         });
       }
     }
@@ -522,12 +535,30 @@ async function dispatchFcmToUsers(
           if (isDeadToken) {
             // Automatically prune dead/unregistered/expired tokens from Supabase & RTDB
             console.info("[Server FCM] Auto-pruning invalid/unregistered token for keys:", keys);
-            await Promise.allSettled(
-              keys.flatMap((k) => {
+            const alertTasks: Promise<any>[] = [];
+            const alertSchoolId = String(filter?.schoolId || target.schoolId || "").trim();
+            if (alertSchoolId && target.platform === "android_native") {
+              alertTasks.push(
+                logSchoolDeviceAlert({
+                  schoolId: alertSchoolId,
+                  type: "FCM_UNREGISTERED",
+                  severity: "high",
+                  title: "Possible App Uninstall / Token Invalidated",
+                  message: `Android device notification token unregistered/inactive (${target.userId || keys[0]}). App uninstall ya data reset ho sakta hai.`,
+                  deviceId: target.deviceId,
+                  userId: target.userId || keys[0],
+                  studentId: target.studentId,
+                  platform: target.platform,
+                })
+              );
+            }
+            await Promise.allSettled([
+              ...keys.flatMap((k) => {
                 if (cachedFcmTokens) delete cachedFcmTokens[k];
                 return [rtdbDelete(`fcm_tokens/${k}`), deleteFcmTokenFromSupabase(k)];
-              })
-            );
+              }),
+              ...alertTasks,
+            ]);
           } else {
             console.warn("[Server FCM Send Error]", res.status, errText);
           }
@@ -2707,18 +2738,45 @@ async function startServer() {
       const schoolQuery = String(req.query?.school || req.query?.schoolId || req.query?.s || "").trim();
       const jobId = String(req.query?.jobId || "").trim();
       const strict = String(req.query?.strict || "") === "1";
-      const type = String(req.query?.type || "icon") === "og" ? "og" : "icon";
-      const asset = await resolveSchoolAssetPayload({ schoolQuery, origin, type, jobId, strict });
+      const rawType = String(req.query?.type || "icon").trim();
+      const type =
+        rawType === "og"
+          ? "og"
+          : rawType === "boot_video_first"
+          ? "boot_video_first"
+          : rawType === "boot_video_repeat"
+          ? "boot_video_repeat"
+          : "icon";
+      const rangeHeader = req.headers?.range ? String(req.headers.range) : undefined;
+      const asset = await resolveSchoolAssetPayload({
+        schoolQuery,
+        origin,
+        type,
+        jobId,
+        strict,
+        rangeHeader,
+        isServerless: false,
+      });
       if ("notFound" in asset) {
-        return res.status(404).json({ ok: false, error: "School logo asset unavailable" });
+        return res.status(404).json({ ok: false, error: "School asset unavailable" });
       }
       if ("redirectUrl" in asset) {
         res.setHeader("Cache-Control", "public, max-age=300");
         return res.redirect(302, asset.redirectUrl);
       }
       res.setHeader("Content-Type", asset.contentType);
+      res.setHeader("Accept-Ranges", "bytes");
+      res.setHeader("Content-Length", String(asset.buffer.length));
+      if (
+        asset.isPartial &&
+        typeof asset.start === "number" &&
+        typeof asset.end === "number" &&
+        typeof asset.totalSize === "number"
+      ) {
+        res.setHeader("Content-Range", `bytes ${asset.start}-${asset.end}/${asset.totalSize}`);
+      }
       res.setHeader("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");
-      return res.status(200).send(asset.buffer);
+      return res.status(asset.isPartial ? 206 : 200).send(asset.buffer);
     } catch (err: any) {
       return res.redirect(302, "/icons/icon-512.png?v=4");
     }
@@ -3045,6 +3103,74 @@ async function startServer() {
       return res.status(200).send(img.buffer);
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || "Image proxy error" });
+    }
+  });
+
+  app.post("/api/device-session/bind", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const result = await bindDeviceSessionHandler(req.body || {}, caller);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Device bind failed" });
+    }
+  });
+
+  app.post("/api/device-session/restore", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const clientIp = String(req.headers?.["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
+      const result = await restoreDeviceSessionHandler(req.body || {}, clientIp);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Device restore failed" });
+    }
+  });
+
+  app.post("/api/device-session/revoke", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const result = await revokeDeviceSessionHandler(req.body || {}, caller);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Device revoke failed" });
+    }
+  });
+
+  app.post("/api/device-alerts/report", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const result = await reportDeviceAlertsHandler(req.body || {}, caller);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Alert report failed" });
+    }
+  });
+
+  app.get("/api/device-alerts", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const schoolId = String(req.query?.schoolId || req.query?.school || "").trim();
+      const result = await listSchoolDeviceAlertsHandler(schoolId, caller);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to load alerts" });
+    }
+  });
+
+  app.post("/api/device-alerts/clear", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const schoolId = String(req.body?.schoolId || req.query?.schoolId || "").trim();
+      const result = await clearSchoolDeviceAlertsHandler(schoolId, caller);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to clear alerts" });
     }
   });
 

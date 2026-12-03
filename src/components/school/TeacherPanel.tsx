@@ -30,6 +30,11 @@ import {
   normalizePersonName
 } from "../../utils/schoolReferralSiblingEngine";
 import { lazyWithRetry, LazyPanelBoundary, scheduleIdlePreload } from "../../utils/lazyWithRetry";
+import {
+  applySchoolBrandThemeToDocument,
+  loadCachedSchoolTheme,
+  persistSchoolThemeCache,
+} from "../../utils/schoolThemeEngine";
 import { COMMON_BOOK_PRESETS } from "../../constants/bookPresets";
 const AttendanceManager = lazyWithRetry(() => import("./AttendanceManager").then(m => ({ default: m.AttendanceManager })), "Attendance Manager");
 const MarksManager = lazyWithRetry(() => import("./MarksManager").then(m => ({ default: m.MarksManager })), "Marks Manager");
@@ -47,7 +52,7 @@ import {
   Cake, Gift,
   Smartphone, Laptop, Monitor,
   Camera, Lock, ShieldCheck, PenTool, Radio, EyeOff,
-  MoreVertical, Globe, Info
+  MoreVertical, Globe, Info, CalendarDays
 } from "lucide-react";
 const TimetableManager = lazyWithRetry(() => import("./TimetableManager").then(m => ({ default: m.TimetableManager })), "Timetable Manager");
 const loadClassroomVideoArchive = () => import("./ClassroomVideoArchive").then(m => ({ default: m.ClassroomVideoArchive }));
@@ -82,6 +87,7 @@ const PtmSchedulerModal = lazyWithRetry(() => import("./PtmSchedulerModal").then
 const UniversalFaceIdStudioModal = lazyWithRetry(loadUniversalFaceIdStudioModal, "Face ID Studio");
 const QuestionPaperBuilder = lazyWithRetry(loadQuestionPaperBuilder, "Question Paper Builder");
 const TeacherAdminGrowthHub = lazyWithRetry(() => import("./TeacherAdminGrowthHub").then(m => ({ default: m.TeacherAdminGrowthHub })), "Growth Hub");
+const AnnualActivityPlanManager = lazyWithRetry(() => import("./AnnualActivityPlanManager").then(m => ({ default: m.AnnualActivityPlanManager })), "Annual Activity Plan");
 const TeacherRulesRegulationsView = lazyWithRetry(() => import("./TeacherRulesRegulationsView").then(m => ({ default: m.TeacherRulesRegulationsView })), "Staff Rules");
 const TeacherSignatureModal = lazyWithRetry(() => import("./TeacherSignatureModal").then(m => ({ default: m.TeacherSignatureModal })), "Teacher Signature");
 const AppointmentLetterModal = lazyWithRetry(() => import("./AppointmentLetterModal").then(m => ({ default: m.AppointmentLetterModal })), "Appointment Letter");
@@ -142,6 +148,7 @@ type TeacherView =
   | "question_paper_builder"
   | "ptm_scheduler"
   | "growth_diary"
+  | "annual_activity_plan"
   | "rules_regulations"
   | "my_leaves"
   | "upi_verification"
@@ -345,7 +352,31 @@ export const TeacherPanel: React.FC<Props> = ({
     } catch (err) {
       console.warn("[TeacherPanel] Theme apply warning:", err);
     }
+    applySchoolBrandThemeToDocument(school?.brandTheme || loadCachedSchoolTheme(schoolId), nextTheme);
   };
+
+  useEffect(() => {
+    const activeBrand = school?.brandTheme || loadCachedSchoolTheme(schoolId);
+    if (school?.brandTheme) persistSchoolThemeCache(schoolId, school.brandTheme);
+    if (activeBrand?.lockBaseModeForAll && activeBrand.defaultBaseMode && activeBrand.defaultBaseMode !== appTheme) {
+      applyTeacherTheme(activeBrand.defaultBaseMode);
+      return;
+    }
+    applySchoolBrandThemeToDocument(activeBrand, appTheme);
+  }, [school?.brandTheme, schoolId, appTheme]);
+
+  useEffect(() => {
+    const onThemeSync = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.schoolId && detail.schoolId !== schoolId) return;
+      if (detail?.brandTheme) {
+        setSchool((prev) => (prev ? { ...prev, brandTheme: detail.brandTheme } : prev));
+        applySchoolBrandThemeToDocument(detail.brandTheme, appTheme);
+      }
+    };
+    window.addEventListener("nst-school-theme-updated", onThemeSync);
+    return () => window.removeEventListener("nst-school-theme-updated", onThemeSync);
+  }, [schoolId, appTheme]);
 
   useEffect(() => {
     applyTeacherTheme(appTheme);
@@ -1136,10 +1167,15 @@ export const TeacherPanel: React.FC<Props> = ({
       case "homework":
       case "growth_diary":
         return Boolean(teacherPerms.canManageHomeworkAndDiary);
+      case "school_study_room":
+        return Boolean(
+          teacherPerms.canManageNotesAndVideos ||
+          teacherPerms.canEnterMarks ||
+          teacherPerms.canBuildQuestionPapers
+        );
       case "class_notes_manager":
       case "subjects":
       case "video_lectures":
-      case "school_study_room":
       case "lessons":
       case "content_manage":
       case "smart_class":
@@ -1199,8 +1235,10 @@ export const TeacherPanel: React.FC<Props> = ({
         { id: "leaves_desk" as TeacherView, label: "Student Leaves Desk", icon: Calendar, desc: "छुट्टी आवेदन व 1-टैप अप्रूवल" },
         { id: "marks" as TeacherView, label: "Marks & Exam Entry", icon: Edit3, desc: teacherPerms.canEnterAllSubjectsMarks ? "कक्षा के सभी विषयों के अंक" : "केवल आवंटित विषय के अंक" },
         { id: "question_paper_builder" as TeacherView, label: "Question Paper Builder", icon: FileText, desc: "अर्धवार्षिक व वार्षिक परीक्षा पेपर" },
+        { id: "school_study_room" as TeacherView, label: "Online Test (Study Room)", icon: Radio, desc: "लाइव ऑनलाइन परीक्षा बनाएं, प्रश्न सेट करें व टेस्ट स्टार्ट करें" },
         { id: "homework" as TeacherView, label: "Daily Homework & Diary", icon: BookOpen, desc: "दैनिक गृहकार्य, नोट्स व डायरी" },
         { id: "growth_diary" as TeacherView, label: "Student Growth & 6-Skills", icon: Sparkles, desc: "दैनिक डायरी, 6-स्किल्स व हेल्थ" },
+        { id: "annual_activity_plan" as TeacherView, label: "Annual Activity Plan", icon: CalendarDays, desc: "पूरे साल (April–March) का गतिविधि कैलेंडर व ड्यूटी" },
       ]
     },
     {
@@ -1217,7 +1255,6 @@ export const TeacherPanel: React.FC<Props> = ({
         { id: "class_notes_manager" as TeacherView, label: "Class 1-12 Notes Manager", icon: Sparkles, desc: "स्कूल नोट्स, MCQ, Video व PDF" },
         { id: "subjects" as TeacherView, label: "Smart Class & Subjects", icon: Play, desc: "स्मार्ट क्लास, पाठ व एमसीक्यू" },
         { id: "video_lectures" as TeacherView, label: "Class Video Archive", icon: Youtube, desc: "यूट्यूब वीडियो लेक्चर्स संग्रह" },
-        { id: "school_study_room" as TeacherView, label: "School Online Test", icon: Users, desc: "लाइव ऑनलाइन टेस्ट (School MCQs)" },
         { id: "library" as TeacherView, label: "Library Management", icon: Book, desc: "पुस्तकालय व पुस्तक विवरण" },
       ]
     },
@@ -1282,7 +1319,6 @@ export const TeacherPanel: React.FC<Props> = ({
   const ELITE_TEACHER_MENU_IDS = new Set<TeacherView>([
     "class_notes_manager",
     "video_lectures",
-    "school_study_room",
   ]);
   const isSchoolElite = isSchoolEliteCurriculum(school);
 
@@ -1771,7 +1807,7 @@ export const TeacherPanel: React.FC<Props> = ({
       backTarget === "subjects" ? "Subjects" : backTarget === "classes" ? "Classes" : "Dashboard";
 
     return (
-      <header className="sticky top-0 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 shadow-2xs">
+      <header className="nst-portal-header sticky top-0 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 shadow-2xs">
         <div className="flex items-center gap-2 min-w-0">
           {!isEffectiveLandscape && (
             <button
@@ -1808,7 +1844,7 @@ export const TeacherPanel: React.FC<Props> = ({
   const renderTopHeader = () => {
     const isLightHeader = appTheme === "white";
     return (
-      <header className="sticky top-0 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 shadow-2xs">
+      <header className="nst-portal-header sticky top-0 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 shadow-2xs">
         {/* Left: Mobile Menu Trigger + View Name & Navigation */}
         <div className="flex items-center gap-2 min-w-0 flex-1">
           {!isEffectiveLandscape && (
@@ -1873,6 +1909,8 @@ export const TeacherPanel: React.FC<Props> = ({
                 ? "PTM Slot Scheduler"
                 : view === "growth_diary"
                 ? "Student Growth & Diary"
+                : view === "annual_activity_plan"
+                ? "Annual Activity Plan (वार्षिक कैलेंडर)"
                 : view === "online_admission"
                 ? "Online Student Admission"
                 : view === "referrals"
@@ -2509,12 +2547,14 @@ export const TeacherPanel: React.FC<Props> = ({
       );
     }
 
-    // School Live Study Room
+    // School Live Online Test (Study Room)
     if (view === "school_study_room") {
       return (
-        <LazyPanelBoundary title="Live Study Room">
+        <LazyPanelBoundary title="Online Test (Study Room)">
           <GroupStudyModal
             isOpen={true}
+            embedded={true}
+            preferredTheme={appTheme === "white" ? "white" : appTheme === "black" ? "black" : "blue"}
             onClose={() => setView("dashboard")}
             user={{
               id: teacherId,
@@ -2530,7 +2570,7 @@ export const TeacherPanel: React.FC<Props> = ({
             isSchoolHost={true}
             schoolId={school!.id}
             schoolName={school?.name}
-            schoolClasses={classes}
+            schoolClasses={scopedClasses.length > 0 ? scopedClasses : classes}
           />
         </LazyPanelBoundary>
       );
@@ -2670,6 +2710,21 @@ export const TeacherPanel: React.FC<Props> = ({
           canBroadcastEmergency={false}
           onBack={() => setView("dashboard")}
         />
+      );
+    }
+
+    if (view === "annual_activity_plan" && school) {
+      return (
+        <LazyPanelBoundary title="Annual Activity Plan">
+          <AnnualActivityPlanManager
+            school={school}
+            mode="teacher"
+            currentTeacherId={teacherId}
+            currentTeacherName={teacherName}
+            actorName={teacherName || "Teacher"}
+            onBack={() => setView("dashboard")}
+          />
+        </LazyPanelBoundary>
       );
     }
 
@@ -3897,6 +3952,26 @@ export const TeacherPanel: React.FC<Props> = ({
                 <div>
                   <p className="font-bold text-slate-900 dark:text-white text-sm">Absentee Center</p>
                   <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">Push Alert &amp; Call</p>
+                </div>
+              </button>
+            )}
+
+            {/* Online Test (Study Room) */}
+            {isTeacherViewAllowed("school_study_room") && (
+              <button
+                type="button"
+                onClick={() => setView("school_study_room")}
+                className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-xs border border-indigo-200 dark:border-indigo-800/60 flex flex-col justify-between gap-3 hover:border-indigo-500 transition text-left cursor-pointer"
+              >
+                <div className="flex items-center justify-between w-full">
+                  <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                    <Radio className="w-4 h-4" />
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                </div>
+                <div>
+                  <p className="font-bold text-slate-900 dark:text-white text-sm">Online Test (Study Room)</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">Question set karein &amp; live test</p>
                 </div>
               </button>
             )}

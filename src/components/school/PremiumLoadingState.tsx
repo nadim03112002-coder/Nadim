@@ -275,7 +275,9 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
 
   const containerSizeClass = isCard
     ? "relative w-full py-8 px-4 justify-center"
-    : "fixed inset-0 z-[9999999] w-full h-[100dvh] min-h-screen min-h-[100dvh] px-6 py-8 sm:py-10 justify-between";
+    : isFullscreen
+    ? "fixed inset-0 z-[9999999] w-full h-[100dvh] min-h-screen min-h-[100dvh] px-6 py-6 sm:py-10 justify-center"
+    : "fixed inset-0 z-[9999999] w-full h-[100dvh] min-h-screen min-h-[100dvh] px-6 py-8 sm:py-10 justify-center";
 
   const displaySchoolName = brand.name || (isFullscreen ? "SCHOOL+" : "");
 
@@ -367,9 +369,9 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
         />
       )}
 
-      {!isCard && <div className="h-4" aria-hidden="true" />}
+      {!isCard && isFullscreen && <div className="flex-1 min-h-4" aria-hidden="true" />}
 
-      <div className="relative z-10 w-full max-w-md flex flex-col items-center">
+      <div className="relative z-10 w-full max-w-md shrink-0 flex flex-col items-center">
         {/* Clean Flagship Crest / Logo — Zero Spinning Circles */}
         <div
           className={`relative flex items-center justify-center sp-crest-float ${
@@ -477,7 +479,7 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
       </div>
 
       {!isCard && isFullscreen && (
-        <div className="relative z-10 w-full flex flex-col items-center justify-center text-center gap-4 pt-4 pb-[env(safe-area-inset-bottom,0px)]">
+        <div className="relative z-10 flex-1 w-full flex flex-col items-center justify-end text-center gap-4 pt-4 pb-[env(safe-area-inset-bottom,0px)]">
           <div className="flex flex-col items-center gap-2">
             <p className={`inline-flex items-center gap-2 text-[11px] font-medium tracking-wide ${statusClass}`}>
               <span className="inline-flex items-end gap-[2.5px] h-3" aria-hidden="true">

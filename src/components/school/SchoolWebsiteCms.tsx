@@ -35,10 +35,13 @@ import {
   Smartphone,
   Download,
   RefreshCw,
+  Palette,
 } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch } from "../../utils/authFetch";
 import { LoadingVideoPreview } from "./LoadingVideoPreview";
+import { SchoolThemeStudioModal } from "./SchoolThemeStudioModal";
+import { resolveWebsiteTheme } from "../../utils/schoolThemeEngine";
 import {
   hasCustomWebsiteCmsAccess,
   isSchoolUltraPlan,
@@ -96,8 +99,11 @@ import {
   getSchoolApkAbsoluteUrl,
   isLegacyTwaApkUrl,
   prepareSchoolLogoPayloadForApk,
+  processSchoolApkLogoUpload,
   sanitizeAndroidPackageSlug,
 } from "../../utils/schoolApkUtils";
+import { cleanLogoUrl, getSavedSchoolLogo, isAppLogo } from "../../utils/schoolLogoUtils";
+import { setSchoolLogoSync } from "../../utils/schoolIndexedDb";
 import { persistActiveSchoolBrand } from "../../utils/activeSchoolBrand";
 import {
   cacheLoadingVideo,
@@ -162,6 +168,8 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [showThemeStudio, setShowThemeStudio] = useState(false);
+  const activeWebTheme = resolveWebsiteTheme(school);
 
   // Admission Offer (% OFF + Multi-Photo Carousel) State
   const existingOffer: AdmissionOfferConfig = existingCfg.admissionOffer || {};
@@ -340,9 +348,63 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
   const [apkBuildError, setApkBuildError] = useState<string>(school.apkBuildError || "");
   const [autoBuildingApk, setAutoBuildingApk] = useState<boolean>(false);
   const [syncingApkBuild, setSyncingApkBuild] = useState<boolean>(false);
+  const [apkLogoUrl, setApkLogoUrl] = useState<string>(
+    () => getSavedSchoolLogo(school.logoUrl, school.id) || ""
+  );
+  const [apkLogoDataUrl, setApkLogoDataUrl] = useState<string>("");
   const canCustomizeApkDeveloper = Boolean(isSuperAdmin || isSchoolUltraPlan(school));
   const [apkDeveloperName, setApkDeveloperName] = useState<string>(school.apkDeveloperName || "");
   const [savingApkDevName, setSavingApkDevName] = useState<boolean>(false);
+
+  const handleUploadApkLogo = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingKey("apk_logo");
+    try {
+      const { logoUrl: nextUrl, logoDataUrl } = await processSchoolApkLogoUpload(
+        file,
+        schoolName || school.name,
+        school.id
+      );
+      setApkLogoUrl(nextUrl);
+      setApkLogoDataUrl(logoDataUrl);
+      setSchoolLogoSync(school.id, nextUrl);
+      await updateSchool(school.id, { logoUrl: nextUrl });
+      onSchoolUpdated?.({ ...school, logoUrl: nextUrl });
+      syncNativeBootBrandingPayload({
+        schoolId: school.id,
+        schoolName: schoolName || school.name,
+        schoolLogoUrl: nextUrl,
+        developerName: apkDeveloperName || school.apkDeveloperName,
+        loadingVideoEnabled: Boolean(loadingScreenVideoUrl.trim() || loadingScreenRepeatVideoUrl.trim()) && loadingScreenVideoEnabled,
+        firstVideoUrl: loadingScreenVideoUrl.trim(),
+        repeatVideoUrl: loadingScreenRepeatVideoUrl.trim(),
+      });
+      try {
+        window.dispatchEvent(new CustomEvent("nst_school_identity_updated"));
+      } catch {}
+      toast.success("स्कूल App Logo सेट हो गया! अब Auto-Build Native APK दबाएं — यही लोगो ऐप का आइकन बनेगा।");
+    } catch (err: any) {
+      toast.error(err?.message || "App logo upload nahi ho paya.");
+    } finally {
+      setUploadingKey(null);
+    }
+  };
+
+  const handleClearApkLogo = async () => {
+    setApkLogoUrl("");
+    setApkLogoDataUrl("");
+    setSchoolLogoSync(school.id, "");
+    try {
+      await updateSchool(school.id, { logoUrl: "" });
+      onSchoolUpdated?.({ ...school, logoUrl: "" });
+      try {
+        window.dispatchEvent(new CustomEvent("nst_school_identity_updated"));
+      } catch {}
+      toast.success("Custom App Logo हटा दिया गया।");
+    } catch {
+      toast.error("App Logo हटाने में समस्या आई।");
+    }
+  };
 
   const handleSaveApkDeveloperName = async () => {
     if (!canCustomizeApkDeveloper) {
@@ -384,7 +446,18 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
     setAutoBuildingApk(true);
     setApkBuildError("");
     try {
-      const { logoUrl: resolvedLogo, logoDataUrl } = await prepareSchoolLogoPayloadForApk(school);
+      const trimmedLogo = apkLogoUrl.trim();
+      const effectiveLogoOverride = isAppLogo(trimmedLogo) ? "" : trimmedLogo;
+      if (effectiveLogoOverride !== String(school.logoUrl || "").trim()) {
+        setSchoolLogoSync(school.id, effectiveLogoOverride);
+        await updateSchool(school.id, { logoUrl: effectiveLogoOverride }).catch(() => {});
+        onSchoolUpdated?.({ ...school, logoUrl: effectiveLogoOverride });
+      }
+      const { logoUrl: resolvedLogo, logoDataUrl: preparedLogoDataUrl } =
+        await prepareSchoolLogoPayloadForApk(school, effectiveLogoOverride);
+      const finalLogoDataUrl = apkLogoDataUrl || preparedLogoDataUrl;
+      const firstVideo = loadingScreenVideoUrl.trim();
+      const repeatVideo = loadingScreenRepeatVideoUrl.trim();
       const res = await authFetch("/api/school-apk/trigger-build", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -396,7 +469,10 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
           applicationId: school.androidPackageId || `app.lifemaker.${sanitizeAndroidPackageSlug(schoolName || school.name, school.code)}`,
           logoUrl: resolvedLogo,
           schoolLogoUrl: resolvedLogo,
-          ...(logoDataUrl ? { logoDataUrl } : {}),
+          ...(finalLogoDataUrl ? { logoDataUrl: finalLogoDataUrl } : {}),
+          loadingScreenVideoEnabled: Boolean(firstVideo || repeatVideo) && loadingScreenVideoEnabled,
+          loadingScreenVideoUrl: firstVideo,
+          loadingScreenRepeatVideoUrl: repeatVideo,
           ...(canCustomizeApkDeveloper ? { developerName: apkDeveloperName.trim() } : {}),
         }),
       });
@@ -408,7 +484,11 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
       } else {
         setApkBuildStatus("building");
         if (data.runUrl) setApkBuildRunUrl(data.runUrl);
-        toast.success(data.message || "Native Android APK build start ho gaya!");
+        if (data.bootVideoWarning) {
+          toast.warning(`APK build start hua, par video warning: ${data.bootVideoWarning}`);
+        } else {
+          toast.success(data.message || "Native Android APK build start ho gaya!");
+        }
       }
     } catch (e: any) {
       const msg = e?.message || "Network error starting APK build.";
@@ -556,12 +636,14 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
     };
   }, [school.id]);
 
-  const lastExternalSyncRef = useRef<string>(`${school.id}:${existingCfg.updatedAt || ""}:${school.name || ""}`);
+  const lastExternalSyncRef = useRef<string>(`${school.id}:${existingCfg.updatedAt || ""}:${school.name || ""}:${school.logoUrl || ""}`);
   useEffect(() => {
-    const syncKey = `${school.id}:${existingCfg.updatedAt || ""}:${school.name || ""}`;
+    const syncKey = `${school.id}:${existingCfg.updatedAt || ""}:${school.name || ""}:${school.logoUrl || ""}`;
     if (lastExternalSyncRef.current === syncKey) return;
     lastExternalSyncRef.current = syncKey;
     if (school.name) setSchoolName(school.name);
+    setApkLogoUrl(getSavedSchoolLogo(school.logoUrl, school.id) || "");
+    setApkLogoDataUrl("");
     if (existingCfg.admissionSessionLabel) {
       const clean = formatCleanSessionName(existingCfg.admissionSessionLabel);
       setAdmissionSessionLabel(clean);
@@ -570,7 +652,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
         setHeroBadgeText(existingCfg.heroBadgeText);
       }
     }
-  }, [school.id, school.name, existingCfg.updatedAt, existingCfg.admissionSessionLabel, existingCfg.websiteSessionId, existingCfg.heroBadgeText]);
+  }, [school.id, school.name, school.logoUrl, existingCfg.updatedAt, existingCfg.admissionSessionLabel, existingCfg.websiteSessionId, existingCfg.heroBadgeText]);
 
   const handleCompressAndSet = async (
     file: File | undefined,
@@ -907,8 +989,10 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
         updatedAt: new Date().toISOString(),
       };
 
+      const cleanLogoSave = isAppLogo(apkLogoUrl.trim()) ? "" : apkLogoUrl.trim();
       const patch: Partial<School> = {
         name: schoolName.trim() || school.name,
+        logoUrl: cleanLogoSave,
         tagline: tagline.trim(),
         bannerColor,
         principalName: principalName.trim(),
@@ -932,6 +1016,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
         websiteConfig: nextCfg,
       };
 
+      setSchoolLogoSync(school.id, cleanLogoSave);
       await updateSchool(school.id, patch);
       const updatedSchool: School = { ...school, ...patch };
       onSchoolUpdated?.(updatedSchool);
@@ -949,7 +1034,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
       syncNativeBootBrandingPayload({
         schoolId: school.id,
         schoolName: school.name,
-        schoolLogoUrl: school.logoUrl,
+        schoolLogoUrl: cleanLogoSave,
         developerName: school.apkDeveloperName,
         loadingVideoEnabled: nextCfg.loadingScreenVideoEnabled !== false,
         firstVideoUrl:
@@ -1207,6 +1292,18 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
           >
             {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> : <Copy className="w-3.5 h-3.5 shrink-0" />}
             <span>{copiedLink ? "लिंक कॉपी हुआ" : "Share Link"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowThemeStudio(true)}
+            className="px-3 py-2 min-h-[40px] rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 text-xs font-bold flex items-center gap-2 cursor-pointer"
+          >
+            <Palette className="w-3.5 h-3.5 shrink-0" />
+            <span>Theme Studio</span>
+            <span className="inline-flex items-center gap-0.5">
+              <span className="w-2.5 h-2.5 rounded-xs" style={{ backgroundColor: activeWebTheme.primaryColor }} />
+              <span className="w-2.5 h-2.5 rounded-xs" style={{ backgroundColor: activeWebTheme.accentColor }} />
+            </span>
           </button>
           <button
             type="button"
@@ -2950,6 +3047,96 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
                   </div>
                 </div>
 
+                {/* SCHOOL APP LOGO / LAUNCHER ICON PICKER */}
+                {(() => {
+                  const previewLogoRaw = cleanLogoUrl(apkLogoUrl);
+                  const previewLogoSrc =
+                    previewLogoRaw && !isAppLogo(previewLogoRaw)
+                      ? resolveTelegramUrl(previewLogoRaw)
+                      : "";
+                  const isUploadingLogo = uploadingKey === "apk_logo";
+                  return (
+                    <div className="p-3.5 rounded-xl bg-white dark:bg-slate-950 border border-emerald-200 dark:border-emerald-800/80 flex flex-col sm:flex-row sm:items-center gap-3">
+                      <div className="w-14 h-14 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 flex items-center justify-center overflow-hidden shrink-0">
+                        {previewLogoSrc ? (
+                          <img
+                            src={previewLogoSrc}
+                            alt="School APK Logo Preview"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-contain p-1"
+                          />
+                        ) : (
+                          <ImageIcon className="w-6 h-6 text-slate-400" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="font-black text-slate-900 dark:text-white text-xs">
+                              School App Logo (.APK Launcher Icon)
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Yahi logo phone home screen par aapke app ka icon aur splash logo banega.
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <label
+                              className={`min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                                isUploadingLogo ? "opacity-75 pointer-events-none" : ""
+                              }`}
+                            >
+                              {isUploadingLogo ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Camera className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {isUploadingLogo
+                                  ? "Processing..."
+                                  : previewLogoSrc
+                                  ? "Change Logo"
+                                  : "Add School Logo"}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                disabled={isUploadingLogo}
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  e.target.value = "";
+                                  void handleUploadApkLogo(f);
+                                }}
+                              />
+                            </label>
+                            {previewLogoSrc && (
+                              <button
+                                type="button"
+                                onClick={() => void handleClearApkLogo()}
+                                className="min-h-[40px] px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-300 font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                                title="Remove Custom Logo"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Remove</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <input
+                          type="url"
+                          value={apkLogoUrl}
+                          onChange={(e) => {
+                            setApkLogoUrl(e.target.value);
+                            setApkLogoDataUrl("");
+                          }}
+                          placeholder="Ya direct School Logo Image URL paste karein (https://...)"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 text-[11px]"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {(school.customDomain || apkBuildStatus !== "idle" || apkBuildRunUrl || apkBuildError) && (
                   <div className="p-3 rounded-xl bg-white/90 dark:bg-slate-950/90 border border-emerald-200 dark:border-emerald-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
                     <div className="space-y-0.5">
@@ -3356,6 +3543,16 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
             );
           })()}
         </div>
+      )}
+
+      {showThemeStudio && (
+        <SchoolThemeStudioModal
+          school={school}
+          isOpen={showThemeStudio}
+          initialTab="website"
+          onClose={() => setShowThemeStudio(false)}
+          onSaved={(updated) => onSchoolUpdated?.(updated)}
+        />
       )}
     </div>
   );

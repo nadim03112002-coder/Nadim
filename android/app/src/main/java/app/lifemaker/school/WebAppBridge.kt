@@ -643,6 +643,18 @@ class WebAppBridge(private val activity: MainActivity) {
     }
 
     @JavascriptInterface
+    fun getTamperAttempts(): String {
+        if (!isTrustedHostActive) return "[]"
+        return AppPrefs.getTamperAttemptsJson(activity.applicationContext)
+    }
+
+    @JavascriptInterface
+    fun clearTamperAttempts() {
+        if (!isTrustedHostActive) return
+        AppPrefs.clearTamperAttempts(activity.applicationContext)
+    }
+
+    @JavascriptInterface
     fun saveBase64Download(base64Data: String, rawFileName: String?, rawMimeType: String?) {
         if (!isTrustedHostActive) return
         try {

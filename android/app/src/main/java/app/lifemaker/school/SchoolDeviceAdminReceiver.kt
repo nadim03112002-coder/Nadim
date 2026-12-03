@@ -18,6 +18,7 @@ class SchoolDeviceAdminReceiver : DeviceAdminReceiver() {
     }
 
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
+        AppPrefs.recordTamperAttempt(context, "Device Admin Deactivate Request")
         return "चेतावनी: SCHOOL+ Device Admin बंद करने पर कोई भी इस ऐप को अनइंस्टॉल (Uninstall) कर सकेगा। स्कूल एडमिन की अनुमति के बिना इसे बंद न करें।"
     }
 

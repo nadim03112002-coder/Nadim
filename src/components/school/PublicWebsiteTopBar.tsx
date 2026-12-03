@@ -16,6 +16,13 @@ import {
   parseCustomTickerItems,
 } from "../../utils/schoolTickerUtils";
 import { resolveWebsiteAdmissionSessionLabel } from "../../utils/safeBrowserActions";
+import {
+  darkenHex,
+  getContrastInk,
+  resolveFontStacks,
+  resolveRadiusPx,
+  resolveWebsiteTheme,
+} from "../../utils/schoolThemeEngine";
 import AndroidBatteryIndicator from "../AndroidBatteryIndicator";
 import { LanguageToggleButton } from "./LanguageToggleButton";
 
@@ -152,6 +159,18 @@ export const PublicWebsiteTopBar: React.FC<Props> = ({
   }, [topTickerEnabled, topTickerItems]);
 
   const hasMultipleSchools = schools.length > 1 && Boolean(onSelectSchool);
+  const webTheme = useMemo(() => resolveWebsiteTheme(school), [school]);
+  const webFonts = useMemo(() => resolveFontStacks(webTheme.fontMood), [webTheme.fontMood]);
+  const webRadius = resolveRadiusPx(webTheme.cardRadius);
+  const tickerBg =
+    webTheme.surfaceMode === "clean_light"
+      ? webTheme.primaryColor
+      : webTheme.surfaceMode === "dark_obsidian"
+        ? "#09090B"
+        : darkenHex(webTheme.primaryColor, 0.55);
+  const tickerInk = getContrastInk(tickerBg);
+  const accentInk = getContrastInk(webTheme.accentColor);
+  const primaryInk = getContrastInk(webTheme.primaryColor);
 
   return (
     <>
@@ -159,10 +178,14 @@ export const PublicWebsiteTopBar: React.FC<Props> = ({
       <div
         ref={fixedBarRef}
         className="fixed top-0 left-0 right-0 z-40 shadow-xs"
+        style={{ fontFamily: webFonts.body }}
       >
         {/* Dark Ticker Strip */}
         {topTickerEnabled && (
-          <div className="bg-[#070D19] text-slate-200 text-[11px] sm:text-xs border-b border-white/10">
+          <div
+            className="text-[11px] sm:text-xs border-b border-white/10"
+            style={{ backgroundColor: tickerBg, color: tickerInk }}
+          >
             <div className="max-w-6xl mx-auto flex items-center gap-1.5 px-2 sm:px-3">
               <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-2 text-amber-400 font-bold whitespace-nowrap shrink-0 border-r border-white/10">
                 <Megaphone className="w-3.5 h-3.5" />
@@ -259,7 +282,14 @@ export const PublicWebsiteTopBar: React.FC<Props> = ({
                     className="w-8 h-8 sm:w-9 sm:h-9 object-contain rounded-lg bg-white p-0.5 border border-slate-200 shrink-0"
                   />
                 ) : (
-                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-indigo-700 text-white font-bold text-xs flex items-center justify-center shrink-0">
+                  <div
+                    className="w-8 h-8 sm:w-9 sm:h-9 font-bold text-xs flex items-center justify-center shrink-0"
+                    style={{
+                      backgroundColor: webTheme.primaryColor,
+                      color: primaryInk,
+                      borderRadius: webRadius,
+                    }}
+                  >
                     {(school?.name || "SC").slice(0, 2).toUpperCase()}
                   </div>
                 )}
@@ -290,9 +320,14 @@ export const PublicWebsiteTopBar: React.FC<Props> = ({
                   onClick={() => onSelectSection(item.id)}
                   className={`py-2 text-[13px] font-semibold whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
                     activeSection === item.id
-                      ? "border-slate-950 text-slate-950 dark:border-amber-400 dark:text-white"
+                      ? "text-slate-950 dark:text-white"
                       : "border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
                   }`}
+                  style={
+                    activeSection === item.id
+                      ? { borderColor: webTheme.accentColor }
+                      : undefined
+                  }
                 >
                   {item.label}
                 </button>
@@ -334,7 +369,12 @@ export const PublicWebsiteTopBar: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={onOpenAdmission}
-                  className="px-3 sm:px-4 py-1.5 sm:py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs rounded-lg whitespace-nowrap shrink-0 transition-colors flex items-center gap-1.5 cursor-pointer"
+                  className="px-3 sm:px-4 py-1.5 sm:py-2 font-bold text-xs whitespace-nowrap shrink-0 transition-opacity hover:opacity-90 flex items-center gap-1.5 cursor-pointer"
+                  style={{
+                    backgroundColor: webTheme.accentColor,
+                    color: accentInk,
+                    borderRadius: webRadius,
+                  }}
                 >
                   <UserPlus className="w-3.5 h-3.5 hidden sm:inline" />
                   <span className="hidden sm:inline">Apply Online</span>

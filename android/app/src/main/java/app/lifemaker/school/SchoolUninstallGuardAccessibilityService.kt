@@ -45,15 +45,30 @@ class SchoolUninstallGuardAccessibilityService : AccessibilityService() {
         "appmanager"
     )
 
-    private val appTargetTokens = listOf(
-        "school+",
-        "school+ uninstall",
-        "app.lifemaker.school",
-        "schooldeviceadminreceiver"
-    )
+    private var lastTargetAppSeenAtMs: Long = 0L
+
+    private fun buildDynamicTargetTokens(): List<String> {
+        val tokens = LinkedHashSet<String>()
+        fun addToken(raw: String?) {
+            val clean = raw?.trim()?.lowercase(Locale.US).orEmpty()
+            if (clean.length < 3) return
+            if (clean == "app" || clean == "school" || clean == "plus" || clean == "android") return
+            tokens.add(clean)
+        }
+        try { addToken(getString(R.string.app_name)) } catch (_: Exception) {}
+        addToken(BuildConfig.SCHOOL_NAME)
+        addToken(packageName)
+        addToken(AppPrefs.getCachedSchoolName(applicationContext))
+        tokens.add("school+")
+        tokens.add("school+ uninstall")
+        tokens.add("app.lifemaker.school")
+        tokens.add("schooldeviceadminreceiver")
+        tokens.add("uninstall guard")
+        return tokens.toList()
+    }
 
     // Passive screen viewing (e.g. App Info, Permissions, About App) is allowed.
-    // These keywords trigger ONLY when explicitly clicked OR inside an active uninstall/deactivation confirmation dialog.
+    // These keywords trigger ONLY when explicitly clicked OR inside an active uninstall/force-stop/clear-data/deactivation dialog.
     private val clickedDangerButtonTokens = listOf(
         "uninstall",
         "delete app",
@@ -63,10 +78,19 @@ class SchoolUninstallGuardAccessibilityService : AccessibilityService() {
         "force stop",
         "clear storage",
         "clear data",
+        "clear all data",
+        "clear user data",
+        "delete app data",
+        "manage space",
         "अनइंस्टॉल",
         "निष्क्रिय",
         "फ़ोर्स स्टॉप",
-        "फोर्स स्टॉप"
+        "फोर्स स्टॉप",
+        "डेटा साफ़ करें",
+        "डेटा साफ करें",
+        "स्टोरेज साफ़ करें",
+        "स्टोरेज साफ करें",
+        "सभी डेटा मिटाएं"
     )
 
     // Explicit confirmation prompts (not passive App Info page labels)
@@ -84,23 +108,52 @@ class SchoolUninstallGuardAccessibilityService : AccessibilityService() {
         "stop school+ uninstall guard",
         "use school+ uninstall guard",
         "clear all data",
+        "clear app data",
         "delete app data",
+        "delete this app's data",
+        "all of this app's data",
+        "clear storage?",
+        "clear data?",
         "force stop?",
+        "if you force stop",
+        "may misbehave",
         "misbehave",
-        "अनइंस्टॉल करें"
+        "अनइंस्टॉल करें",
+        "डेटा साफ़",
+        "सभी डेटा",
+        "फ़ोर्स स्टॉप"
+    )
+
+    private val apkUpdateAllowTokens = listOf(
+        "do you want to update",
+        "update this app",
+        "install an update",
+        "want to install this app",
+        "updating",
+        "अपडेट करें",
+        "इंस्टॉल करें"
+    )
+
+    private val otherAppInfoScreenMarkers = listOf(
+        "notifications",
+        "permissions",
+        "battery",
+        "mobile data",
+        "open by default",
+        "app info"
     )
 
     private val permissionDialogSafetyTokens = listOf(
         "while using the app",
         "only this time",
-        "don't allow",
-        "allow school+ to"
+        "don't allow"
     )
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         connectedAtMs = System.currentTimeMillis()
         lastPromptLaunchedAtMs = 0L
+        lastTargetAppSeenAtMs = 0L
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -148,8 +201,29 @@ class SchoolUninstallGuardAccessibilityService : AccessibilityService() {
         // Never block Android runtime permission popups
         if (permissionDialogSafetyTokens.any { screenSnapshot.contains(it) }) return
 
-        val hasAppTarget = appTargetTokens.any { screenSnapshot.contains(it) }
-        if (!hasAppTarget) return
+        val dynamicTargets = buildDynamicTargetTokens()
+        val hasAppTargetDirectly = dynamicTargets.any { screenSnapshot.contains(it) }
+
+        if (hasAppTargetDirectly) {
+            lastTargetAppSeenAtMs = now
+        } else if (!isPackageInstaller && otherAppInfoScreenMarkers.count { screenSnapshot.contains(it) } >= 2) {
+            // User navigated into a different app's App Info screen -> clear sliding window so other apps stay untouched
+            lastTargetAppSeenAtMs = 0L
+        }
+
+        // Explicitly allow in-app APK updates via PackageInstaller as long as screen isn't uninstalling
+        if (isPackageInstaller) {
+            val isUninstallFlow =
+                screenSnapshot.contains("uninstall") ||
+                screenSnapshot.contains("delete app") ||
+                screenSnapshot.contains("remove app") ||
+                screenSnapshot.contains("अनइंस्टॉल")
+            val isUpdateFlow = apkUpdateAllowTokens.any { screenSnapshot.contains(it) }
+            if (isUpdateFlow && !isUninstallFlow) return
+        }
+
+        val isRecentTargetWindow = !isPackageInstaller && (now - lastTargetAppSeenAtMs <= 15_000L)
+        if (!hasAppTargetDirectly && !isRecentTargetWindow) return
 
         var detectedReason: String? = null
 
@@ -171,21 +245,37 @@ class SchoolUninstallGuardAccessibilityService : AccessibilityService() {
             val clickedText = clickedBuilder.toString().trim()
             if (clickedText.isNotEmpty() && clickedDangerButtonTokens.any { clickedText.contains(it) }) {
                 detectedReason = when {
-                    clickedText.contains("deactivate") || clickedText.contains("admin") -> "Device Admin Removal"
-                    clickedText.contains("force stop") || clickedText.contains("clear") -> "App Stop / Clear Data"
+                    clickedText.contains("deactivate") || clickedText.contains("admin") || clickedText.contains("निष्क्रिय") ->
+                        "Device Admin Removal"
+                    clickedText.contains("force stop") || clickedText.contains("फ़ोर्स स्टॉप") || clickedText.contains("फोर्स स्टॉप") ->
+                        "App Force Stop Attempt"
+                    clickedText.contains("clear") || clickedText.contains("delete app data") || clickedText.contains("manage space") ||
+                        clickedText.contains("डेटा") || clickedText.contains("स्टोरेज") ->
+                        "App Clear Data Attempt"
                     else -> "App Uninstall Attempt"
                 }
             }
         }
 
         if (detectedReason == null) {
-            if (isPackageInstaller && (screenSnapshot.contains("uninstall") || screenSnapshot.contains("अनइंस्टॉल"))) {
+            val hasDynamicAccessibilityConfirm =
+                hasAppTargetDirectly &&
+                (screenSnapshot.contains("turn off") || screenSnapshot.contains("stop ") || screenSnapshot.contains("use ")) &&
+                screenSnapshot.contains("accessibility")
+
+            if (isPackageInstaller && hasAppTargetDirectly && (screenSnapshot.contains("uninstall") || screenSnapshot.contains("अनइंस्टॉल"))) {
                 detectedReason = "App Uninstall Confirmation"
-            } else if (activeConfirmDialogTokens.any { screenSnapshot.contains(it) }) {
+            } else if (hasDynamicAccessibilityConfirm || activeConfirmDialogTokens.any { screenSnapshot.contains(it) }) {
                 detectedReason = when {
-                    screenSnapshot.contains("admin") || screenSnapshot.contains("deactivate") -> "Device Admin Deactivation"
-                    screenSnapshot.contains("accessibility") || screenSnapshot.contains("uninstall guard") -> "Uninstall Guard Disable"
-                    screenSnapshot.contains("force stop") || screenSnapshot.contains("clear") -> "App Force Stop / Clear Data"
+                    screenSnapshot.contains("admin") || screenSnapshot.contains("deactivate") || screenSnapshot.contains("निष्क्रिय") ->
+                        "Device Admin Deactivation"
+                    screenSnapshot.contains("accessibility") || screenSnapshot.contains("uninstall guard") ->
+                        "Uninstall Guard Disable"
+                    screenSnapshot.contains("force stop") || screenSnapshot.contains("फ़ोर्स स्टॉप") || screenSnapshot.contains("misbehave") ->
+                        "App Force Stop Confirmation"
+                    screenSnapshot.contains("clear") || screenSnapshot.contains("delete app data") ||
+                        screenSnapshot.contains("डेटा साफ़") || screenSnapshot.contains("सभी डेटा") ->
+                        "App Clear Data Confirmation"
                     else -> "App Uninstall Confirmation"
                 }
             }
@@ -195,6 +285,7 @@ class SchoolUninstallGuardAccessibilityService : AccessibilityService() {
 
         lastPromptLaunchedAtMs = now
         val reasonToShow = detectedReason
+        AppPrefs.recordTamperAttempt(applicationContext, reasonToShow)
 
         // Close/dismiss the dangerous dialog first, then open native Admin PIN verification screen
         performGlobalAction(GLOBAL_ACTION_BACK)

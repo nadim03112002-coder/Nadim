@@ -469,9 +469,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startNativeBootExperience() {
-        val videoCandidate = BootMediaCacheHelper.resolvePlayableBootVideoFile(applicationContext)
-        if (videoCandidate != null) {
-            val (videoFile, slot) = videoCandidate
+        val candidate = BootMediaCacheHelper.resolvePlayableBootVideoCandidate(applicationContext)
+        if (candidate != null) {
+            val slot = candidate.slot
+            val isBundled = candidate.isBundled
             splashOverlay.visibility = View.GONE
             nativeBootVideoContainer.visibility = View.VISIBLE
             nativeBootVideoContainer.alpha = 1f
@@ -483,7 +484,9 @@ class MainActivity : AppCompatActivity() {
 
             val prepareSafety = Runnable {
                 if (!isFinishing && !isDestroyed && isNativeBootVideoShowing && !nativeBootVideoView.isPlaying) {
-                    BootMediaCacheHelper.deleteCorruptVideoFile(applicationContext, slot)
+                    if (!isBundled) {
+                        BootMediaCacheHelper.deleteCorruptVideoFile(applicationContext, slot)
+                    }
                     wasNativeBootVideoPlayedThisLaunch = false
                     hideNativeBootVideoSmoothly()
                 }
@@ -546,13 +549,15 @@ class MainActivity : AppCompatActivity() {
 
                 nativeBootVideoView.setOnErrorListener { _, _, _ ->
                     bootVideoSafetyRunnable?.let { nativeBootVideoContainer.removeCallbacks(it) }
-                    BootMediaCacheHelper.deleteCorruptVideoFile(applicationContext, slot)
+                    if (!isBundled) {
+                        BootMediaCacheHelper.deleteCorruptVideoFile(applicationContext, slot)
+                    }
                     wasNativeBootVideoPlayedThisLaunch = false
                     hideNativeBootVideoSmoothly()
                     true
                 }
 
-                nativeBootVideoView.setVideoPath(videoFile.absolutePath)
+                nativeBootVideoView.setVideoURI(candidate.uri)
                 return
             } catch (_: Exception) {
                 bootVideoSafetyRunnable?.let { nativeBootVideoContainer.removeCallbacks(it) }

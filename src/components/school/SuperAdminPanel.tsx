@@ -27,7 +27,7 @@ import {
   Users, IndianRupee, Settings, X, Zap, Tag, Lock, Eye, EyeOff, Shield, Trash2, Unlock, ArrowLeft,
   CreditCard, CheckCircle, AlertCircle, Clock, ChevronRight, FileText, StickyNote, Calendar, Crown,
   Bell, Sliders, Smartphone, Check, Sparkles, Camera, Upload, Code2, Globe, Loader2, LogOut, ClipboardCheck, Bug,
-  RefreshCw, Mail, Download, ExternalLink, Video
+  RefreshCw, Mail, Download, ExternalLink, Video, Image as ImageIcon
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -58,7 +58,12 @@ import { LanguageToggleButton } from "./LanguageToggleButton";
 import { QualityTestingChecklistModal, getQaChecklistCompletedCount } from "./QualityTestingChecklistModal";
 import { authFetch } from "../../utils/authFetch";
 import { buildAndroidPackageId, normalizeSchoolDomain } from "../../utils/schoolDomainUtils";
-import { prepareSchoolLogoPayloadForApk } from "../../utils/schoolApkUtils";
+import {
+  prepareSchoolLogoPayloadForApk,
+  processSchoolApkLogoUpload,
+} from "../../utils/schoolApkUtils";
+import { cleanLogoUrl, getSavedSchoolLogo, isAppLogo } from "../../utils/schoolLogoUtils";
+import { setSchoolLogoSync } from "../../utils/schoolIndexedDb";
 
 interface Props {
   adminUid: string;
@@ -1375,6 +1380,12 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
   const [sourceZipLinks, setSourceZipLinks] = useState<{ fullUrl: string; liteUrl: string; expiresInMinutes?: number } | null>(null);
   const [manageVideoUploading, setManageVideoUploading] = useState<"first" | "repeat" | null>(null);
   const [manageVideoProgress, setManageVideoProgress] = useState(0);
+  const [newSchoolLogoUrl, setNewSchoolLogoUrl] = useState("");
+  const [newSchoolLogoDataUrl, setNewSchoolLogoDataUrl] = useState("");
+  const [uploadingNewLogo, setUploadingNewLogo] = useState(false);
+  const [manageLogoUrl, setManageLogoUrl] = useState("");
+  const [manageLogoDataUrl, setManageLogoDataUrl] = useState("");
+  const [uploadingManageLogo, setUploadingManageLogo] = useState(false);
 
   useEffect(() => {
     const unsub = subscribeToAllSchools(setSchools);
@@ -1435,6 +1446,8 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
       const shouldAutoBuild = Boolean(form.autoBuildApk);
 
       const cleanDevName = form.apkDeveloperName.trim();
+      const cleanNewLogo = isAppLogo(newSchoolLogoUrl.trim()) ? "" : newSchoolLogoUrl.trim();
+      const capturedNewLogoDataUrl = newSchoolLogoDataUrl;
       const school: School = {
         id,
         name: cleanName,
@@ -1443,6 +1456,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         adminEmail: cleanAdminEmail,
         phone: form.phone.trim(),
         address: form.address.trim(),
+        ...(cleanNewLogo ? { logoUrl: cleanNewLogo } : {}),
         ...(cleanDomain ? { customDomain: cleanDomain } : {}),
         ...(cleanDevName ? { apkDeveloperName: cleanDevName } : {}),
         androidPackageId,
@@ -1454,6 +1468,9 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         totalStudents: 0,
         totalTeachers: 0,
       };
+      if (cleanNewLogo) {
+        setSchoolLogoSync(id, cleanNewLogo);
+      }
 
       // 1. Instantly update UI (0ms) so user is never blocked
       setSchools(prev => [school, ...prev.filter(s => s.id !== school.id)]);
@@ -1469,6 +1486,8 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         apkDeveloperName: "",
         autoBuildApk: true,
       });
+      setNewSchoolLogoUrl("");
+      setNewSchoolLogoDataUrl("");
       setSub({ ...defaultSub });
       setView("dashboard");
 
@@ -1484,9 +1503,10 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
 
       // 4. Automatically trigger Native Android APK build if enabled
       if (shouldAutoBuild) {
-        prepareSchoolLogoPayloadForApk(school)
-          .then(({ logoUrl: resolvedLogo, logoDataUrl }) =>
-            authFetch("/api/school-apk/trigger-build", {
+        prepareSchoolLogoPayloadForApk(school, cleanNewLogo)
+          .then(({ logoUrl: resolvedLogo, logoDataUrl: preparedLogoDataUrl }) => {
+            const finalLogoDataUrl = capturedNewLogoDataUrl || preparedLogoDataUrl;
+            return authFetch("/api/school-apk/trigger-build", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -1497,11 +1517,14 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                 applicationId: androidPackageId,
                 logoUrl: resolvedLogo,
                 schoolLogoUrl: resolvedLogo,
-                ...(logoDataUrl ? { logoDataUrl } : {}),
+                ...(finalLogoDataUrl ? { logoDataUrl: finalLogoDataUrl } : {}),
+                loadingScreenVideoEnabled: school.websiteConfig?.loadingScreenVideoEnabled !== false,
+                loadingScreenVideoUrl: String(school.websiteConfig?.loadingScreenVideoUrl || "").trim(),
+                loadingScreenRepeatVideoUrl: String(school.websiteConfig?.loadingScreenRepeatVideoUrl || "").trim(),
                 developerName: cleanDevName,
               }),
-            })
-          )
+            });
+          })
           .then(async (res) => {
             const payload = await res.json().catch(() => ({}));
             if (res.ok && payload?.ok) {
@@ -1540,6 +1563,8 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         buildAndroidPackageId({ schoolCode: school.code, schoolName: school.name, schoolId: school.id })
     );
     setManageApkDeveloperName(school.apkDeveloperName || "");
+    setManageLogoUrl(getSavedSchoolLogo(school.logoUrl, school.id) || "");
+    setManageLogoDataUrl("");
     setSmtpEmail(school.smtpMaskedEmail || "");
     setSmtpAppPassword("");
     setSmtpFromName(school.name || "");
@@ -1758,6 +1783,85 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
     }
   };
 
+  const handleUploadNewSchoolLogo = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingNewLogo(true);
+    try {
+      const { logoUrl, logoDataUrl } = await processSchoolApkLogoUpload(
+        file,
+        form.name || "School"
+      );
+      setNewSchoolLogoUrl(logoUrl);
+      setNewSchoolLogoDataUrl(logoDataUrl);
+      toast.success("School App Logo set ho gaya! Create School par APK mein yahi icon lagega.");
+    } catch (e: any) {
+      toast.error(e?.message || "Logo upload nahi ho paya.");
+    } finally {
+      setUploadingNewLogo(false);
+    }
+  };
+
+  const handleUploadManageSchoolLogo = async (schoolObj: School, file: File | undefined) => {
+    if (!file) return;
+    setUploadingManageLogo(true);
+    try {
+      const { logoUrl: nextUrl, logoDataUrl } = await processSchoolApkLogoUpload(
+        file,
+        schoolObj.name,
+        schoolObj.id
+      );
+      setManageLogoUrl(nextUrl);
+      setManageLogoDataUrl(logoDataUrl);
+      setSchoolLogoSync(schoolObj.id, nextUrl);
+      await updateSchool(schoolObj.id, { logoUrl: nextUrl });
+      setSelectedSchool(prev => prev ? { ...prev, logoUrl: nextUrl } : null);
+      setSchools(prev => prev.map(sc => sc.id === schoolObj.id ? { ...sc, logoUrl: nextUrl } : sc));
+      syncNativeBootBrandingPayload({
+        schoolId: schoolObj.id,
+        schoolName: schoolObj.name,
+        schoolLogoUrl: nextUrl,
+        developerName: schoolObj.apkDeveloperName,
+        loadingVideoEnabled: schoolObj.websiteConfig?.loadingScreenVideoEnabled !== false,
+        firstVideoUrl: schoolObj.websiteConfig?.loadingScreenVideoUrl || "",
+        repeatVideoUrl: schoolObj.websiteConfig?.loadingScreenRepeatVideoUrl || "",
+      });
+      toast.success("School App Logo save ho gaya! Ab Build / Rebuild Native APK dabayein.");
+    } catch (e: any) {
+      toast.error(e?.message || "School logo upload nahi ho paya.");
+    } finally {
+      setUploadingManageLogo(false);
+    }
+  };
+
+  const handleSaveManageSchoolLogoUrl = async (schoolObj: School, nextRaw?: string) => {
+    const cleanNext = isAppLogo(String(nextRaw ?? manageLogoUrl).trim())
+      ? ""
+      : String(nextRaw ?? manageLogoUrl).trim();
+    setUploadingManageLogo(true);
+    try {
+      setManageLogoUrl(cleanNext);
+      if (!cleanNext) setManageLogoDataUrl("");
+      setSchoolLogoSync(schoolObj.id, cleanNext);
+      await updateSchool(schoolObj.id, { logoUrl: cleanNext });
+      setSelectedSchool(prev => prev ? { ...prev, logoUrl: cleanNext } : null);
+      setSchools(prev => prev.map(sc => sc.id === schoolObj.id ? { ...sc, logoUrl: cleanNext } : sc));
+      syncNativeBootBrandingPayload({
+        schoolId: schoolObj.id,
+        schoolName: schoolObj.name,
+        schoolLogoUrl: cleanNext,
+        developerName: schoolObj.apkDeveloperName,
+        loadingVideoEnabled: schoolObj.websiteConfig?.loadingScreenVideoEnabled !== false,
+        firstVideoUrl: schoolObj.websiteConfig?.loadingScreenVideoUrl || "",
+        repeatVideoUrl: schoolObj.websiteConfig?.loadingScreenRepeatVideoUrl || "",
+      });
+      toast.success(cleanNext ? "School App Logo URL save ho gaya!" : "School App Logo hata diya gaya.");
+    } catch (e: any) {
+      toast.error(e?.message || "Logo update nahi ho paya.");
+    } finally {
+      setUploadingManageLogo(false);
+    }
+  };
+
   const handleTriggerSchoolApkBuild = async (schoolObj: School) => {
     setApkBuilding(true);
     setApkBuildFeedback(null);
@@ -1769,7 +1873,18 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         schoolName: schoolObj.name,
         schoolId: schoolObj.id,
       });
-      const { logoUrl: resolvedLogo, logoDataUrl } = await prepareSchoolLogoPayloadForApk(schoolObj);
+      const effectiveLogoOverride = isAppLogo(manageLogoUrl.trim()) ? "" : manageLogoUrl.trim();
+      if (effectiveLogoOverride !== String(schoolObj.logoUrl || "").trim()) {
+        setSchoolLogoSync(schoolObj.id, effectiveLogoOverride);
+        await updateSchool(schoolObj.id, { logoUrl: effectiveLogoOverride }).catch(() => {});
+        setSelectedSchool(prev => prev ? { ...prev, logoUrl: effectiveLogoOverride } : null);
+        setSchools(prev => prev.map(sc => sc.id === schoolObj.id ? { ...sc, logoUrl: effectiveLogoOverride } : sc));
+      }
+      const { logoUrl: resolvedLogo, logoDataUrl: preparedLogoDataUrl } =
+        await prepareSchoolLogoPayloadForApk(schoolObj, effectiveLogoOverride);
+      const finalLogoDataUrl = manageLogoDataUrl || preparedLogoDataUrl;
+      const firstVideo = String(schoolObj.websiteConfig?.loadingScreenVideoUrl || "").trim();
+      const repeatVideo = String(schoolObj.websiteConfig?.loadingScreenRepeatVideoUrl || "").trim();
       const res = await authFetch("/api/school-apk/trigger-build", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1781,7 +1896,12 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
           applicationId: cleanPkg,
           logoUrl: resolvedLogo,
           schoolLogoUrl: resolvedLogo,
-          ...(logoDataUrl ? { logoDataUrl } : {}),
+          ...(finalLogoDataUrl ? { logoDataUrl: finalLogoDataUrl } : {}),
+          loadingScreenVideoEnabled:
+            Boolean(firstVideo || repeatVideo) &&
+            schoolObj.websiteConfig?.loadingScreenVideoEnabled !== false,
+          loadingScreenVideoUrl: firstVideo,
+          loadingScreenRepeatVideoUrl: repeatVideo,
           developerName: (manageApkDeveloperName || schoolObj.apkDeveloperName || "").trim(),
         }),
       });
@@ -1796,7 +1916,12 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         }
         setApkBuildFeedback({ ok: false, msg: data?.error || data?.message || "Could not dispatch APK build." });
       } else {
-        setApkBuildFeedback({ ok: true, msg: data.message || "Native APK build queued on GitHub Actions!" });
+        setApkBuildFeedback({
+          ok: !data.bootVideoWarning,
+          msg: data.bootVideoWarning
+            ? `${data.message} (Video warning: ${data.bootVideoWarning})`
+            : data.message || "Native APK build queued on GitHub Actions!",
+        });
         setSelectedSchool(prev => prev ? {
           ...prev,
           apkBuildStatus: "building",
@@ -2153,6 +2278,89 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                   className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-transparent text-slate-800 dark:text-white text-sm"
                 />
               </div>
+              {/* School App Logo Picker right at APK creation */}
+              {(() => {
+                const rawPreview = cleanLogoUrl(newSchoolLogoUrl);
+                const resolvedPreview =
+                  rawPreview && !isAppLogo(rawPreview) ? resolveTelegramUrl(rawPreview) : "";
+                return (
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 flex items-center justify-center overflow-hidden shrink-0">
+                      {resolvedPreview ? (
+                        <img
+                          src={resolvedPreview}
+                          alt="New School APK Logo"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-contain p-1"
+                        />
+                      ) : (
+                        <ImageIcon className="w-5 h-5 text-slate-400" />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                          School App Logo (.APK Icon)
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <label
+                            className={`px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+                              uploadingNewLogo ? "opacity-70 pointer-events-none" : ""
+                            }`}
+                          >
+                            {uploadingNewLogo ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Camera className="w-3 h-3" />
+                            )}
+                            <span>
+                              {uploadingNewLogo
+                                ? "Uploading..."
+                                : resolvedPreview
+                                ? "Change Logo"
+                                : "Add Logo"}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              disabled={uploadingNewLogo}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = "";
+                                void handleUploadNewSchoolLogo(f);
+                              }}
+                            />
+                          </label>
+                          {resolvedPreview && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setNewSchoolLogoUrl("");
+                                setNewSchoolLogoDataUrl("");
+                              }}
+                              className="px-2 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300 text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="url"
+                        placeholder="Optional: Ya direct Logo Image URL paste karein (https://...)"
+                        value={newSchoolLogoUrl}
+                        onChange={(e) => {
+                          setNewSchoolLogoUrl(e.target.value);
+                          setNewSchoolLogoDataUrl("");
+                        }}
+                        className="w-full px-2.5 py-1.5 border dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-white text-[11px]"
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+
               <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 cursor-pointer">
                 <input
                   type="checkbox"
@@ -2557,6 +2765,107 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                   Lite/Elite users ke liye locked rehta hai — Super Admin kisi bhi school ke APK mein developer ka naam change kar sakta hai.
                 </p>
               </div>
+
+              {/* School App Logo Picker for APK Launcher Icon */}
+              {(() => {
+                const rawManagePreview = cleanLogoUrl(manageLogoUrl);
+                const resolvedManagePreview =
+                  rawManagePreview && !isAppLogo(rawManagePreview)
+                    ? resolveTelegramUrl(rawManagePreview)
+                    : "";
+                const urlChanged =
+                  manageLogoUrl.trim() !== String(s.logoUrl || "").trim();
+                return (
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-950 border border-emerald-200/80 dark:border-emerald-800/70 space-y-2">
+                    <div className="flex items-center gap-3">
+                      <div className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 flex items-center justify-center overflow-hidden shrink-0">
+                        {resolvedManagePreview ? (
+                          <img
+                            src={resolvedManagePreview}
+                            alt={`${s.name} App Icon`}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-contain p-1"
+                          />
+                        ) : (
+                          <ImageIcon className="w-5 h-5 text-slate-400" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                          School App Logo (.APK Launcher Icon)
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Jo logo yahan lagayenge, rebuild karne par wahi phone app ka icon banega.
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <label
+                          className={`px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+                            uploadingManageLogo ? "opacity-70 pointer-events-none" : ""
+                          }`}
+                        >
+                          {uploadingManageLogo ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Camera className="w-3 h-3" />
+                          )}
+                          <span>
+                            {uploadingManageLogo
+                              ? "Saving..."
+                              : resolvedManagePreview
+                              ? "Change Logo"
+                              : "Add Logo"}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            disabled={uploadingManageLogo}
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = "";
+                              void handleUploadManageSchoolLogo(s, f);
+                            }}
+                          />
+                        </label>
+                        {resolvedManagePreview && (
+                          <button
+                            type="button"
+                            disabled={uploadingManageLogo}
+                            onClick={() => void handleSaveManageSchoolLogoUrl(s, "")}
+                            className="px-2 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300 text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                            title="Remove Logo"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="url"
+                        value={manageLogoUrl}
+                        onChange={(e) => {
+                          setManageLogoUrl(e.target.value);
+                          setManageLogoDataUrl("");
+                        }}
+                        placeholder="Ya School Logo Image URL paste karein (https://...)"
+                        className="flex-1 px-2.5 py-1.5 border dark:border-slate-700 rounded-lg bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-white text-[11px]"
+                      />
+                      {urlChanged && (
+                        <button
+                          type="button"
+                          disabled={uploadingManageLogo}
+                          onClick={() => void handleSaveManageSchoolLogoUrl(s)}
+                          className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold disabled:opacity-60 shrink-0 cursor-pointer"
+                        >
+                          Save URL
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {apkBuildFeedback && (
                 <div className={`text-[11px] px-2.5 py-2 rounded-lg font-medium ${apkBuildFeedback.ok ? "bg-emerald-100/80 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200" : "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300"}`}>

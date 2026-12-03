@@ -13,7 +13,15 @@ import {
   Globe
 } from 'lucide-react';
 import { auth, logoutUser, getFreshUserData, getUserData, getUserByEmail, getUserByLinkedGoogleUid, saveUserToLive, ensureFirebaseAuthSession } from './firebase';
-import { onAuthStateChanged, onIdTokenChanged } from 'firebase/auth';
+import { onAuthStateChanged, onIdTokenChanged, signInWithCustomToken } from 'firebase/auth';
+import {
+  clearNativeTamperAttempts,
+  getNativePersistentDeviceId,
+  getNativeTamperAttempts,
+  syncSchoolAdminPinHashToNative,
+  syncUninstallPinRequiredToNative,
+} from './utils/androidDeviceAdmin';
+import { authFetch } from './utils/authFetch';
 import { PremiumLoadingState } from './components/school/PremiumLoadingState';
 import { AppLoadingScreen } from './components/AppLoadingScreen';
 import {
@@ -23,6 +31,16 @@ import {
   selectLaunchBootVideo,
 } from './utils/activeSchoolBrand';
 import { cacheLoadingVideo, syncNativeBootBrandingPayload } from './utils/loadingVideoCache';
+import {
+  applySchoolBrandThemeToDocument,
+  loadCachedSchoolTheme,
+  persistSchoolThemeCache,
+} from './utils/schoolThemeEngine';
+import {
+  applySchoolBrandThemeToDocument,
+  loadCachedSchoolTheme,
+  persistSchoolThemeCache,
+} from './utils/schoolThemeEngine';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { setErrorLoggerUser, setErrorLoggerContext, setErrorLoggerModule, logErrorToFirebase, extractFunctionName } from './utils/errorLogger';
 import {
@@ -951,6 +969,24 @@ export function App() {
       loadingVideoUrl: activeFirstVideoUrl,
       loadingRepeatVideoUrl: activeRepeatVideoUrl,
     });
+    if (activePublicSchool.brandTheme) {
+      persistSchoolThemeCache(targetSchoolId, activePublicSchool.brandTheme);
+      applySchoolBrandThemeToDocument(activePublicSchool.brandTheme);
+    } else {
+      const cachedBrand = loadCachedSchoolTheme(targetSchoolId);
+      if (cachedBrand) {
+        applySchoolBrandThemeToDocument(cachedBrand);
+      }
+    }
+    if (activePublicSchool.brandTheme) {
+      persistSchoolThemeCache(targetSchoolId, activePublicSchool.brandTheme);
+      applySchoolBrandThemeToDocument(activePublicSchool.brandTheme);
+    } else {
+      const cachedBrand = loadCachedSchoolTheme(targetSchoolId);
+      if (cachedBrand) {
+        applySchoolBrandThemeToDocument(cachedBrand);
+      }
+    }
     syncNativeBootBrandingPayload({
       schoolId: targetSchoolId,
       schoolName: resolvedSchoolNameForBrand,
@@ -1204,6 +1240,48 @@ export function App() {
     } catch (e) {}
   };
 
+  const syncNativeDeviceSession = async (targetUser: any) => {
+    try {
+      const deviceId = getNativePersistentDeviceId();
+      if (!/^and_[a-f0-9]{32}$/.test(deviceId) || !targetUser || !(targetUser.id || targetUser.uid)) {
+        return;
+      }
+      await authFetch(
+        '/api/device-session/bind',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ deviceId, user: targetUser }),
+        },
+        { allowAnonymous: true }
+      ).catch(() => null);
+
+      const tamperList = getNativeTamperAttempts();
+      if (tamperList.length > 0 && targetUser.schoolId) {
+        const repRes = await authFetch(
+          '/api/device-alerts/report',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              schoolId: targetUser.schoolId,
+              deviceId,
+              userId: targetUser.id || targetUser.uid,
+              userName: targetUser.name || targetUser.displayName || '',
+              userRole: targetUser.role || targetUser.schoolRole || '',
+              studentId: targetUser.studentId || '',
+              attempts: tamperList,
+            }),
+          },
+          { allowAnonymous: true }
+        ).catch(() => null);
+        if (repRes?.ok) {
+          clearNativeTamperAttempts();
+        }
+      }
+    } catch {}
+  };
+
   const handleLogin = (newUser: any, options?: { keepWebsiteOpen?: boolean }) => {
     if (!options?.keepWebsiteOpen) {
       setShowPublicWebsite(false);
@@ -1231,6 +1309,7 @@ export function App() {
       } catch (e) {}
       setUser(finalDriverUser);
       setView('DRIVER');
+      void syncNativeDeviceSession(finalDriverUser);
       return;
     }
 
@@ -1247,6 +1326,7 @@ export function App() {
       } catch (e) {}
       setUser(newUser);
       setView('SCHOOL_ERP');
+      void syncNativeDeviceSession(newUser);
       return;
     }
 
@@ -1266,6 +1346,7 @@ export function App() {
       } catch (e) {}
       setUser(newUser);
       setView('SCHOOL_ERP');
+      void syncNativeDeviceSession(newUser);
       return;
     }
 
@@ -1280,9 +1361,27 @@ export function App() {
     } catch (e) {}
     setUser(newUser);
     setView('SCHOOL_ERP');
+    void syncNativeDeviceSession(newUser);
   };
 
   const handleLogout = async () => {
+    try {
+      const deviceId = getNativePersistentDeviceId();
+      if (/^and_[a-f0-9]{32}$/.test(deviceId)) {
+        await Promise.race([
+          authFetch(
+            '/api/device-session/revoke',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ deviceId }),
+            },
+            { allowAnonymous: true }
+          ).catch(() => null),
+          new Promise((resolve) => setTimeout(resolve, 1200)),
+        ]);
+      }
+    } catch {}
     try {
       await logoutUser();
     } catch (e) {
@@ -1547,6 +1646,61 @@ export function App() {
     });
     return () => unsubToken();
   }, []);
+
+  // Clear-Data Auto-Reconnect + Native Tamper Alert Sync inside SCHOOL+ Android APK
+  useEffect(() => {
+    const deviceId = getNativePersistentDeviceId();
+    if (!/^and_[a-f0-9]{32}$/.test(deviceId)) return;
+
+    if (user && (user.id || user.uid)) {
+      void syncNativeDeviceSession(user);
+      return;
+    }
+
+    let cancelled = false;
+    try {
+      if (localStorage.getItem('nst_logged_out') === 'true') return;
+      if (localStorage.getItem('nst_current_user')) return;
+    } catch {
+      return;
+    }
+
+    const restoreSessionAfterClearData = async () => {
+      try {
+        const res = await fetch('/api/device-session/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            deviceId,
+            schoolIdHint: urlSchoolParam || '',
+          }),
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => null);
+        if (!data?.ok || !data?.user || cancelled) return;
+
+        if (data.customToken) {
+          await signInWithCustomToken(auth, String(data.customToken)).catch(() => {});
+        }
+        if (data.uninstallGuardPinHash) {
+          syncSchoolAdminPinHashToNative(String(data.uninstallGuardPinHash), data.user.schoolId);
+        }
+        if (typeof data.uninstallPinRequired === 'boolean') {
+          syncUninstallPinRequiredToNative(data.uninstallPinRequired, data.user.schoolId, {
+            syncGuardLock: true,
+          });
+        }
+        if (!cancelled) {
+          handleLogin(data.user);
+        }
+      } catch {}
+    };
+
+    void restoreSessionAfterClearData();
+    return () => {
+      cancelled = true;
+    };
+  }, [Boolean(user?.id || user?.uid)]);
 
   // Real-time Push & In-App Notification Listeners (Heads-Up Pop-Up Banner)
   useEffect(() => {

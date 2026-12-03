@@ -122,6 +122,7 @@ object AppPrefs {
     private const val KEY_CACHED_SCHOOL_NAME = "native_cached_school_name_v1"
     private const val KEY_CACHED_SCHOOL_LOGO_URL = "native_cached_school_logo_url_v1"
     private const val KEY_CACHED_SCHOOL_DEV_NAME = "native_cached_school_dev_name_v1"
+    private const val KEY_TAMPER_ATTEMPTS_JSON = "uninstall_tamper_attempts_v1"
 
     private val SAFE_KEY_REGEX = Regex("[.#$\\[\\]/\\s]")
 
@@ -1119,4 +1120,49 @@ object AppPrefs {
 
     fun getCachedSchoolDeveloperName(context: Context): String =
         prefs(context).getString(KEY_CACHED_SCHOOL_DEV_NAME, "")?.trim().orEmpty()
+
+    @Synchronized
+    fun recordTamperAttempt(context: Context, reason: String?) {
+        val cleanReason = reason?.trim()?.take(160).orEmpty().ifBlank { "Uninstall / Tamper Attempt" }
+        val now = System.currentTimeMillis()
+        try {
+            val raw = prefs(context).getString(KEY_TAMPER_ATTEMPTS_JSON, "[]") ?: "[]"
+            val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+            if (arr.length() > 0) {
+                val latest = arr.optJSONObject(0)
+                if (latest != null &&
+                    latest.optString("reason", "") == cleanReason &&
+                    now - latest.optLong("atMs", 0L) < 2500L
+                ) {
+                    return
+                }
+            }
+            val next = JSONArray()
+            next.put(JSONObject().apply {
+                put("reason", cleanReason)
+                put("atMs", now)
+            })
+            val keepMax = 25
+            for (i in 0 until minOf(arr.length(), keepMax - 1)) {
+                val item = arr.optJSONObject(i) ?: continue
+                next.put(item)
+            }
+            prefs(context).edit().putString(KEY_TAMPER_ATTEMPTS_JSON, next.toString()).apply()
+        } catch (_: Exception) {}
+    }
+
+    fun getTamperAttemptsJson(context: Context): String {
+        return try {
+            prefs(context).getString(KEY_TAMPER_ATTEMPTS_JSON, "[]")?.takeIf { it.isNotBlank() } ?: "[]"
+        } catch (_: Exception) {
+            "[]"
+        }
+    }
+
+    @Synchronized
+    fun clearTamperAttempts(context: Context) {
+        try {
+            prefs(context).edit().remove(KEY_TAMPER_ATTEMPTS_JSON).apply()
+        } catch (_: Exception) {}
+    }
 }

@@ -60,6 +60,11 @@ import {
 import { toast } from "sonner";
 import QRCode from "react-qr-code";
 import { lazyWithRetry, LazyPanelBoundary, scheduleIdlePreload } from "../../utils/lazyWithRetry";
+import {
+  applySchoolBrandThemeToDocument,
+  loadCachedSchoolTheme,
+  persistSchoolThemeCache,
+} from "../../utils/schoolThemeEngine";
 const loadStudentFaceIdModal = () => import("./StudentFaceIdModal").then(m => ({ default: m.StudentFaceIdModal }));
 const loadClassroomVideoArchive = () => import("./ClassroomVideoArchive").then(m => ({ default: m.ClassroomVideoArchive }));
 const loadSchoolLucentViewer = () => import("./SchoolLucentViewer").then(m => ({ default: m.SchoolLucentViewer }));
@@ -149,6 +154,7 @@ const SchoolClassChannelView = lazyWithRetry(() => import("./SchoolClassChannelV
 const NstaMessengerSuite = lazyWithRetry(loadNstaMessengerSuite, "NSTA Messenger");
 const SchoolWelcomeModal = lazyWithRetry(() => import("./SchoolWelcomeModal").then(m => ({ default: m.SchoolWelcomeModal })), "Welcome Letter");
 const StudentIdCardModal = lazyWithRetry(() => import("./StudentIdCardModal").then(m => ({ default: m.StudentIdCardModal })), "Student ID Card");
+const AnnualActivityPlanManager = lazyWithRetry(() => import("./AnnualActivityPlanManager").then(m => ({ default: m.AnnualActivityPlanManager })), "Annual Activity Plan");
 const SchoolBirthdayModal = lazyWithRetry(() => import("./SchoolBirthdayModal").then(m => ({ default: m.SchoolBirthdayModal })), "Birthday Card");
 import { NstaCallPortalHost } from "./NstaCallModal";
 import { ScreenInfoGuideButton } from "./ScreenInfoGuideButton";
@@ -248,6 +254,7 @@ type TabType =
   | "growth_hub"
   | "health_safety"
   | "ptm"
+  | "annual_activity_plan"
   | "store"
   | "question_bank"
   | "advance"
@@ -318,7 +325,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     if ([
       "overview", "channel", "attendance", "fees", "exams", "homework",
       "idcard", "teachers", "videos", "holidays",
-      "growth_hub", "health_safety", "ptm", "store", "question_bank", "advance", "profile"
+      "growth_hub", "health_safety", "ptm", "annual_activity_plan", "store", "question_bank", "advance", "profile"
     ].includes(t)) {
       return t as TabType;
     }
@@ -492,6 +499,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       }
       window.dispatchEvent(new Event("nst-dark-theme-change"));
     } catch {}
+    applySchoolBrandThemeToDocument(school?.brandTheme || loadCachedSchoolTheme(schoolId), nextTheme);
   };
 
   useEffect(() => {
@@ -1340,6 +1348,29 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       })
       .catch(() => {});
   }, [schoolId]);
+
+  useEffect(() => {
+    const activeBrand = school?.brandTheme || loadCachedSchoolTheme(schoolId);
+    if (school?.brandTheme) persistSchoolThemeCache(schoolId, school.brandTheme);
+    if (activeBrand?.lockBaseModeForAll && activeBrand.defaultBaseMode && activeBrand.defaultBaseMode !== studentTheme) {
+      applyStudentTheme(activeBrand.defaultBaseMode);
+      return;
+    }
+    applySchoolBrandThemeToDocument(activeBrand, studentTheme);
+  }, [school?.brandTheme, schoolId, studentTheme]);
+
+  useEffect(() => {
+    const onThemeSync = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.schoolId && detail.schoolId !== schoolId) return;
+      if (detail?.brandTheme) {
+        setSchool((prev: any) => (prev ? { ...prev, brandTheme: detail.brandTheme } : prev));
+        applySchoolBrandThemeToDocument(detail.brandTheme, studentTheme);
+      }
+    };
+    window.addEventListener("nst-school-theme-updated", onThemeSync);
+    return () => window.removeEventListener("nst-school-theme-updated", onThemeSync);
+  }, [schoolId, studentTheme]);
 
   // ── Strict Class Lock for Student Portal (Nursery, LKG, UKG, Class 1–12) ──
   const cleanClassNum = useMemo(() => {
@@ -3315,7 +3346,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     }`}>
       {/* ── COMPACT HOME HEADER & CAMPUS SNAPSHOT (CLEAN DAILY VIEW) ── */}
       {activeTab === "overview" && (
-        <div className={`border-b px-4 sm:px-6 py-3.5 ${
+        <div className={`nst-portal-header border-b px-4 sm:px-6 py-3.5 ${
           studentTheme === "white"
             ? "bg-white border-slate-200 text-slate-900"
             : studentTheme === "black"
@@ -3549,7 +3580,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       {/* ── MAIN TAB CONTENT CONTAINER ─────────────────────────────────────── */}
       <main className="flex-1 min-w-0 max-w-6xl w-full mx-auto px-2.5 py-3 sm:p-6 pb-28 space-y-5 overflow-x-hidden">
         {activeTab !== "overview" && (
-          <div className={`flex items-center justify-between gap-2 px-3 py-2 rounded-2xl border ${
+          <div className={`nst-portal-header flex items-center justify-between gap-2 px-3 py-2 rounded-2xl border ${
             studentTheme === "white"
               ? "bg-white border-slate-200 text-slate-900 shadow-xs"
               : studentTheme === "black"
@@ -3960,18 +3991,32 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                     Aane wali school chhuttiyan, festivals aur vacations
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowAllHolidaysModal(true)}
-                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black border flex items-center gap-1 transition cursor-pointer ${
-                    studentTheme === "white"
-                      ? "bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200"
-                      : "bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/35"
-                  }`}
-                >
-                  <span>All Holidays ({holidaysList.length})</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("annual_activity_plan")}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black border flex items-center gap-1 transition cursor-pointer ${
+                      studentTheme === "white"
+                        ? "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200"
+                        : "bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border-indigo-500/35"
+                    }`}
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>Year Activity Plan</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAllHolidaysModal(true)}
+                    className={`px-3 py-1.5 rounded-xl text-[11px] font-black border flex items-center gap-1 transition cursor-pointer ${
+                      studentTheme === "white"
+                        ? "bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200"
+                        : "bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/35"
+                    }`}
+                  >
+                    <span>All Holidays ({holidaysList.length})</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
 
               {holidaysList.length === 0 ? (
@@ -5553,114 +5598,138 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                 </p>
               </div>
 
-              <button
-                onClick={async () => {
-                  const mEl = document.getElementById("student-marksheet-card-section");
-                  if (!mEl) return;
-                  try {
-                    const html2canvas = (await import("html2canvas")).default;
-                    const canvas = await html2canvas(mEl, { scale: 2, useCORS: true, backgroundColor: "#0f172a" });
-                    const a = document.createElement("a");
-                    a.download = `Marksheet_${selectedExamCycle}_${(activeStudent.name || "Student").replace(/\s+/g, "_")}.png`;
-                    a.href = canvas.toDataURL("image/png");
-                    a.click();
-                  } catch (e) {
-                    console.warn("Marksheet download error:", e);
-                  }
-                }}
-                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-emerald-600/30 transition cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                Download Marksheet
-              </button>
-            </div>
-
-            {/* Exam Cycle Selector Chips */}
-            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-              {examCycles.map((cycle) => (
+              {!(school?.notificationRules?.resultPublished?.blockResultIfFeeDue && pendingDues > 0) && (
                 <button
-                  key={cycle.id}
-                  onClick={() => setSelectedExamCycle(cycle.id)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 transition ${
-                    selectedExamCycle === cycle.id
-                      ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30"
-                      : "bg-slate-900 text-slate-400 hover:text-white border border-slate-800"
-                  }`}
+                  onClick={async () => {
+                    const mEl = document.getElementById("student-marksheet-card-section");
+                    if (!mEl) return;
+                    try {
+                      const html2canvas = (await import("html2canvas")).default;
+                      const canvas = await html2canvas(mEl, { scale: 2, useCORS: true, backgroundColor: "#0f172a" });
+                      const a = document.createElement("a");
+                      a.download = `Marksheet_${selectedExamCycle}_${(activeStudent.name || "Student").replace(/\s+/g, "_")}.png`;
+                      a.href = canvas.toDataURL("image/png");
+                      a.click();
+                    } catch (e) {
+                      console.warn("Marksheet download error:", e);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-emerald-600/30 transition cursor-pointer"
                 >
-                  {cycle.name}
+                  <Download className="w-4 h-4" />
+                  Download Marksheet
                 </button>
-              ))}
+              )}
             </div>
 
-            {/* Subject-Wise Marks Table for Selected Exam */}
-            {(() => {
-              const currentCycle = examCycles.find((c) => c.id === selectedExamCycle) || examCycles[0];
-              return (
-                <div id="student-marksheet-card-section" className="p-5 rounded-2xl bg-slate-900 border border-slate-800 shadow-sm">
-                  <div className="flex items-center justify-between mb-4">
-                    <div>
-                      <h4 className="text-base font-black text-white">{currentCycle.name} Result Card</h4>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        {formatClassLabel(studentClassLabel)} • Roll #{activeStudent.rollNo} • Admission: {activeStudent.admissionNo}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-slate-400">Total:</span>
-                      <span className="text-lg font-black text-indigo-400">
-                        {currentCycle.hasMarks ? `${currentCycle.totalObtained} / ${currentCycle.totalMax} (${currentCycle.percentage}%)` : "Pending"}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-black text-xs">
-                        {currentCycle.hasMarks ? `Grade ${currentCycle.grade}` : "Under Evaluation"}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs text-left text-slate-300">
-                      <thead className="bg-slate-800/80 text-slate-400 uppercase text-[10px] font-bold">
-                        <tr>
-                          <th className="py-2.5 px-3 rounded-l-lg">Subject Name</th>
-                          <th className="py-2.5 px-3">Max Marks</th>
-                          <th className="py-2.5 px-3 text-emerald-400">Marks Obtained</th>
-                          <th className="py-2.5 px-3">Grade</th>
-                          <th className="py-2.5 px-3 text-right rounded-r-lg">Teacher Remarks</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800/60 font-medium">
-                        {currentCycle.hasMarks && currentCycle.records.length > 0 ? (
-                          currentCycle.records.map((row: any) => {
-                            const subName = row.subjectName || row.name || "Subject";
-                            const max = row.maxMarks || (selectedExamCycle.includes("PA") ? 40 : 100);
-                            const obt = row.marksObtained;
-                            const pct = max > 0 ? (obt / max) * 100 : 0;
-                            const grade = pct >= 90 ? "A1" : pct >= 80 ? "A2" : pct >= 70 ? "B1" : pct >= 60 ? "B2" : "C";
-                            return (
-                              <tr key={subName} className="hover:bg-slate-800/40">
-                                <td className="py-3 px-3 font-bold text-white">{subName}</td>
-                                <td className="py-3 px-3 font-mono">{max}</td>
-                                <td className="py-3 px-3 font-black text-emerald-400 text-sm">{obt}</td>
-                                <td className="py-3 px-3 font-bold text-indigo-400">{grade}</td>
-                                <td className="py-3 px-3 text-right text-slate-400">{pct >= 85 ? "Excellent Performance" : pct >= 70 ? "Good Performance" : "Satisfactory"}</td>
-                              </tr>
-                            );
-                          })
-                        ) : (
-                          <tr>
-                            <td colSpan={5} className="py-10 text-center text-slate-400">
-                              <Award className="w-8 h-8 text-indigo-400/60 mx-auto mb-2" />
-                              <p className="font-bold text-white text-sm">Abhi is pariksha ke marks teacher dwaara upload nahi kiye gaye hain</p>
-                              <p className="text-xs text-slate-500 mt-1">
-                                Jaise hi subject teachers answer sheet evaluate karke marks submit karenge, yahan official marksheet generate ho jayegi.
-                              </p>
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
+            {school?.notificationRules?.resultPublished?.blockResultIfFeeDue && pendingDues > 0 ? (
+              <div className="p-6 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-center space-y-3">
+                <Lock className="w-10 h-10 text-amber-400 mx-auto" />
+                <h4 className="text-base font-black text-white">Online Result Check Abhi Hold Par Hai</h4>
+                <p className="text-xs text-amber-200 max-w-md mx-auto leading-relaxed">
+                  School rules ke anusar aapki kul baki fee{" "}
+                  <strong className="font-mono">₹{pendingDues.toLocaleString("en-IN")}</strong> jama hone ke baad hi{" "}
+                  Marksheet aur Result Card unlock hoga.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("fees")}
+                  className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <CreditCard className="w-4 h-4" />
+                  <span>Fees Passbook Kholein व Jama Karein</span>
+                </button>
+              </div>
+            ) : (
+              <>
+                {/* Exam Cycle Selector Chips */}
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                  {examCycles.map((cycle) => (
+                    <button
+                      key={cycle.id}
+                      onClick={() => setSelectedExamCycle(cycle.id)}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 transition ${
+                        selectedExamCycle === cycle.id
+                          ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/30"
+                          : "bg-slate-900 text-slate-400 hover:text-white border border-slate-800"
+                      }`}
+                    >
+                      {cycle.name}
+                    </button>
+                  ))}
                 </div>
-              );
-            })()}
+
+                {/* Subject-Wise Marks Table for Selected Exam */}
+                {(() => {
+                  const currentCycle = examCycles.find((c) => c.id === selectedExamCycle) || examCycles[0];
+                  return (
+                    <div id="student-marksheet-card-section" className="p-5 rounded-2xl bg-slate-900 border border-slate-800 shadow-sm">
+                      <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
+                        <div>
+                          <h4 className="text-base font-black text-white">{currentCycle.name} Result Card</h4>
+                          <p className="text-xs text-slate-400 mt-0.5">
+                            {formatClassLabel(studentClassLabel)} • Roll #{activeStudent.rollNo} • Admission: {activeStudent.admissionNo}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-slate-400">Total:</span>
+                          <span className="text-lg font-black text-indigo-400">
+                            {currentCycle.hasMarks ? `${currentCycle.totalObtained} / ${currentCycle.totalMax} (${currentCycle.percentage}%)` : "Pending"}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-black text-xs">
+                            {currentCycle.hasMarks ? `Grade ${currentCycle.grade}` : "Under Evaluation"}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs text-left text-slate-300">
+                          <thead className="bg-slate-800/80 text-slate-400 uppercase text-[10px] font-bold">
+                            <tr>
+                              <th className="py-2.5 px-3 rounded-l-lg">Subject Name</th>
+                              <th className="py-2.5 px-3">Max Marks</th>
+                              <th className="py-2.5 px-3 text-emerald-400">Marks Obtained</th>
+                              <th className="py-2.5 px-3">Grade</th>
+                              <th className="py-2.5 px-3 text-right rounded-r-lg">Teacher Remarks</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/60 font-medium">
+                            {currentCycle.hasMarks && currentCycle.records.length > 0 ? (
+                              currentCycle.records.map((row: any) => {
+                                const subName = row.subjectName || row.name || "Subject";
+                                const max = row.maxMarks || (selectedExamCycle.includes("PA") ? 40 : 100);
+                                const obt = row.marksObtained;
+                                const pct = max > 0 ? (obt / max) * 100 : 0;
+                                const grade = pct >= 90 ? "A1" : pct >= 80 ? "A2" : pct >= 70 ? "B1" : pct >= 60 ? "B2" : "C";
+                                return (
+                                  <tr key={subName} className="hover:bg-slate-800/40">
+                                    <td className="py-3 px-3 font-bold text-white">{subName}</td>
+                                    <td className="py-3 px-3 font-mono">{max}</td>
+                                    <td className="py-3 px-3 font-black text-emerald-400 text-sm">{obt}</td>
+                                    <td className="py-3 px-3 font-bold text-indigo-400">{grade}</td>
+                                    <td className="py-3 px-3 text-right text-slate-400">{pct >= 85 ? "Excellent Performance" : pct >= 70 ? "Good Performance" : "Satisfactory"}</td>
+                                  </tr>
+                                );
+                              })
+                            ) : (
+                              <tr>
+                                <td colSpan={5} className="py-10 text-center text-slate-400">
+                                  <Award className="w-8 h-8 text-indigo-400/60 mx-auto mb-2" />
+                                  <p className="font-bold text-white text-sm">Abhi is pariksha ke marks teacher dwaara upload nahi kiye gaye hain</p>
+                                  <p className="text-xs text-slate-500 mt-1">
+                                    Jaise hi subject teachers answer sheet evaluate karke marks submit karenge, yahan official marksheet generate ho jayegi.
+                                  </p>
+                                </td>
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </>
+            )}
           </div>
         )}
 
@@ -6493,6 +6562,18 @@ export const StudentSchoolPanel: React.FC<Props> = ({
           />
         )}
 
+        {/* TAB: ANNUAL ACTIVITY PLAN (APRIL - MARCH YEARLY CALENDAR) ───────────── */}
+        {activeTab === "annual_activity_plan" && school && (
+          <Suspense fallback={null}>
+            <AnnualActivityPlanManager
+              school={school}
+              mode="student"
+              studentClassName={formatClassLabel(studentClassLabel)}
+              onBack={() => setActiveTab("overview")}
+            />
+          </Suspense>
+        )}
+
         {/* TAB: ADVANCE LEARNING HUB (CLASS WORK | ACADEMIC CLASS | ONLINE TEST | QUESTION PAPER | LIBRARY) */}
         {activeTab === "advance" && (() => {
           const activeSessLabel =
@@ -6501,6 +6582,9 @@ export const StudentSchoolPanel: React.FC<Props> = ({
             getDynamicAcademicSessionLabel();
           const lockedClassDisplay = formatClassLabel(selectedClassLevel);
           const classEmoji = classEmojis[selectedClassLevel] || "🎓";
+          const isEarlyPracticeClass = /^(nursery|lkg|ukg|prep|kg|1|2|class\s*[12])$/i.test(
+            String(selectedClassLevel || studentClassLabel || "").trim()
+          );
           return (
             <div className="space-y-4 animate-in fade-in">
               {/* Advance Header Banner */}
@@ -6538,7 +6622,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                 {[
                   { id: "classwork" as const, label: "Class Work", icon: ImageIcon },
                   { id: "academic" as const, label: "Academic Class", icon: GraduationCap },
-                  { id: "online_test" as const, label: "Online Test", icon: Users },
+                  { id: "online_test" as const, label: isEarlyPracticeClass ? "Practice Quiz" : "Online Test", icon: Users },
                   { id: "question_bank" as const, label: "Question Paper", icon: FileText },
                   { id: "videos" as const, label: "Class Videos", icon: Youtube },
                 ].map((sub) => {
@@ -6667,36 +6751,61 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* Sub-tab 3: Online Test (Embedded Inline — No 2nd Page Redirect) */}
+              {/* Sub-tab 3: Online Test / Practice Quiz (Embedded Inline — Calm Paper UI) */}
               {advanceTab === "online_test" && (
-                <LazyPanelBoundary title="Online Test">
-                  <GroupStudyModal
-                    isOpen={true}
-                    embedded={true}
-                    preferredTheme={studentTheme === "white" ? "white" : studentTheme === "black" ? "black" : "blue"}
-                    onClose={() => setAdvanceTab("classwork")}
-                    user={{
-                      id: activeStudent.id,
-                      uid: activeStudent.id,
-                      name: activeStudent.name,
-                      role: "STUDENT",
-                      isSchoolHost: false,
-                      schoolId: schoolId,
-                      schoolName: schoolDisplayName,
-                      classLevel: selectedClassLevel,
-                      className: formatClassLabel(selectedClassLevel),
-                      classId: activeStudent.classId,
-                      subscriptionLevel: "ULTRA",
-                    }}
-                    tierTheme={{ primary: "#0d9488" }}
-                    isSchoolHost={false}
-                    schoolId={schoolId}
-                    schoolName={schoolDisplayName}
-                    studentClassLevel={selectedClassLevel}
-                    studentClassLabel={formatClassLabel(selectedClassLevel)}
-                    studentClassId={activeStudent.classId}
-                  />
-                </LazyPanelBoundary>
+                <div className="space-y-3">
+                  <div className={`p-3.5 rounded-2xl border flex items-start gap-3 ${
+                    isEarlyPracticeClass
+                      ? studentTheme === "white"
+                        ? "bg-emerald-50 border-emerald-200 text-emerald-950"
+                        : "bg-emerald-500/10 border-emerald-500/30 text-emerald-100"
+                      : studentTheme === "white"
+                      ? "bg-indigo-50 border-indigo-200 text-indigo-950"
+                      : "bg-indigo-500/10 border-indigo-500/30 text-indigo-100"
+                  }`}>
+                    <span className="text-lg shrink-0">{isEarlyPracticeClass ? "🌱" : "📝"}</span>
+                    <div className="text-xs leading-relaxed">
+                      <p className="font-black">
+                        {isEarlyPracticeClass
+                          ? `${lockedClassDisplay} Simple Practice Mode (No Timer Stress · No Negative Marks)`
+                          : `${lockedClassDisplay} Online Test · Clean School Format`}
+                      </p>
+                      <p className="opacity-85 mt-0.5">
+                        {isEarlyPracticeClass
+                          ? "Chhote bacchon ke liye bina kisi dar ke aaram se seekhne wala quiz mode — koi negative marking nahi hai."
+                          : "Har sahi jawab par 1 mark milega, koi negative marking nahi hai. Teacher ka test aate hi 1-Tap me join karein."}
+                      </p>
+                    </div>
+                  </div>
+                  <LazyPanelBoundary title={isEarlyPracticeClass ? "Practice Quiz" : "Online Test"}>
+                    <GroupStudyModal
+                      isOpen={true}
+                      embedded={true}
+                      preferredTheme={studentTheme === "black" ? "black" : "white"}
+                      onClose={() => setAdvanceTab("classwork")}
+                      user={{
+                        id: activeStudent.id,
+                        uid: activeStudent.id,
+                        name: activeStudent.name,
+                        role: "STUDENT",
+                        isSchoolHost: false,
+                        schoolId: schoolId,
+                        schoolName: schoolDisplayName,
+                        classLevel: selectedClassLevel,
+                        className: formatClassLabel(selectedClassLevel),
+                        classId: activeStudent.classId,
+                        subscriptionLevel: "ULTRA",
+                      }}
+                      tierTheme={{ primary: "#0d9488" }}
+                      isSchoolHost={false}
+                      schoolId={schoolId}
+                      schoolName={schoolDisplayName}
+                      studentClassLevel={selectedClassLevel}
+                      studentClassLabel={formatClassLabel(selectedClassLevel)}
+                      studentClassId={activeStudent.classId}
+                    />
+                  </LazyPanelBoundary>
+                </div>
               )}
 
               {/* Sub-tab 4: Question Paper Library (Strictly Locked to Student's Class) */}
@@ -7230,6 +7339,24 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                     <div className="min-w-0">
                       <p className="text-xs font-bold truncate">PTM स्लॉट</p>
                       <p className={`text-[11px] truncate ${mutedText}`}>Parent Meeting</p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("annual_activity_plan")}
+                    className={`min-h-[64px] p-3 rounded-xl border text-left transition active:scale-[0.98] cursor-pointer flex items-center gap-2.5 ${actionTile}`}
+                  >
+                    <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+                      isWhite
+                        ? "bg-amber-50 border-amber-200 text-amber-700"
+                        : "bg-amber-500/15 border-amber-500/30 text-amber-300"
+                    }`}>
+                      <CalendarDays className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold truncate">वार्षिक कैलेंडर</p>
+                      <p className={`text-[11px] truncate ${mutedText}`}>Annual Activities</p>
                     </div>
                   </button>
 

@@ -53,13 +53,17 @@ import type {
   AdminAttendanceRecord, StaffDailyAttendanceRecord, StaffDailyAttendanceEntry,
   FeeCallFollowUpRecord, SimCallLogRecord, UpiPaymentProofRecord,
   UpiAlertReceiverTarget, UpiFamilyAllocationItem,
-  StudentActivationEvent
+  StudentActivationEvent,
+  SchoolNotificationRuleKey,
+  SchoolNotificationRuleConfig,
+  SchoolNotificationRulesMap,
+  PublishedAdmitSchedule,
 } from "./school-types";
 import {
   buildStudentVerificationToken,
   generateRandomVerificationToken,
 } from "./utils/qrVerifyUrl";
-import { sortSchoolClasses } from "./school-types";
+import { sortSchoolClasses, resolveSchoolNotificationRules } from "./school-types";
 import {
   registerStudentIdCardLinkSlot,
   unregisterStudentIdCardLinkSlot,
@@ -11130,6 +11134,14 @@ export const checkAndDispatchTodaysBirthdays = async (
   schoolId: string = DEFAULT_SCHOOL_ID
 ): Promise<number> => {
   try {
+    const sch = await getSchool(schoolId).catch(() => null);
+    const rules = resolveSchoolNotificationRules(sch?.notificationRules);
+    if (!rules.birthdayWish.enabled) return 0;
+    const istNow = new Date(Date.now() + 330 * 60 * 1000);
+    const currentHm = `${String(istNow.getUTCHours()).padStart(2, "0")}:${String(istNow.getUTCMinutes()).padStart(2, "0")}`;
+    const targetHm = String(rules.birthdayWish.time || "07:30").trim() || "07:30";
+    if (currentHm < targetHm) return 0;
+
     const students = getLocalStudents(schoolId);
     if (!Array.isArray(students) || students.length === 0) return 0;
 
@@ -11429,14 +11441,18 @@ export const dispatchTeacherEventNotification = async (
 export const checkAndDispatchMorningEventAlerts = async (schoolId: string): Promise<number> => {
   try {
     if (shouldUseDemoForSchool(schoolId)) return 0;
-    const now = new Date();
-    const currentHour = now.getHours(); // 0-23
-    // Morning 6 AM or later
-    if (currentHour < 6) return 0;
+    const sch = await getSchool(schoolId).catch(() => null);
+    const rules = resolveSchoolNotificationRules(sch?.notificationRules);
+    if (!rules.morningEventAlert.enabled) return 0;
 
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, "0");
-    const d = String(now.getDate()).padStart(2, "0");
+    const istNow = new Date(Date.now() + 330 * 60 * 1000);
+    const currentHm = `${String(istNow.getUTCHours()).padStart(2, "0")}:${String(istNow.getUTCMinutes()).padStart(2, "0")}`;
+    const targetHm = String(rules.morningEventAlert.time || "06:00").trim() || "06:00";
+    if (currentHm < targetHm) return 0;
+
+    const y = istNow.getUTCFullYear();
+    const m = String(istNow.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(istNow.getUTCDate()).padStart(2, "0");
     const todayStr = `${y}-${m}-${d}`;
 
     const events = await getSchoolEvents(schoolId);
@@ -13469,3 +13485,178 @@ export const rejectUpiPaymentProof = async (params: {
 
   return updatedProof;
 };
+
+// ── AUTOMATED NOTIFICATION RULES & ADMIT CARD SCHEDULE PERSISTENCE ─────────────
+const LOCAL_NOTIF_RULES_KEY = (schoolId: string) => `nst_school_notif_rules_${schoolId}`;
+const LOCAL_ADMIT_SCHEDULES_KEY = (schoolId: string) => `nst_admit_schedules_${schoolId}`;
+
+export const saveSchoolNotificationRules = async (
+  schoolId: string,
+  rules: Partial<Record<SchoolNotificationRuleKey, Partial<SchoolNotificationRuleConfig>>>
+): Promise<SchoolNotificationRulesMap> => {
+  const resolved = resolveSchoolNotificationRules(rules);
+  const sanitized = sanitizeForFirestore(resolved);
+  setSchoolCacheSync(LOCAL_NOTIF_RULES_KEY(schoolId), sanitized);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("school-notification-rules-updated", { detail: { schoolId, rules: sanitized } })
+    );
+  }
+  await Promise.allSettled([
+    updateSchool(schoolId, { notificationRules: sanitized } as Partial<School>),
+    rtdb
+      ? withTimeout(
+          set(ref(rtdb, `school_automation_rules/${schoolId}`), {
+            schoolId,
+            rules: sanitized,
+            updatedAt: new Date().toISOString(),
+          }),
+          2500
+        ).catch(() => {})
+      : Promise.resolve(),
+  ]);
+  return resolved;
+};
+
+export const getSchoolNotificationRules = async (
+  schoolId: string
+): Promise<SchoolNotificationRulesMap> => {
+  const cached = getSchoolCacheSync<Partial<Record<SchoolNotificationRuleKey, Partial<SchoolNotificationRuleConfig>>> | null>(
+    LOCAL_NOTIF_RULES_KEY(schoolId),
+    null
+  );
+  try {
+    const sch = await getSchool(schoolId).catch(() => null);
+    if (sch?.notificationRules) {
+      const resolved = resolveSchoolNotificationRules(sch.notificationRules);
+      setSchoolCacheSync(LOCAL_NOTIF_RULES_KEY(schoolId), resolved);
+      return resolved;
+    }
+    if (rtdb) {
+      const snap = await withTimeout(get(ref(rtdb, `school_automation_rules/${schoolId}/rules`)), 2000).catch(
+        () => null
+      );
+      if (snap && snap.exists()) {
+        const resolved = resolveSchoolNotificationRules(snap.val());
+        setSchoolCacheSync(LOCAL_NOTIF_RULES_KEY(schoolId), resolved);
+        return resolved;
+      }
+    }
+  } catch {}
+  return resolveSchoolNotificationRules(cached);
+};
+
+export const savePublishedAdmitSchedule = async (
+  schedule: PublishedAdmitSchedule
+): Promise<PublishedAdmitSchedule> => {
+  const clean: PublishedAdmitSchedule = sanitizeForFirestore({
+    ...schedule,
+    id: schedule.classId || schedule.id,
+    updatedAt: new Date().toISOString(),
+  });
+  const cacheKey = LOCAL_ADMIT_SCHEDULES_KEY(clean.schoolId);
+  const existing = getSchoolCacheSync<Record<string, PublishedAdmitSchedule>>(cacheKey, {});
+  const next = { ...(existing || {}), [clean.classId]: clean };
+  setSchoolCacheSync(cacheKey, next);
+  markSchoolCacheFresh(cacheKey);
+
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("admit-schedule-updated", { detail: { schoolId: clean.schoolId, classId: clean.classId, schedule: clean } })
+    );
+  }
+
+  const writes: Promise<any>[] = [];
+  if (db) {
+    writes.push(
+      withTimeout(
+        setDoc(d(`schools/${clean.schoolId}/admitSchedules/${clean.classId}`), clean, { merge: true }),
+        3000
+      ).catch(() => {})
+    );
+  }
+  if (rtdb) {
+    writes.push(
+      withTimeout(set(ref(rtdb, `schools/${clean.schoolId}/admitSchedules/${clean.classId}`), clean), 2500).catch(
+        () => {}
+      ),
+      withTimeout(set(ref(rtdb, `school_admit_schedules/${clean.schoolId}/${clean.classId}`), clean), 2500).catch(
+        () => {}
+      )
+    );
+  }
+  await Promise.allSettled(writes);
+  return clean;
+};
+
+export const getPublishedAdmitSchedule = async (
+  schoolId: string,
+  classId: string
+): Promise<PublishedAdmitSchedule | null> => {
+  const all = await getAllSchoolAdmitSchedules(schoolId);
+  return all.find((s) => s.classId === classId || s.id === classId) || null;
+};
+
+export const getAllSchoolAdmitSchedules = async (
+  schoolId: string
+): Promise<PublishedAdmitSchedule[]> => {
+  const cacheKey = LOCAL_ADMIT_SCHEDULES_KEY(schoolId);
+  const localMap = getSchoolCacheSync<Record<string, PublishedAdmitSchedule>>(cacheKey, {});
+  const fromMap = (m: any): PublishedAdmitSchedule[] =>
+    m && typeof m === "object"
+      ? Object.values(m).filter((x: any): x is PublishedAdmitSchedule => Boolean(x && x.classId && Array.isArray(x.timetable)))
+      : [];
+
+  try {
+    if (rtdb) {
+      const snap = await withTimeout(get(ref(rtdb, `schools/${schoolId}/admitSchedules`)), 2500).catch(() => null);
+      if (snap && snap.exists()) {
+        const val = snap.val();
+        if (val && typeof val === "object") {
+          setSchoolCacheSync(cacheKey, val);
+          return fromMap(val);
+        }
+      }
+    }
+    if (db) {
+      const snap = await withTimeout(getDocs(col(`schools/${schoolId}/admitSchedules`)), 2500).catch(() => null);
+      if (snap && Array.isArray(snap.docs) && snap.docs.length > 0) {
+        const map: Record<string, PublishedAdmitSchedule> = {};
+        snap.docs.forEach((docSnap: any) => {
+          const data = docSnap.data() as PublishedAdmitSchedule;
+          if (data?.classId) map[data.classId] = data;
+        });
+        if (Object.keys(map).length > 0) {
+          setSchoolCacheSync(cacheKey, map);
+          return fromMap(map);
+        }
+      }
+    }
+  } catch {}
+  return fromMap(localMap);
+};
+
+export const markExamCyclePublished = async (params: {
+  schoolId: string;
+  examName: string;
+  classId?: string;
+  publishedBy?: string;
+}): Promise<void> => {
+  const { schoolId, examName, classId, publishedBy } = params;
+  const cleanName = String(examName || "").trim();
+  if (!schoolId || !cleanName) return;
+  const cycleKey = `${classId || "all"}__${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
+  const sch = await getSchool(schoolId).catch(() => null);
+  const prev = sch?.publishedExamCycles || {};
+  const next = {
+    ...prev,
+    [cycleKey]: {
+      examName: cleanName,
+      publishedAt: new Date().toISOString(),
+      ...(classId ? { classId } : {}),
+      ...(publishedBy ? { publishedBy } : {}),
+    },
+  };
+  await updateSchool(schoolId, { publishedExamCycles: next } as Partial<School>).catch(() => {});
+};
+

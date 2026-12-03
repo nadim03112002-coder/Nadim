@@ -40,6 +40,22 @@ on:
         description: "HTTPS School Logo URL for launcher & splash icon"
         required: false
         default: ""
+      school_first_video_url:
+        description: "HTTPS First-Launch Loading Screen Video URL to bundle inside APK"
+        required: false
+        default: ""
+      school_repeat_video_url:
+        description: "HTTPS Repeat-Launch Loading Screen Video URL to bundle inside APK"
+        required: false
+        default: ""
+      bundled_first_video_ref:
+        description: "Canonical source ref for bundled first-launch video"
+        required: false
+        default: ""
+      bundled_repeat_video_ref:
+        description: "Canonical source ref for bundled repeat-launch video"
+        required: false
+        default: ""
       version_name:
         description: "App version name (e.g. 1.2.0)"
         required: false
@@ -120,6 +136,7 @@ jobs:
               if w < 8 or h < 8:
                   raise ValueError(f"Logo image too small: {w}x{h}")
 
+              # Detect clean solid background color from corners (white if logo has transparent edges)
               sample_pts = [
                   (1, 1), (max(0, w - 2), 1), (1, max(0, h - 2)), (max(0, w - 2), max(0, h - 2)),
                   (w // 2, 1), (w // 2, max(0, h - 2)), (1, h // 2), (max(0, w - 2), h // 2),
@@ -135,6 +152,7 @@ jobs:
                   bg_rgb = (255, 255, 255)
               bg_hex = f"#{bg_rgb[0]:02X}{bg_rgb[1]:02X}{bg_rgb[2]:02X}"
 
+              # 0. Replace cyan gradient ic_launcher_background with matching solid color
               with open("android/app/src/main/res/drawable/ic_launcher_background.xml", "w", encoding="utf-8") as f:
                   f.write(
                       '<?xml version="1.0" encoding="utf-8"?>\\n'
@@ -143,18 +161,21 @@ jobs:
                       '</shape>\\n'
                   )
 
+              # 1. Square splash logo (512x512)
               splash = Image.new("RGBA", (512, 512), (255, 255, 255, 0))
               copy = img.copy()
               copy.thumbnail((460, 460), Image.Resampling.LANCZOS)
               splash.paste(copy, ((512 - copy.width) // 2, (512 - copy.height) // 2), copy)
               splash.save("android/app/src/main/res/drawable/splash_logo.png")
 
+              # 2. Adaptive icon foreground (432x432 inside 66% safe zone ~284x284)
               fg = Image.new("RGBA", (432, 432), (255, 255, 255, 0))
               fg_copy = img.copy()
               fg_copy.thumbnail((284, 284), Image.Resampling.LANCZOS)
               fg.paste(fg_copy, ((432 - fg_copy.width) // 2, (432 - fg_copy.height) // 2), fg_copy)
               fg.save("android/app/src/main/res/drawable/ic_launcher_foreground.png")
 
+              # 3. Legacy mipmap icons across all densities (square rounded + circular)
               for folder, size in [
                   ("mipmap-mdpi", 48),
                   ("mipmap-hdpi", 72),
@@ -169,6 +190,7 @@ jobs:
                   ic.thumbnail((max(1, int(size * 0.84)), max(1, int(size * 0.84))), Image.Resampling.LANCZOS)
                   base.paste(ic, ((size - ic.width) // 2, (size - ic.height) // 2), ic)
 
+                  # Smooth antialiased rounded-square mask for ic_launcher.png
                   sq_mask_hi = Image.new("L", (size * 4, size * 4), 0)
                   sq_draw = ImageDraw.Draw(sq_mask_hi)
                   sq_draw.rounded_rectangle([0, 0, size * 4 - 1, size * 4 - 1], radius=max(4, int(size * 0.72)), fill=255)
@@ -177,6 +199,7 @@ jobs:
                   sq_out.paste(base, (0, 0), sq_mask)
                   sq_out.save(f"{out_dir}/ic_launcher.png")
 
+                  # Smooth antialiased circular mask for ic_launcher_round.png
                   rd_mask_hi = Image.new("L", (size * 4, size * 4), 0)
                   rd_draw = ImageDraw.Draw(rd_mask_hi)
                   rd_draw.ellipse([0, 0, size * 4 - 1, size * 4 - 1], fill=255)
@@ -190,6 +213,239 @@ jobs:
               print(f"Skipping custom icon generation: {e}")
           PY
           fi
+
+      - name: Download & bundle optional per-school loading screen video
+        id: bundle_video_step
+        env:
+          SCHOOL_FIRST_VIDEO_URL: \${{ github.event.inputs.school_first_video_url }}
+          SCHOOL_REPEAT_VIDEO_URL: \${{ github.event.inputs.school_repeat_video_url }}
+          BUNDLED_FIRST_REF: \${{ github.event.inputs.bundled_first_video_ref }}
+          BUNDLED_REPEAT_REF: \${{ github.event.inputs.bundled_repeat_video_ref }}
+        run: |
+          if [ -z "$SCHOOL_FIRST_VIDEO_URL" ] && [ -z "$SCHOOL_REPEAT_VIDEO_URL" ]; then
+            echo "No loading screen video configured — skipping raw video bundling"
+            echo "first_bundled=false" >> "$GITHUB_OUTPUT"
+            echo "repeat_bundled=false" >> "$GITHUB_OUTPUT"
+            echo "video_notice=No loading screen video configured" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg || true
+          fi
+
+          python3 - <<'PY'
+          import os, re, shutil, subprocess, tempfile, urllib.error, urllib.request
+
+          RAW_DIR = "android/app/src/main/res/raw"
+          MAX_DOWNLOAD_BYTES = 24 * 1024 * 1024
+          MAX_FINAL_BYTES = 14500000
+          CHUNK_SIZE = 2200000
+
+          def is_invalid_media_head(data: bytes, ct: str) -> str:
+              ct_low = (ct or "").lower()
+              if "text/html" in ct_low or "application/json" in ct_low or ct_low.startswith("image/"):
+                  return f"Unexpected Content-Type: {ct_low}"
+              head = data[:64].lstrip()
+              if head.startswith(b"<") or head.startswith(b"{"):
+                  return "Upstream returned HTML/JSON instead of video bytes"
+              return ""
+
+          def download_direct_stream(url: str, dest_path: str) -> bool:
+              req = urllib.request.Request(url, headers={"User-Agent": "SCHOOL-PLUS-APK-Builder/1.0"})
+              total = 0
+              with urllib.request.urlopen(req, timeout=45) as resp:
+                  ct = resp.headers.get("Content-Type", "") or ""
+                  first_chunk = resp.read(256 * 1024)
+                  bad = is_invalid_media_head(first_chunk, ct)
+                  if bad:
+                      raise ValueError(bad)
+                  with open(dest_path, "wb") as out_f:
+                      if first_chunk:
+                          out_f.write(first_chunk)
+                          total += len(first_chunk)
+                      while True:
+                          chunk = resp.read(256 * 1024)
+                          if not chunk:
+                              break
+                          total += len(chunk)
+                          if total > MAX_DOWNLOAD_BYTES:
+                              raise ValueError("Downloaded video exceeded 24MB limit")
+                          out_f.write(chunk)
+              return os.path.exists(dest_path) and os.path.getsize(dest_path) > 1024
+
+          def download_with_ranges(url: str, dest_path: str) -> bool:
+              if not url:
+                  return False
+              total_known = None
+              offset = 0
+              with open(dest_path, "wb") as out_f:
+                  while True:
+                      headers = {
+                          "User-Agent": "SCHOOL-PLUS-APK-Builder/1.0",
+                          "Range": f"bytes={offset}-{offset + CHUNK_SIZE - 1}",
+                      }
+                      req = urllib.request.Request(url, headers=headers)
+                      data = b""
+                      status = 200
+                      cr = ""
+                      ct = ""
+                      last_err = None
+                      range_not_satisfiable = False
+                      for _ in range(3):
+                          try:
+                              with urllib.request.urlopen(req, timeout=35) as resp:
+                                  status = getattr(resp, "status", 200)
+                                  cr = resp.headers.get("Content-Range", "") or ""
+                                  ct = resp.headers.get("Content-Type", "") or ""
+                                  data = resp.read()
+                              last_err = None
+                              break
+                          except urllib.error.HTTPError as he:
+                              if he.code == 416:
+                                  range_not_satisfiable = True
+                                  last_err = None
+                                  break
+                              if he.code in (400, 403, 405, 501) and offset == 0:
+                                  return download_direct_stream(url, dest_path)
+                              last_err = he
+                          except Exception as exc:
+                              last_err = exc
+                      if range_not_satisfiable:
+                          if offset > 0:
+                              break
+                          return download_direct_stream(url, dest_path)
+                      if last_err is not None:
+                          if offset == 0:
+                              return download_direct_stream(url, dest_path)
+                          raise last_err
+                      if not data:
+                          break
+                      if offset == 0:
+                          bad = is_invalid_media_head(data, ct)
+                          if bad:
+                              raise ValueError(bad)
+                      out_f.write(data)
+                      offset += len(data)
+                      if offset > MAX_DOWNLOAD_BYTES:
+                          raise ValueError("Downloaded video exceeded 24MB limit")
+                      m = re.search(r"bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)", cr, re.I)
+                      if m and m.group(3) != "*":
+                          total_known = int(m.group(3))
+                          if offset >= total_known:
+                              break
+                      elif status != 206:
+                          break
+              return os.path.exists(dest_path) and os.path.getsize(dest_path) > 1024
+
+          def is_valid_mp4_header(path: str) -> bool:
+              try:
+                  with open(path, "rb") as f:
+                      head = f.read(64)
+                  return len(head) > 16 and (b"ftyp" in head or b"\\x1a\\x45\\xdf\\xa3" in head)
+              except Exception:
+                  return False
+
+          def optimize_mp4(src_path: str, out_path: str) -> bool:
+              ffmpeg_bin = shutil.which("ffmpeg")
+              if not ffmpeg_bin:
+                  if os.path.getsize(src_path) <= MAX_FINAL_BYTES and is_valid_mp4_header(src_path):
+                      shutil.copyfile(src_path, out_path)
+                      return True
+                  return False
+
+              vf = "scale='min(720,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2"
+              last_stderr = ""
+              for crf in ("25", "29"):
+                  cmd = [
+                      ffmpeg_bin, "-y", "-i", src_path,
+                      "-vf", vf,
+                      "-c:v", "libx264", "-profile:v", "main", "-level", "3.1",
+                      "-pix_fmt", "yuv420p", "-crf", crf, "-preset", "veryfast",
+                      "-movflags", "+faststart",
+                      "-c:a", "aac", "-b:a", "96k", "-ac", "2",
+                      out_path,
+                  ]
+                  proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                  if proc.returncode == 0 and os.path.exists(out_path) and 1024 < os.path.getsize(out_path) <= MAX_FINAL_BYTES:
+                      return True
+                  last_stderr = proc.stderr.decode("utf-8", errors="ignore")[-240:]
+                  cmd_no_audio = [
+                      ffmpeg_bin, "-y", "-i", src_path,
+                      "-vf", vf,
+                      "-c:v", "libx264", "-profile:v", "main", "-level", "3.1",
+                      "-pix_fmt", "yuv420p", "-crf", crf, "-preset", "veryfast",
+                      "-movflags", "+faststart", "-an",
+                      out_path,
+                  ]
+                  proc2 = subprocess.run(cmd_no_audio, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                  if proc2.returncode == 0 and os.path.exists(out_path) and 1024 < os.path.getsize(out_path) <= MAX_FINAL_BYTES:
+                      return True
+                  last_stderr = proc2.stderr.decode("utf-8", errors="ignore")[-240:]
+
+              if os.path.exists(src_path) and os.path.getsize(src_path) <= MAX_FINAL_BYTES and is_valid_mp4_header(src_path):
+                  print(f"ffmpeg fallback: copying original valid video ({last_stderr})")
+                  shutil.copyfile(src_path, out_path)
+                  return True
+
+              if last_stderr:
+                  print(f"ffmpeg optimize failed: {last_stderr}")
+              if os.path.exists(out_path):
+                  os.remove(out_path)
+              return False
+
+          os.makedirs(RAW_DIR, exist_ok=True)
+          github_env = os.environ.get("GITHUB_ENV", "")
+          github_out = os.environ.get("GITHUB_OUTPUT", "")
+
+          def write_env(key: str, val: str):
+              if not github_env:
+                  return
+              with open(github_env, "a", encoding="utf-8") as ef:
+                  ef.write(f"{key}<<__EOF__\\n{val}\\n__EOF__\\n")
+
+          def write_out(key: str, val: str):
+              if not github_out:
+                  return
+              with open(github_out, "a", encoding="utf-8") as of:
+                  of.write(f"{key}={val}\\n")
+
+          slots = [
+              ("boot_video_first", os.environ.get("SCHOOL_FIRST_VIDEO_URL", "").strip(), os.environ.get("BUNDLED_FIRST_REF", "").strip(), "BUNDLED_FIRST_REF_ACTIVE", "first_bundled"),
+              ("boot_video_repeat", os.environ.get("SCHOOL_REPEAT_VIDEO_URL", "").strip(), os.environ.get("BUNDLED_REPEAT_REF", "").strip(), "BUNDLED_REPEAT_REF_ACTIVE", "repeat_bundled"),
+          ]
+
+          notices = []
+          with tempfile.TemporaryDirectory() as tmpdir:
+              for raw_name, dl_url, ref_val, env_key, out_key in slots:
+                  if not dl_url:
+                      write_out(out_key, "false")
+                      continue
+                  dest_raw = os.path.join(RAW_DIR, f"{raw_name}.mp4")
+                  src_tmp = os.path.join(tmpdir, f"{raw_name}.download")
+                  try:
+                      if download_with_ranges(dl_url, src_tmp) and optimize_mp4(src_tmp, dest_raw):
+                          size_mb = os.path.getsize(dest_raw) / (1024 * 1024)
+                          print(f"Bundled {raw_name}.mp4 ({size_mb:.2f} MB) into APK res/raw")
+                          notices.append(f"{raw_name}: {size_mb:.2f}MB bundled")
+                          write_out(out_key, "true")
+                          if ref_val:
+                              write_env(env_key, ref_val)
+                      else:
+                          print(f"Warning: could not bundle {raw_name} (skipped without failing build)")
+                          notices.append(f"{raw_name}: skipped (download/optimize failed)")
+                          write_out(out_key, "false")
+                          if os.path.exists(dest_raw):
+                              os.remove(dest_raw)
+                  except Exception as exc:
+                      print(f"Warning: {raw_name} bundle error ({exc}) — skipped")
+                      notices.append(f"{raw_name}: error ({exc})")
+                      write_out(out_key, "false")
+                      if os.path.exists(dest_raw):
+                          os.remove(dest_raw)
+          summary_text = " | ".join(notices) if notices else "No boot video bundled"
+          write_out("video_notice", summary_text.replace("\\n", " "))
+          PY
 
       - name: Prepare optional Firebase & Keystore secrets
         env:
@@ -241,6 +497,8 @@ jobs:
           ANDROID_APP_BASE_URL: \${{ github.event.inputs.app_base_url }}
           ANDROID_SCHOOL_CODE: \${{ github.event.inputs.school_code }}
           ANDROID_DEVELOPER_NAME: \${{ github.event.inputs.developer_name }}
+          ANDROID_BUNDLED_FIRST_VIDEO_URL: \${{ env.BUNDLED_FIRST_REF_ACTIVE }}
+          ANDROID_BUNDLED_REPEAT_VIDEO_URL: \${{ env.BUNDLED_REPEAT_REF_ACTIVE }}
           ANDROID_VERSION_NAME: \${{ github.event.inputs.version_name }}
           ANDROID_VERSION_CODE: \${{ github.event.inputs.version_code || github.run_number }}
           SCHOOL_NAME: \${{ github.event.inputs.school_name }}
@@ -308,6 +566,9 @@ jobs:
           VERSION_CODE: \${{ steps.build_step.outputs.version_code }}
           VERSION_NAME: \${{ steps.build_step.outputs.version_name }}
           BUILD_STATUS: \${{ steps.build_step.outcome == 'success' && 'ready' || 'failed' }}
+          FIRST_BUNDLED: \${{ steps.bundle_video_step.outputs.first_bundled }}
+          REPEAT_BUNDLED: \${{ steps.bundle_video_step.outputs.repeat_bundled }}
+          VIDEO_NOTICE: \${{ steps.bundle_video_step.outputs.video_notice }}
           REPO_SLUG: \${{ github.repository }}
         run: |
           python3 - <<'PY'
@@ -327,6 +588,9 @@ jobs:
               "apkUrl": apk_url,
               "versionCode": int(os.environ.get("VERSION_CODE") or 1),
               "versionName": os.environ.get("VERSION_NAME", ""),
+              "bootVideoFirstBundled": os.environ.get("FIRST_BUNDLED", "").strip().lower() == "true",
+              "bootVideoRepeatBundled": os.environ.get("REPEAT_BUNDLED", "").strip().lower() == "true",
+              "bootVideoNotice": os.environ.get("VIDEO_NOTICE", "").strip(),
               "status": status,
               "error": "" if status == "ready" else "GitHub Actions APK build failed — check Actions logs."
           }
@@ -341,6 +605,7 @@ jobs:
           except Exception as e:
               print(f"Webhook callback warning: {e}")
           PY
+
 `;
 
 export function getLatestApkWorkflowYaml(): string {

@@ -18,6 +18,14 @@ import {
   getSchoolPublicInquiries, getPendingFeeFollowUpSyncCount, syncPendingFeeCallFollowUps,
   subscribeSchoolUpiProofs, isUserAuthorizedUpiReceiver
 } from "../../school-firebase";
+import { NotificationControlCenter } from "./NotificationControlCenter";
+import { SchoolThemeStudioModal } from "./SchoolThemeStudioModal";
+import { checkAndRunDueSchoolAutomations } from "../../utils/schoolAutomationEngine";
+import {
+  applySchoolBrandThemeToDocument,
+  loadCachedSchoolTheme,
+  persistSchoolThemeCache,
+} from "../../utils/schoolThemeEngine";
 import {
   subscribeAttendanceSchedule,
   saveAttendanceSchedule,
@@ -87,6 +95,7 @@ const CertificateManager = lazyWithRetry(loadCertificateManager, "Certificate Ma
 const MarksheetGenerator = lazyWithRetry(loadMarksheetGenerator, "Marksheet Generator");
 const StudentReAdmissionManager = lazyWithRetry(() => import("./StudentReAdmissionManager").then(m => ({ default: m.StudentReAdmissionManager })), "Re-Admission");
 const NoticeBoardManager = lazyWithRetry(() => import("./NoticeBoardManager").then(m => ({ default: m.NoticeBoardManager })), "Notice Board");
+const AnnualActivityPlanManager = lazyWithRetry(() => import("./AnnualActivityPlanManager").then(m => ({ default: m.AnnualActivityPlanManager })), "Annual Activity Plan");
 const StaffHRMManager = lazyWithRetry(loadStaffHRMManager, "Staff HRM Manager");
 const SchoolReportsHub = lazyWithRetry(loadSchoolReportsHub, "School Reports Hub");
 const PublicSchoolWebsite = lazyWithRetry(loadPublicSchoolWebsite, "Public School Website");
@@ -146,7 +155,7 @@ import {
   Youtube, Check, Menu, BarChart3, PieChart, Camera, Share2, Film, CheckCheck, RefreshCw, Upload, ExternalLink, Filter, Send, RotateCw, RotateCcw, Bus, Sliders,
   Sun, Moon, Palette,
   Cake, Gift,
-  Smartphone, Laptop, Monitor, Compass, CalendarClock, PhoneCall, Radio, Receipt
+  Smartphone, Laptop, Monitor, Compass, CalendarClock, CalendarDays, PhoneCall, Radio, Receipt
 } from "lucide-react";
 const SchoolStore = lazyWithRetry(() => import("./SchoolStore").then(m => ({ default: m.SchoolStore })), "School Store");
 const SchoolPlanView = lazyWithRetry(() => import("./SchoolPlanView").then(m => ({ default: m.SchoolPlanView })), "School Plan");
@@ -261,6 +270,7 @@ type AdminView =
   | "multi_branch"
   | "hostel_mess"
   | "syllabus_pacing"
+  | "annual_activity_plan"
   | "bus_logbook"
   | "visitor_security"
   | "doc_verify"
@@ -702,6 +712,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     return "current";
   });
   const [showHeaderSettingsMenu, setShowHeaderSettingsMenu] = useState(false);
+  const [showThemeStudioModal, setShowThemeStudioModal] = useState(false);
+  const [themeStudioInitialTab, setThemeStudioInitialTab] = useState<"app" | "website">("app");
 
   const applyAdminTheme = (nextTheme: "current" | "white" | "black") => {
     setAppTheme(nextTheme);
@@ -757,7 +769,43 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     } catch (e) {
       console.warn("Failed to apply admin theme:", e);
     }
+    applySchoolBrandThemeToDocument(school?.brandTheme || loadCachedSchoolTheme(schoolId), nextTheme);
   };
+
+  useEffect(() => {
+    const activeBrand = school?.brandTheme || loadCachedSchoolTheme(schoolId);
+    if (school?.brandTheme) {
+      persistSchoolThemeCache(schoolId, school.brandTheme);
+    }
+    if (activeBrand?.lockBaseModeForAll && activeBrand.defaultBaseMode && activeBrand.defaultBaseMode !== appTheme) {
+      applyAdminTheme(activeBrand.defaultBaseMode);
+      return;
+    }
+    applySchoolBrandThemeToDocument(activeBrand, appTheme);
+  }, [school?.brandTheme, schoolId, appTheme]);
+
+  useEffect(() => {
+    const onThemeSync = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.schoolId && detail.schoolId !== schoolId) return;
+      if (detail?.brandTheme) {
+        setSchool((prev) =>
+          prev
+            ? {
+                ...prev,
+                brandTheme: detail.brandTheme,
+                ...(detail.websiteTheme
+                  ? { websiteConfig: { ...(prev.websiteConfig || {}), websiteTheme: detail.websiteTheme } }
+                  : {}),
+              }
+            : prev
+        );
+        applySchoolBrandThemeToDocument(detail.brandTheme, appTheme);
+      }
+    };
+    window.addEventListener("nst-school-theme-updated", onThemeSync);
+    return () => window.removeEventListener("nst-school-theme-updated", onThemeSync);
+  }, [schoolId, appTheme]);
 
   useEffect(() => {
     applyAdminTheme(appTheme);
@@ -1662,6 +1710,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       setStudents(stList);
       if (stList && stList.length > 0) {
         checkAndDispatchTodaysBirthdays(schoolId).catch(() => {});
+        checkAndRunDueSchoolAutomations(schoolId).catch(() => {});
       }
     });
     const unsubFollowUps = subscribeToFeeCallFollowUps(schoolId, setFeeCallFollowUps);
@@ -1858,7 +1907,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           prev.lockCodeActive === s.lockCodeActive &&
           prev.activeAdminProfileId === s.activeAdminProfileId &&
           JSON.stringify(prev.adminProfiles || []) === JSON.stringify(s.adminProfiles || []) &&
-          JSON.stringify(prev.subscription) === JSON.stringify(s.subscription)
+          JSON.stringify(prev.subscription) === JSON.stringify(s.subscription) &&
+          JSON.stringify(prev.brandTheme || null) === JSON.stringify(s.brandTheme || null)
         ) {
           return prev;
         }
@@ -3471,6 +3521,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         { id: "video_lectures" as AdminView, label: "Class Video Archive", icon: Youtube, desc: "यूट्यूब वीडियो लेक्चर्स व डिजिटल क्लास" },
         { id: "library" as AdminView, label: "Library Management", icon: Book, desc: "पुस्तकालय व पुस्तक वितरण" },
         { id: "syllabus_pacing" as AdminView, label: "Syllabus Pacing Tracker", icon: TrendingUp, desc: "कक्षा व विषय-वार पाठ्यक्रम प्रगति व रिपोर्ट" },
+        { id: "annual_activity_plan" as AdminView, label: "Annual Activity Plan (वार्षिक कैलेंडर)", icon: CalendarDays, desc: "April–March 90+ Activities, Saturday Clubs, PTM व PDF प्रिंट" },
       ]
     },
     {
@@ -3484,6 +3535,12 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         hoverBg: "hover:bg-purple-950/40 hover:text-purple-200",
       },
       items: [
+        {
+          id: "school_study_room" as AdminView,
+          label: "Online Test (Study Room)",
+          icon: Radio,
+          desc: "लाइव ऑनलाइन परीक्षा बनाएं, प्रश्न सेट करें व टेस्ट स्टार्ट करें",
+        },
         {
           id: "entrance_test_hub" as AdminView,
           label: "Entrance Test & 500-Q Bank",
@@ -4231,7 +4288,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         : "Back");
     return (
       <div
-        className={`sticky top-0 z-20 print:hidden px-3 sm:px-5 py-2.5 rounded-2xl mb-3 border flex items-center justify-between gap-2.5 shadow-2xs ${
+        className={`nst-portal-header sticky top-0 z-20 print:hidden px-3 sm:px-5 py-2.5 rounded-2xl mb-3 border flex items-center justify-between gap-2.5 shadow-2xs ${
           isWhite
             ? "bg-white/95 border-slate-200 text-slate-900"
             : isBlack
@@ -4280,7 +4337,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     const isBlack = appTheme === "black";
     return (
       <>
-        <header className={`sticky top-0 z-20 print:hidden px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2.5 shadow-xs border-b ${
+        <header className={`nst-portal-header sticky top-0 z-20 print:hidden px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2.5 shadow-xs border-b ${
           isWhite
             ? "bg-white border-slate-200 text-slate-900"
             : isBlack
@@ -4408,6 +4465,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 ? "छात्रावास व मेस प्रबंधन (Hostel & Mess)"
                 : view === "syllabus_pacing"
                 ? "पाठ्यक्रम प्रगति व बैकलॉग ट्रैकर (Syllabus Pacing)"
+                : view === "annual_activity_plan"
+                ? "वार्षिक गतिविधि कैलेंडर (Annual Activity Plan)"
                 : view === "bus_logbook"
                 ? "परिवहन डीजल व फिटनेस लॉगबुक (Transport Logbook)"
                 : view === "visitor_security"
@@ -5095,6 +5154,19 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                           <span>Blue</span>
                         </button>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowHeaderSettingsMenu(false);
+                          setThemeStudioInitialTab("app");
+                          setShowThemeStudioModal(true);
+                        }}
+                        className="w-full py-2 px-3 rounded-lg nst-brand-btn text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-opacity hover:opacity-90"
+                      >
+                        <Palette className="w-3.5 h-3.5" />
+                        <span>Full Theme Studio (App &amp; Website)</span>
+                      </button>
                     </div>
                   </div>
                 </>
@@ -6471,8 +6543,26 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            {/* Action 1: Direct Admission */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+            {/* Action 1: Online Test (Study Room) */}
+            <button
+              type="button"
+              onClick={() => setView("school_study_room")}
+              className="p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-indigo-50/80 dark:bg-slate-950/60 dark:hover:bg-indigo-950/35 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[104px] active:scale-[0.98]"
+            >
+              <div className="flex items-center justify-between w-full">
+                <span className="w-9 h-9 rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <Radio className="w-4 h-4" />
+                </span>
+                <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">LIVE TEST</span>
+              </div>
+              <div>
+                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight truncate">Online Test</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">प्रश्न सेट व परीक्षा शुरू</p>
+              </div>
+            </button>
+
+            {/* Action 2: Direct Admission */}
             <button
               type="button"
               onClick={() => setShowDirectAdmissionModal(true)}
@@ -6490,7 +6580,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </button>
 
-            {/* Action 2: Daily Homework */}
+            {/* Action 3: Daily Homework */}
             <button
               type="button"
               onClick={() => setView("homework")}
@@ -6508,7 +6598,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </button>
 
-            {/* Action 3: Class 1-12 Notes Manager (ELITE) */}
+            {/* Action 4: Class 1-12 Notes Manager (ELITE) */}
             <button
               type="button"
               onClick={() => setView("class_notes_manager")}
@@ -6530,7 +6620,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </button>
 
-            {/* Action 4: Class Video Archive (ELITE) */}
+            {/* Action 5: Class Video Archive (ELITE) */}
             <button
               type="button"
               onClick={() => setView("video_lectures")}
@@ -6552,7 +6642,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </button>
 
-            {/* Action 5: Entrance Test & 500-Q Bank (ELITE) */}
+            {/* Action 6: Entrance Test & 500-Q Bank (ELITE) */}
             <button
               type="button"
               onClick={() => setView("entrance_test_hub")}
@@ -6574,7 +6664,25 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </button>
 
-            {/* Action 6: Website CMS (ELITE) */}
+            {/* Action 7: Annual Activity Plan */}
+            <button
+              type="button"
+              onClick={() => setView("annual_activity_plan")}
+              className="p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-amber-50/80 dark:bg-slate-950/60 dark:hover:bg-amber-950/35 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[104px] active:scale-[0.98]"
+            >
+              <div className="flex items-center justify-between w-full gap-1">
+                <span className="w-9 h-9 rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <CalendarDays className="w-4 h-4" />
+                </span>
+                <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300">Apr–Mar</span>
+              </div>
+              <div>
+                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight truncate">Annual Plan</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">वार्षिक गतिविधि कैलेंडर</p>
+              </div>
+            </button>
+
+            {/* Action 8: Website CMS (ELITE) */}
             <button
               type="button"
               onClick={() => setView("website_cms")}
@@ -8669,6 +8777,18 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             onLocationSaved={(newLoc) => {
               setSchool(prev => prev ? ({ ...prev, ...newLoc }) : null);
             }}
+          />
+        )}
+
+        {/* School Brand & Website Theme Studio Modal */}
+        {school && showThemeStudioModal && (
+          <SchoolThemeStudioModal
+            school={school}
+            isOpen={showThemeStudioModal}
+            initialTab={themeStudioInitialTab}
+            onClose={() => setShowThemeStudioModal(false)}
+            onApplyBaseMode={applyAdminTheme}
+            onSaved={(updated) => setSchool(updated)}
           />
         )}
 
@@ -11515,54 +11635,28 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   if (view === "fee_alerts") {
     return renderErpShell(
-      <div className="space-y-2">
-        {admissionAlerts.length > 0 && (
-          <div className="max-w-5xl mx-auto px-3 sm:px-5 pt-3">
-            <div className="rounded-2xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => setView("online_admissions")}
-                className="font-bold text-emerald-900 dark:text-emerald-200 hover:underline cursor-pointer text-left flex items-center gap-2"
-              >
-                <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-black tabular-nums">
-                  {admissionAlerts.length}
-                </span>
-                <span>
-                  New Online Admission Alerts ({admissionAlerts[0]?.studentName || admissionAlerts[0]?.name || "Enquiry"}) — Tap to review
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAdmissionAlerts([]);
-                  try {
-                    localStorage.removeItem(`school_admission_alerts_${schoolId}`);
-                  } catch {}
-                }}
-                className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
-              >
-                Clear
-              </button>
-            </div>
-          </div>
-        )}
-        <FeeManager
-          key={view}
-          schoolId={schoolId}
-          className="All Classes"
-          schoolName={school?.name}
-          school={school || undefined}
-          sessionId={activeSession?.id || ""}
-          adminId={adminUid}
-          userRole={activeAdminProfile?.role === "accountant" ? "ACCOUNTANT" : "SCHOOL_ADMIN"}
-          actorName={activeAdminDisplayName}
-          allowDiscountOverride={activeAdminPermissions.canGrantDiscount}
-          maxDiscountLimitPct={activeAdminPermissions.maxDiscountLimitPct}
-          initialTool="fee_alert"
-          exitOnToolClose={true}
-          onBack={() => setView("dashboard")}
-        />
-      </div>
+      <NotificationControlCenter
+        schoolId={schoolId}
+        school={school}
+        sessionId={activeSession?.id || ""}
+        adminId={adminUid}
+        userRole={activeAdminProfile?.role === "accountant" ? "ACCOUNTANT" : "SCHOOL_ADMIN"}
+        actorName={activeAdminDisplayName}
+        allowDiscountOverride={activeAdminPermissions.canGrantDiscount}
+        maxDiscountLimitPct={activeAdminPermissions.maxDiscountLimitPct}
+        admissionAlerts={admissionAlerts}
+        onOpenOnlineAdmissions={() => setView("online_admissions")}
+        onClearAdmissionAlerts={() => {
+          setAdmissionAlerts([]);
+          try {
+            localStorage.removeItem(`school_admission_alerts_${schoolId}`);
+          } catch {}
+        }}
+        onRulesSaved={(updatedRules) => {
+          setSchool((prev) => (prev ? { ...prev, notificationRules: updatedRules } : prev));
+        }}
+        onBack={() => setView("dashboard")}
+      />
     );
   }
 
@@ -12081,25 +12175,29 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   if (view === "school_study_room") {
     return renderErpShell(
-      <GroupStudyModal
-        isOpen={true}
-        onClose={() => setView("dashboard")}
-        user={{
-          id: adminUid,
-          uid: adminUid,
-          name: activeAdminDisplayName,
-          role: "SCHOOL_ADMIN",
-          isSchoolHost: true,
-          schoolId: school!.id,
-          schoolName: school?.name || "School",
-          subscriptionLevel: "ULTRA"
-        }}
-        tierTheme={{ primary: '#4f46e5' }}
-        isSchoolHost={true}
-        schoolId={school!.id}
-        schoolName={school?.name}
-        schoolClasses={displayedClasses}
-      />
+      <LazyPanelBoundary title="Online Test & Study Room">
+        <GroupStudyModal
+          isOpen={true}
+          embedded={true}
+          preferredTheme={appTheme === "white" ? "white" : appTheme === "black" ? "black" : "blue"}
+          onClose={() => setView("dashboard")}
+          user={{
+            id: adminUid,
+            uid: adminUid,
+            name: activeAdminDisplayName,
+            role: "SCHOOL_ADMIN",
+            isSchoolHost: true,
+            schoolId: school!.id,
+            schoolName: school?.name || "School",
+            subscriptionLevel: "ULTRA"
+          }}
+          tierTheme={{ primary: '#4f46e5' }}
+          isSchoolHost={true}
+          schoolId={school!.id}
+          schoolName={school?.name}
+          schoolClasses={displayedClasses}
+        />
+      </LazyPanelBoundary>
     );
   }
 
@@ -12421,6 +12519,21 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     );
   }
 
+  if (view === "annual_activity_plan" && school) {
+    return renderErpShell(
+      <LazyPanelBoundary title="Annual Activity Plan">
+        <AnnualActivityPlanManager
+          school={school}
+          mode="admin"
+          teachers={displayedTeachers}
+          actorName={activeAdminProfile?.name || school.principalName || "Principal"}
+          onSchoolUpdated={(updated) => setSchool(updated)}
+          onBack={() => setView("dashboard")}
+        />
+      </LazyPanelBoundary>
+    );
+  }
+
   if (view === "bus_logbook") {
     return renderErpShell(
       <div className="space-y-3 min-w-0 w-full max-w-full">
@@ -12515,6 +12628,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     { label: "Admission Kit Control", subtitle: "One-Time Rates, JSON & Kit Tracker", icon: <Package className="w-5 h-5 text-emerald-600" />, view: "admission_kit", count: "Kit Hub", locked: false, featured: true },
     { label: "Marksheet (रिजल्ट)", subtitle: "Report Card & Print", icon: <FileSpreadsheet className="w-5 h-5 text-emerald-600" />, view: "marksheet_hub", count: "Official", locked: false },
     { label: "Notice Board & Holidays", subtitle: "Circulars & Festival Holidays", icon: <Megaphone className="w-5 h-5 text-purple-600" />, view: "notices", count: "Circulars", locked: false },
+    { label: "Annual Activity Plan", subtitle: "April–March 90+ Activities & PDF", icon: <CalendarDays className="w-5 h-5 text-indigo-600" />, view: "annual_activity_plan", count: "Apr–Mar ⚡", locked: false, featured: true },
     { label: "Admit Cards", subtitle: "Exam Hall Tickets", icon: <FileText className="w-5 h-5 text-rose-500" />, view: "admit_cards", count: "Hall Ticket", locked: false },
     { label: "Certificates", subtitle: "TC, Bonafide & Merit", icon: <Award className="w-5 h-5 text-amber-500" />, view: "certificates", count: "TC & Merit", locked: false },
     { label: "Re-Admission (पुनः प्रवेश)", subtitle: "Back Due & Next Session", icon: <UserPlus className="w-5 h-5 text-blue-600" />, view: "readmission", count: "पुनः प्रवेश", locked: false },

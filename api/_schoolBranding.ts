@@ -1,5 +1,22 @@
-import { extractTelegramParamsFromUrl, fetchTelegramFileBuffer } from "./_telegramProxy.js";
-import { fetchAllSchoolsFromSupabase, upsertSchoolInSupabase } from "./_supabaseServer.js";
+import {
+  detectMimeType,
+  extractTelegramParamsFromUrl,
+  isSafeTelegramFilePath,
+  resolveTelegramBotToken,
+  resolveTelegramFilePath,
+  invalidateTelegramFilePathCache,
+} from "./_telegramProxy.js";
+import {
+  fetchAllSchoolsFromSupabase,
+  getKvDocFromSupabase,
+  readMediaVaultSlice,
+  upsertSchoolInSupabase,
+} from "./_supabaseServer.js";
+import {
+  getFirebaseAdminRtdbToken,
+  getFirebaseIdentityAdminToken,
+  rtdbAdminFetch,
+} from "./_firebaseAdminAuth.js";
 import { findSchoolByDomain, normalizeSchoolDomain } from "../src/utils/schoolDomainUtils.js";
 
 const RTDB_BASE_URL =
@@ -40,6 +57,9 @@ export interface PublicSchoolMeta {
     instagramUrl?: string;
     youtubeUrl?: string;
     whatsappGroupUrl?: string;
+    loadingScreenVideoEnabled?: boolean;
+    loadingScreenVideoUrl?: string;
+    loadingScreenRepeatVideoUrl?: string;
   };
 }
 
@@ -184,6 +204,13 @@ function sanitizeSchoolMeta(id: string, raw: any): PublicSchoolMeta | null {
             youtubeUrl: raw.websiteConfig.youtubeUrl ? String(raw.websiteConfig.youtubeUrl).trim() : undefined,
             whatsappGroupUrl: raw.websiteConfig.whatsappGroupUrl
               ? String(raw.websiteConfig.whatsappGroupUrl).trim()
+              : undefined,
+            loadingScreenVideoEnabled: raw.websiteConfig.loadingScreenVideoEnabled !== false,
+            loadingScreenVideoUrl: raw.websiteConfig.loadingScreenVideoUrl
+              ? String(raw.websiteConfig.loadingScreenVideoUrl).trim()
+              : undefined,
+            loadingScreenRepeatVideoUrl: raw.websiteConfig.loadingScreenRepeatVideoUrl
+              ? String(raw.websiteConfig.loadingScreenRepeatVideoUrl).trim()
               : undefined,
           }
         : undefined,
@@ -709,51 +736,391 @@ export function injectSchoolBrandingIntoHtml(
   return html;
 }
 
-function normalizeServerAssetCandidateUrl(raw?: string | null): string {
+export type SchoolAssetType = "icon" | "og" | "boot_video_first" | "boot_video_repeat";
+
+const DEFAULT_VIDEO_SLICE_BYTES = Math.floor(2.4 * 1024 * 1024);
+
+function isSafeRemoteAssetUrl(raw?: string | null): boolean {
+  const s = String(raw || "").trim();
+  if (!s) return false;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+    const h = u.hostname.toLowerCase();
+    if (
+      h === "localhost" ||
+      h === "127.0.0.1" ||
+      h === "0.0.0.0" ||
+      h === "::1" ||
+      h === "[::1]" ||
+      h.startsWith("10.") ||
+      h.startsWith("192.168.") ||
+      h.startsWith("169.254.") ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+      h.endsWith(".local") ||
+      h.endsWith(".internal")
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseByteRangeHeader(
+  rangeHeader: string | null | undefined,
+  totalSize: number,
+  maxSliceBytes: number
+): { start: number; end: number; isPartial: boolean; satisfiable: boolean } {
+  let start = 0;
+  let end = Math.max(0, totalSize - 1);
+  let isPartial = false;
+
+  const raw = String(rangeHeader || "").trim();
+  if (raw.startsWith("bytes=") && totalSize > 0) {
+    const spec = raw.slice(6).split(",")[0].trim();
+    const [rawStart, rawEnd] = spec.split("-");
+    if (rawStart === "" && rawEnd) {
+      const suffixLen = Number(rawEnd);
+      if (Number.isFinite(suffixLen) && suffixLen > 0) {
+        start = Math.max(0, totalSize - suffixLen);
+        end = totalSize - 1;
+        isPartial = true;
+      }
+    } else {
+      const parsedStart = Number(rawStart);
+      if (Number.isFinite(parsedStart) && parsedStart >= 0 && parsedStart < totalSize) {
+        start = parsedStart;
+        const parsedEnd = rawEnd ? Number(rawEnd) : totalSize - 1;
+        end = Number.isFinite(parsedEnd) ? Math.min(totalSize - 1, Math.max(start, parsedEnd)) : totalSize - 1;
+        isPartial = true;
+      } else if (Number.isFinite(parsedStart) && parsedStart >= totalSize) {
+        return { start: 0, end: 0, isPartial: false, satisfiable: false };
+      }
+    }
+  }
+
+  if (maxSliceBytes > 0 && end - start + 1 > maxSliceBytes) {
+    end = start + maxSliceBytes - 1;
+    isPartial = true;
+  }
+
+  return { start, end, isPartial, satisfiable: true };
+}
+
+function normalizeServerAssetCandidateUrl(raw?: string | null, isVideo = false): string {
   const clean = String(raw || "").trim();
   if (!clean) return "";
   const dMatch = clean.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
   if (dMatch && clean.includes("drive.google.com")) {
-    return `https://drive.google.com/uc?export=view&id=${dMatch[1]}`;
+    return isVideo
+      ? `https://drive.usercontent.google.com/download?id=${dMatch[1]}&export=download&confirm=t`
+      : `https://drive.google.com/uc?export=view&id=${dMatch[1]}`;
   }
   const idMatch = clean.match(/[?&]id=([a-zA-Z0-9_-]+)/);
   if (idMatch && clean.includes("drive.google.com")) {
-    return `https://drive.google.com/uc?export=view&id=${idMatch[1]}`;
+    return isVideo
+      ? `https://drive.usercontent.google.com/download?id=${idMatch[1]}&export=download&confirm=t`
+      : `https://drive.google.com/uc?export=view&id=${idMatch[1]}`;
   }
   return clean;
+}
+
+async function fetchDirectSchoolRecordServer(schoolId: string): Promise<Record<string, any> | null> {
+  const cleanId = String(schoolId || "").trim();
+  if (!cleanId) return null;
+
+  const [rtdbProfile, rtdbSchool, fsToken] = await Promise.all([
+    rtdbAdminFetch<Record<string, any>>(`schools_profiles/${cleanId}`).catch(() => null),
+    rtdbAdminFetch<Record<string, any>>(`schools/${cleanId}`).catch(() => null),
+    getFirebaseIdentityAdminToken().catch(() => null),
+  ]);
+
+  let fsSchool: Record<string, any> | null = null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3200);
+    const res = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/schools/${encodeURIComponent(
+        cleanId
+      )}`,
+      {
+        headers: fsToken ? { Authorization: `Bearer ${fsToken}` } : {},
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timer);
+    if (res.ok) {
+      const json = (await res.json().catch(() => null)) as { fields?: Record<string, any> } | null;
+      if (json?.fields) {
+        const decoded: Record<string, any> = {};
+        for (const [k, v] of Object.entries(json.fields)) {
+          decoded[k] = decodeFirestoreValue(v);
+        }
+        fsSchool = decoded;
+      }
+    }
+  } catch {}
+
+  if (!rtdbProfile && !rtdbSchool && !fsSchool) return null;
+  const mergedCfg = {
+    ...(fsSchool?.websiteConfig && typeof fsSchool.websiteConfig === "object" ? fsSchool.websiteConfig : {}),
+    ...(rtdbSchool?.websiteConfig && typeof rtdbSchool.websiteConfig === "object" ? rtdbSchool.websiteConfig : {}),
+    ...(rtdbProfile?.websiteConfig && typeof rtdbProfile.websiteConfig === "object" ? rtdbProfile.websiteConfig : {}),
+  };
+  return {
+    ...(fsSchool || {}),
+    ...(rtdbSchool || {}),
+    ...(rtdbProfile || {}),
+    websiteConfig: mergedCfg,
+  };
+}
+
+function parseFirebaseMediaVaultUri(rawUrl: string): {
+  scheme: "fbmedia" | "rtdbmedia";
+  schoolId: string;
+  mediaId: string;
+} | null {
+  const match = String(rawUrl || "").trim().match(/^(fbmedia|rtdbmedia):\/\/([^/]+)\/([^?]+)/i);
+  if (!match) return null;
+  try {
+    return {
+      scheme: match[1].toLowerCase() as "fbmedia" | "rtdbmedia",
+      schoolId: decodeURIComponent(match[2]),
+      mediaId: decodeURIComponent(match[3]),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchFirebaseVaultSliceServer(opts: {
+  rawUrl: string;
+  rangeHeader?: string | null;
+  maxSliceBytes: number;
+}): Promise<{
+  buffer: Buffer;
+  contentType: string;
+  totalSize: number;
+  start: number;
+  end: number;
+  isPartial: boolean;
+} | null> {
+  const parsed = parseFirebaseMediaVaultUri(opts.rawUrl);
+  if (!parsed) return null;
+  const { scheme, schoolId, mediaId } = parsed;
+  if (!/^[A-Za-z0-9_.-]+$/.test(schoolId) || !/^[A-Za-z0-9_.-]+$/.test(mediaId)) {
+    return null;
+  }
+
+  const rtdbToken = await getFirebaseAdminRtdbToken().catch(() => null);
+  const rtdbAuth = rtdbToken ? `?access_token=${encodeURIComponent(rtdbToken)}` : "";
+
+  const tryRtdb = async () => {
+    const basePath = `${RTDB_BASE_URL}/schools/${encodeURIComponent(schoolId)}/media_vault/${encodeURIComponent(mediaId)}`;
+    const metaDoc =
+      (await fetchJsonWithTimeout<Record<string, any>>(`${basePath}/meta.json${rtdbAuth}`, 3500)) ||
+      (await fetchJsonWithTimeout<Record<string, any>>(`${basePath}.json${rtdbAuth}`, 4000));
+    if (!metaDoc || typeof metaDoc !== "object") return null;
+
+    const meta = metaDoc.meta || metaDoc;
+    const mimeType = String(meta.mimeType || "video/mp4");
+
+    if (typeof meta.data === "string" && meta.data.length > 0) {
+      const fullBuf = Buffer.from(meta.data, "base64");
+      const r = parseByteRangeHeader(opts.rangeHeader, fullBuf.length, opts.maxSliceBytes);
+      if (!r.satisfiable) return null;
+      const sliced = r.isPartial ? fullBuf.subarray(r.start, r.end + 1) : fullBuf;
+      return {
+        buffer: sliced,
+        contentType: detectMimeType({ headerContentType: mimeType, sampleBytes: sliced }),
+        totalSize: fullBuf.length,
+        start: r.start,
+        end: r.isPartial ? r.start + sliced.length - 1 : Math.max(0, fullBuf.length - 1),
+        isPartial: r.isPartial,
+      };
+    }
+
+    const totalSize = Number(meta.fileSize || 0);
+    const chunkCount = Number(meta.chunkCount || 0);
+    const chunkSize = Number(meta.chunkSize || 480 * 1024);
+    if (!Number.isFinite(totalSize) || totalSize <= 0 || !Number.isInteger(chunkCount) || chunkCount < 1) {
+      return null;
+    }
+
+    const r = parseByteRangeHeader(opts.rangeHeader, totalSize, opts.maxSliceBytes);
+    if (!r.satisfiable) return null;
+
+    const startChunk = Math.floor(r.start / chunkSize);
+    const endChunk = Math.min(chunkCount - 1, Math.floor(r.end / chunkSize));
+    const indices = Array.from({ length: endChunk - startChunk + 1 }, (_, i) => startChunk + i);
+    const chunkDocs = await Promise.all(
+      indices.map((idx) =>
+        fetchJsonWithTimeout<{ data?: string }>(`${basePath}/chunks/${idx}.json${rtdbAuth}`, 4500)
+      )
+    );
+    const bufs: Buffer[] = [];
+    for (const c of chunkDocs) {
+      if (!c?.data || typeof c.data !== "string") return null;
+      bufs.push(Buffer.from(c.data, "base64"));
+    }
+    const combined = Buffer.concat(bufs);
+    const localOffset = r.start - startChunk * chunkSize;
+    const sliced = combined.subarray(localOffset, localOffset + (r.end - r.start + 1));
+    return {
+      buffer: sliced,
+      contentType: detectMimeType({ headerContentType: mimeType, sampleBytes: sliced }),
+      totalSize,
+      start: r.start,
+      end: r.start + sliced.length - 1,
+      isPartial: r.isPartial || totalSize > sliced.length,
+    };
+  };
+
+  const fsToken = await getFirebaseIdentityAdminToken().catch(() => null);
+  const fetchFsDoc = async (docId: string): Promise<Record<string, any> | null> => {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/schools/${encodeURIComponent(
+        schoolId
+      )}/media_vault/${encodeURIComponent(docId)}`;
+      const res = await fetch(url, {
+        headers: fsToken ? { Authorization: `Bearer ${fsToken}` } : {},
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const json = (await res.json().catch(() => null)) as { fields?: Record<string, any> } | null;
+      if (!json?.fields) return null;
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(json.fields)) {
+        out[k] = decodeFirestoreValue(v);
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  };
+
+  const tryFirestore = async () => {
+    const meta = await fetchFsDoc(mediaId);
+    if (!meta) return null;
+    const mimeType = String(meta.mimeType || "video/mp4");
+    if (typeof meta.data === "string" && meta.data.length > 0) {
+      const fullBuf = Buffer.from(meta.data, "base64");
+      const r = parseByteRangeHeader(opts.rangeHeader, fullBuf.length, opts.maxSliceBytes);
+      if (!r.satisfiable) return null;
+      const sliced = r.isPartial ? fullBuf.subarray(r.start, r.end + 1) : fullBuf;
+      return {
+        buffer: sliced,
+        contentType: detectMimeType({ headerContentType: mimeType, sampleBytes: sliced }),
+        totalSize: fullBuf.length,
+        start: r.start,
+        end: r.isPartial ? r.start + sliced.length - 1 : Math.max(0, fullBuf.length - 1),
+        isPartial: r.isPartial,
+      };
+    }
+
+    const totalSize = Number(meta.fileSize || 0);
+    const chunkCount = Number(meta.chunkCount || 0);
+    const chunkSize = Number(meta.chunkSize || 480 * 1024);
+    if (!Number.isFinite(totalSize) || totalSize <= 0 || !Number.isInteger(chunkCount) || chunkCount < 1) {
+      return null;
+    }
+
+    const r = parseByteRangeHeader(opts.rangeHeader, totalSize, opts.maxSliceBytes);
+    if (!r.satisfiable) return null;
+
+    const startChunk = Math.floor(r.start / chunkSize);
+    const endChunk = Math.min(chunkCount - 1, Math.floor(r.end / chunkSize));
+    const indices = Array.from({ length: endChunk - startChunk + 1 }, (_, i) => startChunk + i);
+    const chunkDocs = await Promise.all(indices.map((idx) => fetchFsDoc(`${mediaId}__c${idx}`)));
+    const bufs: Buffer[] = [];
+    for (const c of chunkDocs) {
+      if (!c?.data || typeof c.data !== "string") return null;
+      bufs.push(Buffer.from(c.data, "base64"));
+    }
+    const combined = Buffer.concat(bufs);
+    const localOffset = r.start - startChunk * chunkSize;
+    const sliced = combined.subarray(localOffset, localOffset + (r.end - r.start + 1));
+    return {
+      buffer: sliced,
+      contentType: detectMimeType({ headerContentType: mimeType, sampleBytes: sliced }),
+      totalSize,
+      start: r.start,
+      end: r.start + sliced.length - 1,
+      isPartial: r.isPartial || totalSize > sliced.length,
+    };
+  };
+
+  if (scheme === "fbmedia") {
+    return (await tryFirestore()) || (await tryRtdb());
+  }
+  return (await tryRtdb()) || (await tryFirestore());
 }
 
 export async function resolveSchoolAssetPayload(opts: {
   schoolQuery?: string;
   origin?: string;
-  type?: "icon" | "og";
+  type?: SchoolAssetType;
   jobId?: string;
   strict?: boolean;
-}): Promise<{ buffer: Buffer; contentType: string } | { redirectUrl: string } | { notFound: true }> {
-  const assetType = opts.type === "og" ? "og" : "icon";
+  rangeHeader?: string | null;
+  isServerless?: boolean;
+}): Promise<
+  | {
+      buffer: Buffer;
+      contentType: string;
+      totalSize?: number;
+      start?: number;
+      end?: number;
+      isPartial?: boolean;
+    }
+  | { redirectUrl: string }
+  | { notFound: true }
+> {
+  const assetType: SchoolAssetType =
+    opts.type === "og"
+      ? "og"
+      : opts.type === "boot_video_first"
+      ? "boot_video_first"
+      : opts.type === "boot_video_repeat"
+      ? "boot_video_repeat"
+      : "icon";
+  const isVideoAsset = assetType === "boot_video_first" || assetType === "boot_video_repeat";
+  const maxSliceBytes = opts.isServerless ? DEFAULT_VIDEO_SLICE_BYTES : isVideoAsset ? 4 * 1024 * 1024 : 0;
 
-  // 0. If triggered from an APK build job, honor the exact job logo payload stored in RTDB first
+  // 0. If triggered from an APK build job, honor the exact job asset payload stored in RTDB / Supabase first
   let jobCandidateUrl = "";
   const cleanJobId = String(opts.jobId || "").trim();
-  if (cleanJobId && /^[a-zA-Z0-9_-]+$/.test(cleanJobId) && assetType === "icon") {
-    const jobData = await fetchJsonWithTimeout<Record<string, any>>(
-      `${RTDB_BASE_URL}/apk_build_jobs/${encodeURIComponent(cleanJobId)}.json`,
-      2500
-    ).catch(() => null);
+  if (cleanJobId && /^[a-zA-Z0-9_-]+$/.test(cleanJobId)) {
+    const jobData =
+      (await rtdbAdminFetch<Record<string, any>>(`apk_build_jobs/${cleanJobId}`).catch(() => null)) ||
+      (await getKvDocFromSupabase<Record<string, any>>(`apk_build_jobs/${cleanJobId}`, 3500).catch(() => null));
     if (jobData && typeof jobData === "object") {
-      const jobDataUrl = String(jobData.logoDataUrl || "").trim();
-      if (jobDataUrl.startsWith("data:image/")) {
-        const match = jobDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/s);
-        if (match) {
-          return {
-            contentType: match[1],
-            buffer: Buffer.from(match[2], "base64"),
-          };
+      if (assetType === "icon") {
+        const jobDataUrl = String(jobData.logoDataUrl || "").trim();
+        if (jobDataUrl.startsWith("data:image/")) {
+          const match = jobDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/s);
+          if (match) {
+            return {
+              contentType: match[1],
+              buffer: Buffer.from(match[2], "base64"),
+            };
+          }
         }
-      }
-      const rawJobUrl = String(jobData.logoUrl || jobData.schoolLogoUrl || "").trim();
-      if (rawJobUrl) {
-        jobCandidateUrl = rawJobUrl;
+        const rawJobUrl = String(jobData.logoUrl || jobData.schoolLogoUrl || "").trim();
+        if (rawJobUrl) {
+          jobCandidateUrl = rawJobUrl;
+        }
+      } else if (assetType === "boot_video_first") {
+        const rawFirst = String(jobData.loadingFirstVideoUrl || "").trim();
+        if (rawFirst) jobCandidateUrl = rawFirst;
+      } else if (assetType === "boot_video_repeat") {
+        const rawRepeat = String(jobData.loadingRepeatVideoUrl || "").trim();
+        if (rawRepeat) jobCandidateUrl = rawRepeat;
       }
     }
   }
@@ -788,51 +1155,228 @@ export async function resolveSchoolAssetPayload(opts: {
       DEFAULT_FALLBACK_SCHOOL;
   }
 
-  let candidateUrl =
-    jobCandidateUrl ||
-    (assetType === "og"
-      ? school?.websiteConfig?.heroBannerUrl || school?.logoUrl
-      : school?.logoUrl || (school?.websiteConfig as any)?.logoUrl);
+  let candidateUrl = jobCandidateUrl;
+  if (!candidateUrl) {
+    if (assetType === "og") {
+      candidateUrl = school?.websiteConfig?.heroBannerUrl || school?.logoUrl || "";
+    } else if (assetType === "boot_video_first") {
+      if (school?.websiteConfig?.loadingScreenVideoEnabled !== false) {
+        candidateUrl = school?.websiteConfig?.loadingScreenVideoUrl || "";
+      }
+    } else if (assetType === "boot_video_repeat") {
+      if (school?.websiteConfig?.loadingScreenVideoEnabled !== false) {
+        candidateUrl = school?.websiteConfig?.loadingScreenRepeatVideoUrl || "";
+      }
+    } else {
+      candidateUrl = school?.logoUrl || (school?.websiteConfig as any)?.logoUrl || "";
+    }
+  }
 
-  // If Supabase school metadata lacked a logoUrl, check RTDB schools_profiles directly for the latest uploaded logoUrl
+  // Fallback check RTDB (schools_profiles + schools) and Firestore if Supabase lacked the asset URL
   const targetSchoolId = school?.id || (opts.schoolQuery || "").trim();
   if (!candidateUrl && targetSchoolId) {
-    const rtdbProfile = await fetchJsonWithTimeout<Record<string, any>>(
-      `${RTDB_BASE_URL}/schools_profiles/${encodeURIComponent(targetSchoolId)}.json`,
-      2200
-    ).catch(() => null);
-    const rtdbLogo = String(
-      rtdbProfile?.logoUrl || rtdbProfile?.websiteConfig?.logoUrl || ""
-    ).trim();
-    if (rtdbLogo) {
-      candidateUrl = rtdbLogo;
+    const directSchool = await fetchDirectSchoolRecordServer(targetSchoolId).catch(() => null);
+    if (directSchool && typeof directSchool === "object") {
+      if (assetType === "boot_video_first") {
+        if (directSchool.websiteConfig?.loadingScreenVideoEnabled !== false) {
+          candidateUrl = String(directSchool.websiteConfig?.loadingScreenVideoUrl || "").trim();
+        }
+      } else if (assetType === "boot_video_repeat") {
+        if (directSchool.websiteConfig?.loadingScreenVideoEnabled !== false) {
+          candidateUrl = String(directSchool.websiteConfig?.loadingScreenRepeatVideoUrl || "").trim();
+        }
+      } else if (assetType === "icon") {
+        candidateUrl = String(
+          directSchool.logoUrl || directSchool.websiteConfig?.logoUrl || ""
+        ).trim();
+      }
     }
   }
 
-  candidateUrl = normalizeServerAssetCandidateUrl(candidateUrl);
+  candidateUrl = normalizeServerAssetCandidateUrl(candidateUrl, isVideoAsset);
 
-  if (candidateUrl && candidateUrl.startsWith("data:image/")) {
-    const match = candidateUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/s);
-    if (match) {
-      return {
-        contentType: match[1],
-        buffer: Buffer.from(match[2], "base64"),
-      };
+  if (candidateUrl && candidateUrl.startsWith("data:")) {
+    if (!isVideoAsset && candidateUrl.startsWith("data:image/")) {
+      const match = candidateUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/s);
+      if (match) {
+        return {
+          contentType: match[1],
+          buffer: Buffer.from(match[2], "base64"),
+        };
+      }
+    } else if (isVideoAsset && candidateUrl.startsWith("data:video/")) {
+      const match = candidateUrl.match(/^data:(video\/[a-zA-Z0-9+.-]+);base64,(.+)$/s);
+      if (match) {
+        const fullBuf = Buffer.from(match[2], "base64");
+        const r = parseByteRangeHeader(opts.rangeHeader, fullBuf.length, maxSliceBytes || fullBuf.length);
+        if (!r.satisfiable) return { notFound: true };
+        const sliced = r.isPartial ? fullBuf.subarray(r.start, r.end + 1) : fullBuf;
+        return {
+          contentType: match[1],
+          buffer: sliced,
+          totalSize: fullBuf.length,
+          start: r.start,
+          end: r.isPartial ? r.start + sliced.length - 1 : Math.max(0, fullBuf.length - 1),
+          isPartial: r.isPartial,
+        };
+      }
     }
   }
 
-  if (candidateUrl && (candidateUrl.startsWith("/api/telegram/file") || candidateUrl.includes("/api/telegram/file?"))) {
+  if (candidateUrl && (candidateUrl.startsWith("fbmedia://") || candidateUrl.startsWith("rtdbmedia://"))) {
+    const vaultRes = await fetchFirebaseVaultSliceServer({
+      rawUrl: candidateUrl,
+      rangeHeader: opts.rangeHeader,
+      maxSliceBytes: maxSliceBytes || DEFAULT_VIDEO_SLICE_BYTES,
+    });
+    if (vaultRes && vaultRes.buffer.length > 0) {
+      return vaultRes;
+    }
+  }
+
+  if (
+    candidateUrl &&
+    (candidateUrl.startsWith("/api/telegram/file") || candidateUrl.includes("/api/telegram/file?"))
+  ) {
     try {
-      const parsed = extractTelegramParamsFromUrl(candidateUrl);
-      if (parsed && (parsed.fileId || parsed.path)) {
-        const fetched = await fetchTelegramFileBuffer({
-          fileId: parsed.fileId,
-          filePath: parsed.path,
-          fileName: parsed.name,
-          timeoutMs: 4500,
+      let mediaId = "";
+      let fileId = "";
+      let filePath = "";
+      let fileName = "";
+      try {
+        const u = new URL(candidateUrl, "https://local.invalid");
+        mediaId = u.searchParams.get("mediaId") || "";
+        fileId = u.searchParams.get("fileId") || u.searchParams.get("file_id") || "";
+        filePath = u.searchParams.get("path") || "";
+        fileName = u.searchParams.get("name") || "";
+      } catch {
+        const parsed = extractTelegramParamsFromUrl(candidateUrl);
+        fileId = parsed?.fileId || "";
+        filePath = parsed?.path || "";
+        fileName = parsed?.name || "";
+      }
+
+      if (mediaId) {
+        const sliceRes = await readMediaVaultSlice({
+          mediaId,
+          rangeHeader: opts.rangeHeader,
+          allowFullRead: !opts.isServerless && !opts.rangeHeader,
         });
-        if (fetched && fetched.contentType.startsWith("image/") && !fetched.contentType.includes("svg") && fetched.buffer.length > 64) {
-          return { contentType: fetched.contentType, buffer: fetched.buffer };
+        if ("buffer" in sliceRes && sliceRes.buffer.length > 0) {
+          const ct = detectMimeType({
+            fileName: fileName || sliceRes.fileName,
+            headerContentType: sliceRes.mimeType,
+            sampleBytes: sliceRes.buffer,
+          });
+          if (isVideoAsset || (ct.startsWith("image/") && !ct.includes("svg"))) {
+            return {
+              buffer: sliceRes.buffer,
+              contentType: ct,
+              totalSize: sliceRes.totalSize,
+              start: sliceRes.start,
+              end: sliceRes.end,
+              isPartial: sliceRes.isPartial,
+            };
+          }
+        }
+      }
+
+      const token = resolveTelegramBotToken();
+      if (token && (fileId || filePath)) {
+        let knownFileSize: number | undefined;
+        let resolvedPath = filePath;
+        if (fileId) {
+          const resolved = await resolveTelegramFilePath(fileId, token);
+          if (!("error" in resolved)) {
+            resolvedPath = resolved.filePath;
+            knownFileSize = resolved.fileSize;
+          }
+        }
+        if (isSafeTelegramFilePath(resolvedPath)) {
+          const sliceLimit = maxSliceBytes || DEFAULT_VIDEO_SLICE_BYTES;
+          const headers: Record<string, string> = {};
+          if (isVideoAsset) {
+            if (opts.rangeHeader && opts.rangeHeader.startsWith("bytes=")) {
+              const total = knownFileSize || 20 * 1024 * 1024;
+              const r = parseByteRangeHeader(opts.rangeHeader, total, sliceLimit);
+              if (r.satisfiable) {
+                headers.Range = `bytes=${r.start}-${r.end}`;
+              }
+            } else if ((opts.isServerless || (knownFileSize && knownFileSize > sliceLimit)) && sliceLimit > 0) {
+              const endByte = knownFileSize ? Math.min(knownFileSize - 1, sliceLimit - 1) : sliceLimit - 1;
+              headers.Range = `bytes=0-${endByte}`;
+            }
+          }
+
+          const fetchTg = async (p: string) => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), isVideoAsset ? 12000 : 5000);
+            try {
+              return await fetch(`https://api.telegram.org/file/bot${token}/${p}`, {
+                headers,
+                signal: controller.signal,
+              });
+            } finally {
+              clearTimeout(timer);
+            }
+          };
+
+          let tgRes = await fetchTg(resolvedPath);
+          if (!tgRes.ok && tgRes.status !== 206 && fileId) {
+            invalidateTelegramFilePathCache(fileId, token);
+            const refreshed = await resolveTelegramFilePath(fileId, token, true);
+            if (!("error" in refreshed) && isSafeTelegramFilePath(refreshed.filePath)) {
+              resolvedPath = refreshed.filePath;
+              tgRes = await fetchTg(resolvedPath);
+            }
+          }
+          if (tgRes.ok || tgRes.status === 206) {
+            const rawBuf = Buffer.from(await tgRes.arrayBuffer());
+            const ct = detectMimeType({
+              fileName,
+              filePath: resolvedPath,
+              headerContentType: tgRes.headers.get("content-type"),
+              sampleBytes: rawBuf,
+            });
+            const cr = tgRes.headers.get("content-range") || "";
+            const crMatch = cr.match(/bytes\s+(\d+)-(\d+)\/(\d+|\*)/i);
+            const validMedia = isVideoAsset
+              ? ct.startsWith("video/") || (!ct.includes("text/html") && !ct.includes("application/json") && !ct.startsWith("image/") && rawBuf.length > 1024)
+              : ct.startsWith("image/") && !ct.includes("svg") && rawBuf.length > 64;
+            if (validMedia) {
+              const sliceLimit = maxSliceBytes || DEFAULT_VIDEO_SLICE_BYTES;
+              if (
+                isVideoAsset &&
+                tgRes.status !== 206 &&
+                (opts.rangeHeader || (sliceLimit > 0 && rawBuf.length > sliceLimit))
+              ) {
+                const fullLen = rawBuf.length;
+                const rSlice = parseByteRangeHeader(opts.rangeHeader, fullLen, sliceLimit);
+                if (!rSlice.satisfiable) return { notFound: true };
+                const sliced = rSlice.isPartial ? rawBuf.subarray(rSlice.start, rSlice.end + 1) : rawBuf;
+                return {
+                  buffer: sliced,
+                  contentType: ct.startsWith("video/") ? ct : "video/mp4",
+                  totalSize: fullLen,
+                  start: rSlice.start,
+                  end: rSlice.start + sliced.length - 1,
+                  isPartial: sliced.length < fullLen || Boolean(opts.rangeHeader),
+                };
+              }
+              return {
+                buffer: rawBuf,
+                contentType: ct.startsWith("video/") || ct.startsWith("image/") ? ct : isVideoAsset ? "video/mp4" : "image/png",
+                ...(crMatch
+                  ? {
+                      start: Number(crMatch[1]),
+                      end: Number(crMatch[2]),
+                      totalSize: crMatch[3] === "*" ? undefined : Number(crMatch[3]),
+                      isPartial: tgRes.status === 206,
+                    }
+                  : {}),
+              };
+            }
+          }
         }
       }
     } catch {
@@ -840,31 +1384,70 @@ export async function resolveSchoolAssetPayload(opts: {
     }
   }
 
-  if (candidateUrl && (candidateUrl.startsWith("https://") || candidateUrl.startsWith("http://"))) {
+  if (candidateUrl && isSafeRemoteAssetUrl(candidateUrl)) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5000);
+      const timer = setTimeout(() => controller.abort(), isVideoAsset ? 15000 : 5000);
+      const sliceLimit = maxSliceBytes || DEFAULT_VIDEO_SLICE_BYTES;
+      const reqHeaders: Record<string, string> = {
+        "User-Agent": "SCHOOL-PLUS-Asset-Resolver/1.0",
+      };
+      if (isVideoAsset && opts.rangeHeader && opts.rangeHeader.startsWith("bytes=")) {
+        const totalHint = 25 * 1024 * 1024;
+        const r = parseByteRangeHeader(opts.rangeHeader, totalHint, sliceLimit);
+        if (r.satisfiable) {
+          reqHeaders.Range = `bytes=${r.start}-${r.end}`;
+        }
+      }
       const r = await fetch(candidateUrl, {
         redirect: "follow",
-        headers: { "User-Agent": "SCHOOL-PLUS-Asset-Resolver/1.0" },
+        headers: reqHeaders,
         signal: controller.signal,
       });
       clearTimeout(timer);
-      if (r.ok) {
-        const buf = Buffer.from(await r.arrayBuffer());
-        let ct = (r.headers.get("content-type") || "").toLowerCase();
-        // Detect image type from magic bytes when CDN returns application/octet-stream (e.g. Telegram documents)
-        if (!ct.startsWith("image/") || ct.includes("octet-stream")) {
-          if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-            ct = "image/png";
-          } else if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-            ct = "image/jpeg";
-          } else if (buf.length >= 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") {
-            ct = "image/webp";
+      if (r.ok || r.status === 206) {
+        const rawBuf = Buffer.from(await r.arrayBuffer());
+        const ct = detectMimeType({
+          fileName: candidateUrl.split("?")[0],
+          headerContentType: r.headers.get("content-type"),
+          sampleBytes: rawBuf,
+        });
+        const cr = r.headers.get("content-range") || "";
+        const crMatch = cr.match(/bytes\s+(\d+)-(\d+)\/(\d+|\*)/i);
+        const valid = isVideoAsset
+          ? ct.startsWith("video/") || (!ct.includes("text/html") && !ct.includes("application/json") && !ct.startsWith("image/") && rawBuf.length > 1024)
+          : ct.startsWith("image/") && !ct.includes("svg") && rawBuf.length > 64;
+        if (valid) {
+          if (
+            isVideoAsset &&
+            r.status !== 206 &&
+            (opts.rangeHeader || (sliceLimit > 0 && rawBuf.length > sliceLimit))
+          ) {
+            const fullLen = rawBuf.length;
+            const rSlice = parseByteRangeHeader(opts.rangeHeader, fullLen, sliceLimit);
+            if (!rSlice.satisfiable) return { notFound: true };
+            const sliced = rSlice.isPartial ? rawBuf.subarray(rSlice.start, rSlice.end + 1) : rawBuf;
+            return {
+              contentType: ct.startsWith("video/") ? ct : "video/mp4",
+              buffer: sliced,
+              totalSize: fullLen,
+              start: rSlice.start,
+              end: rSlice.start + sliced.length - 1,
+              isPartial: sliced.length < fullLen || Boolean(opts.rangeHeader),
+            };
           }
-        }
-        if (ct.startsWith("image/") && !ct.includes("svg") && buf.length > 64) {
-          return { contentType: ct, buffer: buf };
+          return {
+            contentType: isVideoAsset && !ct.startsWith("video/") ? "video/mp4" : ct,
+            buffer: rawBuf,
+            ...(crMatch
+              ? {
+                  start: Number(crMatch[1]),
+                  end: Number(crMatch[2]),
+                  totalSize: crMatch[3] === "*" ? undefined : Number(crMatch[3]),
+                  isPartial: r.status === 206,
+                }
+              : {}),
+          };
         }
       }
     } catch {
@@ -872,7 +1455,7 @@ export async function resolveSchoolAssetPayload(opts: {
     }
   }
 
-  if (opts.strict) {
+  if (opts.strict || isVideoAsset) {
     return { notFound: true };
   }
 

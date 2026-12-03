@@ -105,6 +105,25 @@ import {
   syncSchoolApkBuildStatus,
   triggerSchoolApkBuild,
 } from "./_apkBuilder.js";
+import {
+  bindDeviceSessionHandler,
+  clearSchoolDeviceAlertsHandler,
+  listSchoolDeviceAlertsHandler,
+  logSchoolDeviceAlert,
+  reportDeviceAlertsHandler,
+  restoreDeviceSessionHandler,
+  revokeDeviceSessionHandler,
+} from "./_deviceSession.js";
+import {
+  DEFAULT_RULES,
+  authorizeRuleStaffOrAdmin,
+  executeRuleForSchool,
+  isValidCronRequest,
+  resolveRules,
+  runAllSchoolsCron,
+  type SchoolNotificationRuleKey,
+  type ServerPushDispatcher,
+} from "./_schoolAutomation.js";
 
 function sanitizePushUrl(raw?: unknown): string {
   const s = String(raw || "/").trim();
@@ -524,7 +543,7 @@ async function dispatchFcmToUsers(
 
   const tokenTargets = new Map<
     string,
-    { keys: string[]; platform: string; studentId?: string; schoolId?: string }
+    { keys: string[]; platform: string; studentId?: string; schoolId?: string; userId?: string; deviceId?: string }
   >();
   for (const [key, entry] of Object.entries(allTokens)) {
     if (!entry?.token) continue;
@@ -570,12 +589,16 @@ async function dispatchFcmToUsers(
         }
         if (!existingTarget.studentId && entryStudentId) existingTarget.studentId = entryStudentId;
         if (!existingTarget.schoolId && entry.schoolId) existingTarget.schoolId = String(entry.schoolId);
+        if (!existingTarget.userId && entryUserId) existingTarget.userId = entryUserId;
+        if (!existingTarget.deviceId && entryDeviceId) existingTarget.deviceId = entryDeviceId;
       } else {
         tokenTargets.set(entry.token, {
           keys: [key],
           platform: String(entry.platform || "pwa"),
           studentId: entryStudentId || undefined,
           schoolId: entry.schoolId ? String(entry.schoolId) : undefined,
+          userId: entryUserId || undefined,
+          deviceId: entryDeviceId || undefined,
         });
       }
     }
@@ -712,9 +735,27 @@ async function dispatchFcmToUsers(
           if (isDeadToken) {
             // Automatically prune dead/unregistered/rejected tokens from Supabase & RTDB
             console.info("[FCM] Auto-pruning invalid token for keys:", keys);
+            const alertTasks: Promise<any>[] = [];
+            const alertSchoolId = String(filter?.schoolId || target.schoolId || "").trim();
+            if (alertSchoolId && target.platform === "android_native") {
+              alertTasks.push(
+                logSchoolDeviceAlert({
+                  schoolId: alertSchoolId,
+                  type: "FCM_UNREGISTERED",
+                  severity: "high",
+                  title: "Possible App Uninstall / Token Invalidated",
+                  message: `Android device notification token unregistered/inactive (${target.userId || keys[0]}). App uninstall ya data reset ho sakta hai.`,
+                  deviceId: target.deviceId,
+                  userId: target.userId || keys[0],
+                  studentId: target.studentId,
+                  platform: target.platform,
+                })
+              );
+            }
             await Promise.allSettled([
               ...keys.map((k) => rtdbDelete(`fcm_tokens/${k}`)),
               ...keys.map((k) => deleteFcmTokenFromSupabase(k)),
+              ...alertTasks,
             ]);
           } else {
             console.warn("[FCM Send Error]", res.status, errText);
@@ -923,18 +964,45 @@ export default async function handler(req: any, res: any) {
       const schoolQuery = String(req.query?.school || req.query?.schoolId || req.query?.s || "").trim();
       const jobId = String(req.query?.jobId || "").trim();
       const strict = String(req.query?.strict || "") === "1";
-      const type = String(req.query?.type || "icon") === "og" ? "og" : "icon";
-      const asset = await resolveSchoolAssetPayload({ schoolQuery, origin, type, jobId, strict });
+      const rawType = String(req.query?.type || "icon").trim();
+      const type =
+        rawType === "og"
+          ? "og"
+          : rawType === "boot_video_first"
+          ? "boot_video_first"
+          : rawType === "boot_video_repeat"
+          ? "boot_video_repeat"
+          : "icon";
+      const rangeHeader = req.headers?.range ? String(req.headers.range) : undefined;
+      const asset = await resolveSchoolAssetPayload({
+        schoolQuery,
+        origin,
+        type,
+        jobId,
+        strict,
+        rangeHeader,
+        isServerless: true,
+      });
       if ("notFound" in asset) {
-        return res.status(404).json({ ok: false, error: "School logo asset unavailable" });
+        return res.status(404).json({ ok: false, error: "School asset unavailable" });
       }
       if ("redirectUrl" in asset) {
         res.setHeader("Cache-Control", "public, max-age=300");
         return res.redirect(302, asset.redirectUrl);
       }
       res.setHeader("Content-Type", asset.contentType);
+      res.setHeader("Accept-Ranges", "bytes");
+      res.setHeader("Content-Length", String(asset.buffer.length));
+      if (
+        asset.isPartial &&
+        typeof asset.start === "number" &&
+        typeof asset.end === "number" &&
+        typeof asset.totalSize === "number"
+      ) {
+        res.setHeader("Content-Range", `bytes ${asset.start}-${asset.end}/${asset.totalSize}`);
+      }
       res.setHeader("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");
-      return res.status(200).send(asset.buffer);
+      return res.status(asset.isPartial ? 206 : 200).send(asset.buffer);
     }
 
     if (method === "GET" && rawPath === "school-apk-info") {
@@ -2189,6 +2257,218 @@ export default async function handler(req: any, res: any) {
       res.setHeader("Content-Type", img.contentType || "image/png");
       res.setHeader("Cache-Control", "public, max-age=3600");
       return res.status(200).send(img.buffer);
+    }
+
+    if (method === "POST" && rawPath === "device-session/bind") {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const body = await readJsonObjectFromRequest(req);
+      const result = await bindDeviceSessionHandler(body, caller);
+      return res.status(result.status).json(result.body);
+    }
+
+    if (method === "POST" && rawPath === "device-session/restore") {
+      res.setHeader("Cache-Control", "no-store");
+      const clientIp = String(req.headers?.["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
+      const body = await readJsonObjectFromRequest(req);
+      const result = await restoreDeviceSessionHandler(body, clientIp);
+      return res.status(result.status).json(result.body);
+    }
+
+    if (method === "POST" && rawPath === "device-session/revoke") {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const body = await readJsonObjectFromRequest(req);
+      const result = await revokeDeviceSessionHandler(body, caller);
+      return res.status(result.status).json(result.body);
+    }
+
+    if (method === "POST" && rawPath === "device-alerts/report") {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const body = await readJsonObjectFromRequest(req);
+      const result = await reportDeviceAlertsHandler(body, caller);
+      return res.status(result.status).json(result.body);
+    }
+
+    if (method === "GET" && rawPath === "device-alerts") {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const schoolId = String(req.query?.schoolId || req.query?.school || "").trim();
+      const result = await listSchoolDeviceAlertsHandler(schoolId, caller);
+      return res.status(result.status).json(result.body);
+    }
+
+    if (method === "POST" && rawPath === "device-alerts/clear") {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const body = await readJsonObjectFromRequest(req);
+      const schoolId = String(body?.schoolId || req.query?.schoolId || "").trim();
+      const result = await clearSchoolDeviceAlertsHandler(schoolId, caller);
+      return res.status(result.status).json(result.body);
+    }
+
+    const buildAutomationDispatcher = (): ServerPushDispatcher => {
+      return async (input) => {
+        const cleanUrl = sanitizePushUrl(input.url);
+        const subsObj = (await rtdbGet<Record<string, StoredPushSubscription>>("school_webpush_subs")) || {};
+        const targetUsers = new Set((input.targetUserIds || []).map(String).filter(Boolean));
+        const targetStudents = new Set((input.studentIds || []).map(String).filter(Boolean));
+        let delivered = 0;
+        const notifId = `auto_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+        for (const [id, record] of Object.entries(subsObj)) {
+          if (!record?.subscription?.endpoint) continue;
+          record.id = id;
+          let matchedStudentId = "";
+          if (targetUsers.size > 0) {
+            if (input.schoolId && record.schoolId && record.schoolId !== input.schoolId) continue;
+            if (record.userId && targetUsers.has(String(record.userId))) {
+              matchedStudentId = String(record.userId);
+            }
+          } else if (targetStudents.size > 0) {
+            if (input.schoolId && record.schoolId && record.schoolId !== input.schoolId) continue;
+            const m = (record.students || []).find(
+              (s) => targetStudents.has(String(s.id)) && (!input.schoolId || !s.schoolId || s.schoolId === input.schoolId)
+            );
+            if (m) matchedStudentId = String(m.id);
+          } else if (input.schoolBroadcast && input.schoolId) {
+            const m = (record.students || []).find((s) => !s.schoolId || s.schoolId === input.schoolId);
+            if (m || record.schoolId === input.schoolId) {
+              matchedStudentId = m?.id || "all";
+            }
+          }
+          if (!matchedStudentId) continue;
+          const ok = await dispatchWebPush(record, {
+            id: notifId,
+            title: input.title,
+            body: input.body,
+            type: input.type,
+            voiceSpeak: input.voiceSpeak,
+            url: cleanUrl,
+            studentId: matchedStudentId,
+            schoolId: input.schoolId,
+            urgent: input.urgent ?? true,
+            extraData: input.extraData,
+          });
+          if (ok) delivered++;
+        }
+
+        const fcmRecipients = Array.from(
+          new Set<string>([
+            ...(input.targetUserIds || []).map(String),
+            ...(input.studentIds || []).map(String),
+          ].filter(Boolean))
+        );
+        if (targetStudents.size > 0) {
+          for (const sub of Object.values(subsObj)) {
+            if (sub?.userId && (sub.students || []).some((s) => targetStudents.has(String(s.id)))) {
+              fcmRecipients.push(String(sub.userId));
+            }
+          }
+        }
+        const fcmCount = await dispatchFcmToUsers(
+          fcmRecipients,
+          Boolean(input.schoolBroadcast),
+          {
+            id: notifId,
+            title: input.title,
+            body: input.body,
+            type: input.type,
+            voiceSpeak: input.voiceSpeak,
+            url: cleanUrl,
+            extraData: input.extraData,
+          },
+          { schoolId: input.schoolId, classId: input.classId, className: input.className }
+        );
+        return delivered + fcmCount;
+      };
+    };
+
+    if (method === "GET" && rawPath === "school-automation/rules") {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const schoolId = String(req.query?.schoolId || "").trim();
+      if (/[.#$[\]/]/.test(schoolId)) return res.status(400).json({ ok: false, error: "Invalid schoolId" });
+      const gate = await authorizeRuleStaffOrAdmin(caller, schoolId, false);
+      if (gate.status !== 200) return res.status(gate.status).json({ ok: false, error: gate.error });
+      const stored = await rtdbAdminFetch<any>(`school_automation_rules/${schoolId}/rules`);
+      return res.status(200).json({ ok: true, rules: resolveRules(stored) });
+    }
+
+    if (method === "POST" && rawPath === "school-automation/rules") {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const body = await readJsonObjectFromRequest(req);
+      const schoolId = String(body?.schoolId || "").trim();
+      if (/[.#$[\]/]/.test(schoolId)) return res.status(400).json({ ok: false, error: "Invalid schoolId" });
+      const gate = await authorizeRuleStaffOrAdmin(caller, schoolId, true);
+      if (gate.status !== 200) return res.status(gate.status).json({ ok: false, error: gate.error });
+      const resolved = resolveRules(body?.rules);
+      await rtdbAdminPut(`school_automation_rules/${schoolId}`, {
+        schoolId,
+        rules: resolved,
+        updatedAt: new Date().toISOString(),
+        updatedBy: caller?.email || caller?.uid || "",
+      });
+      return res.status(200).json({ ok: true, rules: resolved });
+    }
+
+    if (method === "POST" && rawPath === "school-automation/run-rule") {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const body = await readJsonObjectFromRequest(req);
+      const schoolId = String(body?.schoolId || "").trim();
+      if (/[.#$[\]/]/.test(schoolId)) return res.status(400).json({ ok: false, error: "Invalid schoolId" });
+      const ruleKey = String(body?.ruleKey || "").trim() as SchoolNotificationRuleKey;
+      const gate = await authorizeRuleStaffOrAdmin(caller, schoolId, false);
+      if (gate.status !== 200) return res.status(gate.status).json({ ok: false, error: gate.error });
+      if (!ruleKey || !Object.prototype.hasOwnProperty.call(DEFAULT_RULES, ruleKey)) {
+        return res.status(400).json({ ok: false, error: "Invalid ruleKey" });
+      }
+      const force = Boolean(body?.force);
+      const result = await executeRuleForSchool({
+        schoolId,
+        ruleKey,
+        dispatchPush: buildAutomationDispatcher(),
+        force,
+      });
+      return res.status(200).json({ ok: true, ...result });
+    }
+
+    if ((method === "GET" || method === "POST") && rawPath === "school-automation/run-cron") {
+      res.setHeader("Cache-Control", "no-store");
+      const cronAllowed = isValidCronRequest(req);
+      if (!cronAllowed) {
+        const caller = await authenticateRequest(req);
+        const body = method === "POST" ? await readJsonObjectFromRequest(req).catch(() => ({})) : {};
+        const schoolId = String(req.query?.schoolId || (body as any)?.schoolId || "").trim();
+        const isAllowedAdmin =
+          caller &&
+          !caller.isAnonymous &&
+          (caller.isSuperAdmin || (schoolId ? await isAuthorizedSchoolAdmin(caller, schoolId) : false));
+        if (!isAllowedAdmin) {
+          return res.status(401).json({ ok: false, error: "Valid CRON_SECRET or School Admin session required" });
+        }
+        if (schoolId) {
+          const rulesToCheck: SchoolNotificationRuleKey[] = [
+            "admitExamReminder",
+            "absent3Day",
+            "discountLastDay",
+            "promisedFeeReminder",
+            "homeworkEveningSummary",
+            "principalNightSummary",
+          ];
+          const results = [];
+          const dispatcher = buildAutomationDispatcher();
+          for (const rk of rulesToCheck) {
+            results.push(await executeRuleForSchool({ schoolId, ruleKey: rk, dispatchPush: dispatcher, force: false }));
+          }
+          return res.status(200).json({ ok: true, schoolId, results });
+        }
+      }
+      const summary = await runAllSchoolsCron(buildAutomationDispatcher());
+      return res.status(200).json(summary);
     }
 
     return res.status(404).json({ error: `Unknown push endpoint: ${rawPath}` });

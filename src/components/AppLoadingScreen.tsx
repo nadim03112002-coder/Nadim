@@ -191,8 +191,8 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
   });
   const [videoReadyToPlay, setVideoReadyToPlay] = useState<boolean>(false);
   const [videoProgress, setVideoProgress] = useState<number>(0);
-  const [isMuted, setIsMuted] = useState<boolean>(true);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const playAttemptedSrcRef = useRef<string>('');
 
   const onCompleteRef = useRef(onComplete);
   useEffect(() => {
@@ -231,6 +231,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
   useEffect(() => {
     setVideoFailed(false);
     videoStartedNotifiedRef.current = false;
+    playAttemptedSrcRef.current = '';
   }, [resolvedVideoUrl]);
 
   // Resolve 0ms memory/IndexedDB/HTTP stream and fast fallback on Firebase vault quota/network error
@@ -486,28 +487,31 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     };
   }, [hasActiveVideo, isExiting, isUnmounted]);
 
-  const ensureMutedPlay = (vid: HTMLVideoElement | null) => {
-    if (!vid) return;
+  const ensureAutoPlayWithAudioFallback = (vid: HTMLVideoElement | null) => {
+    if (!vid || vid.ended) return;
+    if (!vid.paused) return;
+    const srcKey = vid.currentSrc || vid.src || 'default';
+    if (playAttemptedSrcRef.current === srcKey) return;
+    playAttemptedSrcRef.current = srcKey;
     try {
-      if (vid.paused && !vid.ended) {
+      vid.muted = false;
+      vid.volume = 1;
+      const playPromise = vid.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          try {
+            if (!vid.ended && vid.paused) {
+              vid.muted = true;
+              vid.play().catch(() => {});
+            }
+          } catch {}
+        });
+      }
+    } catch {
+      try {
         vid.muted = true;
         vid.play().catch(() => {});
-      }
-    } catch {}
-  };
-
-  const handleToggleSound = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    const vid = videoElRef.current;
-    if (!vid) return;
-    const nextMuted = !isMuted;
-    vid.muted = nextMuted;
-    if (!nextMuted) {
-      vid.volume = 1;
-    }
-    setIsMuted(nextMuted);
-    if (vid.paused && !vid.ended) {
-      vid.play().catch(() => {});
+      } catch {}
     }
   };
 
@@ -559,7 +563,6 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
             src={playableVideoSrc}
             poster={BLACK_POSTER_DATA_URI}
             autoPlay
-            muted={isMuted}
             loop={isPreview}
             playsInline
             preload="auto"
@@ -567,11 +570,11 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
             controlsList="nodownload noplaybackrate nofullscreen"
             onLoadedData={(e) => {
               setVideoReadyToPlay(true);
-              ensureMutedPlay(e.currentTarget);
+              ensureAutoPlayWithAudioFallback(e.currentTarget);
             }}
             onCanPlay={(e) => {
               setVideoReadyToPlay(true);
-              ensureMutedPlay(e.currentTarget);
+              ensureAutoPlayWithAudioFallback(e.currentTarget);
             }}
             onPlaying={() => {
               setVideoReadyToPlay(true);
@@ -601,16 +604,6 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
             className="sp-intro-video w-full h-full max-w-full max-h-full object-contain block bg-black"
             style={{ background: '#000000', backgroundColor: '#000000' }}
           />
-        )}
-
-        {playableVideoSrc && (
-          <button
-            type="button"
-            onClick={handleToggleSound}
-            className="fixed top-[max(1rem,env(safe-area-inset-top,16px))] right-4 z-30 rounded-full bg-black/55 border border-white/20 px-3 py-1.5 text-[11px] font-bold text-white/90 backdrop-blur-md active:scale-95 transition-transform cursor-pointer"
-          >
-            {isMuted ? '🔇 Tap for Sound' : '🔊 Sound On'}
-          </button>
         )}
 
         {/* Subtle bottom loading / progress indicator */}
@@ -761,7 +754,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
   // Logo reveal + bottom progress screen (shown when NO loading video is configured)
   const loadingScreenNode = (
     <div
-      className={`nst-isolated-modal fixed inset-0 z-[10000050] w-full h-full min-h-[100dvh] flex flex-col items-center justify-between px-6 py-8 sm:py-10 select-none overflow-hidden font-sans transition-[opacity,transform] duration-[420ms] ease-[cubic-bezier(0.16,1,0.3,1)] ${
+      className={`nst-isolated-modal fixed inset-0 z-[10000050] w-full h-full min-h-[100dvh] flex flex-col items-center justify-center px-6 py-6 sm:py-10 select-none overflow-hidden font-sans transition-[opacity,transform] duration-[420ms] ease-[cubic-bezier(0.16,1,0.3,1)] ${
         isExiting ? 'opacity-0 scale-[1.02] pointer-events-none' : 'opacity-100 scale-100'
       }`}
       style={{
@@ -824,11 +817,11 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         }}
       />
 
-      {/* Top Spacer */}
-      <div className="h-4" aria-hidden="true" />
+      {/* Top Spacer (mirrors bottom flex-1 so logo sits dead-center) */}
+      <div className="flex-1 min-h-4" aria-hidden="true" />
 
       {/* Center Stage */}
-      <div className="relative z-10 w-full max-w-xl my-auto flex flex-col items-center text-center">
+      <div className="relative z-10 w-full max-w-xl shrink-0 flex flex-col items-center text-center">
         <div
           className="relative mb-6 sm:mb-7 flex items-center justify-center sp-splash-anim"
           style={{
@@ -863,7 +856,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
       </div>
 
       {/* Bottom Progress Indicator + Footer */}
-      <div className="relative z-10 w-full flex flex-col items-center gap-4 pb-[env(safe-area-inset-bottom,0px)]">
+      <div className="relative z-10 flex-1 w-full flex flex-col items-center justify-end gap-4 pt-4 pb-[env(safe-area-inset-bottom,0px)]">
         <div className="flex flex-col items-center gap-2" role="status" aria-live="polite">
           <div className="inline-flex items-center gap-2 text-[11px] font-medium tracking-wide text-slate-300/75">
             <span className="inline-flex items-end gap-[2.5px] h-3" aria-hidden="true">

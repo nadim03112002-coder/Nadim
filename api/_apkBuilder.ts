@@ -1,5 +1,9 @@
 import crypto from "crypto";
-import { rtdbAdminFetch, rtdbAdminPut } from "./_firebaseAdminAuth.js";
+import {
+  getFirebaseIdentityAdminToken,
+  rtdbAdminFetch,
+  rtdbAdminPut,
+} from "./_firebaseAdminAuth.js";
 import {
   fetchAllSchoolsFromSupabase,
   getServerSecretDoc,
@@ -8,6 +12,8 @@ import {
 } from "./_supabaseServer.js";
 import { buildAndroidPackageId, normalizeSchoolDomain } from "../src/utils/schoolDomainUtils.js";
 import { getLatestApkWorkflowYaml } from "./_apkWorkflowTemplate.js";
+
+const FIREBASE_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || "nst2512-6a2e4").trim();
 
 const WORKFLOW_FILE = "build-android-apk.yml";
 const SECRET_DOC_KEY = "apk_builder_config/global";
@@ -189,6 +195,175 @@ function isSafeHttpsUrl(raw?: string | null): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+function isEphemeralOrProtectedOrigin(raw?: string | null): boolean {
+  const s = String(raw || "").trim();
+  if (!s) return true;
+  try {
+    const u = new URL(s);
+    const h = u.hostname.toLowerCase();
+    if (u.protocol !== "https:") return true;
+    return (
+      h === "localhost" ||
+      h === "127.0.0.1" ||
+      h === "0.0.0.0" ||
+      h.endsWith(".run.app") ||
+      h.endsWith(".webcontainer.io") ||
+      h.endsWith(".local") ||
+      h.includes("aistudio") ||
+      h.startsWith("10.") ||
+      h.startsWith("192.168.") ||
+      h.startsWith("169.254.")
+    );
+  } catch {
+    return true;
+  }
+}
+
+function decodeFirestoreFieldVal(val: any): any {
+  if (!val || typeof val !== "object") return undefined;
+  if ("stringValue" in val) return val.stringValue;
+  if ("booleanValue" in val) return val.booleanValue;
+  if ("integerValue" in val) return Number(val.integerValue);
+  if ("doubleValue" in val) return Number(val.doubleValue);
+  if ("nullValue" in val) return null;
+  if ("mapValue" in val) {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val.mapValue?.fields || {})) {
+      out[k] = decodeFirestoreFieldVal(v);
+    }
+    return out;
+  }
+  if ("arrayValue" in val) {
+    return (val.arrayValue?.values || []).map(decodeFirestoreFieldVal);
+  }
+  return undefined;
+}
+
+async function fetchConsolidatedSchoolRecord(schoolId: string): Promise<Record<string, any>> {
+  const cleanId = String(schoolId || "").trim();
+  if (!cleanId) return {};
+
+  const fetchFs = async (): Promise<Record<string, any> | null> => {
+    try {
+      const token = await getFirebaseIdentityAdminToken().catch(() => null);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(
+        `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/schools/${encodeURIComponent(
+          cleanId
+        )}`,
+        {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          signal: controller.signal,
+        }
+      );
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const json = (await res.json().catch(() => null)) as { fields?: Record<string, any> } | null;
+      if (!json?.fields) return null;
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(json.fields)) {
+        out[k] = decodeFirestoreFieldVal(v);
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  };
+
+  const [rtdbProfile, rtdbSchool, sbList, fsDoc] = await Promise.all([
+    rtdbAdminFetch<Record<string, any>>(`schools_profiles/${cleanId}`).catch(() => null),
+    rtdbAdminFetch<Record<string, any>>(`schools/${cleanId}`).catch(() => null),
+    fetchAllSchoolsFromSupabase().catch(() => []),
+    fetchFs(),
+  ]);
+
+  const sbMatch = Array.isArray(sbList) ? sbList.find((s) => s?.id === cleanId) || null : null;
+
+  const mergeNonEmptyStrings = (...objs: Array<Record<string, any> | null | undefined>) => {
+    const out: Record<string, any> = {};
+    for (const src of objs) {
+      if (!src || typeof src !== "object") continue;
+      for (const [k, v] of Object.entries(src)) {
+        if (v === undefined || v === null) continue;
+        if (typeof v === "string" && v.trim() === "" && out[k]) continue;
+        out[k] = v;
+      }
+    }
+    return out;
+  };
+
+  const mergedWebsiteConfig = mergeNonEmptyStrings(
+    sbMatch?.websiteConfig,
+    rtdbSchool?.websiteConfig,
+    rtdbProfile?.websiteConfig,
+    fsDoc?.websiteConfig
+  );
+
+  // Respect whichever DB has the newest websiteConfig.updatedAt if explicitly disabled or updated
+  const docsWithCfg = [sbMatch, rtdbSchool, rtdbProfile, fsDoc]
+    .filter((d) => d && typeof d === "object" && d.websiteConfig && typeof d.websiteConfig === "object")
+    .sort((a, b) => {
+      const ta = Date.parse(String(a?.websiteConfig?.updatedAt || "")) || 0;
+      const tb = Date.parse(String(b?.websiteConfig?.updatedAt || "")) || 0;
+      return ta - tb;
+    });
+  for (const doc of docsWithCfg) {
+    const cfg = doc!.websiteConfig as Record<string, any>;
+    for (const [k, v] of Object.entries(cfg)) {
+      if (v === undefined || v === null) continue;
+      if (typeof v === "string" && v.trim() === "" && mergedWebsiteConfig[k] && Date.parse(String(cfg.updatedAt || "")) === 0) {
+        continue;
+      }
+      mergedWebsiteConfig[k] = v;
+    }
+  }
+
+  return {
+    ...mergeNonEmptyStrings(sbMatch, rtdbSchool, rtdbProfile, fsDoc),
+    websiteConfig: mergedWebsiteConfig,
+  };
+}
+
+async function probeVideoUrlReachable(
+  url: string
+): Promise<{ ok: boolean; status: number; contentType: string; reason?: string }> {
+  const clean = String(url || "").trim();
+  if (!clean) return { ok: false, status: 0, contentType: "", reason: "Empty URL" };
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+    const res = await fetch(clean, {
+      method: "GET",
+      redirect: "follow",
+      headers: {
+        "User-Agent": "SCHOOL-PLUS-APK-Preflight/1.0",
+        Range: "bytes=0-1023",
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const ct = String(res.headers.get("content-type") || "").toLowerCase();
+    if (!res.ok && res.status !== 206) {
+      return { ok: false, status: res.status, contentType: ct, reason: `HTTP ${res.status}` };
+    }
+    if (ct.includes("text/html") || ct.includes("application/json") || ct.startsWith("image/")) {
+      return { ok: false, status: res.status, contentType: ct, reason: `Unexpected ${ct}` };
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 32) {
+      return { ok: false, status: res.status, contentType: ct, reason: "Empty payload" };
+    }
+    const headStr = buf.subarray(0, Math.min(32, buf.length)).toString("utf8").trimStart();
+    if (headStr.startsWith("<") || headStr.startsWith("{")) {
+      return { ok: false, status: res.status, contentType: ct, reason: "HTML/JSON body returned" };
+    }
+    return { ok: true, status: res.status, contentType: ct || "video/mp4" };
+  } catch (err: any) {
+    return { ok: false, status: 0, contentType: "", reason: err?.message || "Network timeout" };
   }
 }
 
@@ -520,7 +695,9 @@ async function ensureGithubWorkflowReady(
   const desiredYaml = getLatestApkWorkflowYaml();
   const hasDispatch = /(?:^|\n)\s*workflow_dispatch\s*:/m.test(remoteYaml);
   const hasLatestInputs =
-    remoteYaml.includes("developer_name:") && remoteYaml.includes("callback_url:");
+    remoteYaml.includes("developer_name:") &&
+    remoteYaml.includes("callback_url:") &&
+    remoteYaml.includes("school_first_video_url:");
   const differsFromDesired = remoteYaml.trim() !== desiredYaml.trim();
   needsWorkflowSync =
     !remoteYaml || !hasDispatch || !hasLatestInputs || (forceSyncOnDiff && differsFromDesired);
@@ -670,6 +847,9 @@ export async function triggerSchoolApkBuild(input: {
   logoUrl?: string;
   schoolLogoUrl?: string;
   logoDataUrl?: string;
+  loadingScreenVideoEnabled?: boolean;
+  loadingScreenVideoUrl?: string;
+  loadingScreenRepeatVideoUrl?: string;
   developerName?: string;
   isSuperAdminCaller?: boolean;
   versionName?: string;
@@ -699,8 +879,7 @@ export async function triggerSchoolApkBuild(input: {
     };
   }
 
-  const profile =
-    (await rtdbAdminFetch<Record<string, any>>(`schools_profiles/${schoolId}`).catch(() => null)) || {};
+  const profile = await fetchConsolidatedSchoolRecord(schoolId);
   const isUltra = isSchoolProfileUltra(profile);
   const canEditDeveloper = Boolean(input.isSuperAdminCaller || isUltra);
   const requestedDevName =
@@ -717,9 +896,15 @@ export async function triggerSchoolApkBuild(input: {
   const schoolName = String(input.schoolName || profile.name || "School App").trim().slice(0, 60);
   const schoolCode = String(input.schoolCode || profile.code || "").trim();
   const cleanDomain = normalizeSchoolDomain(input.customDomain || profile.customDomain);
-  const originBase = String(input.origin || process.env.PUBLIC_APP_ORIGIN || "https://lmps27.vercel.app")
+  const configuredPublicOrigin = String(process.env.PUBLIC_APP_ORIGIN || "https://lmps27.vercel.app")
     .trim()
     .replace(/\/+$/, "");
+  const rawRequestOrigin = String(input.origin || "").trim().replace(/\/+$/, "");
+  const originBase = !isEphemeralOrProtectedOrigin(rawRequestOrigin)
+    ? rawRequestOrigin
+    : !isEphemeralOrProtectedOrigin(configuredPublicOrigin)
+    ? configuredPublicOrigin
+    : "https://lmps27.vercel.app";
 
   const appBaseUrl = cleanDomain
     ? `https://${cleanDomain}`
@@ -727,10 +912,10 @@ export async function triggerSchoolApkBuild(input: {
     ? originBase
     : "https://lmps27.vercel.app";
 
-  // Asset & callback endpoints must hit a publicly reachable app origin (never an unverified custom domain)
-  const assetOrigin = isSafeHttpsUrl(originBase)
+  // Asset & callback endpoints must hit a publicly reachable app origin (never an auth-walled preview or unverified domain)
+  const assetOrigin = !isEphemeralOrProtectedOrigin(originBase)
     ? originBase
-    : isSafeHttpsUrl(appBaseUrl)
+    : !isEphemeralOrProtectedOrigin(appBaseUrl)
     ? appBaseUrl
     : "https://lmps27.vercel.app";
 
@@ -770,21 +955,35 @@ export async function triggerSchoolApkBuild(input: {
     logoCandidates[0] ||
     "";
 
-  // Heal missing or expired-Telegram school logoUrl when a valid new logo payload arrives
+  // Heal or update school logoUrl when a valid new logo payload arrives
   const existingProfileLogo = String(profile.logoUrl || "").trim();
-  const existingLogoMissingOrExpired =
-    !existingProfileLogo ||
-    isDefaultPlatformLogoUrl(existingProfileLogo) ||
-    existingProfileLogo.includes("api.telegram.org/file/bot");
+  const explicitInputLogo = String(input.logoUrl || input.schoolLogoUrl || "").trim();
+  const explicitLogoDiffers = Boolean(
+    explicitInputLogo &&
+      !isDefaultPlatformLogoUrl(explicitInputLogo) &&
+      explicitInputLogo !== existingProfileLogo
+  );
 
-  if (rawLogo && !rawLogo.startsWith("data:") && !rawLogo.includes("api.telegram.org/file/bot") && rawLogo !== existingProfileLogo) {
+  if (
+    rawLogo &&
+    !rawLogo.startsWith("data:") &&
+    !rawLogo.includes("api.telegram.org/file/bot") &&
+    rawLogo !== existingProfileLogo
+  ) {
     void persistSchoolApkBuildPatch(schoolId, { logoUrl: rawLogo });
-  } else if (existingLogoMissingOrExpired && cleanLogoDataUrl && cleanLogoDataUrl.length <= 250_000) {
+  } else if (
+    cleanLogoDataUrl &&
+    cleanLogoDataUrl.length <= 250_000 &&
+    (!existingProfileLogo ||
+      isDefaultPlatformLogoUrl(existingProfileLogo) ||
+      existingProfileLogo.includes("api.telegram.org/file/bot") ||
+      (explicitLogoDiffers && explicitInputLogo.startsWith("data:")))
+  ) {
     void persistSchoolApkBuildPatch(schoolId, { logoUrl: cleanLogoDataUrl });
   }
 
   const jobId = `apk_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
-  const callbackUrl = isSafeHttpsUrl(originBase)
+  const callbackUrl = !isEphemeralOrProtectedOrigin(originBase)
     ? `${originBase}/api/school-apk/build-webhook`
     : "https://lmps27.vercel.app/api/school-apk/build-webhook";
 
@@ -807,7 +1006,52 @@ export async function triggerSchoolApkBuild(input: {
     schoolLogoUrl = rawLogo;
   }
 
-  await rtdbAdminPut(`apk_build_jobs/${jobId}`, {
+  // Resolve optional per-school loading screen videos to bundle inside APK (zero-internet first launch)
+  const websiteCfg = (profile.websiteConfig && typeof profile.websiteConfig === "object")
+    ? profile.websiteConfig
+    : {};
+  const inputFirstVideo = String(input.loadingScreenVideoUrl || "").trim();
+  const inputRepeatVideo = String(input.loadingScreenRepeatVideoUrl || "").trim();
+  const dbFirstVideo = String(websiteCfg.loadingScreenVideoUrl || "").trim();
+  const dbRepeatVideo = String(websiteCfg.loadingScreenRepeatVideoUrl || "").trim();
+
+  const videoEnabled =
+    input.loadingScreenVideoEnabled !== undefined
+      ? Boolean(input.loadingScreenVideoEnabled)
+      : websiteCfg.loadingScreenVideoEnabled !== false;
+
+  const rawFirstVideo = videoEnabled ? (inputFirstVideo || dbFirstVideo) : "";
+  const rawRepeatVideo = videoEnabled ? (inputRepeatVideo || dbRepeatVideo) : "";
+
+  if (
+    (inputFirstVideo && inputFirstVideo !== dbFirstVideo) ||
+    (inputRepeatVideo && inputRepeatVideo !== dbRepeatVideo)
+  ) {
+    void persistSchoolApkBuildPatch(schoolId, {
+      websiteConfigPatch: {
+        ...(inputFirstVideo ? { loadingScreenVideoUrl: inputFirstVideo } : {}),
+        ...(inputRepeatVideo ? { loadingScreenRepeatVideoUrl: inputRepeatVideo } : {}),
+        loadingScreenVideoEnabled: videoEnabled,
+      },
+    });
+  }
+
+  const canonicalizeBootVideoRef = (rawUrl: string): string => {
+    const clean = String(rawUrl || "").trim();
+    if (!clean) return "";
+    if (clean.includes("/api/telegram/file?")) {
+      const idx = clean.indexOf("/api/telegram/file?");
+      return clean.slice(idx);
+    }
+    return clean;
+  };
+
+  const bundledFirstVideoRef = canonicalizeBootVideoRef(rawFirstVideo);
+  const rawRepeatCanon = canonicalizeBootVideoRef(rawRepeatVideo);
+  const repeatDistinct = Boolean(rawRepeatVideo && rawRepeatCanon !== bundledFirstVideoRef);
+  const bundledRepeatVideoRef = repeatDistinct ? rawRepeatCanon : "";
+
+  const jobPayload = {
     jobId,
     schoolId,
     schoolName,
@@ -817,13 +1061,83 @@ export async function triggerSchoolApkBuild(input: {
     ...(cleanLogoDataUrl ? { logoDataUrl: cleanLogoDataUrl } : {}),
     ...(rawLogo && !rawLogo.startsWith("data:") ? { logoUrl: rawLogo } : {}),
     ...(schoolLogoUrl ? { schoolLogoUrl } : {}),
+    ...(rawFirstVideo ? { loadingFirstVideoUrl: rawFirstVideo } : {}),
+    ...(repeatDistinct ? { loadingRepeatVideoUrl: rawRepeatVideo } : {}),
     versionCode: nextVersionCode,
     versionName: nextVersionName,
     status: "queued",
     createdAt: new Date().toISOString(),
-  });
+  };
 
-  // Always ensure the remote workflow matches the latest template (so icon generation & scripts stay up to date)
+  await Promise.allSettled([
+    rtdbAdminPut(`apk_build_jobs/${jobId}`, jobPayload),
+    upsertServerSecretDoc(`apk_build_jobs/${jobId}`, jobPayload),
+  ]);
+
+  const resolveAndVerifyVideoDispatch = async (
+    rawUrl: string,
+    slot: "first" | "repeat"
+  ): Promise<{ url: string; verified: boolean; warning?: string }> => {
+    const clean = String(rawUrl || "").trim();
+    if (!clean) return { url: "", verified: false };
+
+    const assetType = slot === "repeat" ? "boot_video_repeat" : "boot_video_first";
+    const proxyUrl = `${assetOrigin}/api/school-asset?type=${assetType}&school=${encodeURIComponent(
+      schoolId
+    )}&jobId=${encodeURIComponent(jobId)}&strict=1`;
+
+    const candidates: string[] = [];
+    if (clean.includes("/api/telegram/file?")) {
+      const idx = clean.indexOf("/api/telegram/file?");
+      const relPath = clean.slice(idx);
+      // Prefer /api/school-asset when live, with direct public /api/telegram/file fallback (works even on older deployments)
+      candidates.push(proxyUrl, `${assetOrigin}${relPath}`);
+    } else if (
+      clean.startsWith("data:") ||
+      clean.startsWith("/") ||
+      clean.startsWith("fbmedia://") ||
+      clean.startsWith("rtdbmedia://") ||
+      clean.includes("api.telegram.org/file/bot") ||
+      clean.includes("drive.google.com")
+    ) {
+      candidates.push(proxyUrl);
+    } else if (isSafeHttpsUrl(clean)) {
+      candidates.push(clean, proxyUrl);
+    }
+
+    if (candidates.length === 0) {
+      return { url: "", verified: false, warning: `${slot} video URL unsupported` };
+    }
+
+    const warnings: string[] = [];
+    for (const candidateUrl of candidates) {
+      const probe = await probeVideoUrlReachable(candidateUrl);
+      if (probe.ok) {
+        return { url: candidateUrl, verified: true };
+      }
+      warnings.push(`${candidateUrl.includes("/school-asset") ? "school-asset" : "direct"}: ${probe.reason || probe.status}`);
+    }
+
+    // Still pass primary URL so workflow logs exact error, while surfacing clear preflight warning to Admin
+    return {
+      url: candidates[0],
+      verified: false,
+      warning: warnings.join(" | "),
+    };
+  };
+
+  const [firstDispatch, repeatDispatch] = await Promise.all([
+    resolveAndVerifyVideoDispatch(rawFirstVideo, "first"),
+    repeatDistinct
+      ? resolveAndVerifyVideoDispatch(rawRepeatVideo, "repeat")
+      : Promise.resolve({ url: "", verified: false }),
+  ]);
+
+  const schoolFirstVideoUrl = firstDispatch.url;
+  const schoolRepeatVideoUrl = repeatDispatch.url;
+  const bootVideoWarnings = [firstDispatch.warning, repeatDispatch.warning].filter(Boolean) as string[];
+
+  // Always ensure the remote workflow matches the latest template (so icon & video bundling stay up to date)
   const syncState = await ensureGithubWorkflowReady(cfg, cfg.branch, true);
   let targetBranch = syncState.branch || cfg.branch;
   if (inMemorySavedBuilderConfig && targetBranch && inMemorySavedBuilderConfig.branch !== targetBranch) {
@@ -841,6 +1155,10 @@ export async function triggerSchoolApkBuild(input: {
     application_id: applicationId,
     app_base_url: appBaseUrl,
     school_logo_url: schoolLogoUrl,
+    school_first_video_url: schoolFirstVideoUrl,
+    school_repeat_video_url: schoolRepeatVideoUrl,
+    bundled_first_video_ref: bundledFirstVideoRef,
+    bundled_repeat_video_ref: bundledRepeatVideoRef,
     version_name: nextVersionName,
     version_code: String(nextVersionCode),
     callback_url: callbackUrl,
@@ -955,6 +1273,11 @@ export async function triggerSchoolApkBuild(input: {
     }
   } catch {}
 
+  const hasAnyBootVideo = Boolean(schoolFirstVideoUrl || schoolRepeatVideoUrl);
+  const bootVideoVerified =
+    (Boolean(schoolFirstVideoUrl) && firstDispatch.verified) ||
+    (Boolean(schoolRepeatVideoUrl) && repeatDispatch.verified);
+
   const nowIso = new Date().toISOString();
   await persistSchoolApkBuildPatch(schoolId, {
     androidPackageId: applicationId,
@@ -962,8 +1285,24 @@ export async function triggerSchoolApkBuild(input: {
     apkBuildError: "",
     apkBuildRunUrl: runUrl,
     ...(runId ? { apkBuildRunId: runId } : {}),
+    apkBootVideoNotice: hasAnyBootVideo
+      ? bootVideoVerified
+        ? "Loading screen video queued & verified for APK bundling."
+        : `Video queued (${bootVideoWarnings.join("; ") || "verifying in GitHub Actions"})`
+      : "No loading screen video set for this school.",
     apkBuildUpdatedAt: nowIso,
   });
+
+  const videoSummarySuffix = hasAnyBootVideo
+    ? bootVideoVerified
+      ? " Loading screen video bhi APK me bundle ho raha hai (offline chalega)."
+      : ` Loading video bheja gaya hai (${bootVideoWarnings[0] || "warning — server check karein"}).`
+    : " (Abhi koi loading screen video set nahi mila — sirf app banega).";
+
+  const logoIncluded = Boolean(schoolLogoUrl);
+  const logoSummarySuffix = logoIncluded
+    ? " School Logo app icon ke roop mein attach ho gaya hai."
+    : "";
 
   return {
     status: 200,
@@ -978,7 +1317,15 @@ export async function triggerSchoolApkBuild(input: {
       status: "building",
       runId: runId || null,
       runUrl,
-      message: `${schoolName} ka Native Android APK GitHub cloud par automatic ban raha hai (3–4 min lagenge).`,
+      logoIncluded,
+      bootVideoIncluded: hasAnyBootVideo,
+      bootVideoVerified,
+      bootVideoSlots: {
+        first: Boolean(schoolFirstVideoUrl),
+        repeat: Boolean(schoolRepeatVideoUrl),
+      },
+      ...(bootVideoWarnings.length > 0 ? { bootVideoWarning: bootVideoWarnings.join(" | ") } : {}),
+      message: `${schoolName} ka Native Android APK GitHub cloud par automatic ban raha hai (3–4 min lagenge).${logoSummarySuffix}${videoSummarySuffix}`,
     },
   };
 }
@@ -1124,6 +1471,9 @@ export async function handleApkBuildWebhook(req: any) {
   const versionCode = Number(body.versionCode || 0) || undefined;
   const versionName = String(body.versionName || "").trim() || undefined;
   const errorMsg = String(body.error || "").trim();
+  const bootVideoFirstBundled = body.bootVideoFirstBundled === true;
+  const bootVideoRepeatBundled = body.bootVideoRepeatBundled === true;
+  const bootVideoNotice = String(body.bootVideoNotice || "").trim();
 
   if (!schoolId) {
     return { status: 400, body: { ok: false, error: "schoolId is required" } };
@@ -1199,6 +1549,8 @@ export async function handleApkBuildWebhook(req: any) {
       ...(runId ? { apkBuildRunId: runId } : {}),
       ...(versionCode ? { latestApkVersionCode: versionCode } : {}),
       ...(versionName ? { latestApkVersionName: versionName } : {}),
+      apkBootVideoBundled: bootVideoFirstBundled || bootVideoRepeatBundled,
+      ...(bootVideoNotice ? { apkBootVideoNotice: bootVideoNotice } : {}),
       apkBuildUpdatedAt: nowIso,
       websiteConfigPatch: {
         customApkUrl: resolvedApkUrl,
@@ -1208,13 +1560,24 @@ export async function handleApkBuildWebhook(req: any) {
     if (jobId) {
       void rtdbAdminPut(`apk_build_jobs/${jobId}/status`, "ready");
     }
-    return { status: 200, body: { ok: true, status: "ready", apkUrl: resolvedApkUrl } };
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        status: "ready",
+        apkUrl: resolvedApkUrl,
+        bootVideoFirstBundled,
+        bootVideoRepeatBundled,
+        bootVideoNotice,
+      },
+    };
   }
 
   await persistSchoolApkBuildPatch(schoolId, {
     apkBuildStatus: "failed",
     apkBuildError: errorMsg || "APK build failed on GitHub Actions",
     ...(runId ? { apkBuildRunId: runId } : {}),
+    ...(bootVideoNotice ? { apkBootVideoNotice: bootVideoNotice } : {}),
     apkBuildUpdatedAt: nowIso,
   });
   if (jobId) {

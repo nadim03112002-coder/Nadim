@@ -24,6 +24,7 @@ import {
   dispatchAttendanceBatchAlerts,
   dispatchAttendanceParentAlert,
 } from "../../utils/attendanceAlertDispatcher";
+import { runSchoolAutomationRuleClient } from "../../utils/schoolAutomationEngine";
 import {
   subscribeAttendanceSchedule,
   saveAttendanceSchedule,
@@ -126,8 +127,9 @@ export const AttendanceManager: React.FC<Props> = ({ schoolId, classId, classNam
     });
   }, [schoolId]);
 
-  // Absentee Action Center & 2-Day Tracker States
+  // Absentee Action Center & 2-Day / 3-Day Tracker States
   const [yesterdayRecord, setYesterdayRecord] = useState<AttendanceRecord | null>(null);
+  const [dayBeforeRecord, setDayBeforeRecord] = useState<AttendanceRecord | null>(null);
   const [broadcastingAbsentees, setBroadcastingAbsentees] = useState(false);
   const [absenteeBroadcastToast, setAbsenteeBroadcastToast] = useState<string | null>(null);
   const [absenteeCallNotes, setAbsenteeCallNotes] = useState<{ [id: string]: { note?: string; called?: boolean } }>(() => {
@@ -325,12 +327,16 @@ export const AttendanceManager: React.FC<Props> = ({ schoolId, classId, classNam
     }
   };
 
-  // Fetch yesterday's attendance to compute 2-day consecutive absentees
+  // Fetch yesterday's and day-before's attendance to compute 2-day & 3-day consecutive absentees
   useEffect(() => {
     const prevDate = getPreviousWorkingDateStr(selectedDate);
+    const prev2Date = getPreviousWorkingDateStr(prevDate);
     getAttendance(schoolId, classId, prevDate).then(rec => {
       setYesterdayRecord(rec);
     }).catch(() => setYesterdayRecord(null));
+    getAttendance(schoolId, classId, prev2Date).then(rec => {
+      setDayBeforeRecord(rec);
+    }).catch(() => setDayBeforeRecord(null));
   }, [schoolId, classId, selectedDate]);
 
   useEffect(() => {
@@ -496,6 +502,14 @@ export const AttendanceManager: React.FC<Props> = ({ schoolId, classId, classNam
         } catch (err) {
           console.warn("[Attendance] Alert dispatch failed:", err);
           toast.error("हाजिरी सेव हुई, पर अलर्ट भेजने में समस्या आई। 'Alerts Dubara Bhejein' बटन से पुनः प्रयास करें।");
+        }
+        // Escalate any 3-day consecutive absentees to Parents + Principal
+        if (day3PlusAbsentees.length > 0) {
+          void runSchoolAutomationRuleClient({
+            schoolId,
+            ruleKey: "absent3Day",
+            force: false,
+          }).catch(() => {});
         }
       }
     }
@@ -714,21 +728,26 @@ export const AttendanceManager: React.FC<Props> = ({ schoolId, classId, classNam
     return isPresent === false;
   });
 
-  // Split into Day 1 Absent vs Day 2+ Consecutive Absent
-  const { day1Absentees, day2PlusAbsentees } = (() => {
+  // Split into Day 1 Absent vs Day 2+ / Day 3+ Consecutive Absent
+  const { day1Absentees, day2PlusAbsentees, day3PlusAbsentees } = (() => {
     const day1: SchoolStudent[] = [];
     const day2Plus: SchoolStudent[] = [];
+    const day3Plus: SchoolStudent[] = [];
 
     absentStudents.forEach(st => {
       const wasAbsentYesterday = yesterdayRecord?.students?.[st.id]?.present === false;
-      if (wasAbsentYesterday) {
+      const wasAbsentDayBefore = dayBeforeRecord?.students?.[st.id]?.present === false;
+      if (wasAbsentYesterday && wasAbsentDayBefore) {
+        day3Plus.push(st);
+        day2Plus.push(st);
+      } else if (wasAbsentYesterday) {
         day2Plus.push(st);
       } else {
         day1.push(st);
       }
     });
 
-    return { day1Absentees: day1, day2PlusAbsentees: day2Plus };
+    return { day1Absentees: day1, day2PlusAbsentees: day2Plus, day3PlusAbsentees: day3Plus };
   })();
 
   // 1-Click Broadcast Absentee Notices (NSTA Messenger + Push)
@@ -1815,7 +1834,7 @@ export const AttendanceManager: React.FC<Props> = ({ schoolId, classId, classNam
                                 {st.name}
                               </h5>
                               <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-rose-600 text-white">
-                                2+ Days Absent
+                                {day3PlusAbsentees.some(d => d.id === st.id) ? "3+ Days Absent (Auto-Alert)" : "2+ Days Absent"}
                               </span>
                             </div>
                             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">

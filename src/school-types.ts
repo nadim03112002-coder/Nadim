@@ -520,6 +520,151 @@ export const resolveSchoolSignatory = (
   };
 };
 
+export type SchoolNotificationRuleKey =
+  | "admitExamReminder"
+  | "resultPublished"
+  | "absent3Day"
+  | "discountLastDay"
+  | "promisedFeeReminder"
+  | "homeworkEveningSummary"
+  | "principalNightSummary"
+  | "birthdayWish"
+  | "morningEventAlert"
+  | "attendanceInstant"
+  | "feeReceiptInstant"
+  | "monthlyUnpaidFee";
+
+export interface SchoolNotificationRuleConfig {
+  enabled: boolean;
+  time?: string; // 24-hour IST e.g. "18:00"
+  notifyParents?: boolean;
+  notifyPrincipal?: boolean;
+  skipIfCompleted?: boolean;
+  includeDayBeforeDiscount?: boolean;
+  blockResultIfFeeDue?: boolean;
+  lastRunAt?: string;
+  lastRunSummary?: string;
+}
+
+export type SchoolNotificationRulesMap = Record<SchoolNotificationRuleKey, SchoolNotificationRuleConfig>;
+
+export const DEFAULT_SCHOOL_NOTIFICATION_RULES: SchoolNotificationRulesMap = {
+  admitExamReminder: { enabled: true, time: "18:00", notifyParents: true },
+  resultPublished: { enabled: true, notifyParents: true, blockResultIfFeeDue: false },
+  absent3Day: { enabled: true, time: "11:00", notifyParents: true, notifyPrincipal: true },
+  discountLastDay: { enabled: true, time: "08:30", notifyParents: true, includeDayBeforeDiscount: true },
+  promisedFeeReminder: { enabled: true, time: "09:00", notifyParents: true },
+  homeworkEveningSummary: { enabled: true, time: "18:00", notifyParents: true, skipIfCompleted: false },
+  principalNightSummary: { enabled: true, time: "20:00", notifyPrincipal: true },
+  birthdayWish: { enabled: true, time: "07:30", notifyParents: true },
+  morningEventAlert: { enabled: true, time: "06:00", notifyPrincipal: true },
+  attendanceInstant: { enabled: true, notifyParents: true, notifyPrincipal: true },
+  feeReceiptInstant: { enabled: true, notifyParents: true, notifyPrincipal: true },
+  monthlyUnpaidFee: { enabled: true, time: "09:30", notifyParents: true },
+};
+
+export function resolveSchoolNotificationRules(
+  raw?: Partial<Record<SchoolNotificationRuleKey, Partial<SchoolNotificationRuleConfig>>> | null
+): SchoolNotificationRulesMap {
+  const result = {} as SchoolNotificationRulesMap;
+  (Object.keys(DEFAULT_SCHOOL_NOTIFICATION_RULES) as SchoolNotificationRuleKey[]).forEach((key) => {
+    result[key] = {
+      ...DEFAULT_SCHOOL_NOTIFICATION_RULES[key],
+      ...(raw?.[key] || {}),
+    };
+  });
+  return result;
+}
+
+export type AdmitCardSitting = "1st" | "2nd" | "both";
+
+export interface AdmitCardPaperItem {
+  id: string;
+  subject: string;
+  date: string; // YYYY-MM-DD
+  time: string;
+  room?: string;
+  sitting?: AdmitCardSitting;
+  reportingTime?: string;
+  secondSubject?: string;
+  secondTime?: string;
+  secondReportingTime?: string;
+}
+
+export interface PublishedAdmitSchedule {
+  id: string;
+  schoolId: string;
+  classId: string;
+  className: string;
+  examName: string;
+  sessionName: string;
+  centerName?: string;
+  timetable: AdmitCardPaperItem[];
+  updatedAt: string;
+  publishedBy?: string;
+}
+
+export type AnnualActivityCategory =
+  | 'ACADEMIC'
+  | 'CULTURAL'
+  | 'SPORTS'
+  | 'SCIENCE_ECO'
+  | 'PTM_PARENT'
+  | 'SAFETY_HEALTH'
+  | 'HOLIDAY'
+  | 'SATURDAY_CLUB';
+
+export type AnnualActivityFrequency =
+  | 'WEEKLY_SAT'
+  | 'BIWEEKLY'
+  | 'MONTHLY'
+  | 'TERM_EXAM'
+  | 'ANNUAL';
+
+export type AnnualActivityWing =
+  | 'ALL'
+  | 'PRE_PRIMARY'
+  | 'PRIMARY'
+  | 'MIDDLE'
+  | 'SENIOR';
+
+export type AnnualActivityStatus = 'PLANNED' | 'COMPLETED' | 'CANCELLED';
+
+export interface AnnualActivityItem {
+  id: string;
+  title: string;
+  titleHi?: string;
+  /** Academic calendar month number: 4 (April) .. 12 (December), 1 (January) .. 3 (March) */
+  monthIndex: number;
+  /** Optional concrete YYYY-MM-DD date */
+  date?: string;
+  /** Slot label e.g. "1st Saturday", "15 Aug", "Monthly", "Term 1" */
+  weekSlot?: string;
+  category: AnnualActivityCategory;
+  frequency: AnnualActivityFrequency;
+  wing: AnnualActivityWing;
+  targetClasses?: string;
+  inchargeTeacherId?: string;
+  inchargeTeacherName?: string;
+  venue?: string;
+  description?: string;
+  notifyParents?: boolean;
+  notifyTeachers?: boolean;
+  showOnWebsite?: boolean;
+  status?: AnnualActivityStatus;
+  createdAt?: string;
+}
+
+export interface AnnualActivityPlanConfig {
+  sessionLabel?: string;
+  schoolNote?: string;
+  publishedToParents: boolean;
+  publishedToWebsite: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+  items: AnnualActivityItem[];
+}
+
 export interface School {
   id: string;
   name: string;
@@ -527,8 +672,8 @@ export interface School {
   address?: string;
   phone?: string;
   email: string;
-  affiliation?: string;
   adminEmail: string;
+  affiliation?: string;
   adminName?: string;
   adminPhone?: string;
   logoUrl?: string;
@@ -611,6 +756,10 @@ export interface School {
   adminProfiles?: SchoolAdminProfile[];
   activeAdminProfileId?: string;
   googleMapsApiKey?: string;
+  notificationRules?: Partial<Record<SchoolNotificationRuleKey, Partial<SchoolNotificationRuleConfig>>>;
+  publishedExamCycles?: Record<string, { examName: string; publishedAt: string; classId?: string; publishedBy?: string }>;
+  brandTheme?: SchoolBrandThemeConfig;
+  annualActivityPlan?: AnnualActivityPlanConfig;
 }
 
 export interface SettledFeeHeadRecord {
@@ -793,6 +942,7 @@ export interface SchoolWebsiteConfig {
   loadingScreenVideoUrl?: string;
   loadingScreenRepeatVideoUrl?: string;
   loadingScreenVideoEnabled?: boolean;
+  websiteTheme?: WebsiteThemeConfig;
   updatedAt?: string;
 }
 
@@ -3431,5 +3581,51 @@ export interface UpiPaymentProofRecord {
   familyAllocations?: UpiFamilyAllocationItem[];
   createdAt?: string;
 }
+
+export type SchoolThemePresetId =
+  | "royal_navy"
+  | "heritage_maroon"
+  | "emerald_campus"
+  | "saffron_slate"
+  | "sapphire_sky"
+  | "indigo_tech"
+  | "teal_ocean"
+  | "obsidian_gold"
+  | "custom";
+
+export type SchoolThemeBaseMode = "current" | "white" | "black";
+export type SchoolThemeHeaderStyle = "surface" | "solid" | "gradient";
+export type SchoolThemeCardRadius = "sharp" | "rounded" | "soft";
+export type SchoolThemeFontMood = "modern" | "classic" | "compact";
+
+export interface SchoolBrandThemeConfig {
+  enabled?: boolean;
+  presetId: SchoolThemePresetId;
+  primaryColor: string;
+  accentColor: string;
+  defaultBaseMode: SchoolThemeBaseMode;
+  lockBaseModeForAll?: boolean;
+  headerStyle: SchoolThemeHeaderStyle;
+  cardRadius: SchoolThemeCardRadius;
+  fontMood: SchoolThemeFontMood;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export type WebsiteSurfaceMode = "dark_navy" | "clean_light" | "dark_obsidian";
+export type WebsiteHeroStyle = "split_editorial" | "centered_banner" | "heritage_crest";
+
+export interface WebsiteThemeConfig {
+  sameAsAppTheme?: boolean;
+  presetId: SchoolThemePresetId;
+  primaryColor: string;
+  accentColor: string;
+  surfaceMode: WebsiteSurfaceMode;
+  heroStyle: WebsiteHeroStyle;
+  cardRadius: SchoolThemeCardRadius;
+  fontMood: SchoolThemeFontMood;
+  updatedAt?: string;
+}
+
 
 
