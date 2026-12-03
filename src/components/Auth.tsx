@@ -12,6 +12,7 @@ import {
   getFreshUserData,
   ensureFirebaseAuthSession
 } from '../firebase';
+import { setAppSessionToken } from '../utils/authFetch';
 import { ref as dbRef, get as rtdbGet } from 'firebase/database';
 import {
   createUserWithEmailAndPassword,
@@ -1469,6 +1470,9 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
               setLoading(false);
               return;
             }
+            if (valData?.appSessionToken) {
+              setAppSessionToken(String(valData.appSessionToken));
+            }
             if (valData?.firebaseCustomToken) {
               qrCustomToken = String(valData.firebaseCustomToken);
             }
@@ -1647,6 +1651,9 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
           });
           const data = await res.json().catch(() => ({}));
           if (res.ok && data.verified === true) {
+            if (data.appSessionToken) {
+              setAppSessionToken(String(data.appSessionToken));
+            }
             if (data.firebaseCustomToken) {
               await signInWithCustomToken(auth, data.firebaseCustomToken).catch(() => {});
             }
@@ -2331,6 +2338,9 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
                 return { ok: false, error: legacyData?.error || 'Email ya Password galat hai.' };
               }
               if (legacyRes.ok && legacyData?.ok && legacyData?.userProfile) {
+                if (legacyData.appSessionToken) {
+                  setAppSessionToken(String(legacyData.appSessionToken));
+                }
                 if (legacyData.firebaseCustomToken) {
                   await signInWithCustomToken(auth, legacyData.firebaseCustomToken).catch(() => null);
                   verifiedByFirebaseAuth = true;
@@ -3221,6 +3231,9 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
           throw new Error(resetData?.error || 'Password reset server par save nahi ho saka.');
         }
         setRecoveryResetProofToken('');
+        if (resetData.appSessionToken) {
+          setAppSessionToken(String(resetData.appSessionToken));
+        }
         if (resetData.firebaseCustomToken) {
           await signInWithCustomToken(auth, resetData.firebaseCustomToken).catch(() => null);
         }

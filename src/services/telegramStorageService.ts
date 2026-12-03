@@ -12,7 +12,7 @@ import { doc, setDoc } from 'firebase/firestore';
 import { ref, set } from 'firebase/database';
 import { db, rtdb } from '../firebase';
 import { sbSetDocument } from './supabaseDbAdapter';
-import { authFetch, getFirebaseAuthHeaders } from '../utils/authFetch';
+import { authFetch, fetchAnonymousUploadSessionToken, getFirebaseAuthHeaders } from '../utils/authFetch';
 
 const _env = (typeof import.meta !== 'undefined' && (import.meta as any).env) || {};
 
@@ -418,10 +418,16 @@ async function uploadViaServerProxyOnce(
       return await sendXhr(authHeaders);
     } catch (err: any) {
       if (err?.status === 401 && !forceTokenRefresh) {
-        const refreshedHeaders = await getFirebaseAuthHeaders(
+        let refreshedHeaders = await getFirebaseAuthHeaders(
           {},
           { allowAnonymous: true, forceRefresh: true }
         );
+        if (!refreshedHeaders.Authorization || refreshedHeaders.Authorization === authHeaders.Authorization) {
+          const uploadTok = await fetchAnonymousUploadSessionToken(true);
+          if (uploadTok) {
+            refreshedHeaders = { Authorization: `Bearer ${uploadTok}` };
+          }
+        }
         if (refreshedHeaders.Authorization && refreshedHeaders.Authorization !== authHeaders.Authorization) {
           return await sendXhr(refreshedHeaders);
         }

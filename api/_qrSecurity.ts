@@ -2,6 +2,7 @@ import crypto from "crypto";
 import dns from "dns";
 import net from "net";
 import {
+  mintAppSessionToken,
   mintFirebaseCustomToken,
   rtdbAdminFetch,
   rtdbAdminPut,
@@ -436,6 +437,19 @@ export async function validateLoginQrServer(body: any): Promise<{
   if (userRec?.schoolId) customClaims.schoolId = String(userRec.schoolId);
   if (userRec?.studentId) customClaims.studentId = String(userRec.studentId);
   const firebaseCustomToken = userRec ? mintFirebaseCustomToken(uid, customClaims) : null;
+  const appSessionToken = userRec
+    ? mintAppSessionToken({
+        uid,
+        email: String(userRec.email || "").trim().toLowerCase(),
+        emailVerified: Boolean(userRec.emailVerified),
+        role: customClaims.role || "STUDENT",
+        schoolId: customClaims.schoolId || "",
+        studentId: customClaims.studentId || "",
+        isAnonymous: false,
+        provider: "qr_login",
+        scope: "portal",
+      })
+    : null;
 
   const sessionProof = createServerSignedProof(`${uid}:${ts}:${exp}:${nonce}`);
   return {
@@ -447,6 +461,7 @@ export async function validateLoginQrServer(body: any): Promise<{
       uid,
       sessionProof,
       ...(firebaseCustomToken ? { firebaseCustomToken } : {}),
+      ...(appSessionToken ? { appSessionToken } : {}),
       expiresAt: new Date(exp).toISOString(),
     },
   };
@@ -554,6 +569,15 @@ export async function verifyStudentSecondFactorServer(
     schoolId,
     studentId,
   });
+  const appSessionToken = mintAppSessionToken({
+    uid: `qr_student_${studentId}`,
+    role: "STUDENT",
+    schoolId,
+    studentId,
+    isAnonymous: false,
+    provider: "qr_second_factor",
+    scope: "portal",
+  });
   const deviceChallengeToken = createServerSignedProof(`${schoolId}:${studentId}:${deviceId || "web"}:${Date.now()}`);
   return {
     status: 200,
@@ -563,6 +587,7 @@ export async function verifyStudentSecondFactorServer(
       method: phoneMatched ? "mobile" : "dob",
       deviceChallengeToken,
       ...(firebaseCustomToken ? { firebaseCustomToken } : {}),
+      ...(appSessionToken ? { appSessionToken } : {}),
     },
   };
 }

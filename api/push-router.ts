@@ -67,6 +67,7 @@ import {
   isAuthorizedSchoolAdmin,
   isAuthorizedSchoolStaff,
   isSchoolStaffRoleValue,
+  issueUploadSessionHandler,
   normalizeFirebaseServiceAccount,
   rtdbAdminDelete,
   rtdbAdminFetch,
@@ -1698,7 +1699,7 @@ export default async function handler(req: any, res: any) {
 
     if (method === "POST" && rawPath === "telegram/upload") {
       res.setHeader("Cache-Control", "no-store");
-      const caller = await authenticateRequest(req);
+      const caller = await authenticateRequest(req, { allowUploadScope: true });
       if (!caller) {
         return res.status(401).json({ ok: false, error: "Authentication required for upload" });
       }
@@ -1712,7 +1713,7 @@ export default async function handler(req: any, res: any) {
 
     if (method === "POST" && rawPath === "telegram/stage-chunk") {
       res.setHeader("Cache-Control", "no-store");
-      const caller = await authenticateRequest(req);
+      const caller = await authenticateRequest(req, { allowUploadScope: true });
       if (!caller) {
         return res.status(401).json({ ok: false, error: "Authentication required for chunked upload" });
       }
@@ -1750,7 +1751,7 @@ export default async function handler(req: any, res: any) {
 
     if (method === "POST" && rawPath === "telegram/stage-commit") {
       res.setHeader("Cache-Control", "no-store");
-      const caller = await authenticateRequest(req);
+      const caller = await authenticateRequest(req, { allowUploadScope: true });
       if (!caller) {
         return res.status(401).json({ ok: false, error: "Authentication required for upload commit" });
       }
@@ -2245,6 +2246,14 @@ export default async function handler(req: any, res: any) {
       res.setHeader("Cache-Control", "no-store");
       const clientIp = String(req.headers?.["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
       const result = await legacyEmailLoginHandler(req.body || {}, clientIp);
+      return res.status(result.status).json(result.body);
+    }
+
+    if (method === "POST" && rawPath === "auth/upload-session") {
+      res.setHeader("Cache-Control", "no-store");
+      const clientIp = String(req.headers?.["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
+      const body = await readJsonObjectFromRequest(req).catch(() => ({}));
+      const result = await issueUploadSessionHandler(body, clientIp);
       return res.status(result.status).json(result.body);
     }
 

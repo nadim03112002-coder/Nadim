@@ -22,6 +22,7 @@ export interface AuthenticatedCaller {
   schoolId: string;
   studentId: string;
   isSuperAdmin: boolean;
+  scope?: "portal" | "media_upload";
 }
 
 interface CertCache {
@@ -438,23 +439,194 @@ export function mintFirebaseCustomToken(
   }
 }
 
+const EPHEMERAL_APP_SESSION_SECRET = crypto.randomBytes(32).toString("hex");
+const uploadSessionRateMap = new Map<string, { count: number; resetAt: number }>();
+
+function getAppSessionSigningKey(): Buffer {
+  const raw =
+    process.env.SESSION_SECRET ||
+    process.env.OTP_SECRET ||
+    process.env.QR_TOKEN_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    EPHEMERAL_APP_SESSION_SECRET;
+  return crypto.createHash("sha256").update(`nst-app-session:${raw}`).digest();
+}
+
+export function mintAppSessionToken(input: {
+  uid: string;
+  email?: string;
+  emailVerified?: boolean;
+  role?: string;
+  schoolId?: string;
+  studentId?: string;
+  isAnonymous?: boolean;
+  provider?: string;
+  scope?: "portal" | "media_upload";
+  ttlSec?: number;
+}): string | null {
+  const cleanUid = String(input.uid || "").trim();
+  if (!cleanUid || cleanUid.length > 160) return null;
+
+  const scope = input.scope === "media_upload" ? "media_upload" : "portal";
+  const isAnonymous = scope === "media_upload" ? true : Boolean(input.isAnonymous);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const maxTtl = scope === "media_upload" ? 3600 : 12 * 3600;
+  const ttlSec = Math.max(60, Math.min(maxTtl, Math.floor(Number(input.ttlSec || maxTtl))));
+
+  const payload = {
+    v: 1,
+    uid: cleanUid,
+    email: String(input.email || "").trim().toLowerCase(),
+    emailVerified: Boolean(input.emailVerified),
+    role: String(input.role || (isAnonymous ? "ANONYMOUS" : "STUDENT")).trim().toUpperCase(),
+    schoolId: String(input.schoolId || "").trim(),
+    studentId: String(input.studentId || "").trim(),
+    isAnonymous,
+    provider: String(input.provider || "app_session").trim().toLowerCase(),
+    scope,
+    iat: nowSec,
+    exp: nowSec + ttlSec,
+  };
+
+  const encodedPayload = b64urlEncode(JSON.stringify(payload));
+  const sig = crypto.createHmac("sha256", getAppSessionSigningKey()).update(encodedPayload).digest();
+  return `nsts1.${encodedPayload}.${b64urlEncode(sig)}`;
+}
+
+export function verifyAppSessionTokenString(token: string): AuthenticatedCaller | null {
+  if (!token || !token.startsWith("nsts1.")) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts[0] !== "nsts1") return null;
+
+  try {
+    const [, encodedPayload, encodedSig] = parts;
+    const expectedSig = crypto.createHmac("sha256", getAppSessionSigningKey()).update(encodedPayload).digest();
+    const actualSig = b64urlDecode(encodedSig);
+    if (actualSig.length !== expectedSig.length || !crypto.timingSafeEqual(actualSig, expectedSig)) {
+      return null;
+    }
+
+    const payload = JSON.parse(b64urlDecode(encodedPayload).toString("utf8"));
+    if (!payload || payload.v !== 1 || typeof payload.uid !== "string" || !payload.uid.trim()) {
+      return null;
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp !== "number" || payload.exp <= nowSec - 30) return null;
+    if (typeof payload.iat !== "number" || payload.iat > nowSec + 300) return null;
+
+    const scope: "portal" | "media_upload" =
+      payload.scope === "media_upload" ? "media_upload" : "portal";
+    const isAnonymous = scope === "media_upload" ? true : Boolean(payload.isAnonymous);
+    const email = String(payload.email || "").trim().toLowerCase();
+    const emailVerified = Boolean(payload.emailVerified);
+    const isSuperAdmin = Boolean(
+      scope === "portal" && !isAnonymous && emailVerified && email === SUPERADMIN_EMAIL
+    );
+    const resolvedRole = isSuperAdmin
+      ? "SUPERADMIN"
+      : isAnonymous
+      ? "ANONYMOUS"
+      : String(payload.role || "STUDENT").trim().toUpperCase();
+
+    return {
+      uid: String(payload.uid).trim(),
+      email,
+      emailVerified,
+      isAnonymous,
+      signInProvider: String(payload.provider || "app_session").trim().toLowerCase(),
+      claims: payload,
+      role: resolvedRole,
+      schoolId: String(payload.schoolId || "").trim(),
+      studentId: String(payload.studentId || "").trim(),
+      isSuperAdmin,
+      scope,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function issueUploadSessionHandler(
+  rawBody: any,
+  clientIp = "unknown"
+): Promise<{ status: number; body: Record<string, any> }> {
+  const ip = String(clientIp || "unknown").trim() || "unknown";
+  const now = Date.now();
+  if (uploadSessionRateMap.size > 1000) {
+    for (const [k, b] of uploadSessionRateMap.entries()) {
+      if (now > b.resetAt) uploadSessionRateMap.delete(k);
+    }
+  }
+  const bucket = uploadSessionRateMap.get(ip);
+  if (!bucket || now > bucket.resetAt) {
+    uploadSessionRateMap.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
+  } else {
+    if (bucket.count >= 60) {
+      return {
+        status: 429,
+        body: { ok: false, error: "Too many upload session requests. Please wait a moment." },
+      };
+    }
+    bucket.count += 1;
+  }
+
+  const cleanSchoolId = String(rawBody?.schoolId || "").trim().slice(0, 120);
+  if (cleanSchoolId && !/^[A-Za-z0-9_.-]{1,120}$/.test(cleanSchoolId)) {
+    return { status: 400, body: { ok: false, error: "Invalid schoolId" } };
+  }
+
+  const token = mintAppSessionToken({
+    uid: `anon_up_${crypto.randomBytes(8).toString("hex")}`,
+    schoolId: cleanSchoolId,
+    isAnonymous: true,
+    role: "ANONYMOUS",
+    provider: "upload_session",
+    scope: "media_upload",
+    ttlSec: 3600,
+  });
+
+  if (!token) {
+    return { status: 500, body: { ok: false, error: "Failed to create upload session" } };
+  }
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      token,
+      expiresInSec: 3600,
+      scope: "media_upload",
+    },
+  };
+}
+
 async function fetchFirebasePublicCerts(): Promise<Record<string, string>> {
   if (certCache && Date.now() < certCache.expiresAt) {
     return certCache.certs;
   }
-  const res = await fetch(
-    "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
-  );
-  if (!res.ok) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    const res = await fetch(
+      "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com",
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (!res.ok) {
+      if (certCache) return certCache.certs;
+      throw new Error("Failed to fetch Firebase public keys");
+    }
+    const certs = (await res.json()) as Record<string, string>;
+    const cc = String(res.headers.get("cache-control") || "");
+    const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+    const ttlMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1000 : 3600 * 1000;
+    certCache = { certs, expiresAt: Date.now() + ttlMs };
+    return certs;
+  } catch (err) {
     if (certCache) return certCache.certs;
-    throw new Error("Failed to fetch Firebase public keys");
+    throw err;
   }
-  const certs = (await res.json()) as Record<string, string>;
-  const cc = String(res.headers.get("cache-control") || "");
-  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
-  const ttlMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1000 : 3600 * 1000;
-  certCache = { certs, expiresAt: Date.now() + ttlMs };
-  return certs;
 }
 
 export function extractBearerToken(req: any): string {
@@ -545,10 +717,20 @@ export async function verifyFirebaseIdTokenString(
   }
 }
 
-export async function authenticateRequest(req: any): Promise<AuthenticatedCaller | null> {
+export async function authenticateRequest(
+  req: any,
+  options?: { allowUploadScope?: boolean }
+): Promise<AuthenticatedCaller | null> {
   const token = extractBearerToken(req);
   if (!token) return null;
-  return verifyFirebaseIdTokenString(token);
+  const caller = token.startsWith("nsts1.")
+    ? verifyAppSessionTokenString(token)
+    : await verifyFirebaseIdTokenString(token);
+  if (!caller) return null;
+  if (caller.scope === "media_upload" && !options?.allowUploadScope) {
+    return null;
+  }
+  return caller;
 }
 
 export function isSchoolAdminRoleValue(role?: string): boolean {

@@ -1,9 +1,106 @@
 import { auth, ensureFirebaseAuthSession } from "../firebase";
 
+interface CachedToken {
+  token: string;
+  expMs: number;
+}
+
+// Held strictly in JS memory (never localStorage or sessionStorage)
+let inMemoryAppSessionToken: CachedToken | null = null;
+let inMemoryUploadToken: CachedToken | null = null;
+let uploadSessionPromise: Promise<string | null> | null = null;
+
+function decodeTokenExpMs(token: string): number {
+  try {
+    const parts = String(token || "").split(".");
+    if (parts.length !== 3) return Date.now() + 5 * 60 * 1000;
+    const rawPayload = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = rawPayload + "===".slice((rawPayload.length + 3) % 4);
+    const parsed = JSON.parse(atob(padded));
+    if (typeof parsed?.exp === "number" && Number.isFinite(parsed.exp)) {
+      return parsed.exp * 1000;
+    }
+  } catch {}
+  return Date.now() + 5 * 60 * 1000;
+}
+
+function isTokenUsable(cached: CachedToken | null): boolean {
+  return Boolean(cached && cached.token && cached.expMs - Date.now() > 60_000);
+}
+
+export function setAppSessionToken(token?: string | null): void {
+  const clean = String(token || "").trim();
+  if (!clean) {
+    inMemoryAppSessionToken = null;
+    return;
+  }
+  inMemoryAppSessionToken = {
+    token: clean,
+    expMs: decodeTokenExpMs(clean),
+  };
+}
+
+export function clearAuthSessionTokens(): void {
+  inMemoryAppSessionToken = null;
+  inMemoryUploadToken = null;
+}
+
+export async function fetchAnonymousUploadSessionToken(forceRefresh = false): Promise<string | null> {
+  if (!forceRefresh && isTokenUsable(inMemoryUploadToken)) {
+    return inMemoryUploadToken!.token;
+  }
+  if (forceRefresh) {
+    inMemoryUploadToken = null;
+  }
+  if (uploadSessionPromise && !forceRefresh) {
+    return uploadSessionPromise;
+  }
+
+  const run = async (): Promise<string | null> => {
+    try {
+      let schoolId = "";
+      try {
+        schoolId = String(localStorage.getItem("nst_active_school_id") || "").trim();
+      } catch {}
+      const res = await fetch("/api/auth/upload-session", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(schoolId ? { schoolId } : {}),
+        cache: "no-store",
+      });
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => null);
+      const tok = String(data?.token || "").trim();
+      if (!tok) return null;
+      inMemoryUploadToken = {
+        token: tok,
+        expMs: decodeTokenExpMs(tok),
+      };
+      return tok;
+    } catch {
+      return null;
+    } finally {
+      if (uploadSessionPromise === activePromise) {
+        uploadSessionPromise = null;
+      }
+    }
+  };
+
+  const activePromise = run();
+  if (!forceRefresh) {
+    uploadSessionPromise = activePromise;
+  }
+  return activePromise;
+}
+
 export async function getFirebaseIdToken(options?: {
   allowAnonymous?: boolean;
   forceRefresh?: boolean;
 }): Promise<string | null> {
+  const forceRefresh = Boolean(options?.forceRefresh);
   try {
     if (auth && !auth.currentUser && typeof (auth as any).authStateReady === "function") {
       await Promise.race([
@@ -11,13 +108,32 @@ export async function getFirebaseIdToken(options?: {
         new Promise((resolve) => setTimeout(resolve, 1500)),
       ]);
     }
-    let currentUser = auth?.currentUser || null;
-    if (!currentUser && options?.allowAnonymous) {
-      currentUser = await ensureFirebaseAuthSession().catch(() => null);
+    const currentUser = auth?.currentUser || null;
+    if (currentUser) {
+      const fbToken = await currentUser.getIdToken(forceRefresh).catch(() => null);
+      if (fbToken) return fbToken;
     }
-    if (!currentUser) return null;
-    return await currentUser.getIdToken(Boolean(options?.forceRefresh));
+
+    if (!forceRefresh && isTokenUsable(inMemoryAppSessionToken)) {
+      return inMemoryAppSessionToken!.token;
+    }
+
+    if (options?.allowAnonymous) {
+      if (!forceRefresh) {
+        const anonUser = await ensureFirebaseAuthSession().catch(() => null);
+        if (anonUser) {
+          const anonToken = await anonUser.getIdToken(false).catch(() => null);
+          if (anonToken) return anonToken;
+        }
+      }
+      return await fetchAnonymousUploadSessionToken(forceRefresh);
+    }
+
+    return null;
   } catch {
+    if (options?.allowAnonymous) {
+      return await fetchAnonymousUploadSessionToken(forceRefresh).catch(() => null);
+    }
     return null;
   }
 }
@@ -45,8 +161,20 @@ export async function authFetch(
     headers.set("Authorization", `Bearer ${token}`);
   }
   const res = await fetch(input, { ...init, headers });
-  if (res.status === 401 && auth?.currentUser && !options?.forceRefresh && !(init.body instanceof ReadableStream)) {
-    const refreshedToken = await getFirebaseIdToken({ allowAnonymous: options?.allowAnonymous, forceRefresh: true });
+  if (res.status === 401 && !options?.forceRefresh && !(init.body instanceof ReadableStream)) {
+    if (token && inMemoryAppSessionToken?.token === token) {
+      inMemoryAppSessionToken = null;
+    }
+    if (token && inMemoryUploadToken?.token === token) {
+      inMemoryUploadToken = null;
+    }
+    let refreshedToken = await getFirebaseIdToken({
+      allowAnonymous: options?.allowAnonymous,
+      forceRefresh: true,
+    });
+    if ((!refreshedToken || refreshedToken === token) && options?.allowAnonymous) {
+      refreshedToken = await fetchAnonymousUploadSessionToken(true);
+    }
     if (refreshedToken && refreshedToken !== token) {
       const retryHeaders = new Headers(init.headers || {});
       retryHeaders.set("Authorization", `Bearer ${refreshedToken}`);

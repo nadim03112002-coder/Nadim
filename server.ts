@@ -71,6 +71,7 @@ import {
   isAuthorizedSchoolAdmin,
   isAuthorizedSchoolStaff,
   isSchoolStaffRoleValue,
+  issueUploadSessionHandler,
   normalizeFirebaseServiceAccount,
   rtdbAdminDelete,
   rtdbAdminFetch,
@@ -2003,7 +2004,7 @@ async function startServer() {
     async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
       try {
-        const caller = await authenticateRequest(req);
+        const caller = await authenticateRequest(req, { allowUploadScope: true });
         if (!caller) {
           return res.status(401).json({ ok: false, error: "Authentication required for upload" });
         }
@@ -2025,7 +2026,7 @@ async function startServer() {
     async (req, res) => {
       res.setHeader("Cache-Control", "no-store");
       try {
-        const caller = await authenticateRequest(req);
+        const caller = await authenticateRequest(req, { allowUploadScope: true });
         if (!caller) {
           return res.status(401).json({ ok: false, error: "Authentication required for chunked upload" });
         }
@@ -2064,7 +2065,7 @@ async function startServer() {
 
   app.post("/api/telegram/stage-commit", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
-    const caller = await authenticateRequest(req);
+    const caller = await authenticateRequest(req, { allowUploadScope: true });
     if (!caller) {
       return res.status(401).json({ ok: false, error: "Authentication required for upload commit" });
     }
@@ -3097,6 +3098,17 @@ async function startServer() {
       return res.status(result.status).json(result.body);
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Login error" });
+    }
+  });
+
+  app.post("/api/auth/upload-session", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const clientIp = String(req.headers?.["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
+      const result = await issueUploadSessionHandler(req.body || {}, clientIp);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Upload session error" });
     }
   });
 

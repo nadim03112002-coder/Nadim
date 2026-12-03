@@ -21,7 +21,7 @@ import {
   syncSchoolAdminPinHashToNative,
   syncUninstallPinRequiredToNative,
 } from './utils/androidDeviceAdmin';
-import { authFetch } from './utils/authFetch';
+import { authFetch, clearAuthSessionTokens, setAppSessionToken } from './utils/authFetch';
 import { PremiumLoadingState } from './components/school/PremiumLoadingState';
 import { AppLoadingScreen } from './components/AppLoadingScreen';
 import {
@@ -1337,6 +1337,7 @@ export function App() {
       }
     } catch {}
     try {
+      clearAuthSessionTokens();
       await logoutUser();
     } catch (e) {
       console.warn('[App] logoutUser error:', e);
@@ -1633,6 +1634,9 @@ export function App() {
         const data = await res.json().catch(() => null);
         if (!data?.ok || !data?.user || cancelled) return;
 
+        if (data.appSessionToken) {
+          setAppSessionToken(String(data.appSessionToken));
+        }
         if (data.customToken) {
           await signInWithCustomToken(auth, String(data.customToken)).catch(() => {});
         }

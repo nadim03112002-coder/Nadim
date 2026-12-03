@@ -9,6 +9,7 @@ import {
   createFirebaseAuthUser,
   isSchoolAdminRoleValue,
   lookupFirebaseAuthUserByEmail,
+  mintAppSessionToken,
   mintFirebaseCustomToken,
   rtdbAdminFetch,
   rtdbAdminFindUserByEmail,
@@ -1036,6 +1037,16 @@ export async function completePasswordResetHandler(rawBody: any): Promise<{ stat
     role: resolvedRole,
     ...(resolvedSchoolId ? { schoolId: resolvedSchoolId } : {}),
   });
+  const appSessionToken = mintAppSessionToken({
+    uid: targetUid,
+    email,
+    emailVerified: true,
+    role: resolvedRole,
+    schoolId: resolvedSchoolId,
+    isAnonymous: false,
+    provider: "password_reset",
+    scope: "portal",
+  });
 
   return {
     status: 200,
@@ -1045,6 +1056,7 @@ export async function completePasswordResetHandler(rawBody: any): Promise<{ stat
       email,
       userProfile: updatedProfile,
       ...(firebaseCustomToken ? { firebaseCustomToken } : {}),
+      ...(appSessionToken ? { appSessionToken } : {}),
     },
   };
 }
@@ -1139,6 +1151,19 @@ export async function legacyEmailLoginHandler(
         ...(resolvedSchoolId ? { schoolId: resolvedSchoolId } : {}),
       })
     : null;
+  const appSessionToken = targetUid
+    ? mintAppSessionToken({
+        uid: targetUid,
+        email,
+        emailVerified: true,
+        role: resolvedRole,
+        schoolId: resolvedSchoolId,
+        studentId: String(dbUser.studentId || "").trim(),
+        isAnonymous: false,
+        provider: "legacy_email",
+        scope: "portal",
+      })
+    : null;
 
   return {
     status: 200,
@@ -1146,6 +1171,7 @@ export async function legacyEmailLoginHandler(
       ok: true,
       userProfile: mergedProfile,
       ...(firebaseCustomToken ? { firebaseCustomToken } : {}),
+      ...(appSessionToken ? { appSessionToken } : {}),
     },
   };
 }

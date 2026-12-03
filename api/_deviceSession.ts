@@ -4,6 +4,7 @@ import {
   isAuthorizedSchoolAdmin,
   isAuthorizedSchoolStaff,
   isSchoolAdminRoleValue,
+  mintAppSessionToken,
   mintFirebaseCustomToken,
   rtdbAdminDelete,
   rtdbAdminFetch,
@@ -327,12 +328,28 @@ export async function restoreDeviceSessionHandler(
   }
   await Promise.allSettled(backgroundTasks);
 
+  const appSessionToken =
+    !isSuper && (record.authUid || restoredUser.uid)
+      ? mintAppSessionToken({
+          uid: String(record.authUid || restoredUser.uid),
+          email: String(restoredUser.email || "").trim().toLowerCase(),
+          emailVerified: !record.isAnonymousAuth,
+          role: restoredUser.role || "STUDENT",
+          schoolId: recordSchoolId,
+          studentId: String(restoredUser.studentId || "").trim(),
+          isAnonymous: Boolean(record.isAnonymousAuth),
+          provider: "device_restore",
+          scope: "portal",
+        })
+      : null;
+
   return {
     status: 200,
     body: {
       ok: true,
       user: restoredUser,
       ...(customToken ? { customToken } : {}),
+      ...(appSessionToken ? { appSessionToken } : {}),
       uninstallGuardPinHash,
       uninstallPinRequired,
     },
