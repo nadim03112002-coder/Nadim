@@ -1198,9 +1198,11 @@ export const DirectAdmissionModal: React.FC<Props> = ({
             : draft.feeLines;
         const sEffectiveGross = Math.max(0, draft.grossTotal - excludedTuitionAmt);
         const sActiveNetPayable = Math.max(0, sEffectiveGross - draft.concessionAmt);
-        const sPaidTotal = draft.allocatedPaidOnline + draft.allocatedPaidOffline;
+        const sPaidTotal = collectFeeNow ? (draft.allocatedPaidOnline + draft.allocatedPaidOffline) : 0;
+        const sHasPaymentNow = collectFeeNow && sPaidTotal > 0;
         const sBalanceDue = Math.max(0, sActiveNetPayable - sPaidTotal);
-        const sReceiptNo = collectFeeNow && sEffectiveGross > 0 ? `ADM-${Math.floor(10000 + Math.random() * 90000)}` : undefined;
+        const sReceiptNo = sHasPaymentNow && sEffectiveGross > 0 ? `ADM-${Math.floor(10000 + Math.random() * 90000)}` : undefined;
+        const effectivePlanToSave: AdmissionPaymentPlanType = !sHasPaymentNow ? "unpaid" : paymentPlan;
         const effectiveSessionId =
           admissionType === "READMISSION" && selectedTargetSessionId
             ? selectedTargetSessionId
@@ -1211,14 +1213,13 @@ export const DirectAdmissionModal: React.FC<Props> = ({
           admissionType === "READMISSION" && draft.isPrimaryForm
             ? Math.max(0, Number(carriedPrevSessionDue || 0))
             : 0;
-        const backLineInBill =
-          collectFeeNow && draft.isPrimaryForm
-            ? sEffectiveFeeLines.find((l) => l.id === "readm_back_due" && Number(l.due) > 0)
-            : undefined;
+        const backLineInBill = draft.isPrimaryForm
+          ? sEffectiveFeeLines.find((l) => l.id === "readm_back_due" && Number(l.due) > 0)
+          : undefined;
         const backDueInBillAmt = backLineInBill ? Math.max(0, Number(backLineInBill.due) || 0) : 0;
         let remainingBackDueToSave = carriedInitialAmt;
-        let remainingAdmDueToSave = collectFeeNow && sBalanceDue > 0 ? sBalanceDue : 0;
-        if (backDueInBillAmt > 0 && collectFeeNow) {
+        let remainingAdmDueToSave = sBalanceDue > 0 ? sBalanceDue : 0;
+        if (backDueInBillAmt > 0) {
           const admHeadsGross = Math.max(0, sEffectiveGross - backDueInBillAmt);
           const conOnAdm = Math.min(admHeadsGross, draft.concessionAmt);
           const conOnBack = Math.max(0, draft.concessionAmt - conOnAdm);
@@ -1231,7 +1232,7 @@ export const DirectAdmissionModal: React.FC<Props> = ({
         }
 
         // Pre-compute allocation: honor explicit per-head conAmount (Maaf/Discount) first, then remaining global concession FIFO
-        const filteredLines = collectFeeNow && sEffectiveGross > 0
+        const filteredLines = sEffectiveGross > 0
           ? sEffectiveFeeLines.filter((l) => l.description.trim() && Number(l.due) >= 0)
           : [];
         let remConAlloc = draft.concessionAmt;
@@ -1271,7 +1272,7 @@ export const DirectAdmissionModal: React.FC<Props> = ({
           }
         });
 
-        let remPaidAlloc = collectFeeNow ? sPaidTotal : 0;
+        let remPaidAlloc = sHasPaymentNow ? sPaidTotal : 0;
         const paidById = new Map<string, number>();
         filteredLines.forEach((l) => {
           if (l.id === "readm_back_due") {
@@ -1296,7 +1297,7 @@ export const DirectAdmissionModal: React.FC<Props> = ({
           allDraftLines: draft.allFeeLines || draft.feeLines,
           paidById,
           conById: nonBackCons,
-          paymentPlan: collectFeeNow ? paymentPlan : "registration_only",
+          paymentPlan: effectivePlanToSave,
           balanceDue: remainingAdmDueToSave,
           classObj: draftClsObj,
           nowIso: new Date().toISOString(),
@@ -1377,15 +1378,15 @@ export const DirectAdmissionModal: React.FC<Props> = ({
               }
             : {}),
           submittedDocs,
-          admissionReceiptNo: sReceiptNo,
-          admissionTotalAmount: collectFeeNow ? sActiveNetPayable : 0,
-          admissionPaidAmount: collectFeeNow ? sPaidTotal : 0,
+          ...(sReceiptNo ? { admissionReceiptNo: sReceiptNo } : {}),
+          admissionTotalAmount: sActiveNetPayable,
+          admissionPaidAmount: sPaidTotal,
           admissionDueBalance: remainingAdmDueToSave,
-          admissionPaymentPlan: collectFeeNow ? paymentPlan : "registration_only",
+          admissionPaymentPlan: effectivePlanToSave,
           settledFeeHeads,
           ...(deferredScheduledHeads.length > 0 ? { deferredScheduledHeads } : {}),
           ...(Object.keys(waivedFeeHeads).length > 0 ? { waivedFeeHeads } : {}),
-          advanceMonthlyFeePaid: Boolean(collectFeeNow && includeAdvanceTuition && detectedTuitionLineAmt > 0 && remainingAdmDueToSave === 0),
+          advanceMonthlyFeePaid: Boolean(sHasPaymentNow && includeAdvanceTuition && detectedTuitionLineAmt > 0 && remainingAdmDueToSave === 0),
           advanceMonthlyFeeDue: includeAdvanceTuition && detectedTuitionLineAmt > 0 ? 0 : (detectedTuitionLineAmt || draft.monthlyFee),
           advanceMonthlyFeeMonth: (admissionDate || new Date().toISOString()).slice(0, 7),
           monthlyFee: draft.monthlyFee,
@@ -1503,7 +1504,7 @@ export const DirectAdmissionModal: React.FC<Props> = ({
         } catch {}
 
         let savedFeeRec: MonthlyFee | null = null;
-        if (collectFeeNow && sEffectiveGross > 0 && sReceiptNo) {
+        if (sHasPaymentNow && sEffectiveGross > 0 && sReceiptNo) {
           const validItems = filteredLines.map((l, idx) => ({
             id: l.id,
             slNo: idx + 1,
@@ -3327,7 +3328,7 @@ export const DirectAdmissionModal: React.FC<Props> = ({
                 <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
-                      💳 3-Term / 3-Option Admission Payment Plan (भुगतान विकल्प चुनें)
+                      💳 Admission Payment Plan (भुगतान विकल्प चुनें — ₹0 Unpaid सहित)
                     </span>
                     <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
                       {directPlanSummary.planBadge}
@@ -3392,7 +3393,7 @@ export const DirectAdmissionModal: React.FC<Props> = ({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                     {([
                       {
                         id: "registration_only" as AdmissionPaymentPlanType,
@@ -3409,6 +3410,11 @@ export const DirectAdmissionModal: React.FC<Props> = ({
                         title: "3. Full Payment (100%)",
                         sub: "100% Complete Package",
                       },
+                      {
+                        id: "unpaid" as AdmissionPaymentPlanType,
+                        title: "4. ₹0 Unpaid (Pay Later)",
+                        sub: "Reg. भी बाकी — बाद में जमा होगा",
+                      },
                     ]).map((pOpt) => {
                       const baseNet = batchQueue.length > 0 ? effectiveCombinedNetPayable : netPayable;
                       const calc = calculateAdmissionPaymentPlan({
@@ -3419,6 +3425,7 @@ export const DirectAdmissionModal: React.FC<Props> = ({
                         paymentPlan: pOpt.id,
                       });
                       const isSelected = paymentPlan === pOpt.id;
+                      const isUnpaidCard = pOpt.id === "unpaid";
                       return (
                         <button
                           key={pOpt.id}
@@ -3429,7 +3436,9 @@ export const DirectAdmissionModal: React.FC<Props> = ({
                           }}
                           className={`px-3 py-2.5 rounded-xl border-2 text-left transition cursor-pointer ${
                             isSelected
-                              ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
+                              ? isUnpaidCard
+                                ? "bg-amber-600 text-white border-amber-600 shadow-sm"
+                                : "bg-emerald-600 text-white border-emerald-600 shadow-sm"
                               : "bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-indigo-400"
                           }`}
                         >
@@ -3437,11 +3446,11 @@ export const DirectAdmissionModal: React.FC<Props> = ({
                             <span className="text-[11px] font-black">{pOpt.title}</span>
                             {isSelected && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
                           </div>
-                          <span className={`block text-[10px] mt-0.5 ${isSelected ? "text-emerald-100" : "text-slate-500 dark:text-slate-400"}`}>
+                          <span className={`block text-[10px] mt-0.5 ${isSelected ? (isUnpaidCard ? "text-amber-100" : "text-emerald-100") : "text-slate-500 dark:text-slate-400"}`}>
                             {pOpt.sub}
                           </span>
                           <div className="mt-1.5 flex items-baseline justify-between gap-1">
-                            <span className={`text-[10px] font-bold ${isSelected ? "text-emerald-50" : "text-slate-500"}`}>
+                            <span className={`text-[10px] font-bold ${isSelected ? (isUnpaidCard ? "text-amber-50" : "text-emerald-50") : "text-slate-500"}`}>
                               Pay Now:
                             </span>
                             <span className="font-mono font-black text-sm tabular-nums">
@@ -3449,8 +3458,8 @@ export const DirectAdmissionModal: React.FC<Props> = ({
                             </span>
                           </div>
                           {calc.term2Balance > 0 && (
-                            <span className={`block text-[10px] font-bold mt-0.5 tabular-nums ${isSelected ? "text-amber-200" : "text-indigo-600 dark:text-indigo-400"}`}>
-                              Term 2 Balance: ₹{calc.term2Balance.toLocaleString("en-IN")}
+                            <span className={`block text-[10px] font-bold mt-0.5 tabular-nums ${isSelected ? (isUnpaidCard ? "text-white" : "text-amber-200") : "text-indigo-600 dark:text-indigo-400"}`}>
+                              {isUnpaidCard ? "Full Due:" : "Term 2 Balance:"} ₹{calc.term2Balance.toLocaleString("en-IN")}
                             </span>
                           )}
                         </button>
@@ -3621,7 +3630,7 @@ export const DirectAdmissionModal: React.FC<Props> = ({
                 <>
                   <Printer className="w-4 h-4" />
                   <span>
-                    {collectFeeNow && grossTotal > 0
+                    {collectFeeNow && paidNow > 0 && grossTotal > 0
                       ? "Save Admission & Print Form + Receipt"
                       : "Save Admission & Print Form"}
                   </span>

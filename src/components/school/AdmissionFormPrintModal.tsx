@@ -47,6 +47,8 @@ import {
 import { WhatsAppShareModal } from "./WhatsAppShareModal";
 import { sanitizeIndianPhoneInput } from "../../utils/schoolReferralSiblingEngine";
 import { canonicalizeFeeHeadKey } from "../../utils/feeTermScheduler";
+import { resolveEffectiveClassForAdmission } from "../../utils/schoolFeeChart2027";
+import { computeClassAdmissionOfferBreakdown } from "../../utils/admissionOfferUtils";
 
 export type AdmissionPrintMode = "classic_box_grid" | "combined" | "form_only" | "receipt_only";
 export type AdmissionSignatoryMode = "both" | "cashier_only" | "principal_only";
@@ -584,12 +586,19 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
   React.useEffect(() => {
     const onStdUpdated = (ev: Event) => {
       const detail = (ev as CustomEvent)?.detail;
-      if (!detail?.student?.id || !student?.id || detail.student.id === student.id) {
+      const targetId = detail?.student?.id || detail?.studentId || detail?.fee?.studentId;
+      if (!targetId || !student?.id || targetId === student.id) {
         setStudentRefreshTick((t) => t + 1);
       }
     };
     window.addEventListener("nsta:student-updated", onStdUpdated);
-    return () => window.removeEventListener("nsta:student-updated", onStdUpdated);
+    window.addEventListener("student-updated", onStdUpdated);
+    window.addEventListener("fee-updated", onStdUpdated);
+    return () => {
+      window.removeEventListener("nsta:student-updated", onStdUpdated);
+      window.removeEventListener("student-updated", onStdUpdated);
+      window.removeEventListener("fee-updated", onStdUpdated);
+    };
   }, [student?.id]);
 
   // Merge latest cached student data so post-admission store purchases & waivers render live immediately
@@ -604,34 +613,198 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
     }
   }, [student, school?.id, isOpen, studentRefreshTick]);
 
-  // Automatically resolve admission fee record if not explicitly passed
+  // Collect all cancelled / refunded receipt numbers & vouchers for this student (covers past refunds too)
+  const cancelledRcptInfo = useMemo(() => {
+    const nos = new Set<string>();
+    const voucherByReceipt = new Map<string, string>();
+    let admWasRefunded = Boolean((effectiveStudent as any)?.admissionReceiptCancelled);
+    let latestRefundVoucher =
+      String((effectiveStudent as any)?.admissionRefundVoucherNo || application?.admissionFeeDetails?.refundVoucherNo || "").trim();
+
+    const stId = effectiveStudent?.id || application?.enrolledStudentId;
+    if ((effectiveStudent as any)?.admissionReceiptCancelled && effectiveStudent?.admissionReceiptNo) {
+      nos.add(String(effectiveStudent.admissionReceiptNo).trim());
+      if (latestRefundVoucher) {
+        voucherByReceipt.set(String(effectiveStudent.admissionReceiptNo).trim(), latestRefundVoucher);
+      }
+    }
+    if (application?.admissionFeeDetails?.cancelled) {
+      admWasRefunded = true;
+      const appRcpt = String(application.admissionFeeDetails.receiptNo || "").trim();
+      if (appRcpt) {
+        nos.add(appRcpt);
+        if (application.admissionFeeDetails.refundVoucherNo) {
+          voucherByReceipt.set(appRcpt, String(application.admissionFeeDetails.refundVoucherNo).trim());
+        }
+      }
+    }
+
+    const schoolId = school?.id;
+    if (schoolId) {
+      try {
+        const localFees = getLocalFees(schoolId) || [];
+        localFees.forEach((f: any) => {
+          if (!f || (stId && f.studentId !== stId)) return;
+          const isCancelled = Boolean(f.cancelled || String(f.status || "").toUpperCase() === "CANCELLED");
+          if (!isCancelled) return;
+          [f.receiptNo, f.receiptNumber, f.payModeInfo?.number]
+            .map((x) => String(x || "").trim())
+            .filter(Boolean)
+            .forEach((n) => {
+              nos.add(n);
+              if (f.refundVoucherNo) voucherByReceipt.set(n, String(f.refundVoucherNo).trim());
+            });
+          if (f.refundVoucherNo && !latestRefundVoucher) {
+            latestRefundVoucher = String(f.refundVoucherNo).trim();
+          }
+          if (
+            f.feeType === "admission" ||
+            f.receiptCategory === "admission" ||
+            String(f.receiptNo || "").toUpperCase().startsWith("ADM-")
+          ) {
+            admWasRefunded = true;
+          }
+        });
+      } catch {}
+
+      try {
+        const rawVouchers = localStorage.getItem(`school_refund_vouchers_${schoolId}`);
+        if (rawVouchers) {
+          const parsedV = JSON.parse(rawVouchers);
+          if (Array.isArray(parsedV)) {
+            parsedV.forEach((v: any) => {
+              if (!v || (stId && v.studentId !== stId)) return;
+              const orig = String(v.originalReceiptNo || "").trim();
+              if (orig) {
+                nos.add(orig);
+                if (v.voucherNo) voucherByReceipt.set(orig, String(v.voucherNo).trim());
+                if (orig.toUpperCase().startsWith("ADM-") || orig === effectiveStudent?.admissionReceiptNo) {
+                  admWasRefunded = true;
+                }
+              }
+              if (v.voucherNo && !latestRefundVoucher) {
+                latestRefundVoucher = String(v.voucherNo).trim();
+              }
+            });
+          }
+        }
+      } catch {}
+    }
+
+    (effectiveStudent?.admissionBalanceHistory || []).forEach((h: any) => {
+      if (h?.cancelled && h.receiptNo) {
+        nos.add(String(h.receiptNo).trim());
+        if (h.refundVoucherNo) voucherByReceipt.set(String(h.receiptNo).trim(), String(h.refundVoucherNo).trim());
+      }
+    });
+    (effectiveStudent?.postAdmissionPurchases || []).forEach((p: any) => {
+      if (p?.cancelled) {
+        [p.receiptNo, p.linkedFeeReceiptNo]
+          .map((x) => String(x || "").trim())
+          .filter(Boolean)
+          .forEach((n) => {
+            nos.add(n);
+            if (p.refundVoucherNo) voucherByReceipt.set(n, String(p.refundVoucherNo).trim());
+          });
+      }
+    });
+
+    const isCancelledFee = (f?: any): boolean => {
+      if (!f) return false;
+      if (f.cancelled || String(f.status || "").toUpperCase() === "CANCELLED") return true;
+      const rcpts = [f.receiptNo, f.receiptNumber, f.payModeInfo?.number]
+        .map((x) => String(x || "").trim())
+        .filter(Boolean);
+      return rcpts.some((r) => nos.has(r));
+    };
+
+    return { nos, voucherByReceipt, admWasRefunded, latestRefundVoucher, isCancelledFee };
+  }, [school?.id, effectiveStudent, application, isOpen, studentRefreshTick]);
+
+  // Automatically resolve admission fee record if not explicitly passed (never return cancelled receipt as paid)
   const resolvedFee = useMemo<MonthlyFee>(() => {
-    if (feeRecord) return feeRecord;
+    const localFees = school?.id ? getLocalFees(school.id) || [] : [];
+    const stId = effectiveStudent?.id || application?.enrolledStudentId;
+    const admReceipt = effectiveStudent?.admissionReceiptNo || application?.admissionFeeDetails?.receiptNo;
+
+    const toCancelledFeeView = (baseFee: MonthlyFee): MonthlyFee => ({
+      ...baseFee,
+      status: "CANCELLED",
+      cancelled: true,
+      paid: false,
+      paidAmount: 0,
+      balanceDue: Math.max(0, Number(baseFee.amount || 0)),
+      refundVoucherNo:
+        (baseFee as any).refundVoucherNo ||
+        (baseFee.receiptNo ? cancelledRcptInfo.voucherByReceipt.get(baseFee.receiptNo) : undefined) ||
+        cancelledRcptInfo.latestRefundVoucher ||
+        undefined,
+      items: Array.isArray(baseFee.items)
+        ? baseFee.items.map((it) => ({ ...it, paid: 0 }))
+        : baseFee.items,
+    });
+
+    if (feeRecord) {
+      const localVersion = localFees.find(
+        (lf) =>
+          (feeRecord.receiptNo && lf.receiptNo === feeRecord.receiptNo) ||
+          ((feeRecord as any).id && (lf as any).id === (feeRecord as any).id)
+      );
+      const target = localVersion || feeRecord;
+      if (cancelledRcptInfo.isCancelledFee(target)) {
+        return toCancelledFeeView(target);
+      }
+      return target;
+    }
+
     if (school?.id) {
-      const localFees = getLocalFees(school.id);
-      const stId = effectiveStudent?.id || application?.enrolledStudentId;
-      const admReceipt = effectiveStudent?.admissionReceiptNo || application?.admissionFeeDetails?.receiptNo;
-      const found = localFees.find((f) => {
+      const admCandidates = localFees.filter((f) => {
         const isAdm = f.feeType === "admission" || f.receiptCategory === "admission";
         if (!isAdm) return false;
         if (admReceipt && f.receiptNo === admReceipt) return true;
         if (stId && f.studentId === stId) return true;
         return false;
       });
-      if (found) return found;
+      const activeAdm = admCandidates.find((f) => !cancelledRcptInfo.isCancelledFee(f));
+      if (activeAdm) return activeAdm;
+      const cancelledAdm = admCandidates[0];
+      if (cancelledAdm) return toCancelledFeeView(cancelledAdm);
     }
+
     if (application?.admissionFeeDetails) {
       const d = application.admissionFeeDetails;
-      const fallbackItems =
+      const appRcptCancelled =
+        Boolean(d.cancelled) ||
+        Boolean(d.receiptNo && cancelledRcptInfo.nos.has(String(d.receiptNo).trim())) ||
+        (cancelledRcptInfo.admWasRefunded && Number(effectiveStudent?.admissionPaidAmount || 0) === 0);
+
+      const rawItems =
         d.items && d.items.length > 0
           ? d.items
           : [
-              d.admissionFee > 0 && { id: "1", slNo: 1, description: "Admission Fee (प्रवेश शुल्क)", due: d.admissionFee, con: 0, paid: d.admissionFee },
-              d.registrationFee > 0 && { id: "2", slNo: 2, description: "Registration & Form Fee (फॉर्म शुल्क)", due: d.registrationFee, con: 0, paid: d.registrationFee },
-              d.developmentFee > 0 && { id: "3", slNo: 3, description: "Annual / Development Charges", due: d.developmentFee, con: 0, paid: d.developmentFee },
-              d.idKitFee > 0 && { id: "4", slNo: 4, description: "Student Kit: Diary, I-Card, Tie-Belt & Folder (किट)", due: d.idKitFee, con: 0, paid: d.idKitFee },
-              d.examFund > 0 && { id: "5", slNo: 5, description: "Exam & Activity Charges", due: d.examFund, con: 0, paid: d.examFund },
+              d.admissionFee > 0 && { id: "1", slNo: 1, description: "Admission Fee (प्रवेश शुल्क)", due: d.admissionFee, con: 0, paid: 0 },
+              d.registrationFee > 0 && { id: "2", slNo: 2, description: "Registration & Form Fee (फॉर्म शुल्क)", due: d.registrationFee, con: 0, paid: 0 },
+              d.developmentFee > 0 && { id: "3", slNo: 3, description: "Annual / Development Charges", due: d.developmentFee, con: 0, paid: 0 },
+              d.idKitFee > 0 && { id: "4", slNo: 4, description: "Student Kit: Diary, I-Card, Tie-Belt & Folder (किट)", due: d.idKitFee, con: 0, paid: 0 },
+              d.examFund > 0 && { id: "5", slNo: 5, description: "Exam & Activity Charges", due: d.examFund, con: 0, paid: 0 },
             ].filter(Boolean) as any[];
+
+      let remAlloc = appRcptCancelled ? 0 : Math.max(0, Number(d.paidAmount || 0));
+      const computedItems = rawItems.map((it) => {
+        const netItem = Math.max(0, Number(it.due || 0) - Number(it.con || 0));
+        const itemPaid = appRcptCancelled
+          ? 0
+          : d.items && d.items.length > 0
+          ? Math.max(0, Number(it.paid || 0))
+          : Math.min(netItem, remAlloc);
+        if (!(d.items && d.items.length > 0) && !appRcptCancelled) {
+          remAlloc = Math.max(0, remAlloc - itemPaid);
+        }
+        return { ...it, paid: itemPaid };
+      });
+
+      const effectivePaidAmt = appRcptCancelled ? 0 : Number(d.paidAmount || 0);
+      const effectiveBalAmt = appRcptCancelled ? Number(d.totalPayable || 0) : Number(d.balanceDue ?? Math.max(0, Number(d.totalPayable || 0) - effectivePaidAmt));
 
       return {
         schoolId: school.id,
@@ -642,31 +815,78 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
         classId: effectiveStudent?.classId || application.classId || "",
         month: (d.paidDate || application.appliedAt || new Date().toISOString()).slice(0, 7),
         amount: d.totalPayable,
-        paid: d.paidAmount >= d.totalPayable,
+        paid: !appRcptCancelled && effectivePaidAmt > 0 && effectiveBalAmt <= 0,
+        ...(appRcptCancelled ? { status: "CANCELLED" as const, cancelled: true } : {}),
         paidDate: d.paidDate || application.reviewedAt || application.appliedAt,
         receiptNo: d.receiptNo || "ADM-RCPT",
-        paidAmount: d.paidAmount,
-        balanceDue: d.balanceDue,
+        paidAmount: effectivePaidAmt,
+        balanceDue: effectiveBalAmt,
         concession: d.concession || 0,
         feeType: "admission",
         receiptCategory: "admission",
+        paymentPlan: appRcptCancelled ? "unpaid" : d.paymentPlan,
         payModeInfo: {
           payMode: d.paymentMode || "Cash",
           date: d.paidDate ? new Date(d.paidDate).toLocaleDateString("en-GB") : new Date().toLocaleDateString("en-GB"),
           bank: "School Counter",
           number: "-",
         },
-        items: fallbackItems,
+        items: computedItems,
       };
     }
 
-    // Default authentic Admission Fee structure so combined Form + Receipt is always complete
-    const tuitionVal = Number(effectiveStudent?.monthlyFee ?? application?.monthlyFee ?? 1000) || 1000;
-    const admPart = tuitionVal >= 2500 ? 3000 : 1500;
-    const regPart = 500;
-    const idPart = 300;
-    const totalAdmissionBill = admPart + regPart + idPart + tuitionVal;
-    const generatedReceiptNo = effectiveStudent?.admissionReceiptNo || `ADM-${(sessionName || "2026-27").replace(/\D/g, "").slice(0, 4)}-${effectiveStudent?.admissionNo || application?.applicationNo || String(Math.floor(10000 + Math.random() * 90000))}`;
+    // No active admission receipt found (e.g., ₹0 Unpaid admission, Quick Add, or legacy student with missing doc):
+    // Build the authentic UNPAID class fee structure (NEVER mark paid: true without an active fee record)
+    const allClasses = school?.id ? getLocalClasses(school.id) || [] : [];
+    const matchedClsRaw =
+      allClasses.find((c) => effectiveStudent?.classId && c.id === effectiveStudent.classId) ||
+      allClasses.find(
+        (c) =>
+          (className || effectiveStudent?.className) &&
+          (c.name || "").trim().toLowerCase() === String(className || effectiveStudent?.className || "").trim().toLowerCase()
+      ) ||
+      null;
+    const effectiveCls = matchedClsRaw ? resolveEffectiveClassForAdmission(matchedClsRaw, school) : null;
+    const offerBreakdown = effectiveCls
+      ? computeClassAdmissionOfferBreakdown(effectiveCls, null, { excludeTuition: false })
+      : null;
+
+    let unpaidItems: any[] = [];
+    if (offerBreakdown && offerBreakdown.items.length > 0) {
+      unpaidItems = offerBreakdown.items.map((wItem, idx) => {
+        const hk = canonicalizeFeeHeadKey(wItem.key === "tuitionFee" ? "tuition_first_month" : wItem.key || wItem.label);
+        const amt =
+          hk === "tuition_first_month" && Number(effectiveStudent?.monthlyFee || 0) > 0
+            ? Math.round(Number(effectiveStudent?.monthlyFee))
+            : Math.round(Number(wItem.finalAmount || wItem.originalAmount || 0));
+        return {
+          id: String(idx + 1),
+          slNo: idx + 1,
+          headKey: hk,
+          description: wItem.label,
+          due: Math.max(0, amt),
+          con: 0,
+          paid: 0,
+        };
+      }).filter((it) => it.due > 0);
+    }
+
+    if (unpaidItems.length === 0) {
+      const tuitionVal = Number(effectiveStudent?.monthlyFee ?? application?.monthlyFee ?? effectiveCls?.defaultFee ?? 1000) || 1000;
+      const fs = effectiveCls?.feeStructure;
+      const admPart = Number(fs?.admissionFee ?? (tuitionVal >= 2500 ? 3000 : 1500));
+      const regPart = Number(fs?.registrationFee ?? 500);
+      const idPart = Number(fs?.idCardCharge ?? 300);
+      unpaidItems = [
+        admPart > 0 && { id: "1", slNo: 1, headKey: "admission", description: "Admission Fee (प्रवेश शुल्क)", due: admPart, con: 0, paid: 0 },
+        regPart > 0 && { id: "2", slNo: 2, headKey: "registration", description: "Registration & Form Fee (फॉर्म शुल्क)", due: regPart, con: 0, paid: 0 },
+        idPart > 0 && { id: "3", slNo: 3, headKey: "kit", description: "Student Kit: Diary, I-Card, Tie-Belt & Folder (किट)", due: idPart, con: 0, paid: 0 },
+        tuitionVal > 0 && { id: "4", slNo: 4, headKey: "tuition_first_month", description: "1st Month Tuition Fee (प्रथम माह शुल्क)", due: tuitionVal, con: 0, paid: 0 },
+      ].filter(Boolean) as any[];
+    }
+
+    const totalAdmissionBill = unpaidItems.reduce((s, it) => s + Number(it.due || 0), 0);
+    const hasAdmCancel = cancelledRcptInfo.admWasRefunded;
 
     return {
       schoolId: school?.id || "school_campus",
@@ -677,28 +897,25 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
       classId: effectiveStudent?.classId || application?.classId || "",
       month: new Date().toISOString().slice(0, 7),
       amount: totalAdmissionBill,
-      paid: true,
+      paid: false,
+      ...(hasAdmCancel ? { status: "CANCELLED" as const, cancelled: true, refundVoucherNo: cancelledRcptInfo.latestRefundVoucher || undefined } : {}),
       paidDate: effectiveStudent?.joinDate || application?.appliedAt || new Date().toISOString(),
-      receiptNo: generatedReceiptNo,
-      paidAmount: totalAdmissionBill,
-      balanceDue: 0,
+      receiptNo: effectiveStudent?.admissionReceiptNo || "UNPAID-DUE",
+      paidAmount: 0,
+      balanceDue: totalAdmissionBill,
       concession: 0,
       feeType: "admission",
       receiptCategory: "admission",
+      paymentPlan: effectiveStudent?.admissionPaymentPlan || "unpaid",
       payModeInfo: {
-        payMode: "Cash",
+        payMode: "Pending",
         date: new Date().toLocaleDateString("en-GB"),
         bank: "School Counter",
         number: "-",
       },
-      items: [
-        { id: "1", slNo: 1, description: "Admission Fee (प्रवेश शुल्क)", due: admPart, con: 0, paid: admPart },
-        { id: "2", slNo: 2, description: "Registration & Form Fee (फॉर्म शुल्क)", due: regPart, con: 0, paid: regPart },
-        { id: "3", slNo: 3, description: "Student Kit: Diary, I-Card, Tie-Belt & Folder (किट)", due: idPart, con: 0, paid: idPart },
-        { id: "4", slNo: 4, description: "1st Month Tuition Fee (प्रथम माह शुल्क)", due: tuitionVal, con: 0, paid: tuitionVal },
-      ],
+      items: unpaidItems,
     };
-  }, [feeRecord, school?.id, effectiveStudent, application, sessionName, studentRefreshTick]);
+  }, [feeRecord, school, effectiveStudent, application, sessionName, className, studentRefreshTick, cancelledRcptInfo]);
 
   const [mode, setMode] = useState<AdmissionPrintMode>(() => {
     if (initialMode && initialMode !== "classic_box_grid") return initialMode;
@@ -1110,7 +1327,11 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
   const dispEmergencyPhone = maskSensitiveData ? maskSensitive2Chars(emergencyPhone, true) : emergencyPhone;
   const dispGuardianName = maskSensitiveData ? maskSensitive2Chars(guardianName, true) : guardianName;
 
-  // Fee Calculations + Live Date-Wise Settlement Merger
+  const isResolvedCancelled = Boolean(
+    (resolvedFee as any)?.cancelled ||
+      String((resolvedFee as any)?.status || "").toUpperCase() === "CANCELLED" ||
+      cancelledRcptInfo.isCancelledFee(resolvedFee)
+  );
   const feeItems = resolvedFee?.items && resolvedFee.items.length > 0
     ? resolvedFee.items
     : resolvedFee
@@ -1123,14 +1344,14 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
             : "Admission & Enrollment Fee (प्रवेश शुल्क)",
         due: resolvedFee.amount || 0,
         con: resolvedFee.concession || 0,
-        paid: resolvedFee.paidAmount ?? resolvedFee.amount ?? 0,
+        paid: isResolvedCancelled ? 0 : (resolvedFee.paidAmount ?? 0),
       }]
     : [];
   const totalDue = feeItems.reduce((s, i) => s + Number(i.due || 0), 0);
   const totalCon = Number(resolvedFee?.concession || feeItems.reduce((s, i) => s + Number(i.con || 0), 0));
   const netPayable = Math.max(0, totalDue - totalCon);
-  const totalPaid = resolvedFee ? Number(resolvedFee.paidAmount ?? resolvedFee.amount ?? netPayable) : 0;
-  const balanceDue = resolvedFee ? Math.max(0, resolvedFee.balanceDue ?? (netPayable - totalPaid)) : 0;
+  const totalPaid = isResolvedCancelled ? 0 : (resolvedFee ? Math.max(0, Number(resolvedFee.paidAmount ?? 0)) : 0);
+  const balanceDue = resolvedFee ? Math.max(0, resolvedFee.balanceDue ?? (netPayable - totalPaid)) : netPayable;
 
   const waivedEntries = Object.entries(effectiveStudent?.waivedFeeHeads || {})
     .filter(([, w]) => Number(w?.waivedAmount || 0) > 0)
@@ -1168,9 +1389,13 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
     totalCon,
     allWaivedRows.reduce((s, r) => s + Number(r.waivedAmount || 0), 0)
   );
-  const postPurchases = [...(effectiveStudent?.postAdmissionPurchases || [])].sort(
-    (a, b) => String(a.date || "").localeCompare(String(b.date || ""))
-  );
+  const postPurchases = [...(effectiveStudent?.postAdmissionPurchases || [])]
+    .filter((p: any) => {
+      if (!p || p.cancelled) return false;
+      const pNos = [p.receiptNo, p.linkedFeeReceiptNo].map((x) => String(x || "").trim()).filter(Boolean);
+      return !pNos.some((n) => cancelledRcptInfo.nos.has(n));
+    })
+    .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
   const postPurchasesPaidSum = postPurchases.reduce((s, p) => s + Number(p.totalPaid || 0), 0);
   const postPurchasesDiscSum = postPurchases.reduce((s, p) => s + Number(p.totalDiscount || 0), 0);
 
@@ -1225,7 +1450,8 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
         const syncFees = (getLocalFees(school.id) || []).filter(
           (f) =>
             f.studentId === targetStId &&
-            (f.feeType === "store_fee_sync" || f.receiptCategory === "store_fee_sync")
+            (f.feeType === "store_fee_sync" || f.receiptCategory === "store_fee_sync") &&
+            !cancelledRcptInfo.isCancelledFee(f)
         );
         syncFees.forEach((sf) => {
           const sfDate = formatDtShort(sf.payModeInfo?.date || sf.paidDate);
@@ -1254,9 +1480,9 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
       } catch {}
     }
 
-    // Allocate initial totalPaid FIFO when item.paid is missing on older saved fees
-    const hasExplicitItemPaid = feeItems.some((it) => it.paid !== undefined);
-    let remInitPaid = totalPaid;
+    // Allocate initial totalPaid FIFO when item.paid is missing on older saved fees (always 0 if cancelled)
+    const hasExplicitItemPaid = !isResolvedCancelled && feeItems.some((it) => it.paid !== undefined);
+    let remInitPaid = isResolvedCancelled ? 0 : totalPaid;
 
     const usedHeadKeys = new Set<string>();
     const rows = feeItems.map((item, idx) => {
@@ -1266,7 +1492,9 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
       const initCon = Number(item.con || 0);
       const initNet = Math.max(0, dVal - initCon);
       let initPaid = 0;
-      if (hasExplicitItemPaid) {
+      if (isResolvedCancelled || totalPaid <= 0) {
+        initPaid = 0;
+      } else if (hasExplicitItemPaid) {
         initPaid = Math.max(0, Number(item.paid || 0));
       } else {
         initPaid = Math.min(initNet, Math.max(0, remInitPaid));
@@ -1274,13 +1502,19 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
       }
 
       const subList = hk ? subEventsByHead.get(hk) || [] : [];
-      const settledRec = hk ? effectiveStudent?.settledFeeHeads?.[hk] : undefined;
+      const rawSettledRec = hk ? effectiveStudent?.settledFeeHeads?.[hk] : undefined;
+      const settledRecCancelled = Boolean(
+        rawSettledRec &&
+          ((rawSettledRec.receiptNo && cancelledRcptInfo.nos.has(String(rawSettledRec.receiptNo).trim())) ||
+            ((isResolvedCancelled || cancelledRcptInfo.admWasRefunded) && !rawSettledRec.receiptNo))
+      );
+      const settledRec = settledRecCancelled ? undefined : rawSettledRec;
       const waivedRec = hk ? effectiveStudent?.waivedFeeHeads?.[hk] : undefined;
 
       const subPaidSum = subList.reduce((s, e) => s + e.paid, 0);
       const subDiscSum = subList.reduce((s, e) => s + e.disc, 0);
 
-      // Combine initial + subsequent (or settledRec.totalPaid if it's larger and no postPurchases captured it)
+      // Combine initial + subsequent (or settledRec.totalPaid only when NOT from a cancelled/refunded receipt)
       const combinedPaid =
         subPaidSum > 0
           ? initPaid + subPaidSum
@@ -1316,7 +1550,9 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
       }
 
       const statusLabel: "PAID" | "PARTIAL" | "WAIVED" | "PENDING" =
-        rowBalance === 0
+        dVal === 0 && finalPaid === 0 && combinedCon === 0
+          ? "PENDING"
+          : rowBalance === 0
           ? finalPaid === 0 && combinedCon > 0
             ? "WAIVED"
             : "PAID"
@@ -1377,6 +1613,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
   }, [
     feeItems,
     resolvedFee,
+    isResolvedCancelled,
     totalPaid,
     totalCon,
     effectiveStudent,
@@ -1386,6 +1623,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
     sessLabel,
     admNo,
     admDateRaw,
+    cancelledRcptInfo,
   ]);
 
   const paidWords = numberToIndianWords(liveReceiptData.livePaid);
@@ -1918,11 +2156,15 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                 </thead>
                 <tbody>
                   <tr>
-                    <td class="val">₹${(feeItems.find(i => /admission/i.test(i.description))?.due || 0).toLocaleString("en-IN")}</td>
-                    <td class="val">₹${(feeItems.find(i => /registration|form/i.test(i.description))?.due || 0).toLocaleString("en-IN")}</td>
+                    <td class="val">₹${(feeItems.find(i => /admission/i.test(i.description))?.due || 0).toLocaleString("en-IN")} ${(() => { const r = liveReceiptData.rows.find(x => /admission/i.test(x.description)); return r ? `<span style="font-size:6.2pt;font-weight:900;color:${r.statusLabel === "PAID" ? "#15803d" : r.statusLabel === "WAIVED" ? "#b45309" : "#dc2626"};">(${r.statusLabel})</span>` : ""; })()}</td>
+                    <td class="val">₹${(feeItems.find(i => /registration|form/i.test(i.description))?.due || 0).toLocaleString("en-IN")} ${(() => { const r = liveReceiptData.rows.find(x => /registration|form/i.test(x.description)); return r ? `<span style="font-size:6.2pt;font-weight:900;color:${r.statusLabel === "PAID" ? "#15803d" : r.statusLabel === "WAIVED" ? "#b45309" : "#dc2626"};">(${r.statusLabel})</span>` : ""; })()}</td>
                     <td class="val">₹${Number(monthlyFee || 0).toLocaleString("en-IN")} / mo</td>
-                    <td class="val" style="font-weight:900;color:${liveReceiptData.livePaid > 0 ? "#166534" : "#92400e"};">
-                      ${liveReceiptData.livePaid > 0 ? `₹${liveReceiptData.livePaid.toLocaleString("en-IN")} (${resolvedFee?.payModeInfo?.payMode || "Cash"}) • Rcpt #${resolvedFee?.receiptNo || "ADM-01"}${liveReceiptData.liveBalance > 0 ? ` • Due ₹${liveReceiptData.liveBalance.toLocaleString("en-IN")}` : ""}` : "Pending at Counter"}
+                    <td class="val" style="font-weight:900;color:${liveReceiptData.livePaid > 0 ? "#166534" : "#dc2626"};">
+                      ${liveReceiptData.livePaid > 0
+                        ? `₹${liveReceiptData.livePaid.toLocaleString("en-IN")} (${resolvedFee?.payModeInfo?.payMode || "Cash"}) • Rcpt #${resolvedFee?.receiptNo || "ADM-01"}${liveReceiptData.liveBalance > 0 ? ` • Due ₹${liveReceiptData.liveBalance.toLocaleString("en-IN")}` : ""}`
+                        : isResolvedCancelled || cancelledRcptInfo.admWasRefunded
+                        ? `REFUNDED • UNPAID${cancelledRcptInfo.latestRefundVoucher ? ` (${cancelledRcptInfo.latestRefundVoucher})` : ""} • Due ₹${liveReceiptData.liveBalance.toLocaleString("en-IN")}`
+                        : `UNPAID (₹0 Paid) • Due ₹${liveReceiptData.liveBalance.toLocaleString("en-IN")}`}
                     </td>
                   </tr>
                   ${
@@ -2083,6 +2325,10 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
         ? `<span style="display:inline-block;padding:0.8mm 2.5mm;border-radius:3px;background:#16a34a;color:#ffffff;font-weight:900;font-size:7.4pt;">✓ FULL PAID${postPurchases.length > 0 ? " (UPDATED)" : ""}</span>`
         : isPartialRcpt
         ? `<span style="display:inline-block;padding:0.8mm 2.5mm;border-radius:3px;background:#1d4ed8;color:#ffffff;font-weight:900;font-size:7.4pt;">${isRegOnlyPlan ? "✓ SEAT RESERVED • KIT/BAL SEPARATE" : "✓ PARTIAL PAID • BALANCE SEPARATE"}</span>`
+        : isResolvedCancelled || cancelledRcptInfo.admWasRefunded
+        ? `<span style="display:inline-block;padding:0.8mm 2.5mm;border-radius:3px;background:#dc2626;color:#ffffff;font-weight:900;font-size:7.4pt;">↩ REFUNDED • UNPAID (DUE)${cancelledRcptInfo.latestRefundVoucher ? ` • ${escapeHtml(cancelledRcptInfo.latestRefundVoucher)}` : ""}</span>`
+        : liveBalance > 0
+        ? `<span style="display:inline-block;padding:0.8mm 2.5mm;border-radius:3px;background:#b45309;color:#ffffff;font-weight:900;font-size:7.4pt;">⏳ UNPAID (₹0 PAID) • PAYMENT DUE</span>`
         : `<span style="display:inline-block;padding:0.8mm 2.5mm;border-radius:3px;background:#475569;color:#ffffff;font-weight:900;font-size:7.4pt;">SCHEDULED ADMISSION</span>`;
 
       const receiptItemsHtml = liveReceiptData.rows.length > 0

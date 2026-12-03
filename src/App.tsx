@@ -201,6 +201,12 @@ const NotificationPermissionGate = lazyOptionalOverlay(
   () => import('./components/NotificationPermissionGate').then(m => ({ default: m.NotificationPermissionGate || (m as any).default })),
   'NotificationPermissionGate'
 );
+const InAppNotificationBanner = lazyOptionalOverlay(
+  () => import('./components/school/InAppNotificationBanner').then(m => ({ default: m.InAppNotificationBanner || (m as any).default })),
+  'InAppNotificationBanner'
+);
+
+const COLD_BOOT_VIDEO_SESSION_KEY = 'nst_cold_boot_video_played_v1';
 
 import { PublicWebsiteTopBar, type WebsiteTopNavSection } from './components/school/PublicWebsiteTopBar';
 
@@ -498,17 +504,25 @@ export function App() {
   const [showBootSplash, setShowBootSplash] = useState<boolean>(() => {
     try {
       if ((window as any)?.LifeMakerAndroid?.wasNativeBootSplashPlayed?.()) {
+        sessionStorage.setItem(COLD_BOOT_VIDEO_SESSION_KEY, '1');
+        return false;
+      }
+      if (sessionStorage.getItem(COLD_BOOT_VIDEO_SESSION_KEY) === '1') {
         return false;
       }
     } catch {}
     const b = resolveActiveSchoolBrand();
-    return Boolean(
+    const hasInitialBoot = Boolean(
       selectLaunchBootVideo({
         schoolId: b.schoolId,
         firstVideoUrl: b.loadingVideoUrl,
         repeatVideoUrl: b.loadingRepeatVideoUrl,
       }).url
     );
+    if (hasInitialBoot) {
+      try { sessionStorage.setItem(COLD_BOOT_VIDEO_SESSION_KEY, '1'); } catch {}
+    }
+    return hasInitialBoot;
   });
   const bootVideoSlotRef = useRef<'first' | 'repeat' | 'none'>(
     (() => {
@@ -529,6 +543,7 @@ export function App() {
       }
     })()
   );
+  const bootSplashTriggeredRef = useRef<boolean>(showBootSplash);
   const [bootSplashSchoolOverride, setBootSplashSchoolOverride] = useState<SchoolEntity | null>(null);
   const [homeRevealActive, setHomeRevealActive] = useState<boolean>(false);
 
@@ -1012,7 +1027,21 @@ export function App() {
       firstVideoUrl: activeFirstVideoUrl,
       repeatVideoUrl: activeRepeatVideoUrl,
     });
-    if (chosenBoot.url && !bootVideoCompletedRef.current && !showBootSplash) {
+    let alreadyPlayedSession = false;
+    try {
+      alreadyPlayedSession =
+        sessionStorage.getItem(COLD_BOOT_VIDEO_SESSION_KEY) === '1' ||
+        Boolean((window as any)?.LifeMakerAndroid?.wasNativeBootSplashPlayed?.());
+    } catch {}
+    if (
+      chosenBoot.url &&
+      !bootVideoCompletedRef.current &&
+      !bootSplashTriggeredRef.current &&
+      !alreadyPlayedSession &&
+      !showBootSplash
+    ) {
+      bootSplashTriggeredRef.current = true;
+      try { sessionStorage.setItem(COLD_BOOT_VIDEO_SESSION_KEY, '1'); } catch {}
       bootVideoSlotRef.current = chosenBoot.slot;
       setBootVideoUrl(chosenBoot.url);
       setShowBootSplash(true);
@@ -1069,81 +1098,6 @@ export function App() {
   }, [activePublicSchool, routePath, urlSchoolParam, isDomainLocked]);
 
   const triggerSplash = (_mode?: 'boot' | 'to_app' | 'to_website') => {};
-
-  const showBootSplashRef = useRef(showBootSplash);
-  useEffect(() => {
-    showBootSplashRef.current = showBootSplash;
-  }, [showBootSplash]);
-
-  // Play the 2nd (repeat) video whenever user leaves/goes back out of the app and returns
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    let hiddenAt = 0;
-    let lastFilePickerClickAt = 0;
-
-    const handleCaptureClick = (ev: MouseEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (!target) return;
-      if (
-        target.matches('input[type="file"]') ||
-        Boolean(target.closest('label')?.querySelector('input[type="file"]'))
-      ) {
-        lastFilePickerClickAt = Date.now();
-      }
-    };
-
-    const triggerRepeatBootVideo = () => {
-      if (showBootSplashRef.current) return;
-      if (Date.now() - lastFilePickerClickAt < 60000) return;
-      const cfg = activePublicSchool?.websiteConfig;
-      const enabled = cfg?.loadingScreenVideoEnabled !== false;
-      const isViewingPublicWebsite = !user || showPublicWebsite || routePath === '/admission';
-      const brandNow = resolveActiveSchoolBrand({
-        schoolId: isViewingPublicWebsite ? activePublicSchool?.id : (user?.schoolId || activePublicSchool?.id),
-        loadingVideoUrl: enabled ? String(cfg?.loadingScreenVideoUrl || '').trim() : '',
-        loadingRepeatVideoUrl: enabled ? String(cfg?.loadingScreenRepeatVideoUrl || '').trim() : '',
-      });
-      const repeatPick = selectLaunchBootVideo({
-        schoolId: brandNow.schoolId,
-        firstVideoUrl: brandNow.loadingVideoUrl,
-        repeatVideoUrl: brandNow.loadingRepeatVideoUrl,
-        forceRepeat: true,
-      });
-      if (!repeatPick.url) return;
-      bootVideoCompletedRef.current = false;
-      bootVideoSlotRef.current = repeatPick.slot;
-      setBootSplashSchoolOverride(isViewingPublicWebsite ? activePublicSchool : null);
-      setBootVideoUrl(repeatPick.url);
-      setShowBootSplash(true);
-    };
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        hiddenAt = Date.now();
-      } else if (document.visibilityState === 'visible') {
-        const awayMs = hiddenAt > 0 ? Date.now() - hiddenAt : 0;
-        hiddenAt = 0;
-        if (awayMs >= 1500) {
-          triggerRepeatBootVideo();
-        }
-      }
-    };
-
-    const handlePageShow = (ev: PageTransitionEvent) => {
-      if (ev.persisted) {
-        triggerRepeatBootVideo();
-      }
-    };
-
-    document.addEventListener('click', handleCaptureClick, true);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('pageshow', handlePageShow);
-    return () => {
-      document.removeEventListener('click', handleCaptureClick, true);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('pageshow', handlePageShow);
-    };
-  }, [user?.schoolId, activePublicSchool]);
 
   useEffect(() => {
     const onQuotaExceeded = () => setGmpQuotaExceeded(true);
@@ -1709,9 +1663,11 @@ export function App() {
     let unsubUserNotifs: any = null;
 
     let activeStudentId = '';
+    let activeTeacherId = '';
     let activeSchoolId = '';
     try {
       activeSchoolId = localStorage.getItem('nst_active_school_id') || '';
+      activeTeacherId = localStorage.getItem('nst_active_teacher_id') || '';
       const stRaw = localStorage.getItem('nst_active_student') || localStorage.getItem('nst_cached_student');
       if (stRaw) {
         const parsed = JSON.parse(stRaw);
@@ -1720,7 +1676,7 @@ export function App() {
       }
     } catch {}
 
-    const uid = user?.uid || user?.id || activeStudentId;
+    const uid = user?.uid || user?.id || activeStudentId || activeTeacherId;
 
     import('./components/NotificationManager')
       .then(({
@@ -1748,10 +1704,15 @@ export function App() {
             },
             {
               studentId: activeStudentId || undefined,
+              teacherId: activeTeacherId || undefined,
               schoolId: activeSchoolId || undefined,
             }
           );
-          void syncNativeAndroidIdentity(uid);
+          void syncNativeAndroidIdentity({
+            userId: uid,
+            schoolId: activeSchoolId || undefined,
+            extraIds: activeTeacherId ? [activeTeacherId] : undefined,
+          });
         }
 
         (window as any).__onLifeMakerNativeFcmToken = (token: string) => {
@@ -1802,42 +1763,75 @@ export function App() {
       }
     } catch {}
 
+    const handleInPlacePushNavigation = (data: any, options?: { skipVoice?: boolean }) => {
+      if (!data) return;
+      setShowBootSplash(false);
+      bootVideoCompletedRef.current = true;
+      bootSplashTriggeredRef.current = true;
+      if (user) {
+        setShowPublicWebsite(false);
+      }
+      if (typeof data.url === 'string' && data.url.trim()) {
+        try {
+          const parsedUrl = new URL(data.url, window.location.origin);
+          if (parsedUrl.origin === window.location.origin) {
+            const cleanNext = `${parsedUrl.pathname}${parsedUrl.search}${parsedUrl.hash}`;
+            if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== cleanNext) {
+              window.history.replaceState(window.history.state, '', cleanNext);
+            }
+          }
+        } catch {}
+      }
+      if (options?.skipVoice) return;
+      const suppressVoice =
+        data.voiceSpeak === false ||
+        data.voiceSpeak === '0' ||
+        String(data.voiceSpeak || '').toLowerCase() === 'false' ||
+        String(data.threadType || '').toUpperCase() === 'TEACHER_CHAT' ||
+        String(data.threadType || '').toUpperCase() === 'STUDENT_CHAT' ||
+        String(data.notifType || '').toUpperCase() === 'TEACHER_CHAT' ||
+        String(data.notifType || '').toUpperCase() === 'STUDENT_CHAT' ||
+        String(data.url || '').includes('subTab=teacher') ||
+        String(data.url || '').includes('subTab=friend');
+      if (!suppressVoice && (data.title || data.body)) {
+        Promise.all([
+          import('./utils/voiceNotifyEngine'),
+          import('./utils/schoolCallerId'),
+        ]).then(([{ speakNotification }, { formatPrivacySafeFeeNotification }]) => {
+          const safeFee = formatPrivacySafeFeeNotification({
+            type: data.notifType,
+            title: data.title,
+            body: data.body,
+          });
+          speakNotification(safeFee.title || 'स्कूल सूचना', safeFee.body || '', {
+            dedupeKey: data.id || `tap_${safeFee.title || ''}_${safeFee.body || ''}`,
+          });
+        }).catch(() => {});
+      }
+    };
+
     const onSwNavigate = (event: MessageEvent) => {
       const data = event?.data;
       if (data?.type === 'SCHOOL_PUSH_NAVIGATE') {
-        if (user) {
-          setShowPublicWebsite(false);
-        }
-        const suppressVoice =
-          data.voiceSpeak === false ||
-          data.voiceSpeak === '0' ||
-          String(data.voiceSpeak || '').toLowerCase() === 'false' ||
-          String(data.threadType || '').toUpperCase() === 'TEACHER_CHAT' ||
-          String(data.threadType || '').toUpperCase() === 'STUDENT_CHAT' ||
-          String(data.notifType || '').toUpperCase() === 'TEACHER_CHAT' ||
-          String(data.notifType || '').toUpperCase() === 'STUDENT_CHAT' ||
-          String(data.url || '').includes('subTab=teacher') ||
-          String(data.url || '').includes('subTab=friend');
-        if (!suppressVoice && (data.title || data.body)) {
-          Promise.all([
-            import('./utils/voiceNotifyEngine'),
-            import('./utils/schoolCallerId'),
-          ]).then(([{ speakNotification }, { formatPrivacySafeFeeNotification }]) => {
-            const safeFee = formatPrivacySafeFeeNotification({
-              type: data.notifType,
-              title: data.title,
-              body: data.body,
-            });
-            speakNotification(safeFee.title || 'स्कूल सूचना', safeFee.body || '', {
-              dedupeKey: data.id || `tap_${safeFee.title || ''}_${safeFee.body || ''}`,
-            });
-          }).catch(() => {});
-        }
+        handleInPlacePushNavigation(data);
       }
     };
+    const onAndroidPushNavigate = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      if (!detail) return;
+      handleInPlacePushNavigation(detail);
+    };
+    const onBannerPushNavigate = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      if (!detail) return;
+      handleInPlacePushNavigation(detail, { skipVoice: true });
+    };
+
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('message', onSwNavigate);
     }
+    window.addEventListener('android-push-navigate', onAndroidPushNavigate);
+    window.addEventListener('school-push-navigate', onBannerPushNavigate);
 
     return () => {
       cancelled = true;
@@ -1846,6 +1840,8 @@ export function App() {
       if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', onSwNavigate);
       }
+      window.removeEventListener('android-push-navigate', onAndroidPushNavigate);
+      window.removeEventListener('school-push-navigate', onBannerPushNavigate);
     };
   }, [user?.uid, user?.id, schoolIdentityRev]);
 
@@ -2063,11 +2059,15 @@ export function App() {
         schoolTagline={splashSchool?.tagline || splashSchool?.websiteConfig?.heroSubheadline}
         developerName={splashSchool?.apkDeveloperName || ''}
         onVideoStarted={() => {
+          bootSplashTriggeredRef.current = true;
+          try { sessionStorage.setItem(COLD_BOOT_VIDEO_SESSION_KEY, '1'); } catch {}
           if (hasVideo) markFirstBootVideoSeen(activeSid);
         }}
         onComplete={() => {
           if (hasVideo) markFirstBootVideoSeen(activeSid);
           bootVideoCompletedRef.current = true;
+          bootSplashTriggeredRef.current = true;
+          try { sessionStorage.setItem(COLD_BOOT_VIDEO_SESSION_KEY, '1'); } catch {}
           setBootSplashSchoolOverride(null);
           setShowBootSplash(false);
           setHomeRevealActive(true);
@@ -2342,6 +2342,7 @@ export function App() {
               schoolName={activePublicSchool?.name}
               schoolLogoUrl={activePublicSchool?.logoUrl}
             />
+            <InAppNotificationBanner />
           </Suspense>
         </ErrorBoundary>
       </div>
@@ -2429,6 +2430,7 @@ export function App() {
           />
           <NotificationPrompt userId={user?.uid || user?.id || ''} />
           <NotificationPermissionGate userId={user?.uid || user?.id || ''} />
+          <InAppNotificationBanner />
         </Suspense>
       </ErrorBoundary>
     </div>

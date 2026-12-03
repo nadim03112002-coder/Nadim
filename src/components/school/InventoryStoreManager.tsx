@@ -546,6 +546,7 @@ export const InventoryStoreManager: React.FC<Props> = ({
       .filter((s) => {
         if (billStudentFilter === "reg_only") {
           const isRegPending =
+            s.admissionPaymentPlan === "unpaid" ||
             s.admissionPaymentPlan === "registration_only" ||
             s.admissionPaymentPlan === "half_payment" ||
             Number(s.admissionDueBalance || 0) > 0;
@@ -1684,6 +1685,7 @@ export const InventoryStoreManager: React.FC<Props> = ({
                     ) : (
                       filteredBillStudents.map((st) => {
                         const isReg =
+                          st.admissionPaymentPlan === "unpaid" ||
                           st.admissionPaymentPlan === "registration_only" ||
                           st.admissionPaymentPlan === "half_payment" ||
                           Number(st.admissionDueBalance || 0) > 0;
@@ -1712,7 +1714,9 @@ export const InventoryStoreManager: React.FC<Props> = ({
                                   : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
                               }`}
                             >
-                              {st.admissionPaymentPlan === "registration_only"
+                              {st.admissionPaymentPlan === "unpaid"
+                                ? "Unpaid ₹0"
+                                : st.admissionPaymentPlan === "registration_only"
                                 ? "Reg Only"
                                 : Number(st.admissionDueBalance || 0) > 0
                                 ? `Due ₹${st.admissionDueBalance}`
@@ -1735,7 +1739,11 @@ export const InventoryStoreManager: React.FC<Props> = ({
                         </span>
                         {studentPendingBreakdown?.isRegOnly && (
                           <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-black">
-                            {selectedBillStudent.admissionPaymentPlan === "registration_only" ? "Reg-Only / Pending" : "Partial / Due"}
+                            {selectedBillStudent.admissionPaymentPlan === "unpaid"
+                              ? "Unpaid (₹0)"
+                              : selectedBillStudent.admissionPaymentPlan === "registration_only"
+                              ? "Reg-Only / Pending"
+                              : "Partial / Due"}
                           </span>
                         )}
                       </div>

@@ -613,5 +613,40 @@ export async function isAuthorizedSchoolStaff(
 
   const cleanSchoolId = String(targetSchoolId || "").trim();
   if (!cleanSchoolId) return false;
-  return isSchoolStaffRoleValue(caller.role) && caller.schoolId === cleanSchoolId;
+  if (isSchoolStaffRoleValue(caller.role) && caller.schoolId === cleanSchoolId) {
+    return true;
+  }
+
+  // Fallback: verify against school_users profile or school teacher roster in DB
+  try {
+    const schoolUser =
+      (await getKvDocFromSupabase<any>(`school_users/${caller.uid}`)) ||
+      (await rtdbAdminFetch<any>(`school_users/${caller.uid}`));
+    if (schoolUser && typeof schoolUser === "object") {
+      const suSchool = String(schoolUser.schoolId || "").trim();
+      const suRole = String(schoolUser.role || schoolUser.schoolRole || "").trim().toUpperCase();
+      if (
+        (!suSchool || suSchool === cleanSchoolId) &&
+        (isSchoolStaffRoleValue(suRole) || suRole === "DRIVER")
+      ) {
+        return true;
+      }
+    }
+
+    const teachersMap =
+      (await getKvDocFromSupabase<any>(`schools/${cleanSchoolId}/teachers`)) ||
+      (await rtdbAdminFetch<any>(`schools/${cleanSchoolId}/teachers`));
+    if (teachersMap && typeof teachersMap === "object") {
+      const entries = Array.isArray(teachersMap) ? teachersMap : Object.values(teachersMap);
+      const matched = entries.some((t: any) => {
+        if (!t || typeof t !== "object") return false;
+        const tUid = String(t.uid || t.userId || t.id || "").trim();
+        const tEmail = String(t.email || "").trim().toLowerCase();
+        return (tUid && tUid === caller.uid) || (caller.email && tEmail && tEmail === caller.email);
+      });
+      if (matched) return true;
+    }
+  } catch {}
+
+  return false;
 }

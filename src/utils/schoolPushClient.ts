@@ -503,22 +503,26 @@ export async function sendSchoolPushNotification(payload: {
 
   // 2. Dispatch server WebPush + Firebase Cloud Messaging (FCM v1)
   try {
-    const res = await authFetch("/api/school-push/send", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...payload,
-        ...(resolvedThreadType ? { threadType: resolvedThreadType } : {}),
-        voiceSpeak: shouldVoiceSpeak,
-        senderId: resolvedPrimarySenderId || payload.senderId,
-        senderIds: resolvedSenderIds,
-        senderDeviceId: allowSelf ? "" : resolvedSenderDeviceId,
-        senderEndpoint: allowSelf ? "" : resolvedSenderEndpoint,
-        senderFcmToken: allowSelf ? "" : resolvedSenderFcmToken,
-        allowSelf,
-        notifId,
-      }),
-    });
+    const res = await authFetch(
+      "/api/school-push/send",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...payload,
+          ...(resolvedThreadType ? { threadType: resolvedThreadType } : {}),
+          voiceSpeak: shouldVoiceSpeak,
+          senderId: resolvedPrimarySenderId || payload.senderId,
+          senderIds: resolvedSenderIds,
+          senderDeviceId: allowSelf ? "" : resolvedSenderDeviceId,
+          senderEndpoint: allowSelf ? "" : resolvedSenderEndpoint,
+          senderFcmToken: allowSelf ? "" : resolvedSenderFcmToken,
+          allowSelf,
+          notifId,
+        }),
+      },
+      { allowAnonymous: true }
+    );
     if (!res.ok) return { delivered: 0, matchedDevices: 0, rtdbDispatched };
     const data = await res.json();
     return {

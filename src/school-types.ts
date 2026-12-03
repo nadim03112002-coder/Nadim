@@ -1368,7 +1368,9 @@ export interface SchoolStudent {
   tcIssued?: boolean;
   tcNumber?: string;
   tcDate?: string;
-  admissionPaymentPlan?: 'registration_only' | 'half_payment' | 'full_payment';
+  admissionPaymentPlan?: 'unpaid' | 'registration_only' | 'half_payment' | 'full_payment';
+  admissionReceiptCancelled?: boolean;
+  admissionRefundVoucherNo?: string;
   settledFeeHeads?: Record<string, SettledFeeHeadRecord>;
   kitDeliveryStatus?: Record<string, KitDeliveryStatusRecord>;
   deferredScheduledHeads?: DeferredScheduledFeeHead[];
@@ -1717,7 +1719,7 @@ export interface MonthlyFee {
   siblingDiscountAmount?: number;
   referredByTeacherId?: string;
   referredByTeacherName?: string;
-  paymentPlan?: 'registration_only' | 'half_payment' | 'full_payment';
+  paymentPlan?: 'unpaid' | 'registration_only' | 'half_payment' | 'full_payment';
   paymentPlanLabel?: string;
   includeAdvanceTuition?: boolean;
   deferredTuitionAmount?: number;
@@ -1733,6 +1735,9 @@ export interface MonthlyFee {
   familyGroupId?: string;
   familyReceiptNo?: string;
   familyMembersSummary?: FamilySlipMemberSummary[];
+  refundVoucherNo?: string;
+  refundedAmount?: number;
+  cancelledAt?: string;
 }
 
 export interface FamilySlipMemberSummary {
@@ -2209,7 +2214,7 @@ export interface AdmissionApplication {
     paymentMode: string;
     receiptNo?: string;
     paidDate?: string;
-    paymentPlan?: 'registration_only' | 'half_payment' | 'full_payment';
+    paymentPlan?: 'unpaid' | 'registration_only' | 'half_payment' | 'full_payment';
     paymentPlanLabel?: string;
     includeAdvanceTuition?: boolean;
     deferredTuitionAmount?: number;
@@ -2221,6 +2226,9 @@ export interface AdmissionApplication {
       con: number;
       paid: number;
     }[];
+    cancelled?: boolean;
+    refundVoucherNo?: string;
+    cancelledAt?: string;
   };
   status: 'pending' | 'approved' | 'rejected';
   appliedAt: string;
@@ -2264,7 +2272,7 @@ export interface AdmissionApplication {
   bankAccountNumber?: string;
   bankIfsc?: string;
   parentDeclarationAccepted?: boolean;
-  paymentPlan?: 'registration_only' | 'half_payment' | 'full_payment';
+  paymentPlan?: 'unpaid' | 'registration_only' | 'half_payment' | 'full_payment';
   paymentPlanLabel?: string;
   includeAdvanceTuition?: boolean;
   term1PayableAmount?: number;

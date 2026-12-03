@@ -319,10 +319,25 @@ export const saveFcmToken = async (
       deviceId,
     }).catch(() => {});
 
-    // If student ID(s) are available and different from userId, also register aliases so studentIds lookup matches every linked child
+    // If student/teacher/staff alias IDs are available and different from userId, also register aliases so lookup matches every linked role
     const studentIdsToAlias = new Set<string>();
     if (studentId) studentIdsToAlias.add(studentId);
     try {
+      const activeTeacherId = (localStorage.getItem('nst_active_teacher_id') || '').trim();
+      if (activeTeacherId) studentIdsToAlias.add(activeTeacherId);
+
+      const cuRaw = localStorage.getItem('nst_current_user');
+      if (cuRaw) {
+        const cu = JSON.parse(cuRaw);
+        const cuRole = String(cu?.role || cu?.schoolRole || '').toUpperCase();
+        if (['ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'SUPERADMIN'].includes(cuRole)) {
+          studentIdsToAlias.add('STAFF_ADMIN');
+          studentIdsToAlias.add('school_admin');
+        } else if (cuRole === 'ACCOUNTANT') {
+          studentIdsToAlias.add('accountant_admin');
+        }
+      }
+
       const linkedRaw = localStorage.getItem('nst_linked_students');
       if (linkedRaw) {
         const linked = JSON.parse(linkedRaw);
@@ -442,12 +457,14 @@ export const syncNativeAndroidIdentity = async (
       if (!schoolId && cu?.schoolId) schoolId = String(cu.schoolId).trim();
 
       const cuRole = String(cu?.role || '').toUpperCase();
-      if (cuRole === 'SCHOOL_ADMIN' || cuRole === 'ADMIN') {
+      if (cuRole === 'SCHOOL_ADMIN' || cuRole === 'ADMIN' || cuRole === 'PRINCIPAL' || cuRole === 'SUPERADMIN') {
         studentIdSet.add('STAFF_ADMIN');
         studentIdSet.add('school_admin');
       } else if (cuRole === 'ACCOUNTANT') {
         studentIdSet.add('accountant_admin');
       }
+      const activeTeacherId = (localStorage.getItem('nst_active_teacher_id') || '').trim();
+      if (activeTeacherId) studentIdSet.add(activeTeacherId);
 
       const stRaw = localStorage.getItem('nst_active_student') || localStorage.getItem('nst_cached_student');
       if (stRaw) {
@@ -1251,7 +1268,7 @@ export const isCategoryEnabled = (prefs: NotificationPreferences | null, type: s
 export const subscribeToUserNotifications = (
   userId: string,
   onNotificationReceived?: (notification: any) => void,
-  options?: { studentId?: string; schoolId?: string }
+  options?: { studentId?: string; teacherId?: string; schoolId?: string }
 ): (() => void) => {
   if (!userId || typeof window === 'undefined') return () => {};
 
@@ -1279,6 +1296,7 @@ export const subscribeToUserNotifications = (
   const getIdentityContext = () => {
     const myIds = new Set<string>([String(userId).trim(), safeUserId]);
     const studentIds = new Set<string>();
+    const inboxAliases = new Set<string>();
     const schoolIds = new Set<string>();
     const classTokens: string[] = [];
     let userRole = '';
@@ -1291,12 +1309,27 @@ export const subscribeToUserNotifications = (
         myIds.add(sanitizeKey(sid));
       }
     }
+    if (options?.teacherId) {
+      const tid = String(options.teacherId).trim();
+      if (tid) {
+        inboxAliases.add(tid);
+        myIds.add(tid);
+        myIds.add(sanitizeKey(tid));
+      }
+    }
     if (options?.schoolId) {
       const sch = String(options.schoolId).trim();
       if (sch) schoolIds.add(sch);
     }
 
     try {
+      const storedTeacherId = (localStorage.getItem('nst_active_teacher_id') || '').trim();
+      if (storedTeacherId) {
+        inboxAliases.add(storedTeacherId);
+        myIds.add(storedTeacherId);
+        myIds.add(sanitizeKey(storedTeacherId));
+      }
+
       const uRaw = localStorage.getItem('nst_current_user');
       if (uRaw) {
         const u = JSON.parse(uRaw);
@@ -1304,10 +1337,15 @@ export const subscribeToUserNotifications = (
         if (u.id) { myIds.add(String(u.id)); myIds.add(sanitizeKey(u.id)); }
         if (u.uid) { myIds.add(String(u.uid)); myIds.add(sanitizeKey(u.uid)); }
         if (u.studentId) { studentIds.add(String(u.studentId)); myIds.add(String(u.studentId)); }
-        if (['ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'SUPERADMIN', 'ACCOUNTANT'].includes(userRole)) {
+        if (['ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'SUPERADMIN'].includes(userRole)) {
           myIds.add('STAFF_ADMIN');
           myIds.add('school_admin');
+          inboxAliases.add('STAFF_ADMIN');
+          inboxAliases.add('school_admin');
+        }
+        if (userRole === 'ACCOUNTANT' || ['ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'SUPERADMIN'].includes(userRole)) {
           myIds.add('accountant_admin');
+          inboxAliases.add('accountant_admin');
         }
         if (u.schoolId) schoolIds.add(String(u.schoolId));
         if (u.classId) classTokens.push(String(u.classId));
@@ -1353,7 +1391,7 @@ export const subscribeToUserNotifications = (
       }
     } catch (_) {}
 
-    return { myIds, studentIds, schoolIds, classTokens, userRole };
+    return { myIds, studentIds, inboxAliases, schoolIds, classTokens, userRole };
   };
 
   const normalizeClassStr = (val: string) =>
@@ -1706,9 +1744,15 @@ export const subscribeToUserNotifications = (
     }
   };
 
-  // Build unique personal inbox keys (userId + any linked studentIds)
+  // Build unique personal inbox keys (userId + linked studentIds + teacherId + role staff aliases)
   const initCtx = getIdentityContext();
-  const inboxKeys = Array.from(new Set<string>([safeUserId, ...Array.from(initCtx.studentIds).map(sanitizeKey)])).filter(Boolean);
+  const inboxKeys = Array.from(
+    new Set<string>([
+      safeUserId,
+      ...Array.from(initCtx.studentIds).map(sanitizeKey),
+      ...Array.from(initCtx.inboxAliases).map(sanitizeKey),
+    ])
+  ).filter(Boolean);
   const unsubs: Array<() => void> = [];
 
   for (const inboxKey of inboxKeys) {

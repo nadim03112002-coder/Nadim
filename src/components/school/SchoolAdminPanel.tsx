@@ -640,6 +640,38 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       } catch {}
     }
   }, [schoolId, adminUid, school?.name]);
+
+  // In-place Push / Notification Deep-Link View Navigation
+  useEffect(() => {
+    const mapTabToAdminView = (rawTab?: string): AdminView | null => {
+      const t = String(rawTab || "").trim().toLowerCase();
+      if (!t) return null;
+      if (t === "channel" || t === "messenger" || t === "nsta_messenger" || t === "nsta_broadcast") return "nsta_broadcast";
+      if (t === "fees" || t === "fee_all" || t === "fee_class") return "fees";
+      if (t === "attendance") return "attendance";
+      if (t === "homework") return "homework" as AdminView;
+      if (t === "exams" || t === "marks" || t === "marksheet") return "marks";
+      if (t === "holidays" || t === "notices") return "holidays";
+      if (t === "absentee") return "absentee";
+      if (t === "leaves" || t === "leaves_desk") return "leaves_desk";
+      if (t === "online_admissions" || t === "admission") return "online_admissions";
+      return null;
+    };
+
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const initial = mapTabToAdminView(sp.get("schoolTab") || "");
+      if (initial) setView(initial);
+    } catch {}
+
+    const onPortalNav = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      const mapped = mapTabToAdminView(detail?.tab);
+      if (mapped) setView(mapped);
+    };
+    window.addEventListener("school-portal-navigate-tab", onPortalNav);
+    return () => window.removeEventListener("school-portal-navigate-tab", onPortalNav);
+  }, []);
   const [expiryPopupExpired, setExpiryPopupExpired] = useState(false);
   const [studentSearchQuery, setStudentSearchQuery] = useState("");
   const [studentPage, setStudentPage] = useState(1);

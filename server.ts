@@ -1486,6 +1486,8 @@ async function startServer() {
         return res.status(400).json({ error: "title and body are required" });
       }
       const url = sanitizePushUrl(rawUrl);
+      await ensureFreshPushSubscriptions();
+
       const upperType = String(type || "SCHOOL_NOTICE").trim().toUpperCase();
       const hasExplicitRecipient =
         (Array.isArray(targetUserIds) && targetUserIds.length > 0) ||
@@ -1500,8 +1502,8 @@ async function startServer() {
         upperType === "SCHOOL_HOLIDAY" ||
         upperType === "HOMEWORK";
 
+      const cleanSid = String(schoolId || "").trim();
       if (isBroadcastRequest || isStaffBroadcastType) {
-        const cleanSid = String(schoolId || "").trim();
         const isDriverOrStaff =
           !caller.isAnonymous &&
           (caller.isSuperAdmin ||
@@ -1510,11 +1512,18 @@ async function startServer() {
         if (!isDriverOrStaff) {
           return res.status(403).json({ error: "Only authorized school staff can dispatch broadcast or notice pushes" });
         }
-      } else if (caller.isAnonymous && !caller.studentId) {
-        return res.status(403).json({ error: "Authenticated account required to send direct alerts" });
+      } else {
+        const hasRegisteredStudentSub = Array.from(subscriptionsMap.values()).some(
+          (rec) =>
+            rec.userId === caller.uid &&
+            Array.isArray(rec.students) &&
+            rec.students.length > 0 &&
+            (!cleanSid || rec.schoolId === cleanSid || rec.students.some((s) => !s.schoolId || s.schoolId === cleanSid))
+        );
+        if (caller.isAnonymous && !caller.studentId && !hasRegisteredStudentSub) {
+          return res.status(403).json({ error: "Authenticated account required to send direct alerts" });
+        }
       }
-
-      await ensureFreshPushSubscriptions();
 
       const isSelfAllowed = Boolean(allowSelf);
       const excludedIdSet = new Set<string>();

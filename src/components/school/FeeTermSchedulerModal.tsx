@@ -1711,7 +1711,9 @@ export const FeeTermSchedulerModal: React.FC<Props> = ({
                   filteredRegStudents.map((st) => {
                     const cName = classMap.get(st.classId)?.name || "";
                     const planTag =
-                      st.admissionPaymentPlan === "registration_only"
+                      st.admissionPaymentPlan === "unpaid"
+                        ? "Unpaid (₹0)"
+                        : st.admissionPaymentPlan === "registration_only"
                         ? "Reg-Only"
                         : st.admissionPaymentPlan === "half_payment"
                           ? "Half-Paid"

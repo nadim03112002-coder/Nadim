@@ -790,10 +790,9 @@ export const NstaMessengerSuite: React.FC<Props> = ({
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
   const isLongPressTriggeredRef = useRef<boolean>(false);
 
-  // Listen for Notification Deep Link navigation events
+  // Listen for Notification Deep Link navigation events & consume pending mount thread
   useEffect(() => {
-    const handleOpenThreadEvent = (e: any) => {
-      const detail = e?.detail;
+    const applyThreadDetail = (detail: any) => {
       if (!detail) return;
       const rawType = String(detail.threadType || "").toUpperCase();
       if (rawType === "STUDENT_CHAT" || detail.threadType === "friend") {
@@ -823,9 +822,40 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       }
       setMobileView("chat");
     };
+
+    try {
+      const pendingRaw = sessionStorage.getItem("nsta_pending_open_thread");
+      if (pendingRaw) {
+        sessionStorage.removeItem("nsta_pending_open_thread");
+        applyThreadDetail(JSON.parse(pendingRaw));
+      }
+    } catch {}
+
+    const handleOpenThreadEvent = (e: any) => {
+      try { sessionStorage.removeItem("nsta_pending_open_thread"); } catch {}
+      applyThreadDetail(e?.detail);
+    };
     window.addEventListener("nsta-messenger-open-thread", handleOpenThreadEvent);
     return () => window.removeEventListener("nsta-messenger-open-thread", handleOpenThreadEvent);
   }, [currentUserId, currentUserRole, student?.id]);
+
+  // Publish active open thread so foreground heads-up banner avoids interrupting the exact active chat
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    (window as any).__nstaActiveMessengerThread = {
+      active: mobileView === "chat" || typeof window !== "undefined",
+      mobileView,
+      activeTab,
+      classId: selectedClassId,
+      teacherId: selectedTeacherId,
+      studentId: selectedStudentId,
+    };
+    return () => {
+      if ((window as any).__nstaActiveMessengerThread) {
+        (window as any).__nstaActiveMessengerThread = null;
+      }
+    };
+  }, [mobileView, activeTab, selectedClassId, selectedTeacherId, selectedStudentId]);
 
 
 
@@ -3782,7 +3812,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
               voiceSpeak: false,
               icon: senderPhoto,
               senderPhoto,
-              url: `/?schoolPortal=1&schoolTab=messenger&subTab=teacher`,
+              url: `/?schoolPortal=1&schoolTab=messenger&subTab=teacher&teacherId=${encodeURIComponent(String(teacherTargetId))}`,
               urgent: true,
             });
           }
@@ -3802,7 +3832,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
               voiceSpeak: false,
               icon: senderPhoto,
               senderPhoto,
-              url: `/?schoolPortal=1&schoolTab=messenger&subTab=teacher`,
+              url: `/?schoolPortal=1&schoolTab=messenger&subTab=teacher&studentId=${encodeURIComponent(primarySenderId)}`,
               urgent: true,
             });
           }
@@ -3822,7 +3852,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
               voiceSpeak: false,
               icon: senderPhoto,
               senderPhoto,
-              url: `/?schoolPortal=1&schoolTab=messenger&subTab=teacher`,
+              url: `/?schoolPortal=1&schoolTab=messenger&subTab=teacher&teacherId=${encodeURIComponent(primarySenderId)}`,
               urgent: true,
             });
           } else if (studentTargetId && !senderIdSet.has(String(studentTargetId).trim())) {
@@ -3839,7 +3869,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
               voiceSpeak: false,
               icon: senderPhoto,
               senderPhoto,
-              url: `/?schoolPortal=1&schoolTab=messenger&subTab=teacher`,
+              url: `/?schoolPortal=1&schoolTab=messenger&subTab=teacher&teacherId=${encodeURIComponent(primarySenderId)}`,
               urgent: true,
             });
           }
@@ -3857,7 +3887,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
           schoolId: msg.schoolId,
           classId: resolvedClassId,
           className: resolvedClassName,
-          classBroadcast: true,
+          classBroadcast: msg.senderRole !== "STUDENT",
           studentIds: targetClassStudents.length > 0 ? targetClassStudents : undefined,
           senderId: primarySenderId,
           senderIds: resolvedSenderIds,
@@ -3869,7 +3899,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
           voiceSpeak: true,
           icon: senderPhoto,
           senderPhoto,
-          url: `/?schoolPortal=1&schoolTab=messenger&subTab=class`,
+          url: `/?schoolPortal=1&schoolTab=messenger&subTab=class${resolvedClassId ? `&classId=${encodeURIComponent(resolvedClassId)}` : ""}`,
           urgent: true,
         });
       } else if (isSchoolDesk) {
@@ -3919,7 +3949,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
               voiceSpeak: false,
               icon: senderPhoto,
               senderPhoto,
-              url: `/?schoolPortal=1&schoolTab=messenger&subTab=friend`,
+              url: `/?schoolPortal=1&schoolTab=messenger&subTab=friend&studentId=${encodeURIComponent(String(msg.studentId || ""))}`,
               urgent: true,
             });
           }
@@ -3944,7 +3974,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
               voiceSpeak: false,
               icon: senderPhoto,
               senderPhoto,
-              url: `/?schoolPortal=1&schoolTab=messenger&subTab=friend`,
+              url: `/?schoolPortal=1&schoolTab=messenger&subTab=friend&studentId=${encodeURIComponent(primarySenderId)}`,
               urgent: true,
             });
           }

@@ -64,6 +64,7 @@ import {
   generateRandomVerificationToken,
 } from "./utils/qrVerifyUrl";
 import { sortSchoolClasses, resolveSchoolNotificationRules } from "./school-types";
+import { canonicalizeFeeHeadKey } from "./utils/feeTermScheduler";
 import {
   registerStudentIdCardLinkSlot,
   unregisterStudentIdCardLinkSlot,
@@ -6101,6 +6102,11 @@ export const cancelSchoolFeeReceipt = async (
   if (!schoolId || !receipt) return;
   const nowIso = new Date().toISOString();
   const targetRecNo = String(receipt.receiptNo || receipt.receiptNumber || "").trim();
+  const cancelNos = new Set<string>(
+    [targetRecNo, receipt.receiptNo, receipt.receiptNumber, receipt.payModeInfo?.number]
+      .map((x) => String(x || "").trim())
+      .filter(Boolean)
+  );
 
   // Strip internal UI/meta keys before saving to Firestore/RTDB
   const cleanBase: Record<string, any> = {};
@@ -6110,6 +6116,12 @@ export const cancelSchoolFeeReceipt = async (
     }
   });
 
+  // Zero out item.paid on cancelled receipt so Admission Form / Ledger never reads stale paid amounts
+  const cancelledItems = Array.isArray(cleanBase.items)
+    ? cleanBase.items.map((it: any) => ({ ...it, paid: 0 }))
+    : undefined;
+  const restoredBalanceDue = Math.max(0, Number(cleanBase.amount || 0));
+
   const cancelledRecord: MonthlyFee & Record<string, any> = {
     ...(cleanBase as MonthlyFee),
     schoolId,
@@ -6117,6 +6129,8 @@ export const cancelSchoolFeeReceipt = async (
     cancelled: true,
     paid: false,
     paidAmount: 0,
+    balanceDue: restoredBalanceDue,
+    ...(cancelledItems ? { items: cancelledItems } : {}),
     cancelledAt: nowIso,
     cancellationReason: cancelDetails.reason,
     refundVoucherNo: cancelDetails.voucherNo,
@@ -6127,13 +6141,21 @@ export const cancelSchoolFeeReceipt = async (
     updatedAt: nowIso,
   };
 
+  const matchesCancelNos = (f: any): boolean => {
+    const candidates = [f?.receiptNo, f?.receiptNumber, f?.payModeInfo?.number]
+      .map((x) => String(x || "").trim())
+      .filter(Boolean);
+    return candidates.some((c) => cancelNos.has(c));
+  };
+
   // 1. Update local cache `nst_school_fees_<schoolId>`
   try {
     const currentLocal = getLocalFees(schoolId);
     const isMatch = (f: any) => {
-      if (targetRecNo && (f.receiptNo === targetRecNo || (f as any).receiptNumber === targetRecNo)) return true;
+      if (cancelNos.size > 0 && matchesCancelNos(f)) return true;
       if (receipt.id && f.id === receipt.id) return true;
       if (
+        (cancelNos.size === 0 || !f.receiptNo) &&
         f.studentId === receipt.studentId &&
         f.month === receipt.month &&
         Boolean(f.feeType === "admission" || f.receiptCategory === "admission") ===
@@ -6175,10 +6197,7 @@ export const cancelSchoolFeeReceipt = async (
       const legacyArr = JSON.parse(rawLegacy);
       if (Array.isArray(legacyArr)) {
         const updatedLegacy = legacyArr.map((f: any) => {
-          if (
-            (targetRecNo && (f.receiptNo === targetRecNo || f.receiptNumber === targetRecNo)) ||
-            (receipt.id && f.id === receipt.id)
-          ) {
+          if ((cancelNos.size > 0 && matchesCancelNos(f)) || (receipt.id && f.id === receipt.id)) {
             return { ...f, ...cancelledRecord };
           }
           return f;
@@ -6188,42 +6207,191 @@ export const cancelSchoolFeeReceipt = async (
     }
   } catch {}
 
-  // 4. Restore student admission dues / mark balance history entry cancelled if applicable
-  if (receipt.studentId && (isAdmissionFee || (targetRecNo && targetRecNo.startsWith("ADM-")))) {
+  // 4. Roll back student admission dues, settledFeeHeads, postAdmissionPurchases, balance history & campaign state
+  if (receipt.studentId) {
     try {
       const studentsList = await getStudents(schoolId).catch(() => getLocalStudents(schoolId));
       const matchedStudent = studentsList.find((s) => s.id === receipt.studentId);
       if (matchedStudent) {
         const studentPatch: Record<string, any> = {};
-        if (targetRecNo && matchedStudent.admissionReceiptNo === targetRecNo && !(matchedStudent as any).admissionReceiptCancelled) {
-          const curPaid = Number(matchedStudent.admissionPaidAmount || 0);
-          const restoreAmt = Math.min(curPaid, Number(cancelDetails.refundAmount || 0));
-          studentPatch.admissionPaidAmount = Math.max(0, curPaid - restoreAmt);
-          if (cancelDetails.refundMode !== "ADJUST_FUTURE_DUES") {
-            studentPatch.admissionDueBalance = Number(matchedStudent.admissionDueBalance || 0) + restoreAmt;
-          }
-          studentPatch.admissionReceiptCancelled = true;
-          studentPatch.admissionRefundVoucherNo = cancelDetails.voucherNo;
+        const isAdmReceipt =
+          isAdmissionFee || Array.from(cancelNos).some((n) => n.toUpperCase().startsWith("ADM-"));
+        const isMatchedInitialAdmReceipt = Boolean(
+          matchedStudent.admissionReceiptNo && cancelNos.has(String(matchedStudent.admissionReceiptNo).trim())
+        );
+
+        // 4A. Collect per-head paid amounts being refunded (from original receipt.items / appliedTermFees / matched postAdmissionPurchases)
+        const refundedByHead = new Map<string, number>();
+        if (Array.isArray(receipt.items)) {
+          receipt.items.forEach((it: any) => {
+            const hk = it?.headKey || canonicalizeFeeHeadKey(it?.id || it?.description || "");
+            const pAmt = Math.max(0, Number(it?.paid || 0));
+            if (hk && pAmt > 0) {
+              refundedByHead.set(hk, (refundedByHead.get(hk) || 0) + pAmt);
+            }
+          });
         }
-        if (targetRecNo && Array.isArray(matchedStudent.admissionBalanceHistory)) {
+        if (Array.isArray(receipt.appliedTermFees)) {
+          receipt.appliedTermFees.forEach((tf: any) => {
+            const hk = tf?.headKey;
+            const pAmt = Math.max(0, Number(tf?.amount || 0));
+            if (hk && pAmt > 0 && !refundedByHead.has(hk)) {
+              refundedByHead.set(hk, pAmt);
+            }
+          });
+        }
+
+        // 4B. Mark matching postAdmissionPurchases as cancelled (so Admission Form & Store History exclude them)
+        let extraAdmBalanceRestored = 0;
+        let extraAdmPaidRestored = 0;
+        if (Array.isArray(matchedStudent.postAdmissionPurchases)) {
+          let changedPurchases = false;
+          const nextPurchases = matchedStudent.postAdmissionPurchases.map((p: any) => {
+            const pNos = [p?.receiptNo, p?.linkedFeeReceiptNo].map((x) => String(x || "").trim()).filter(Boolean);
+            if (!p?.cancelled && pNos.some((n) => cancelNos.has(n))) {
+              changedPurchases = true;
+              if (refundedByHead.size === 0 && Array.isArray(p.items)) {
+                p.items.forEach((it: any) => {
+                  const hk = it?.headKey || canonicalizeFeeHeadKey(it?.name || "");
+                  const pAmt = Math.max(0, Number(it?.paidAmount || 0));
+                  if (hk && pAmt > 0) {
+                    refundedByHead.set(hk, (refundedByHead.get(hk) || 0) + pAmt);
+                  }
+                });
+              }
+              return { ...p, cancelled: true, refundVoucherNo: cancelDetails.voucherNo, cancelledAt: nowIso };
+            }
+            return p;
+          });
+          if (changedPurchases) {
+            studentPatch.postAdmissionPurchases = nextPurchases;
+          }
+        }
+
+        // 4C. Mark matching admissionBalanceHistory entries as cancelled
+        if (Array.isArray(matchedStudent.admissionBalanceHistory)) {
           let changedHist = false;
           const nextHist = matchedStudent.admissionBalanceHistory.map((h: any) => {
-            if (h?.receiptNo === targetRecNo && !h.cancelled) {
+            const hRcpt = String(h?.receiptNo || "").trim();
+            if (hRcpt && cancelNos.has(hRcpt) && !h.cancelled) {
               changedHist = true;
+              const hPaid = Math.max(0, Number(h.paidAmount || cancelDetails.refundAmount || 0));
+              extraAdmPaidRestored += hPaid;
+              if (cancelDetails.refundMode !== "ADJUST_FUTURE_DUES") {
+                extraAdmBalanceRestored += hPaid;
+              }
               return { ...h, cancelled: true, refundVoucherNo: cancelDetails.voucherNo, cancelledAt: nowIso };
             }
             return h;
           });
           if (changedHist) {
             studentPatch.admissionBalanceHistory = nextHist;
-            if (cancelDetails.refundMode !== "ADJUST_FUTURE_DUES") {
-              studentPatch.admissionDueBalance =
-                Number(matchedStudent.admissionDueBalance || 0) + Number(cancelDetails.refundAmount || 0);
+          }
+        }
+
+        // 4D. Roll back settledFeeHeads entries linked to this cancelled receipt or refunded heads
+        if (matchedStudent.settledFeeHeads && typeof matchedStudent.settledFeeHeads === "object") {
+          let changedSettled = false;
+          const nextSettled: Record<string, any> = { ...matchedStudent.settledFeeHeads };
+          Object.entries(nextSettled).forEach(([hk, rec]) => {
+            if (!rec) return;
+            const recRcpt = String(rec.receiptNo || "").trim();
+            const isLinkedByRcpt = Boolean(recRcpt && cancelNos.has(recRcpt));
+            const isLinkedToInitialAdm =
+              (isMatchedInitialAdmReceipt || isAdmReceipt) && (!recRcpt || cancelNos.has(recRcpt));
+            const refundedForHead = refundedByHead.get(hk) || 0;
+            if (isLinkedByRcpt || (isLinkedToInitialAdm && (refundedForHead > 0 || Number(rec.totalPaid || 0) > 0))) {
+              changedSettled = true;
+              const subAmt =
+                refundedForHead > 0
+                  ? refundedForHead
+                  : isLinkedByRcpt
+                  ? Number(rec.totalPaid || 0)
+                  : Number(rec.totalPaid || 0);
+              const nextPaid = Math.max(0, Number(rec.totalPaid || 0) - subAmt);
+              const waivedAmt = Math.max(0, Number(rec.waivedAmount || 0));
+              const targetCap = rec.targetCap !== undefined ? Number(rec.targetCap) : 0;
+              const stillFull = targetCap > 0 ? nextPaid + waivedAmt >= targetCap : false;
+              const nextEntry: Record<string, any> = {
+                ...rec,
+                fullPaid: stillFull,
+                totalPaid: nextPaid,
+                updatedAt: nowIso,
+              };
+              if (nextPaid === 0) {
+                delete nextEntry.paidDate;
+                delete nextEntry.receiptNo;
+              } else if (isLinkedByRcpt) {
+                delete nextEntry.receiptNo;
+              }
+              nextSettled[hk] = nextEntry;
+            }
+          });
+          if (changedSettled) {
+            studentPatch.settledFeeHeads = nextSettled;
+          }
+        }
+
+        // 4E. Roll back Admission Payment totals / dues / plan / 1st month advance flag
+        let nextPaidTotal = Number(matchedStudent.admissionPaidAmount || 0);
+        let nextDueTotal = Number(matchedStudent.admissionDueBalance || 0);
+
+        if ((isAdmReceipt || isMatchedInitialAdmReceipt) && !(matchedStudent as any).admissionReceiptCancelled) {
+          const curPaid = Number(matchedStudent.admissionPaidAmount || 0);
+          const restoreAmt = Math.min(
+            curPaid,
+            Math.max(0, Number(cancelDetails.refundAmount || 0) || Number(receipt.paidAmount || 0))
+          );
+          nextPaidTotal = Math.max(0, curPaid - restoreAmt);
+          if (cancelDetails.refundMode !== "ADJUST_FUTURE_DUES") {
+            nextDueTotal = nextDueTotal + restoreAmt;
+          }
+          studentPatch.admissionPaidAmount = nextPaidTotal;
+          studentPatch.admissionDueBalance = nextDueTotal;
+          studentPatch.admissionReceiptCancelled = true;
+          studentPatch.admissionRefundVoucherNo = cancelDetails.voucherNo;
+          if (nextPaidTotal === 0) {
+            studentPatch.admissionPaymentPlan = "unpaid";
+          }
+        } else if (extraAdmPaidRestored > 0 || extraAdmBalanceRestored > 0) {
+          nextPaidTotal = Math.max(0, nextPaidTotal - extraAdmPaidRestored);
+          nextDueTotal = nextDueTotal + extraAdmBalanceRestored;
+          studentPatch.admissionPaidAmount = nextPaidTotal;
+          studentPatch.admissionDueBalance = nextDueTotal;
+          if (nextPaidTotal === 0 && (matchedStudent.admissionReceiptCancelled || !matchedStudent.admissionReceiptNo)) {
+            studentPatch.admissionPaymentPlan = "unpaid";
+          }
+        }
+
+        if (refundedByHead.has("tuition_first_month") || (isAdmReceipt && cancelledRecord.includeAdvanceTuition)) {
+          studentPatch.advanceMonthlyFeePaid = false;
+          studentPatch.advanceMonthlyFeeDue = Math.max(
+            Number(matchedStudent.advanceMonthlyFeeDue || 0),
+            Number(matchedStudent.monthlyFee || 0)
+          );
+        }
+
+        // 4F. Roll back paidCampaignIds covered by cancelled receipt
+        if (Array.isArray(receipt.appliedTermFees) && receipt.appliedTermFees.length > 0 && Array.isArray(matchedStudent.paidCampaignIds)) {
+          const cancelledCampIds = new Set(receipt.appliedTermFees.map((tf: any) => tf?.campaignId).filter(Boolean));
+          if (cancelledCampIds.size > 0) {
+            const nextCamps = matchedStudent.paidCampaignIds.filter((cid) => !cancelledCampIds.has(cid));
+            if (nextCamps.length !== matchedStudent.paidCampaignIds.length) {
+              studentPatch.paidCampaignIds = nextCamps;
             }
           }
         }
+
         if (Object.keys(studentPatch).length > 0) {
           await updateStudent(schoolId, matchedStudent.id, studentPatch);
+          if (typeof window !== "undefined") {
+            const updatedStudent = { ...matchedStudent, ...studentPatch };
+            window.dispatchEvent(
+              new CustomEvent("nsta:student-updated", {
+                detail: { schoolId, studentId: matchedStudent.id, student: updatedStudent },
+              })
+            );
+          }
         }
       }
     } catch {}
@@ -6236,7 +6404,7 @@ export const cancelSchoolFeeReceipt = async (
       const matchingApp = apps.find(
         (a: any) =>
           (receipt._appId && a.id === receipt._appId) ||
-          (a?.admissionFeeDetails?.receiptNo === targetRecNo && !a?.admissionFeeDetails?.cancelled)
+          (a?.admissionFeeDetails?.receiptNo && cancelNos.has(String(a.admissionFeeDetails.receiptNo).trim()) && !a?.admissionFeeDetails?.cancelled)
       );
       if (matchingApp && matchingApp.admissionFeeDetails) {
         await saveAdmissionApplication(schoolId, {
@@ -6244,6 +6412,8 @@ export const cancelSchoolFeeReceipt = async (
           admissionFeeDetails: {
             ...matchingApp.admissionFeeDetails,
             cancelled: true,
+            paidAmount: 0,
+            balanceDue: Math.max(0, Number(matchingApp.admissionFeeDetails.totalPayable || 0)),
             refundVoucherNo: cancelDetails.voucherNo,
             cancelledAt: nowIso,
           } as any,
@@ -6255,6 +6425,7 @@ export const cancelSchoolFeeReceipt = async (
   markSchoolCacheFresh(`${LOCAL_FEES_PREFIX}${schoolId}`);
   if (receipt.studentId) markSchoolCacheFresh(`nst_std_fees_${schoolId}_${receipt.studentId}`);
   if (receipt.month) markSchoolCacheFresh(`nst_month_fees_${schoolId}_${receipt.month}`);
+  markSchoolCacheFresh(`nst_raw_fees_${schoolId}`);
   touchSchoolSyncVersion(schoolId, "fees");
 
   if (typeof window !== "undefined") {

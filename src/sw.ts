@@ -341,7 +341,6 @@ self.addEventListener('notificationclick', (event) => {
               teacherId: notifData.teacherId || '',
             });
           } catch (_) {}
-          if ('navigate' in client) void client.navigate(targetUrl);
           return client.focus();
         }
       }

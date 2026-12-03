@@ -1587,7 +1587,9 @@ export const AdmissionKitManager: React.FC<Props> = ({
                               </div>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                                 {row.className} · Roll {row.student.rollNo || "—"} ·{" "}
-                                {row.student.admissionPaymentPlan === "registration_only"
+                                {row.student.admissionPaymentPlan === "unpaid"
+                                  ? "Unpaid (₹0)"
+                                  : row.student.admissionPaymentPlan === "registration_only"
                                   ? "Reg-Only"
                                   : row.student.admissionPaymentPlan === "half_payment"
                                   ? "Half-Paid"

@@ -676,6 +676,7 @@ export const TeacherPanel: React.FC<Props> = ({
     if (!schoolId || !teacherId) return;
     try {
       localStorage.setItem("nst_active_school_id", schoolId);
+      localStorage.setItem("nst_active_teacher_id", teacherId);
       window.dispatchEvent(new CustomEvent("nst_school_identity_updated", { detail: { schoolId, teacherId } }));
     } catch {}
     syncNativeAndroidIdentity({
@@ -708,6 +709,36 @@ export const TeacherPanel: React.FC<Props> = ({
       } catch {}
     }
   }, [schoolId, teacherId, teacherName, school?.name, currentTeacher?.assignedClassId, currentTeacher?.assignedClassName]);
+
+  // In-place Push / Notification Deep-Link View Navigation
+  useEffect(() => {
+    const mapTabToTeacherView = (rawTab?: string): TeacherView | null => {
+      const t = String(rawTab || "").trim().toLowerCase();
+      if (!t) return null;
+      if (t === "channel" || t === "messenger" || t === "nsta_messenger" || t === "messenger_broadcast") return "messenger_broadcast";
+      if (t === "attendance") return "attendance";
+      if (t === "homework") return "homework";
+      if (t === "exams" || t === "marks" || t === "marksheet") return "marks";
+      if (t === "holidays" || t === "notices" || t === "community") return "community";
+      if (t === "absentee") return "absentee";
+      if (t === "leaves" || t === "leaves_desk") return "leaves_desk";
+      return null;
+    };
+
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const initial = mapTabToTeacherView(sp.get("schoolTab") || "");
+      if (initial) setView(initial);
+    } catch {}
+
+    const onPortalNav = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      const mapped = mapTabToTeacherView(detail?.tab);
+      if (mapped) setView(mapped);
+    };
+    window.addEventListener("school-portal-navigate-tab", onPortalNav);
+    return () => window.removeEventListener("school-portal-navigate-tab", onPortalNav);
+  }, []);
 
   // Orientation listener
   useEffect(() => {

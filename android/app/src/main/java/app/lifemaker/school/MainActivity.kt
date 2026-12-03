@@ -948,6 +948,34 @@ class MainActivity : AppCompatActivity() {
                         null
                     )
                 }
+            } else if (isWebLoaded) {
+                val payloadJson = JSONObject().apply {
+                    put("url", url)
+                    put("schoolTab", parsed?.getQueryParameter("schoolTab")?.trim().orEmpty())
+                    put("tab", parsed?.getQueryParameter("tab")?.trim().orEmpty())
+                    put("subTab", parsed?.getQueryParameter("subTab")?.trim().orEmpty())
+                    put("studentId", parsed?.getQueryParameter("studentId")?.trim().orEmpty())
+                    put("schoolId", parsed?.getQueryParameter("schoolId")?.trim().orEmpty())
+                    put("classId", parsed?.getQueryParameter("classId")?.trim().orEmpty())
+                    put("teacherId", parsed?.getQueryParameter("teacherId")?.trim().orEmpty())
+                    put("threadType", parsed?.getQueryParameter("threadType")?.trim().orEmpty())
+                    put("notifType", parsed?.getQueryParameter("notifType")?.trim().orEmpty())
+                    put("title", parsed?.getQueryParameter("speakTitle")?.trim().orEmpty())
+                    put("body", parsed?.getQueryParameter("speakBody")?.trim().orEmpty())
+                    put("id", parsed?.getQueryParameter("speakId")?.trim().orEmpty())
+                }.toString()
+                webView.post {
+                    webView.evaluateJavascript(
+                        """
+                        (function() {
+                          try {
+                            window.dispatchEvent(new CustomEvent('android-push-navigate', { detail: $payloadJson }));
+                          } catch (e) {}
+                        })();
+                        """.trimIndent(),
+                        null
+                    )
+                }
             } else {
                 webView.loadUrl(url)
             }

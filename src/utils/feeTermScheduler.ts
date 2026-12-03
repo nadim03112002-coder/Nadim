@@ -433,9 +433,71 @@ export const computeStudentHeadSettlement = (params: {
   const classObj = rawClassObj
     ? resolveEffectiveClassForAdmission(rawClassObj as SchoolClass)
     : rawClassObj;
-  const studentFees = (feeHistory || []).filter(
-    (f) => f && f.studentId === student.id && !f.cancelled
-  );
+
+  // Gather ALL cancelled / refunded receipt numbers for this student (including legacy refunds)
+  const cancelledReceiptNos = new Set<string>();
+  let hasAnyAdmissionCancellation = Boolean((student as any).admissionReceiptCancelled);
+  if ((student as any).admissionReceiptCancelled && student.admissionReceiptNo) {
+    cancelledReceiptNos.add(String(student.admissionReceiptNo).trim());
+  }
+  (feeHistory || []).forEach((f) => {
+    if (!f || f.studentId !== student.id) return;
+    const isCancelled = Boolean(f.cancelled || String((f as any).status || "").toUpperCase() === "CANCELLED");
+    if (!isCancelled) return;
+    [f.receiptNo, (f as any).receiptNumber, f.payModeInfo?.number]
+      .map((x) => String(x || "").trim())
+      .filter(Boolean)
+      .forEach((n) => cancelledReceiptNos.add(n));
+    if (
+      f.feeType === "admission" ||
+      f.receiptCategory === "admission" ||
+      String(f.receiptNo || "").toUpperCase().startsWith("ADM-")
+    ) {
+      hasAnyAdmissionCancellation = true;
+    }
+  });
+  if (typeof window !== "undefined" && student.schoolId) {
+    try {
+      const rawVouchers = localStorage.getItem(`school_refund_vouchers_${student.schoolId}`);
+      if (rawVouchers) {
+        const parsedV = JSON.parse(rawVouchers);
+        if (Array.isArray(parsedV)) {
+          parsedV.forEach((v: any) => {
+            if (v && v.studentId === student.id && v.originalReceiptNo) {
+              const orig = String(v.originalReceiptNo).trim();
+              cancelledReceiptNos.add(orig);
+              if (orig.toUpperCase().startsWith("ADM-") || orig === student.admissionReceiptNo) {
+                hasAnyAdmissionCancellation = true;
+              }
+            }
+          });
+        }
+      }
+    } catch {}
+  }
+  (student.admissionBalanceHistory || []).forEach((h: any) => {
+    if (h?.cancelled && h.receiptNo) {
+      cancelledReceiptNos.add(String(h.receiptNo).trim());
+    }
+  });
+  (student.postAdmissionPurchases || []).forEach((p: any) => {
+    if (p?.cancelled) {
+      [p.receiptNo, p.linkedFeeReceiptNo]
+        .map((x) => String(x || "").trim())
+        .filter(Boolean)
+        .forEach((n) => cancelledReceiptNos.add(n));
+    }
+  });
+
+  const studentFees = (feeHistory || []).filter((f) => {
+    if (!f || f.studentId !== student.id) return false;
+    if (f.cancelled || String((f as any).status || "").toUpperCase() === "CANCELLED") return false;
+    const rcpts = [f.receiptNo, (f as any).receiptNumber, f.payModeInfo?.number]
+      .map((x) => String(x || "").trim())
+      .filter(Boolean);
+    if (rcpts.some((r) => cancelledReceiptNos.has(r))) return false;
+    return true;
+  });
 
   // Determine whether student completed full admission package with 0 due
   const admRecords = studentFees.filter(
@@ -444,10 +506,18 @@ export const computeStudentHeadSettlement = (params: {
   const admDueBalance = Math.max(0, Number(student.admissionDueBalance || 0));
 
   const explicitFullPlan =
-    student.admissionPaymentPlan === "full_payment" && admDueBalance === 0;
+    student.admissionPaymentPlan === "full_payment" &&
+    admDueBalance === 0 &&
+    !(hasAnyAdmissionCancellation && admRecords.length === 0);
 
   const admRecordFullPaid = admRecords.some((f) => {
-    if (f.paymentPlan === "registration_only" || f.paymentPlan === "half_payment") return false;
+    if (
+      f.paymentPlan === "unpaid" ||
+      f.paymentPlan === "registration_only" ||
+      f.paymentPlan === "half_payment"
+    ) {
+      return false;
+    }
     const dueRem = f.balanceDue !== undefined ? Number(f.balanceDue) : (f.paid ? 0 : Number(f.amount || 0));
     const amt = Number(f.amount || 0);
     const paid = Number(f.paidAmount || 0);
@@ -457,15 +527,6 @@ export const computeStudentHeadSettlement = (params: {
   const isFullAdmissionPackagePaid = Boolean(
     (explicitFullPlan || admRecordFullPaid) && admDueBalance <= 0
   );
-
-  const settledByHead: Record<string, SettledFeeHeadRecord> = {};
-  if (student.settledFeeHeads) {
-    Object.entries(student.settledFeeHeads).forEach(([k, v]) => {
-      if (v) {
-        settledByHead[k] = { ...v };
-      }
-    });
-  }
 
   const paidByHistoryHead = new Map<string, number>();
   const latestPaidMetaByHead = new Map<string, { paidDate?: string; receiptNo?: string }>();
@@ -538,6 +599,37 @@ export const computeStudentHeadSettlement = (params: {
     }
   });
 
+  // Populate settledByHead AFTER computing non-cancelled studentFees so refunded / cancelled entries are stripped cleanly
+  const settledByHead: Record<string, SettledFeeHeadRecord> = {};
+  if (student.settledFeeHeads) {
+    Object.entries(student.settledFeeHeads).forEach(([k, v]) => {
+      if (!v) return;
+      const recRcpt = String(v.receiptNo || "").trim();
+      const isCancelledRcpt = Boolean(recRcpt && cancelledReceiptNos.has(recRcpt));
+      const isOrphanedAfterAdmCancel =
+        hasAnyAdmissionCancellation &&
+        !recRcpt &&
+        admRecords.length === 0 &&
+        (paidByHistoryHead.get(k) || 0) === 0;
+      if (isCancelledRcpt || isOrphanedAfterAdmCancel) {
+        const histVal = paidByHistoryHead.get(k) || 0;
+        const wVal = Number(v.waivedAmount || 0);
+        const capVal = v.targetCap;
+        settledByHead[k] = {
+          fullPaid: Boolean(
+            fullWaivedHeads.has(k) ||
+              (capVal && capVal > 0 && histVal + wVal >= capVal)
+          ),
+          totalPaid: histVal,
+          ...(wVal > 0 ? { waivedAmount: wVal } : {}),
+          ...(capVal !== undefined ? { targetCap: capVal } : {}),
+        };
+      } else {
+        settledByHead[k] = { ...v };
+      }
+    });
+  }
+
   // Backfill registration head settlement for registration_only admissions where admissionPaidAmount >= registrationFee
   const regConfigAmt = getConfiguredHeadAmountForClass(classObj, "registration");
   if (
@@ -545,6 +637,7 @@ export const computeStudentHeadSettlement = (params: {
     !settledByHead["registration"]?.fullPaid &&
     (paidByHistoryHead.get("registration") || 0) < regConfigAmt &&
     Number(student.admissionPaidAmount || 0) >= regConfigAmt &&
+    !(hasAnyAdmissionCancellation && admRecords.length === 0) &&
     (student.admissionPaymentPlan === "registration_only" || admRecords.length > 0)
   ) {
     paidByHistoryHead.set("registration", regConfigAmt);
@@ -597,7 +690,12 @@ export const computeStudentHeadSettlement = (params: {
         Boolean(targetCap && targetCap > 0 && totalPaid + waivedAmount >= targetCap);
     }
 
-    if (key === "tuition_first_month" && student.advanceMonthlyFeePaid && admDueBalance === 0) {
+    if (
+      key === "tuition_first_month" &&
+      student.advanceMonthlyFeePaid &&
+      admDueBalance === 0 &&
+      !(hasAnyAdmissionCancellation && admRecords.length === 0 && histPaid === 0)
+    ) {
       if (!explicit || explicit.fullPaid !== false) {
         fullPaid = true;
       }
@@ -661,7 +759,7 @@ export const buildSettledHeadsFromAdmission = (params: {
   allDraftLines: AdmissionHeadDraftInput[];
   paidById: Map<string, number>;
   conById: Map<string, number>;
-  paymentPlan: "registration_only" | "half_payment" | "full_payment";
+  paymentPlan: "unpaid" | "registration_only" | "half_payment" | "full_payment";
   balanceDue: number;
   classObj?: Pick<SchoolClass, "name" | "defaultFee" | "feeStructure"> | null;
   nowIso?: string;
@@ -724,7 +822,7 @@ export const buildSettledHeadsFromAdmission = (params: {
     const totalPaid = (prev?.totalPaid || 0) + paidVal;
     const totalWaived = (prev?.waivedAmount || 0) + conVal;
     const settledInFull =
-      (paymentPlan === "full_payment" && balanceDue <= 0) ||
+      (paymentPlan === "full_payment" && balanceDue <= 0 && (dueVal === 0 || paidVal + conVal >= dueVal)) ||
       (dueVal > 0 && paidVal + conVal >= dueVal);
 
     settledFeeHeads[headKey] = {
@@ -851,8 +949,9 @@ export const resolveScheduledFeesForStudentMonth = (params: {
       return;
     }
 
-    // Filter: only partial / registration_only students?
+    // Filter: only partial / registration_only / unpaid students?
     const hasPartialOrRegPlan =
+      student.admissionPaymentPlan === "unpaid" ||
       student.admissionPaymentPlan === "registration_only" ||
       student.admissionPaymentPlan === "half_payment" ||
       Number(student.admissionDueBalance || 0) > 0;
@@ -1084,6 +1183,7 @@ export const isStudentRegOnlyOrPending = (params: {
 }): boolean => {
   const { student, feeHistory, classObj } = params;
   if (
+    student.admissionPaymentPlan === "unpaid" ||
     student.admissionPaymentPlan === "registration_only" ||
     student.admissionPaymentPlan === "half_payment" ||
     Number(student.admissionDueBalance || 0) > 0

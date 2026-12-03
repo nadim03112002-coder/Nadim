@@ -6,6 +6,7 @@ import type {
 } from "../school-types";
 
 export type AdmissionPaymentPlanType =
+  | "unpaid"
   | "registration_only"
   | "half_payment"
   | "full_payment";
@@ -708,7 +709,12 @@ export const calculateAdmissionPaymentPlan = (params: {
   let planSubtitle = "Clear full admission package in one convenient payment.";
   let planBadge = "Full Clearance";
 
-  if (params.paymentPlan === "registration_only") {
+  if (params.paymentPlan === "unpaid") {
+    baseTerm1PayNow = 0;
+    planTitle = "₹0 Unpaid Admission (Pay Later — Reg. Fee Pending)";
+    planSubtitle = "Abhi ₹0 jama — Registration sahit pura shulk baad me counter ya app se jama hoga.";
+    planBadge = "Unpaid (₹0 Paid)";
+  } else if (params.paymentPlan === "registration_only") {
     // Registration seat booking pays registration fee (or full active total if lower)
     baseTerm1PayNow =
       regAmt > 0

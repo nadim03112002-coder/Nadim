@@ -1044,104 +1044,206 @@ export const SchoolEcosystem: React.FC<Props> = ({
     };
   }, [linkedEntity?.id, linkedEntity?.schoolId, isExplicitAdmin, isTeacherRole]);
 
-  // Listen for ServiceWorker Lock Screen notification click navigation while app is open
+  // Listen for ServiceWorker, Android Native Bridge, and In-App Banner push navigation while app is open
   useEffect(() => {
-    if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+    if (typeof window === "undefined") return;
+
+    const persistAndDispatchThread = (detail: {
+      threadType: string;
+      classId?: string;
+      teacherId?: string;
+      studentId?: string;
+    }) => {
+      try {
+        sessionStorage.setItem("nsta_pending_open_thread", JSON.stringify(detail));
+      } catch {}
+      window.dispatchEvent(new CustomEvent("nsta-messenger-open-thread", { detail }));
+    };
+
+    const handlePushNavigationPayload = (data: any, skipVoice = false) => {
+      if (!data) return;
+      const suppressVoice =
+        skipVoice ||
+        data.voiceSpeak === false ||
+        data.voiceSpeak === "0" ||
+        String(data.voiceSpeak || "").toLowerCase() === "false" ||
+        String(data.threadType || "").toUpperCase() === "TEACHER_CHAT" ||
+        String(data.threadType || "").toUpperCase() === "STUDENT_CHAT" ||
+        String(data.notifType || "").toUpperCase() === "TEACHER_CHAT" ||
+        String(data.notifType || "").toUpperCase() === "STUDENT_CHAT" ||
+        String(data.url || "").includes("subTab=teacher") ||
+        String(data.url || "").includes("subTab=friend");
+      if (!suppressVoice && (data.title || data.body)) {
+        const safeFee = formatPrivacySafeFeeNotification({
+          type: data.notifType,
+          title: data.title,
+          body: data.body,
+        });
+        speakNotification(safeFee.title || "स्कूल सूचना", safeFee.body || "", {
+          dedupeKey: data.id || `tap_${safeFee.title || ""}_${safeFee.body || ""}`,
+        });
+      }
+
+      if (data.studentId && data.schoolId) {
+        setActiveStudentKey(`${data.schoolId}__${data.studentId}`);
+      } else if (data.studentId) {
+        setActiveStudentKey(data.studentId);
+      } else if (data.schoolId) {
+        const matchBySchool = linkedStudents.find((s) => s.schoolId === data.schoolId);
+        if (matchBySchool) setActiveStudentKey(getStudentLinkKey(matchBySchool, defaultSchoolId));
+      }
+
+      let resolvedTab = "";
+      let parsedSubTab = String(data.subTab || "").trim().toLowerCase();
+      let parsedClassId = String(data.classId || "").trim();
+      let parsedTeacherId = String(data.teacherId || "").trim();
+      let parsedStudentId = String(data.studentId || "").trim();
+
+      if (typeof data.url === "string" && data.url.trim()) {
+        try {
+          const u = new URL(data.url, window.location.origin);
+          const t = u.searchParams.get("schoolTab") || u.searchParams.get("tab");
+          if (t) resolvedTab = t;
+          if (!parsedSubTab) parsedSubTab = String(u.searchParams.get("subTab") || u.searchParams.get("thread") || "").trim().toLowerCase();
+          if (!parsedClassId) parsedClassId = String(u.searchParams.get("classId") || "").trim();
+          if (!parsedTeacherId) parsedTeacherId = String(u.searchParams.get("teacherId") || "").trim();
+          if (!parsedStudentId) parsedStudentId = String(u.searchParams.get("studentId") || "").trim();
+        } catch {}
+      }
+
+      const notifTypeUpper = String(data.notifType || data.type || "").trim().toUpperCase();
+      const threadTypeUpper = String(data.threadType || "").trim().toUpperCase();
+
+      if (!resolvedTab && (data.schoolTab || data.tab)) {
+        resolvedTab = String(data.schoolTab || data.tab);
+      } else if (!resolvedTab) {
+        if (
+          notifTypeUpper === "MONTHLY_FEE" ||
+          notifTypeUpper === "FEE_RECEIPT" ||
+          notifTypeUpper === "FEE_DEMAND" ||
+          notifTypeUpper === "FEES"
+        ) {
+          resolvedTab = "fees";
+        } else if (
+          notifTypeUpper === "MESSENGER" ||
+          notifTypeUpper === "CHAT" ||
+          notifTypeUpper === "NSTA_MESSAGE" ||
+          notifTypeUpper === "NSTA_MESSENGER" ||
+          notifTypeUpper === "CLASS_GROUP" ||
+          notifTypeUpper === "SCHOOL_DESK" ||
+          notifTypeUpper === "TEACHER_CHAT" ||
+          notifTypeUpper === "STUDENT_CHAT" ||
+          notifTypeUpper === "CALL_INCOMING" ||
+          Boolean(parsedSubTab)
+        ) {
+          resolvedTab = "channel";
+        } else if (notifTypeUpper === "HOMEWORK") {
+          resolvedTab = "homework";
+        } else if (
+          notifTypeUpper === "ATTENDANCE" ||
+          notifTypeUpper === "ABSENTEE" ||
+          notifTypeUpper === "SCANNER_ATTENDANCE"
+        ) {
+          resolvedTab = "attendance";
+        } else if (notifTypeUpper === "MARKS" || notifTypeUpper === "EXAM_RESULT" || notifTypeUpper === "MARKSHEET") {
+          resolvedTab = "exams";
+        } else if (notifTypeUpper === "SCHOOL_NOTICE" || notifTypeUpper === "SCHOOL_HOLIDAY") {
+          resolvedTab = "holidays";
+        }
+      }
+
+      if (resolvedTab) {
+        setRequestedTab(resolvedTab);
+        window.dispatchEvent(
+          new CustomEvent("school-portal-navigate-tab", {
+            detail: {
+              tab: resolvedTab,
+              subTab: parsedSubTab,
+              classId: parsedClassId,
+              teacherId: parsedTeacherId,
+              studentId: parsedStudentId,
+              notifType: notifTypeUpper,
+            },
+          })
+        );
+      }
+
+      const isMessengerTarget =
+        resolvedTab === "channel" ||
+        resolvedTab === "messenger" ||
+        Boolean(parsedSubTab) ||
+        Boolean(threadTypeUpper);
+
+      if (isMessengerTarget) {
+        const mappedThread =
+          parsedSubTab === "school" || parsedSubTab === "desk" || threadTypeUpper === "SCHOOL_DESK" || notifTypeUpper === "SCHOOL_DESK"
+            ? "school"
+            : parsedSubTab === "teacher" || threadTypeUpper === "TEACHER_CHAT" || notifTypeUpper === "TEACHER_CHAT"
+            ? "teacher"
+            : parsedSubTab === "friend" || threadTypeUpper === "STUDENT_CHAT" || notifTypeUpper === "STUDENT_CHAT"
+            ? "friend"
+            : "class";
+        persistAndDispatchThread({
+          threadType: mappedThread,
+          classId: parsedClassId || undefined,
+          teacherId: parsedTeacherId || undefined,
+          studentId: parsedStudentId || undefined,
+        });
+      }
+    };
+
+    // Hydrate cold-start deep link thread from URL search params on initial mount
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const subTab = (sp.get("subTab") || sp.get("thread") || "").trim().toLowerCase();
+      const sTab = (sp.get("schoolTab") || "").trim().toLowerCase();
+      if (subTab || sTab === "messenger" || sTab === "channel") {
+        const mappedThread =
+          subTab === "school" || subTab === "desk"
+            ? "school"
+            : subTab === "teacher"
+            ? "teacher"
+            : subTab === "friend"
+            ? "friend"
+            : "class";
+        persistAndDispatchThread({
+          threadType: mappedThread,
+          classId: (sp.get("classId") || "").trim() || undefined,
+          teacherId: (sp.get("teacherId") || "").trim() || undefined,
+          studentId: (sp.get("studentId") || "").trim() || undefined,
+        });
+      }
+    } catch {}
+
     const handleSwMsg = (event: MessageEvent) => {
       const data = event.data;
       if (data?.type === "SCHOOL_PUSH_NAVIGATE") {
-        const suppressVoice =
-          data.voiceSpeak === false ||
-          data.voiceSpeak === "0" ||
-          String(data.voiceSpeak || "").toLowerCase() === "false" ||
-          String(data.threadType || "").toUpperCase() === "TEACHER_CHAT" ||
-          String(data.threadType || "").toUpperCase() === "STUDENT_CHAT" ||
-          String(data.notifType || "").toUpperCase() === "TEACHER_CHAT" ||
-          String(data.notifType || "").toUpperCase() === "STUDENT_CHAT" ||
-          String(data.url || "").includes("subTab=teacher") ||
-          String(data.url || "").includes("subTab=friend");
-        if (!suppressVoice && (data.title || data.body)) {
-          const safeFee = formatPrivacySafeFeeNotification({
-            type: data.notifType,
-            title: data.title,
-            body: data.body,
-          });
-          speakNotification(safeFee.title || "स्कूल सूचना", safeFee.body || "", {
-            dedupeKey: data.id || `tap_${safeFee.title || ""}_${safeFee.body || ""}`,
-          });
-        }
-        if (data.studentId && data.schoolId) {
-          setActiveStudentKey(`${data.schoolId}__${data.studentId}`);
-        } else if (data.studentId) {
-          setActiveStudentKey(data.studentId);
-        } else if (data.schoolId) {
-          const matchBySchool = linkedStudents.find((s) => s.schoolId === data.schoolId);
-          if (matchBySchool) setActiveStudentKey(getStudentLinkKey(matchBySchool, defaultSchoolId));
-        }
-        if (typeof data.url === "string" && data.url.includes("schoolTab=")) {
-          try {
-            const u = new URL(data.url, window.location.origin);
-            const t = u.searchParams.get("schoolTab");
-            if (t) setRequestedTab(t);
-          } catch {}
-        } else if (data.schoolTab || data.tab) {
-          setRequestedTab(data.schoolTab || data.tab);
-        } else if (
-          data.notifType === "MONTHLY_FEE" ||
-          data.notifType === "FEE_RECEIPT" ||
-          data.notifType === "FEE_DEMAND" ||
-          data.notifType === "FEES"
-        ) {
-          setRequestedTab("fees");
-        } else if (
-          data.notifType === "MESSENGER" ||
-          data.notifType === "CHAT" ||
-          data.notifType === "NSTA_MESSENGER" ||
-          data.notifType === "CLASS_GROUP" ||
-          data.notifType === "SCHOOL_DESK" ||
-          data.notifType === "TEACHER_CHAT" ||
-          data.notifType === "STUDENT_CHAT" ||
-          data.notifType === "CALL_INCOMING"
-        ) {
-          setRequestedTab("channel");
-          if (typeof window !== "undefined") {
-            window.dispatchEvent(
-              new CustomEvent("nsta-messenger-open-thread", {
-                detail: {
-                  threadType:
-                    data.threadType ||
-                    (data.notifType === "SCHOOL_DESK"
-                      ? "school"
-                      : data.notifType === "TEACHER_CHAT"
-                      ? "teacher"
-                      : data.notifType === "STUDENT_CHAT"
-                      ? "friend"
-                      : "class"),
-                  classId: data.classId,
-                  teacherId: data.teacherId,
-                  studentId: data.studentId
-                }
-              })
-            );
-          }
-        } else if (data.notifType === "HOMEWORK") {
-          setRequestedTab("homework");
-        } else if (
-          data.notifType === "ATTENDANCE" ||
-          data.notifType === "ABSENTEE" ||
-          data.notifType === "SCANNER_ATTENDANCE"
-        ) {
-          setRequestedTab("attendance");
-        } else if (data.notifType === "MARKS" || data.notifType === "EXAM_RESULT" || data.notifType === "MARKSHEET") {
-          setRequestedTab("exams");
-        } else if (data.notifType === "SCHOOL_NOTICE" || data.notifType === "SCHOOL_HOLIDAY") {
-          setRequestedTab("holidays");
-        }
+        handlePushNavigationPayload(data, false);
       }
     };
-    navigator.serviceWorker.addEventListener("message", handleSwMsg);
-    return () => navigator.serviceWorker.removeEventListener("message", handleSwMsg);
-  }, [linkedStudents]);
+    const handleAndroidNavigate = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      if (detail) handlePushNavigationPayload(detail, false);
+    };
+    const handleBannerNavigate = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      if (detail) handlePushNavigationPayload(detail, true);
+    };
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("message", handleSwMsg);
+    }
+    window.addEventListener("android-push-navigate", handleAndroidNavigate);
+    window.addEventListener("school-push-navigate", handleBannerNavigate);
+
+    return () => {
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("message", handleSwMsg);
+      }
+      window.removeEventListener("android-push-navigate", handleAndroidNavigate);
+      window.removeEventListener("school-push-navigate", handleBannerNavigate);
+    };
+  }, [linkedStudents, defaultSchoolId]);
 
   const isRealSchoolAdmin = isExplicitAdmin;
   const isRealTeacher = isTeacherRole || linkedEntity?.type === "TEACHER";
