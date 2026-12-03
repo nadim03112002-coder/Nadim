@@ -79,17 +79,29 @@ export const resolveStudentLinkHolder = (params: {
   };
 };
 
+const hasExplicitSchoolTierMeta = (s: any): boolean =>
+  Boolean(
+    s &&
+      (s.subscription ||
+        s.isUltra !== undefined ||
+        s.isElite !== undefined ||
+        s.planName ||
+        s.info?.subscription)
+  );
+
+const unwrapSchoolTierFields = (cleanSch: string, val: any): Partial<School> | null => {
+  if (!val || typeof val !== "object") return null;
+  const info = val.info && typeof val.info === "object" ? val.info : {};
+  const merged = { ...info, ...val, id: cleanSch };
+  return merged as Partial<School>;
+};
+
 const fetchSchoolForSlotLimit = async (
   schoolId: string,
   providedSchool?: Partial<School> | null
 ): Promise<Partial<School> | null> => {
-  if (
-    providedSchool &&
-    (providedSchool.subscription ||
-      (providedSchool as any).isElite !== undefined ||
-      (providedSchool as any).isUltra !== undefined)
-  ) {
-    return providedSchool;
+  if (hasExplicitSchoolTierMeta(providedSchool)) {
+    return unwrapSchoolTierFields(String(schoolId || providedSchool?.id || "").trim(), providedSchool);
   }
 
   const cleanSch = String(schoolId || "").trim();
@@ -102,33 +114,55 @@ const fetchSchoolForSlotLimit = async (
         const parsed = JSON.parse(rawList);
         if (Array.isArray(parsed)) {
           const hit = parsed.find((s: any) => s?.id === cleanSch);
-          if (hit && (hit.subscription || hit.isElite || hit.isUltra)) return hit;
+          if (hasExplicitSchoolTierMeta(hit)) return unwrapSchoolTierFields(cleanSch, hit);
         }
       }
       const rawSingle = localStorage.getItem(`nst_school_${cleanSch}`);
       if (rawSingle) {
         const parsed = JSON.parse(rawSingle);
-        if (parsed && (parsed.subscription || parsed.isElite || parsed.isUltra)) return parsed;
+        if (hasExplicitSchoolTierMeta(parsed)) return unwrapSchoolTierFields(cleanSch, parsed);
       }
     } catch {}
   }
 
-  if (rtdb) {
-    try {
-      const snap = await withTimeout(get(ref(rtdb, `schools/${cleanSch}`)), 2200);
-      const val = snap?.val?.();
-      if (val && typeof val === "object") return { id: cleanSch, ...val };
-    } catch {}
+  // Query ONLY lightweight school metadata nodes (never the full schools/${cleanSch} tree with all students/fees!)
+  const candidates = await Promise.allSettled([
+    rtdb
+      ? withTimeout(get(ref(rtdb, `schools_profiles/${cleanSch}`)), 2000).then((s) =>
+          unwrapSchoolTierFields(cleanSch, s?.val?.())
+        )
+      : Promise.resolve(null),
+    rtdb
+      ? withTimeout(get(ref(rtdb, `schools/${cleanSch}/subscription`)), 2000).then((s) => {
+          const sub = s?.val?.();
+          return sub && typeof sub === "object" ? ({ id: cleanSch, subscription: sub } as Partial<School>) : null;
+        })
+      : Promise.resolve(null),
+    rtdb
+      ? withTimeout(get(ref(rtdb, `schools/${cleanSch}/info`)), 2000).then((s) =>
+          unwrapSchoolTierFields(cleanSch, s?.val?.())
+        )
+      : Promise.resolve(null),
+    sbRtdbGet<any>(`schools_profiles/${cleanSch}`).then((v) => unwrapSchoolTierFields(cleanSch, v)).catch(() => null),
+    sbRtdbGet<any>(`schools/${cleanSch}/subscription`).then((sub) =>
+      sub && typeof sub === "object" ? ({ id: cleanSch, subscription: sub } as Partial<School>) : null
+    ).catch(() => null),
+    db
+      ? withTimeout(sbBridgeGetDoc(sbDoc(`schools/${cleanSch}`)), 2200).then((snap) =>
+          snap.exists() ? unwrapSchoolTierFields(cleanSch, snap.data()) : null
+        )
+      : Promise.resolve(null),
+  ]);
+
+  let fallbackPartial: Partial<School> | null = null;
+  for (const res of candidates) {
+    if (res.status === "fulfilled" && res.value) {
+      if (hasExplicitSchoolTierMeta(res.value)) return res.value;
+      if (!fallbackPartial) fallbackPartial = res.value;
+    }
   }
 
-  if (db) {
-    try {
-      const snap = await withTimeout(sbBridgeGetDoc(sbDoc(`schools/${cleanSch}`)), 2200);
-      if (snap.exists()) return { id: snap.id, ...(snap.data() as any) };
-    } catch {}
-  }
-
-  return providedSchool || { id: cleanSch };
+  return providedSchool || fallbackPartial || { id: cleanSch };
 };
 
 const readStudentSlotState = async (
@@ -382,8 +416,22 @@ export const registerStudentIdCardLinkSlot = async (params: {
     readStudentSlotState(schoolId, studentId),
   ]);
 
-  const limit = getSchoolStudentAccountLimit(resolvedSchool);
-  const planName = getSchoolPlanTierName(resolvedSchool);
+  const detectedLimit = getSchoolStudentAccountLimit(resolvedSchool);
+  const existingRecordLimit =
+    slotState.record?.limit === 4 || slotState.record?.limit === 2 || slotState.record?.limit === 1
+      ? slotState.record.limit
+      : 1;
+  // Never downgrade an already-recorded Ultra (4) or Elite (2) limit down to 1 (Lite) when school tier metadata is temporarily unavailable offline
+  const hasAuthoritativePlanMeta = hasExplicitSchoolTierMeta(resolvedSchool);
+  const limit = (hasAuthoritativePlanMeta
+    ? detectedLimit
+    : Math.max(detectedLimit, existingRecordLimit)) as 1 | 2 | 4;
+  const planName =
+    limit === 4
+      ? "Ultra"
+      : limit === 2
+      ? "Elite"
+      : getSchoolPlanTierName(resolvedSchool);
   const nowIso = new Date().toISOString();
 
   let currentSlots: StudentIdCardLinkSlot[] = Array.isArray(slotState.record?.slots)

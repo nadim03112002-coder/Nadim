@@ -5,13 +5,14 @@ import { WeeklyTest, MCQItem } from '../types';
 import { 
   Clock, AlertTriangle, CheckCircle, Trophy, ArrowLeft, ChevronLeft, 
   ChevronRight, Bookmark, Star, LayoutGrid, X, Check, RotateCcw, 
-  HelpCircle, Eye, AlertCircle, Sparkles, Filter, CheckCircle2
+  HelpCircle, Eye, AlertCircle, Sparkles, Filter, CheckCircle2, ShieldCheck, Pin
 } from 'lucide-react';
 import { addMistakes, removeMistakeByQuestion } from '../utils/mistakeBank';
 import { renderMathInHtml } from '../utils/mathUtils';
 import { hapticLight, hapticMedium, hapticStrong } from '../utils/haptic';
 import McqQuestionDisplay from './McqQuestionDisplay';
 import { SkipEntry, getSkipDurationSeconds, getQuestionTimerDurationSeconds, formatDurationLabel } from '../utils/officialMcqBank';
+import { useExamSecurityGuard } from '../utils/examSecurityGuard';
 
 interface Props {
   test: WeeklyTest;
@@ -281,6 +282,14 @@ export const WeeklyTestView: React.FC<Props> = ({ test, onComplete, onExit }) =>
 
     onComplete(score, safeQuestions.length, answers);
   };
+
+  const examSecurity = useExamSecurityGuard({
+    active: !isSubmitting && !showResumeModal && safeQuestions.length > 0,
+    examLabel: test.name || 'Weekly Test',
+    maxViolations: 3,
+    autoSubmitOnMax: true,
+    onAutoSubmit: () => handleSubmit(true),
+  });
 
   const handleSelectOption = (oIdx: number) => {
     hapticLight();
@@ -702,8 +711,40 @@ export const WeeklyTestView: React.FC<Props> = ({ test, onComplete, onExit }) =>
           </div>
         </div>
 
-        {/* Right: Timer & Palette Trigger */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Right: Security Chip, Pin Status, Timer & Palette Trigger */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <span
+            className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200"
+            title="Anti-Cheat Secure Mode: Screenshot, Screen Record, Copy & App Switch Blocked"
+          >
+            <ShieldCheck size={12} className="text-emerald-600 shrink-0" />
+            <span>
+              Secure
+              {examSecurity.violationCount > 0 ? ` (${examSecurity.violationCount}/${examSecurity.maxViolations})` : ''}
+            </span>
+          </span>
+          {examSecurity.isNativeAndroid && (
+            examSecurity.isScreenPinned ? (
+              <span
+                className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-1 rounded-lg bg-sky-50 text-sky-700 border border-sky-200"
+                title="Android Screen Pinning Active"
+              >
+                <Pin size={12} className="text-sky-600 shrink-0" />
+                <span>Pinned</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => examSecurity.requestScreenPinning()}
+                className="inline-flex items-center gap-1 text-[10px] font-black px-2 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 cursor-pointer"
+                title="Tap to lock exam screen (Screen Pinning)"
+              >
+                <Pin size={12} className="text-amber-700 shrink-0" />
+                <span>Pin Screen</span>
+              </button>
+            )
+          )}
+
           {/* Live Countdown Timer */}
           <div 
             className={`flex items-center gap-1.5 font-mono font-black text-xs sm:text-sm px-3 py-1.5 rounded-xl shadow-xs border transition-all ${
@@ -735,6 +776,22 @@ export const WeeklyTestView: React.FC<Props> = ({ test, onComplete, onExit }) =>
           </button>
         </div>
       </header>
+
+      {examSecurity.warningBanner && (
+        <div className="bg-rose-50 border-b border-rose-200 px-3 sm:px-5 py-2 text-rose-800 text-xs font-bold flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle size={15} className="text-rose-600 shrink-0" />
+            <span className="truncate">{examSecurity.warningBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={examSecurity.dismissWarning}
+            className="text-[11px] underline shrink-0 cursor-pointer"
+          >
+            OK
+          </button>
+        </div>
+      )}
 
       {/* ── SLEEK HORIZONTAL QUESTION QUICK-STRIP ── */}
       <nav 

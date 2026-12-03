@@ -56,6 +56,7 @@ import {
   Zap,
   Globe,
   PhoneMissed,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import QRCode from "react-qr-code";
@@ -432,6 +433,56 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   const [pushBusy, setPushBusy] = useState<boolean>(false);
   const [pushFeedback, setPushFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [confirmRemoveLinkedKey, setConfirmRemoveLinkedKey] = useState<string | null>(null);
+  const confirmRemoveTimerRef = useRef<number | null>(null);
+
+  const getLinkedCompositeKey = (st: any) =>
+    `${st?.schoolId || schoolId || ""}__${st?.id || st?.admissionNo || ""}`;
+
+  const handleRequestRemoveLinkedStudent = (st: any, list: any[]) => {
+    const compositeKey = getLinkedCompositeKey(st);
+    const fallbackKey = st?.id || st?.admissionNo || compositeKey;
+    if (confirmRemoveLinkedKey !== compositeKey) {
+      if (confirmRemoveTimerRef.current) {
+        window.clearTimeout(confirmRemoveTimerRef.current);
+      }
+      setConfirmRemoveLinkedKey(compositeKey);
+      confirmRemoveTimerRef.current = window.setTimeout(() => {
+        setConfirmRemoveLinkedKey((cur) => (cur === compositeKey ? null : cur));
+      }, 4500);
+      return;
+    }
+
+    if (confirmRemoveTimerRef.current) {
+      window.clearTimeout(confirmRemoveTimerRef.current);
+      confirmRemoveTimerRef.current = null;
+    }
+    setConfirmRemoveLinkedKey(null);
+    if (list.length <= 1) {
+      setShowStudentSwitcherModal(false);
+    }
+
+    if (onRemoveLinkedStudent) {
+      onRemoveLinkedStudent(compositeKey);
+      return;
+    }
+
+    try {
+      const remaining = list.filter((x: any) => getLinkedCompositeKey(x) !== compositeKey && (x.id || x.admissionNo) !== fallbackKey);
+      localStorage.setItem("nst_linked_students", JSON.stringify(remaining));
+      if (uid) {
+        localStorage.setItem(
+          `nst_user_linked_students_${uid}`,
+          JSON.stringify({ students: remaining, activeStudentKey: remaining[0] ? getLinkedCompositeKey(remaining[0]) : "" })
+        );
+      }
+      if (remaining.length > 0 && onSwitchStudent) {
+        onSwitchStudent(getLinkedCompositeKey(remaining[0]));
+      } else {
+        window.location.reload();
+      }
+    } catch {}
+  };
+
   const [busAlarmTriggered, setBusAlarmTriggered] = useState<boolean>(false);
   const [showBusLiveMapModal, setShowBusLiveMapModal] = useState<boolean>(false);
   const lastProximityBannerRef = useRef<number>(0);
@@ -7470,7 +7521,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                       Linked Student Accounts
                     </h3>
                     <p className={`text-[11px] mt-0.5 ${mutedText}`}>
-                      Family ke dusre students link karein ya switch karein
+                      Naya student jodein, switch karein ya galat student add ho gaya ho to apni ID se hatayein
                     </p>
                   </div>
 
@@ -7500,6 +7551,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                   const list = Array.isArray(allLinkedStudents) && allLinkedStudents.length > 0
                     ? allLinkedStudents
                     : [activeStudent];
+                  const canRemoveStudents = Boolean(onRemoveLinkedStudent) || list.length > 1;
                   return (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {list.map((st: any) => {
@@ -7507,7 +7559,9 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                         const chipClass = st.className
                           ? (/^(Nursery|LKG|UKG|Class)/i.test(st.className) ? st.className : `Class ${st.className}`)
                           : (formatClassLabel(studentClassLabel) || "");
+                        const stCompositeKey = getLinkedCompositeKey(st);
                         const stKey = st.id || st.admissionNo;
+                        const isConfirming = confirmRemoveLinkedKey === stCompositeKey;
                         const stInitials = String(st.name || "S")
                           .split(" ")
                           .map((w: string) => w[0])
@@ -7516,7 +7570,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                           .toUpperCase();
                         return (
                           <div
-                            key={stKey || st.name}
+                            key={stCompositeKey || stKey || st.name}
                             className={`min-h-[60px] p-3 rounded-xl border flex items-center justify-between gap-2.5 transition ${
                               isSelected
                                 ? isWhite
@@ -7529,14 +7583,14 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                               type="button"
                               onClick={() => {
                                 if (!isSelected) {
-                                  try {
-                                    localStorage.setItem("nst_current_user", JSON.stringify(st));
-                                    if (onSwitchStudent) {
-                                      onSwitchStudent(stKey);
-                                    } else {
+                                  if (onSwitchStudent) {
+                                    onSwitchStudent(stCompositeKey);
+                                  } else {
+                                    try {
+                                      localStorage.setItem("nst_current_user", JSON.stringify(st));
                                       window.location.reload();
-                                    }
-                                  } catch {}
+                                    } catch {}
+                                  }
                                 }
                               }}
                               className="flex-1 flex items-center gap-2.5 text-left min-w-0 cursor-pointer"
@@ -7560,54 +7614,55 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                               </div>
                             </button>
 
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className={`text-[11px] font-semibold ${
-                                isSelected
-                                  ? isWhite ? "text-emerald-700" : "text-emerald-400"
-                                  : mutedText
-                              }`}>
-                                {isSelected ? "Active" : "Switch"}
-                              </span>
-                              {list.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (confirmRemoveLinkedKey !== stKey) {
-                                      setConfirmRemoveLinkedKey(stKey);
-                                      setTimeout(() => {
-                                        setConfirmRemoveLinkedKey((cur) => (cur === stKey ? null : cur));
-                                      }, 3500);
-                                      return;
-                                    }
-                                    setConfirmRemoveLinkedKey(null);
-                                    if (onRemoveLinkedStudent) {
-                                      onRemoveLinkedStudent(stKey);
-                                    }
-                                    try {
-                                      const remaining = list.filter((x: any) => (x.id || x.admissionNo) !== stKey);
-                                      localStorage.setItem("nst_linked_students", JSON.stringify(remaining));
-                                      if (uid) {
-                                        localStorage.setItem(
-                                          `nst_user_linked_students_${uid}`,
-                                          JSON.stringify({ students: remaining, activeStudentKey: remaining[0]?.id || "" })
-                                        );
-                                      }
-                                      if (isSelected && remaining.length > 0) {
-                                        localStorage.setItem("nst_current_user", JSON.stringify(remaining[0]));
-                                        if (onSwitchStudent) {
-                                          onSwitchStudent(remaining[0].id || remaining[0].admissionNo);
-                                        } else {
-                                          window.location.reload();
-                                        }
-                                      }
-                                    } catch {}
-                                  }}
-                                  className="min-w-[32px] min-h-[32px] flex items-center justify-center text-slate-400 hover:text-rose-500 cursor-pointer text-[11px] font-bold"
-                                  title="Remove linked ID"
-                                >
-                                  {confirmRemoveLinkedKey === stKey ? "हटाएं?" : <X className="w-4 h-4" />}
-                                </button>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {!isConfirming && (
+                                <span className={`text-[11px] font-semibold ${
+                                  isSelected
+                                    ? isWhite ? "text-emerald-700" : "text-emerald-400"
+                                    : mutedText
+                                }`}>
+                                  {isSelected ? "Active" : "Switch"}
+                                </span>
+                              )}
+                              {canRemoveStudents && (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleRequestRemoveLinkedStudent(st, list);
+                                    }}
+                                    className={`min-h-[30px] px-2 rounded-lg flex items-center gap-1 text-[11px] font-bold transition cursor-pointer ${
+                                      isConfirming
+                                        ? "bg-rose-600 hover:bg-rose-500 text-white shadow-xs"
+                                        : isWhite
+                                        ? "bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200"
+                                        : "bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30"
+                                    }`}
+                                    title="Is student ko apni ID se hatayein"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{isConfirming ? "पक्का हटाएं?" : "हटाएं"}</span>
+                                  </button>
+                                  {isConfirming && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setConfirmRemoveLinkedKey(null);
+                                      }}
+                                      className={`w-7 h-7 rounded-lg flex items-center justify-center border cursor-pointer ${
+                                        isWhite
+                                          ? "bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-600"
+                                          : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300"
+                                      }`}
+                                      title="Cancel"
+                                      aria-label="Cancel remove"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
                               )}
                             </div>
                           </div>
@@ -8244,68 +8299,165 @@ export const StudentSchoolPanel: React.FC<Props> = ({
             {/* Body */}
             <div className="p-4 overflow-y-auto space-y-3 flex-1">
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                एक ही डिवाइस में परिवार के सभी बच्चों की आईडी लिंक करें और कभी भी स्विच करें:
+                एक ही डिवाइस में परिवार के सभी बच्चों की आईडी जोड़ें, स्विच करें या गलत छात्र जुड़ गया हो तो हटाएं:
               </p>
 
-              <div className="space-y-2">
-                {/* Active Student */}
-                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/40 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-emerald-600/20 dark:bg-emerald-600/30 border border-emerald-300 dark:border-emerald-500/50 flex items-center justify-center text-emerald-800 dark:text-white font-bold text-xs shrink-0">
-                      {studentInitials}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{activeStudent.name}</p>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        Class: {formatClassLabel(studentClassLabel)} • Roll #{activeStudent.rollNo}
-                      </p>
-                      <p className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 truncate">
-                        ID: {activeStudent.admissionNo}
-                      </p>
-                    </div>
-                  </div>
-                  <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 flex items-center gap-1 shrink-0">
-                    <Check className="w-3 h-3" />
-                    <span>Active</span>
-                  </span>
-                </div>
+              {(() => {
+                const modalList = Array.isArray(allLinkedStudents) && allLinkedStudents.length > 0
+                  ? allLinkedStudents
+                  : [activeStudent];
+                const canRemoveModal = Boolean(onRemoveLinkedStudent) || modalList.length > 1;
+                const activeCompositeKey = getLinkedCompositeKey(activeStudent);
+                const isConfirmingActive = confirmRemoveLinkedKey === activeCompositeKey;
 
-                {/* Sibling / Other Linked Students */}
-                {allLinkedStudents &&
-                  allLinkedStudents
-                    .filter((s: any) => s.id !== activeStudent.id && s.admissionNo !== activeStudent.admissionNo)
-                    .map((sib: any) => (
-                      <button
-                        key={sib.id || sib.admissionNo}
-                        type="button"
-                        onClick={() => {
-                          try {
-                            localStorage.setItem("nst_current_user", JSON.stringify(sib));
-                            window.location.reload();
-                          } catch {}
-                        }}
-                        className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 text-left flex items-center justify-between gap-3 transition cursor-pointer group"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-9 h-9 rounded-xl bg-slate-200 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-300 font-bold text-xs shrink-0">
-                            {(sib.name || "S").slice(0, 2).toUpperCase()}
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{sib.name}</p>
-                            <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                              Class: {sib.className || sib.classId} • Roll #{sib.rollNo}
-                            </p>
-                            <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                              ID: {sib.admissionNo || sib.id}
-                            </p>
-                          </div>
+                return (
+                  <div className="space-y-2">
+                    {/* Active Student */}
+                    <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/40 flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-emerald-600/20 dark:bg-emerald-600/30 border border-emerald-300 dark:border-emerald-500/50 flex items-center justify-center text-emerald-800 dark:text-white font-bold text-xs shrink-0">
+                          {studentInitials}
                         </div>
-                        <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-600/30 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 group-hover:bg-indigo-600 group-hover:text-white transition shrink-0">
-                          Switch
-                        </span>
-                      </button>
-                    ))}
-              </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{activeStudent.name}</p>
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                            Class: {formatClassLabel(studentClassLabel)} • Roll #{activeStudent.rollNo}
+                          </p>
+                          <p className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 truncate">
+                            ID: {activeStudent.admissionNo}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!isConfirmingActive && (
+                          <span className="text-[10px] font-bold px-2 py-1 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 flex items-center gap-1">
+                            <Check className="w-3 h-3" />
+                            <span>Active</span>
+                          </span>
+                        )}
+                        {canRemoveModal && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleRequestRemoveLinkedStudent(activeStudent, modalList)}
+                              className={`min-h-[28px] px-2 rounded-lg flex items-center gap-1 text-[10px] font-bold transition cursor-pointer ${
+                                isConfirmingActive
+                                  ? "bg-rose-600 hover:bg-rose-500 text-white shadow-xs"
+                                  : "bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30"
+                              }`}
+                              title="Is student ko apni ID se hatayein"
+                            >
+                              <Trash2 className="w-3 h-3 shrink-0" />
+                              <span>{isConfirmingActive ? "पक्का हटाएं?" : "हटाएं"}</span>
+                            </button>
+                            {isConfirmingActive && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemoveLinkedKey(null)}
+                                className="w-7 h-7 rounded-lg flex items-center justify-center bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 cursor-pointer"
+                                title="Cancel"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Sibling / Other Linked Students */}
+                    {modalList
+                      .filter((s: any) => s.id !== activeStudent.id && s.admissionNo !== activeStudent.admissionNo)
+                      .map((sib: any) => {
+                        const sibCompositeKey = getLinkedCompositeKey(sib);
+                        const isConfirmingSib = confirmRemoveLinkedKey === sibCompositeKey;
+                        return (
+                          <div
+                            key={sibCompositeKey || sib.id || sib.admissionNo}
+                            className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2.5 transition"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowStudentSwitcherModal(false);
+                                if (onSwitchStudent) {
+                                  onSwitchStudent(sibCompositeKey);
+                                } else {
+                                  try {
+                                    localStorage.setItem("nst_current_user", JSON.stringify(sib));
+                                    window.location.reload();
+                                  } catch {}
+                                }
+                              }}
+                              className="flex-1 flex items-center gap-2.5 text-left min-w-0 cursor-pointer group"
+                            >
+                              <div className="w-9 h-9 rounded-xl bg-slate-200 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-300 font-bold text-xs shrink-0">
+                                {(sib.name || "S").slice(0, 2).toUpperCase()}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{sib.name}</p>
+                                <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  Class: {sib.className || sib.classId} • Roll #{sib.rollNo}
+                                </p>
+                                <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                  ID: {sib.admissionNo || sib.id}
+                                </p>
+                              </div>
+                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {!isConfirmingSib && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowStudentSwitcherModal(false);
+                                    if (onSwitchStudent) {
+                                      onSwitchStudent(sibCompositeKey);
+                                    } else {
+                                      try {
+                                        localStorage.setItem("nst_current_user", JSON.stringify(sib));
+                                        window.location.reload();
+                                      } catch {}
+                                    }
+                                  }}
+                                  className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-600/30 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 hover:bg-indigo-600 hover:text-white transition cursor-pointer"
+                                >
+                                  Switch
+                                </button>
+                              )}
+                              {canRemoveModal && (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRequestRemoveLinkedStudent(sib, modalList)}
+                                    className={`min-h-[28px] px-2 rounded-lg flex items-center gap-1 text-[10px] font-bold transition cursor-pointer ${
+                                      isConfirmingSib
+                                        ? "bg-rose-600 hover:bg-rose-500 text-white shadow-xs"
+                                        : "bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30"
+                                    }`}
+                                    title="Is student ko apni ID se hatayein"
+                                  >
+                                    <Trash2 className="w-3 h-3 shrink-0" />
+                                    <span>{isConfirmingSib ? "पक्का हटाएं?" : "हटाएं"}</span>
+                                  </button>
+                                  {isConfirmingSib && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmRemoveLinkedKey(null)}
+                                      className="w-7 h-7 rounded-lg flex items-center justify-center bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 cursor-pointer"
+                                      title="Cancel"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                );
+              })()}
 
               {/* Add New Student ID Action Button */}
               <div className="pt-2">

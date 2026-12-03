@@ -808,4 +808,35 @@ class WebAppBridge(private val activity: MainActivity) {
         if (!isTrustedHostActive) return false
         return activity.wasNativeBootVideoPlayedThisLaunch
     }
+
+    @JavascriptInterface
+    fun setExamSecureMode(enabled: Boolean): Boolean {
+        if (!isTrustedHostActive) return false
+        activity.setExamSecureMode(enabled)
+        return true
+    }
+
+    @JavascriptInterface
+    fun isExamSecureModeEnabled(): Boolean {
+        if (!isTrustedHostActive) return false
+        return activity.isExamSecureModeEnabled
+    }
+
+    @JavascriptInterface
+    fun startExamScreenPinning(): Boolean {
+        if (!isTrustedHostActive) return false
+        return activity.startExamScreenPinning()
+    }
+
+    @JavascriptInterface
+    fun stopExamScreenPinning() {
+        if (!isTrustedHostActive) return
+        activity.stopExamScreenPinning()
+    }
+
+    @JavascriptInterface
+    fun isExamScreenPinned(): Boolean {
+        if (!isTrustedHostActive) return false
+        return activity.isExamScreenPinned()
+    }
 }

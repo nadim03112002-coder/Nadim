@@ -5,6 +5,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.DownloadManager
 import android.app.admin.DevicePolicyManager
 import android.app.role.RoleManager
@@ -14,6 +15,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.ConnectivityManager
@@ -25,6 +27,8 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.print.PrintAttributes
 import android.print.PrintManager
@@ -33,6 +37,7 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.view.animation.LinearInterpolator
 import android.webkit.CookieManager
@@ -107,6 +112,15 @@ class MainActivity : AppCompatActivity() {
     private var pendingCallPermissionTrackingId: String? = null
     private var pendingDeviceAdminSyncOnResume: Boolean = false
     private var pendingCallerIdStatusSyncOnResume: Boolean = false
+    @Volatile
+    var isExamSecureModeEnabled: Boolean = false
+    private val examFocusHandler = Handler(Looper.getMainLooper())
+    private var examFocusLossRunnable: Runnable? = null
+    private var lastExamViolationDispatchedAt: Long = 0L
+    @Volatile
+    private var suppressFocusViolationUntilMs: Long = 0L
+    @Volatile
+    private var wasExamScreenPinned: Boolean = false
 
     private val appBaseHost: String by lazy {
         val parsed = try {
@@ -697,6 +711,50 @@ class MainActivity : AppCompatActivity() {
         unregisterBatteryReceiver()
         unregisterNetworkObserver()
         super.onStop()
+    }
+
+    override fun onPause() {
+        if (isExamSecureModeEnabled) {
+            dispatchExamFocusViolation("app_backgrounded", isInMultiWindowModeCompat())
+        }
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!isExamSecureModeEnabled) return
+        val currentlyPinned = isExamScreenPinned()
+        if (wasExamScreenPinned && !currentlyPinned) {
+            wasExamScreenPinned = false
+            pushExamPinStateToWebView(false)
+            dispatchExamFocusViolation("screen_unpinned", isInMultiWindowModeCompat())
+        } else if (currentlyPinned) {
+            wasExamScreenPinned = true
+            pushExamPinStateToWebView(true)
+        }
+        if (hasFocus) {
+            examFocusLossRunnable?.let { examFocusHandler.removeCallbacks(it) }
+            examFocusLossRunnable = null
+            if (suppressFocusViolationUntilMs > System.currentTimeMillis()) {
+                suppressFocusViolationUntilMs = System.currentTimeMillis() + 450L
+            }
+        } else {
+            examFocusLossRunnable?.let { examFocusHandler.removeCallbacks(it) }
+            val runnable = Runnable {
+                if (isExamSecureModeEnabled && !hasWindowFocus()) {
+                    dispatchExamFocusViolation("overlay_or_focus_lost", isInMultiWindowModeCompat())
+                }
+            }
+            examFocusLossRunnable = runnable
+            examFocusHandler.postDelayed(runnable, 380L)
+        }
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        if (isExamSecureModeEnabled && isInMultiWindowMode) {
+            dispatchExamFocusViolation("multi_window_split", true)
+        }
     }
 
     override fun onResume() {
@@ -2307,7 +2365,155 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isInMultiWindowModeCompat(): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode
+    }
+
+    private fun dispatchExamFocusViolation(reason: String, multiWindow: Boolean = false) {
+        if (!isExamSecureModeEnabled) return
+        val now = System.currentTimeMillis()
+        if (reason == "overlay_or_focus_lost" && now < suppressFocusViolationUntilMs) {
+            return
+        }
+        if (now - lastExamViolationDispatchedAt < 1200L) return
+        lastExamViolationDispatchedAt = now
+        if (::webView.isInitialized && webAppBridge.isTrustedHostActive) {
+            val safeReason = JSONObject.quote(reason)
+            webView.post {
+                webView.evaluateJavascript(
+                    """
+                    (function() {
+                      try {
+                        window.dispatchEvent(new CustomEvent('android-exam-focus-violation', {
+                          detail: {
+                            reason: $safeReason,
+                            multiWindow: $multiWindow,
+                            timestamp: $now
+                          }
+                        }));
+                      } catch (e) {}
+                    })();
+                    """.trimIndent(),
+                    null
+                )
+            }
+        }
+    }
+
+    private fun pushExamPinStateToWebView(pinned: Boolean) {
+        if (::webView.isInitialized && webAppBridge.isTrustedHostActive) {
+            webView.post {
+                webView.evaluateJavascript(
+                    """
+                    (function() {
+                      try {
+                        window.dispatchEvent(new CustomEvent('android-exam-pin-state', {
+                          detail: { pinned: $pinned }
+                        }));
+                      } catch (e) {}
+                    })();
+                    """.trimIndent(),
+                    null
+                )
+            }
+        }
+    }
+
+    fun setExamSecureMode(enabled: Boolean) {
+        isExamSecureModeEnabled = enabled
+        if (!enabled) {
+            wasExamScreenPinned = false
+            suppressFocusViolationUntilMs = 0L
+        }
+        runOnUiThread {
+            if (enabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (::webView.isInitialized) {
+                    webView.isLongClickable = false
+                    webView.setOnLongClickListener { isExamSecureModeEnabled }
+                }
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                examFocusLossRunnable?.let { examFocusHandler.removeCallbacks(it) }
+                examFocusLossRunnable = null
+                if (::webView.isInitialized) {
+                    webView.isLongClickable = true
+                    webView.setOnLongClickListener(null)
+                }
+            }
+        }
+    }
+
+    fun isExamScreenPinned(): Boolean {
+        return try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
+            am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun startExamScreenPinning(): Boolean {
+        return try {
+            suppressFocusViolationUntilMs = System.currentTimeMillis() + 5500L
+            runOnUiThread {
+                try {
+                    if (isDeviceOwnerApp()) {
+                        try {
+                            getDevicePolicyManager()?.setLockTaskPackages(
+                                getDeviceAdminComponent(),
+                                arrayOf(packageName)
+                            )
+                        } catch (_: Exception) {}
+                    }
+                    if (!isExamScreenPinned()) {
+                        startLockTask()
+                    }
+                    examFocusHandler.postDelayed({
+                        val pinnedNow = isExamScreenPinned()
+                        if (pinnedNow) {
+                            wasExamScreenPinned = true
+                        }
+                        pushExamPinStateToWebView(pinnedNow)
+                    }, 750L)
+                } catch (_: Exception) {}
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun stopExamScreenPinning() {
+        wasExamScreenPinned = false
+        suppressFocusViolationUntilMs = 0L
+        runOnUiThread {
+            try {
+                if (isExamScreenPinned()) {
+                    stopLockTask()
+                }
+                pushExamPinStateToWebView(false)
+            } catch (_: Exception) {}
+        }
+    }
+
     override fun onDestroy() {
+        isExamSecureModeEnabled = false
+        wasExamScreenPinned = false
+        suppressFocusViolationUntilMs = 0L
+        examFocusLossRunnable?.let { examFocusHandler.removeCallbacks(it) }
+        examFocusLossRunnable = null
+        try {
+            if (isExamScreenPinned()) {
+                stopLockTask()
+            }
+        } catch (_: Exception) {}
+        try {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } catch (_: Exception) {}
         bootVideoSafetyRunnable?.let { nativeBootVideoContainer.removeCallbacks(it) }
         try {
             nativeBootVideoView.stopPlayback()

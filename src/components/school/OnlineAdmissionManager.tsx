@@ -1700,7 +1700,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
     dateOfBirth: "",
     gender: "male" as "male" | "female" | "other",
     category: "General",
-    religion: "Hindu",
+    religion: "",
     nationality: "Indian",
     bloodGroup: "",
     apaarId: "",
@@ -2741,7 +2741,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
       gender: app.gender || "male",
       bloodGroup: app.bloodGroup || "",
       category: app.category || "General",
-      religion: app.religion || "Hindu",
+      religion: app.religion || "",
       nationality: app.nationality || "Indian",
       motherTongue: app.motherTongue || "",
       identificationMark: app.identificationMark || "",
@@ -2864,7 +2864,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         gender: editAppDraft.gender || "male",
         bloodGroup: editAppDraft.bloodGroup || undefined,
         category: editAppDraft.category || "General",
-        religion: toUpperFormText(editAppDraft.religion || "") || "HINDU",
+        religion: toUpperFormText(editAppDraft.religion || "") || undefined,
         nationality: toUpperFormText(editAppDraft.nationality || "") || "INDIAN",
         motherTongue: toUpperFormText(editAppDraft.motherTongue || "") || undefined,
         identificationMark: toUpperFormText(editAppDraft.identificationMark || "") || undefined,
@@ -3742,7 +3742,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           admissionNo: toUpperFormText(appNo),
           gender: form.gender,
           category: form.category || "General",
-          religion: toUpperFormText(form.religion) || "HINDU",
+          religion: toUpperFormText(form.religion) || undefined,
           nationality: toUpperFormText(form.nationality) || "INDIAN",
           annualIncome: form.annualIncome.trim() || undefined,
           emergencyContact: toUpperFormText(form.emergencyContact.trim()) || undefined,
@@ -10017,7 +10017,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                         </div>
                       )}
 
-                      {fieldSettings.showCategory && (
+                      {(fieldSettings.showCategoryCaste ?? (fieldSettings as any).showCategory ?? true) && (
                         <div>
                           <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1">
                             Caste Category (जाति)
@@ -10072,53 +10072,62 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                     )}
 
                     {/* Religion & Nationality */}
-                    {(fieldSettings.showReligion || fieldSettings.showNationality) && (
-                      <div className="grid grid-cols-2 gap-2">
-                        {fieldSettings.showReligion && (
-                          <div>
-                            <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1">
-                              Religion (धर्म)
-                            </label>
-                            <select
-                              value={["Hindu", "Muslim", "Sikh", "Christian", "Buddhist", "Jain"].includes(form.religion) ? form.religion : "Other"}
-                              onChange={(e) => setForm({ ...form, religion: e.target.value === "Other" ? "Other" : e.target.value })}
-                              className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                            >
-                              <option value="Hindu">Hindu (हिंदू)</option>
-                              <option value="Muslim">Muslim (मुस्लिम)</option>
-                              <option value="Sikh">Sikh (सिख)</option>
-                              <option value="Christian">Christian (ईसाई)</option>
-                              <option value="Buddhist">Buddhist (बौद्ध)</option>
-                              <option value="Jain">Jain (जैन)</option>
-                              <option value="Other">Other (अन्य)</option>
-                            </select>
-                            {!["Hindu", "Muslim", "Sikh", "Christian", "Buddhist", "Jain"].includes(form.religion) && (
+                    {(fieldSettings.showReligionNationality ?? (fieldSettings as any).showReligion ?? (fieldSettings as any).showNationality ?? true) && (() => {
+                      const showReligionField = fieldSettings.showReligionNationality ?? (fieldSettings as any).showReligion ?? true;
+                      const showNationalityField = fieldSettings.showReligionNationality ?? (fieldSettings as any).showNationality ?? true;
+                      const religionPresets = ["Hindu", "Muslim", "Sikh", "Christian", "Buddhist", "Jain"];
+                      const rawRel = String(form.religion || "").trim();
+                      const matchedPreset = religionPresets.find((r) => r.toLowerCase() === rawRel.toLowerCase());
+                      const selectVal = !rawRel ? "" : matchedPreset ? matchedPreset : "Other";
+                      return (
+                        <div className="grid grid-cols-2 gap-2">
+                          {showReligionField && (
+                            <div>
+                              <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1">
+                                Religion (धर्म)
+                              </label>
+                              <select
+                                value={selectVal}
+                                onChange={(e) => setForm({ ...form, religion: e.target.value === "Other" ? "Other" : e.target.value })}
+                                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                              >
+                                <option value="">-- धर्म चुनें (Select Religion) --</option>
+                                <option value="Hindu">Hindu (हिंदू)</option>
+                                <option value="Muslim">Muslim (मुस्लिम)</option>
+                                <option value="Sikh">Sikh (सिख)</option>
+                                <option value="Christian">Christian (ईसाई)</option>
+                                <option value="Buddhist">Buddhist (बौद्ध)</option>
+                                <option value="Jain">Jain (जैन)</option>
+                                <option value="Other">Other (अन्य)</option>
+                              </select>
+                              {selectVal === "Other" && (
+                                <input
+                                  type="text"
+                                  value={rawRel.toLowerCase() === "other" ? "" : form.religion}
+                                  onChange={(e) => setForm({ ...form, religion: toUpperFormText(e.target.value) || "Other" })}
+                                  placeholder="अन्य धर्म लिखें (Optional)"
+                                  className="mt-1.5 w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-xs font-semibold uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                />
+                              )}
+                            </div>
+                          )}
+                          {showNationalityField && (
+                            <div>
+                              <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1">
+                                Nationality (राष्ट्रीयता)
+                              </label>
                               <input
                                 type="text"
-                                value={form.religion === "Other" ? "" : form.religion}
-                                onChange={(e) => setForm({ ...form, religion: toUpperFormText(e.target.value) || "Other" })}
-                                placeholder="अन्य धर्म लिखें (Optional)"
-                                className="mt-1.5 w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-xs font-semibold uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                value={form.nationality}
+                                onChange={(e) => setForm({ ...form, nationality: toUpperFormText(e.target.value) })}
+                                placeholder="INDIAN"
+                                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-xs font-semibold uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500"
                               />
-                            )}
-                          </div>
-                        )}
-                        {fieldSettings.showNationality && (
-                          <div>
-                            <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1">
-                              Nationality (राष्ट्रीयता)
-                            </label>
-                            <input
-                              type="text"
-                              value={form.nationality}
-                              onChange={(e) => setForm({ ...form, nationality: toUpperFormText(e.target.value) })}
-                              placeholder="INDIAN"
-                              className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-xs font-semibold uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                            />
-                          </div>
-                        )}
-                      </div>
-                    )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {/* Mother Tongue & Identification Mark */}
                     {(fieldSettings.showMotherTongue || fieldSettings.showIdentificationMark) && (
@@ -10172,7 +10181,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                     )}
 
                     {/* APAAR / PEN ID */}
-                    {fieldSettings.showApaarPenId && (
+                    {(fieldSettings.showApaarId ?? (fieldSettings as any).showApaarPenId ?? true) && (
                       <div>
                         <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1">
                           APAAR / PEN ID (भारत सरकार स्थायी शिक्षा संख्या)
@@ -13149,8 +13158,43 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                     ))}
                   </select>
                 </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Religion (धर्म)</label>
+                  {(() => {
+                    const presets = ["Hindu", "Muslim", "Sikh", "Christian", "Buddhist", "Jain"];
+                    const rawRel = String(editAppDraft.religion || "").trim();
+                    const matched = presets.find((r) => r.toLowerCase() === rawRel.toLowerCase());
+                    const selVal = !rawRel ? "" : matched ? matched : "Other";
+                    return (
+                      <>
+                        <select
+                          value={selVal}
+                          onChange={(e) => setEditAppDraft((p: any) => ({ ...p, religion: e.target.value }))}
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold"
+                        >
+                          <option value="">-- धर्म चुनें (Select) --</option>
+                          <option value="Hindu">Hindu (हिंदू)</option>
+                          <option value="Muslim">Muslim (मुस्लिम)</option>
+                          <option value="Sikh">Sikh (सिख)</option>
+                          <option value="Christian">Christian (ईसाई)</option>
+                          <option value="Buddhist">Buddhist (बौद्ध)</option>
+                          <option value="Jain">Jain (जैन)</option>
+                          <option value="Other">Other (अन्य)</option>
+                        </select>
+                        {selVal === "Other" && (
+                          <input
+                            type="text"
+                            value={rawRel.toLowerCase() === "other" ? "" : rawRel}
+                            onChange={(e) => setEditAppDraft((p: any) => ({ ...p, religion: toUpperFormText(e.target.value) || "Other" }))}
+                            placeholder="अन्य धर्म लिखें"
+                            className="mt-1 w-full px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-semibold uppercase"
+                          />
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
                 {[
-                  ["religion", "Religion"],
                   ["nationality", "Nationality"],
                   ["motherTongue", "Mother Tongue"],
                   ["identificationMark", "Identification Mark"],

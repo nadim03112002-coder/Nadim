@@ -7,6 +7,8 @@ import {
   saveSchoolUserProfile,
   getLocalStudents,
   getStudents,
+  getActiveCloudStudents,
+  getStudent,
   setLocalStudents,
   getTeachers,
   getAccountants,
@@ -38,6 +40,7 @@ import {
   subscribeToStudentLinkSlots,
 } from "../../school-firebase";
 import { saveUserToLive } from "../../firebase";
+import { buildStudentVerificationToken, isQrVerificationExpired } from "../../utils/qrVerifyUrl";
 import {
   computeDeviceAdminPinHash,
   getCachedSchoolAdminPinHash,
@@ -896,8 +899,8 @@ export const SchoolEcosystem: React.FC<Props> = ({
               }
             } else {
               const removedNames = rosterRemoved
-                .map((s: any) => s.name)
-                .filter(Boolean)
+                .map((s: any) => String(s?.name || "").trim())
+                .filter((n: string) => Boolean(n) && n.toLowerCase() !== "name" && n.toLowerCase() !== "student")
                 .slice(0, 2)
                 .join(", ");
               toast.info(
@@ -1010,6 +1013,12 @@ export const SchoolEcosystem: React.FC<Props> = ({
         });
         if (matchingSiblings.length === 0) return;
 
+        let manuallyUnlinked = new Set<string>();
+        try {
+          const rawUnlinked = uid ? localStorage.getItem(`nst_user_manual_unlink_${uid}`) : null;
+          if (rawUnlinked) manuallyUnlinked = new Set(JSON.parse(rawUnlinked));
+        } catch {}
+
         setLinkedStudents((prev) => {
           const map = new Map<string, any>();
           prev.forEach((s: any) => map.set(getStudentLinkKey(s, defaultSchoolId), s));
@@ -1018,6 +1027,9 @@ export const SchoolEcosystem: React.FC<Props> = ({
             const sanitized = sanitizeStudentLink({ ...sib, schoolId: sib.schoolId || schoolIdToCheck });
             if (!sanitized) return;
             const k = getStudentLinkKey(sanitized, defaultSchoolId);
+            if (manuallyUnlinked.has(k) || (sanitized.id && manuallyUnlinked.has(String(sanitized.id)))) {
+              return;
+            }
             if (!map.has(k)) {
               map.set(k, sanitized);
               changed = true;
@@ -1335,7 +1347,13 @@ export const SchoolEcosystem: React.FC<Props> = ({
       }
       const urlVerifyType = (parsedUrl?.searchParams.get("type") || "").toLowerCase();
       const urlSchoolParam = (parsedUrl?.searchParams.get("s") || parsedUrl?.searchParams.get("schoolId") || parsedUrl?.searchParams.get("school") || "").trim();
-      const urlUserParam = (parsedUrl?.searchParams.get("u") || "").trim();
+      const urlUserParam = (
+        parsedUrl?.searchParams.get("u") ||
+        parsedUrl?.searchParams.get("studentId") ||
+        parsedUrl?.searchParams.get("student") ||
+        parsedUrl?.searchParams.get("uid") ||
+        ""
+      ).trim();
       const urlRoleParam = (parsedUrl?.searchParams.get("role") || "").toLowerCase();
 
       // 0. Bus Driver ID Card QR / Driver Console URL Detection
@@ -1611,6 +1629,11 @@ export const SchoolEcosystem: React.FC<Props> = ({
       let extractedDob = "";
       let extractedAddress = "";
       let extractedFee: number | undefined = undefined;
+      let resolvedQrToken = "";
+      let resolvedQrExp = "";
+      let isManualPlainText = false;
+      let preMatchedCloudStudent: any = null;
+      let preCloudCheckVerified = false;
 
       if (raw.includes("NSTA-SCHOOL:")) {
         const token = raw.split("NSTA-SCHOOL:")[1] || "";
@@ -1637,6 +1660,8 @@ export const SchoolEcosystem: React.FC<Props> = ({
           }
           extractedClassName = (parts[13] || "").trim();
           extractedSchoolName = (parts[14] || "").trim();
+          if (parts[15]) resolvedQrToken = parts[15].trim();
+          if (parts[16]) resolvedQrExp = parts[16].trim();
         } else {
           // Legacy shorter QR format fallback — NEVER inspect parts[0..2] (schoolId, studentId, rollNo)
           for (let i = 3; i < parts.length; i++) {
@@ -1657,28 +1682,187 @@ export const SchoolEcosystem: React.FC<Props> = ({
           }
         }
       } else if (isHttpUrl && parsedUrl) {
-        // Chrome-clickable Verification URL without #NSTA-SCHOOL: hash token
-        const urlTokenParam = (parsedUrl.searchParams.get("t") || "").trim();
-        const urlAdmParam = (parsedUrl.searchParams.get("adm") || "").trim();
+        // Chrome-clickable Verification URL (?verify=doc&type=idcard&s=...&t=VTR-... or Admit Card / Fee Receipt / Certificate ?data=...)
+        const urlTokenParam = (
+          parsedUrl.searchParams.get("t") ||
+          parsedUrl.searchParams.get("vt") ||
+          parsedUrl.searchParams.get("verificationToken") ||
+          ""
+        ).trim();
+        const urlAdmParam = (
+          parsedUrl.searchParams.get("adm") ||
+          parsedUrl.searchParams.get("admissionNo") ||
+          ""
+        ).trim();
+        const urlExpParam = (parsedUrl.searchParams.get("exp") || "").trim();
+        const urlDataRaw = (parsedUrl.searchParams.get("data") || "").trim();
+
+        if (urlTokenParam) resolvedQrToken = urlTokenParam;
+        if (urlExpParam) resolvedQrExp = urlExpParam;
+
+        if (urlExpParam && isQrVerificationExpired(urlExpParam)) {
+          setLinkError("यह Verification QR लिंक समाप्त (Expired) हो चुका है। कृपया नया आधिकारिक ID Card स्कैन करें।");
+          return;
+        }
+
         if (urlSchoolParam && isValidSafeEntityId(urlSchoolParam)) {
           schId = urlSchoolParam;
         }
         if (urlUserParam && isValidSafeEntityId(urlUserParam)) {
           studentId = urlUserParam;
-          if (urlAdmParam) admNo = urlAdmParam;
-        } else if (urlTokenParam && schId && isValidSafeEntityId(schId)) {
-          // Match compact VTR-/VT2- verification token against cached students in that school
-          const localMatch = getLocalStudents(schId).find(
-            (s: any) => s?.verificationToken && s.verificationToken === urlTokenParam
-          );
-          if (localMatch && isValidSafeEntityId(localMatch.id)) {
+        }
+        if (urlAdmParam) admNo = urlAdmParam;
+
+        if (urlDataRaw) {
+          try {
+            const dJson = JSON.parse(urlDataRaw);
+            if (dJson && typeof dJson === "object") {
+              if (!urlSchoolParam && dJson.sid && isValidSafeEntityId(dJson.sid)) schId = String(dJson.sid).trim();
+              if (!studentId && dJson.uid && isValidSafeEntityId(dJson.uid)) studentId = String(dJson.uid).trim();
+              if (!admNo && dJson.adm) admNo = String(dJson.adm).trim();
+              if (!studentName && dJson.nm) studentName = String(dJson.nm).trim();
+              if (dJson.rl) rollNo = String(dJson.rl).trim();
+              if (!extractedClassName && dJson.cl) extractedClassName = String(dJson.cl).trim();
+              if (!extractedFather && dJson.fn) extractedFather = String(dJson.fn).trim();
+              if (!extractedMother && dJson.mn) extractedMother = String(dJson.mn).trim();
+              if (!extractedSchoolName && dJson.sn) extractedSchoolName = String(dJson.sn).trim();
+              if (!extractedPhone && dJson.ph) extractedPhone = String(dJson.ph).trim();
+            }
+          } catch {}
+        }
+
+        // 1) Local cache lookup by ID, verificationToken, or admissionNo
+        if (schId && isValidSafeEntityId(schId)) {
+          const localList = getLocalStudents(schId);
+          if (urlTokenParam) {
+            const revokedLocal = localList.find(
+              (s: any) => Array.isArray(s?.previousVerificationTokens) && s.previousVerificationTokens.includes(urlTokenParam)
+            );
+            if (revokedLocal) {
+              setLinkError("पुराने सत्र का QR कार्ड समाप्त/रद्द (Revoked) हो चुका है। कृपया नया डिजिटल ID कार्ड स्कैन करें।");
+              return;
+            }
+          }
+          const localMatch = localList.find((s: any) => {
+            if (!s || !isValidSafeEntityId(s.id)) return false;
+            if (studentId && s.id === studentId) return true;
+            if (urlTokenParam && s.verificationToken === urlTokenParam) return true;
+            if (admNo && s.admissionNo && String(s.admissionNo).trim().toLowerCase() === admNo.toLowerCase()) return true;
+            if (urlTokenParam) {
+              try {
+                const det = buildStudentVerificationToken({
+                  schoolId: schId,
+                  studentId: s.id,
+                  admissionNo: s.admissionNo,
+                  issuedAt: s.qrIssuedAt || s.createdAt,
+                  expiresAt: s.qrExpiresAt,
+                });
+                if (det.token === urlTokenParam) return true;
+              } catch {}
+            }
+            return false;
+          });
+          if (localMatch) {
+            preMatchedCloudStudent = localMatch;
             studentId = localMatch.id;
-            admNo = localMatch.admissionNo || "";
-            studentName = localMatch.name || "";
+            if (!admNo && localMatch.admissionNo) admNo = localMatch.admissionNo;
+            if (!studentName && localMatch.name) studentName = localMatch.name;
           }
         }
+
+        // 2) Authoritative server verification for opaque VTR-/VT2- Verification Link QRs (works on brand-new devices with empty local cache!)
+        if (urlTokenParam || studentId || urlVerifyType === "idcard") {
+          try {
+            const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+            const timer = ctrl ? window.setTimeout(() => ctrl.abort(), 4500) : null;
+            const vRes = await fetch("/api/qr/verify-id", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              ...(ctrl ? { signal: ctrl.signal } : {}),
+              body: JSON.stringify({
+                schoolId: schId,
+                studentId,
+                admissionNo: admNo,
+                t: urlTokenParam,
+                vt: urlTokenParam,
+                exp: urlExpParam,
+              }),
+            });
+            if (timer) window.clearTimeout(timer);
+            if (vRes.ok) {
+              const serverVerifyResp = await vRes.json().catch(() => null);
+              if (
+                serverVerifyResp &&
+                serverVerifyResp.verified === false &&
+                (serverVerifyResp.status === "EXPIRED" ||
+                  serverVerifyResp.status === "REVOKED" ||
+                  serverVerifyResp.status === "TOKEN_MISMATCH")
+              ) {
+                setLinkError(serverVerifyResp.reason || "ID Card QR सत्यापन विफल रहा (Expired/Revoked)।");
+                return;
+              }
+              if (serverVerifyResp?.verified && serverVerifyResp?.studentId && isValidSafeEntityId(serverVerifyResp.studentId)) {
+                studentId = serverVerifyResp.studentId;
+                if (serverVerifyResp.schoolId && isValidSafeEntityId(serverVerifyResp.schoolId)) {
+                  schId = serverVerifyResp.schoolId;
+                }
+                if (!studentName && serverVerifyResp.studentName) studentName = serverVerifyResp.studentName;
+                if ((!rollNo || rollNo === "01") && serverVerifyResp.rollNo) rollNo = serverVerifyResp.rollNo;
+                if (!extractedClassName && serverVerifyResp.className) extractedClassName = serverVerifyResp.className;
+                if (!extractedSchoolName && serverVerifyResp.schoolName) extractedSchoolName = serverVerifyResp.schoolName;
+                if (!resolvedQrToken && serverVerifyResp.verificationToken) resolvedQrToken = serverVerifyResp.verificationToken;
+                if (!resolvedQrExp && serverVerifyResp.qrExpiresAt) resolvedQrExp = serverVerifyResp.qrExpiresAt;
+              }
+            }
+          } catch {}
+        }
+
+        // 3) Direct cloud roster fallback lookup if /api/qr/verify-id didn't resolve studentId (e.g. token stored only in Firestore/Supabase or local network hiccup)
+        if (!studentId && schId && isValidSafeEntityId(schId)) {
+          try {
+            const cloudRes = await getActiveCloudStudents(schId, true);
+            preCloudCheckVerified = cloudRes.cloudVerified;
+            if (urlTokenParam) {
+              const revokedRemote = cloudRes.rawAllRecords.find(
+                (s: any) =>
+                  (Array.isArray(s?.previousVerificationTokens) && s.previousVerificationTokens.includes(urlTokenParam)) ||
+                  (s?.verificationToken === urlTokenParam && (s?.active === false || s?.isDeleted || s?.tcIssued || String(s?.qrStatus || "").toUpperCase() === "REVOKED"))
+              );
+              if (revokedRemote) {
+                setLinkError("यह Student ID Card समाप्त/रद्द (Revoked/Inactive) हो चुका है। कृपया स्कूल से नया कार्ड प्राप्त करें।");
+                return;
+              }
+            }
+            const cloudMatch = cloudRes.students.find((s: any) => {
+              if (!s || !isValidSafeEntityId(s.id)) return false;
+              if (urlUserParam && s.id === urlUserParam) return true;
+              if (urlTokenParam && s.verificationToken === urlTokenParam) return true;
+              if (admNo && s.admissionNo && String(s.admissionNo).trim().toLowerCase() === admNo.toLowerCase()) return true;
+              if (urlTokenParam) {
+                try {
+                  const det = buildStudentVerificationToken({
+                    schoolId: schId,
+                    studentId: s.id,
+                    admissionNo: s.admissionNo,
+                    issuedAt: s.qrIssuedAt || s.createdAt,
+                    expiresAt: s.qrExpiresAt,
+                  });
+                  if (det.token === urlTokenParam) return true;
+                } catch {}
+              }
+              return false;
+            });
+            if (cloudMatch) {
+              preMatchedCloudStudent = cloudMatch;
+              studentId = cloudMatch.id;
+              if (!admNo && cloudMatch.admissionNo) admNo = cloudMatch.admissionNo;
+              if (!studentName && cloudMatch.name) studentName = cloudMatch.name;
+            }
+          } catch {}
+        }
+
         if (!studentId) {
-          setLinkError("यह Verification Link है — कृपया Student ID Card का QR (या Admission No / Mobile No) इस्तेमाल करें।");
+          setLinkError("यह Student ID Card / Verification QR स्कूल रिकॉर्ड में नहीं मिला। कृपया नया आधिकारिक ID Card स्कैन करें या पंजीकृत Mobile No / Admission No डालें।");
           return;
         }
       } else if (raw.includes("AdmNo:") || raw.includes("ReceiptNo:") || raw.startsWith("DPS-RECEIPT")) {
@@ -1696,36 +1880,90 @@ export const SchoolEcosystem: React.FC<Props> = ({
         extractedClassName = map["class"] || "";
         studentId = map["studentid"] || (admNo ? `std_${admNo.replace(/[^a-zA-Z0-9]/g, "_")}` : `std_${Date.now()}`);
       } else {
-        // Plain text admission no or roll no entered manually — NEVER mint a student from Driver IDs
+        // Plain text Admission No, Roll No, or 10-digit Mobile No entered manually — NEVER mint a fake student from Driver IDs or unmatched text
         if (looksLikeDriverIdString(raw)) {
           setLinkError("यह Bus Driver ID स्कूल रिकॉर्ड में नहीं मिला। कृपया सही Driver QR या पंजीकृत मोबाइल नंबर दर्ज करें।");
           return;
         }
+        isManualPlainText = true;
         admNo = raw;
-        studentId = `std_${raw.replace(/[^a-zA-Z0-9]/g, "_")}`;
-        studentName = "Student";
       }
 
       // Enrich with authentic student data STRICTLY scoped to schId (never leak data across schools!)
+      const rawDigits = raw.replace(/\D/g, "").slice(-10);
+      const matchStudentInList = (pool: any[]) =>
+        (studentId ? pool.find(s => s && s.id === studentId && (!s.schoolId || s.schoolId === schId)) : undefined) ||
+        (admNo ? pool.find(s => s && s.admissionNo && String(s.admissionNo).trim().toLowerCase() === admNo.toLowerCase() && (!s.schoolId || s.schoolId === schId)) : undefined) ||
+        (raw ? pool.find(s => {
+          if (!s || (s.schoolId && s.schoolId !== schId)) return false;
+          if (s.id === raw) return true;
+          if (s.admissionNo && String(s.admissionNo).trim().toLowerCase() === raw.toLowerCase()) return true;
+          if (s.rollNo && String(s.rollNo).trim() === raw) return true;
+          if (rawDigits.length === 10) {
+            const sp = String(s.phone || "").replace(/\D/g, "").slice(-10);
+            const sw = String(s.whatsappNo || "").replace(/\D/g, "").slice(-10);
+            if (sp === rawDigits || sw === rawDigits) return true;
+          }
+          if (studentName && s.name && String(s.name).trim().toLowerCase() === studentName.toLowerCase()) return true;
+          return false;
+        }) : undefined);
+
       const localStudents = getLocalStudents(schId).filter(s => !s.schoolId || s.schoolId === schId);
       const demoStudents = shouldUseDemoForSchool(schId)
         ? (getDemoSchoolDataset()?.students || [])
         : [];
-      const allKnown = [...localStudents, ...demoStudents];
-      const found =
-        (studentId ? allKnown.find(s => s.id === studentId && (!s.schoolId || s.schoolId === schId)) : undefined) ||
-        (admNo ? allKnown.find(s => s.admissionNo && s.admissionNo.toLowerCase() === admNo.toLowerCase() && (!s.schoolId || s.schoolId === schId)) : undefined) ||
-        (!studentId && !admNo
-          ? allKnown.find(s =>
-              (raw && s.admissionNo && s.admissionNo.toLowerCase() === raw.toLowerCase()) ||
-              (raw && s.rollNo && s.rollNo === raw) ||
-              (studentName && s.name && s.name.toLowerCase() === studentName.toLowerCase())
-            )
-          : undefined);
+      const allKnown = [...(preMatchedCloudStudent ? [preMatchedCloudStudent] : []), ...localStudents, ...demoStudents];
+      let found = matchStudentInList(allKnown);
+
+      if (!found && (!found?.name || isManualPlainText || (isHttpUrl && studentId))) {
+        try {
+          if (studentId) {
+            const directSt = await getStudent(schId, studentId).catch(() => null);
+            if (directSt) found = directSt as any;
+          }
+          if (!found) {
+            const cloudRes = await getActiveCloudStudents(schId, true);
+            preCloudCheckVerified = preCloudCheckVerified || cloudRes.cloudVerified;
+            found = matchStudentInList(cloudRes.students);
+          }
+          // If still not found for manual input and user may belong to another known school, check other local/cloud schools
+          if (!found && isManualPlainText && allSchools.length > 1) {
+            for (const candSchool of allSchools.slice(0, 6)) {
+              if (!candSchool?.id || candSchool.id === schId) continue;
+              const remoteHit = await findStudentInSchoolRemote(
+                candSchool.id,
+                raw,
+                raw,
+                rawDigits.length === 10 ? rawDigits : undefined
+              ).catch(() => null);
+              if (remoteHit && remoteHit.id) {
+                found = remoteHit as any;
+                schId = found.schoolId || candSchool.id;
+                break;
+              }
+            }
+          }
+        } catch {}
+      }
+
+      if (isManualPlainText && !found) {
+        setLinkError(
+          preCloudCheckVerified
+            ? "यह Admission No / Roll No / Mobile No इस स्कूल के सक्रिय रिकॉर्ड में नहीं मिला। कृपया सही जानकारी डालें या Student ID Card QR स्कैन करें।"
+            : "ऑफ़लाइन होने के कारण छात्र रिकॉर्ड सत्यापित नहीं हो सका। कृपया इंटरनेट चालू करें या Student ID Card QR स्कैन करें।"
+        );
+        return;
+      }
+
+      if (found) {
+        if (found.id && (!studentId || studentId.startsWith("std_"))) studentId = found.id;
+        if (found.name && (!studentName || studentName === "Student")) studentName = found.name;
+        if (found.admissionNo) admNo = found.admissionNo;
+      }
 
       const cleanAdmNo =
-        (admNo && !admNo.startsWith("NSTA-") && !admNo.includes(":") ? admNo : "") ||
         found?.admissionNo ||
+        (admNo && !admNo.startsWith("NSTA-") && !admNo.includes(":") && !admNo.includes("***") ? admNo : "") ||
         `ADM-${(studentId || "26").slice(-6).toUpperCase()}`;
 
       const safeFoundClassName =
@@ -1742,13 +1980,19 @@ export const SchoolEcosystem: React.FC<Props> = ({
         return;
       }
 
+      const safeResolvedName =
+        String(studentName || found?.name || "").trim() &&
+        String(studentName || found?.name || "").trim().toLowerCase() !== "name"
+          ? String(studentName || found?.name).trim()
+          : "Student";
+
       const finalRecord = {
         type: "STUDENT",
         id: resolvedStudentId,
-        name: studentName || found?.name || "Student",
+        name: safeResolvedName,
         admissionNo: cleanAdmNo,
-        rollNo: rollNo || found?.rollNo || "01",
-        classId: classId || found?.classId || "cls_nursery",
+        rollNo: found?.rollNo || rollNo || "01",
+        classId: found?.classId || classId || "cls_nursery",
         className: extractedClassName || safeFoundClassName || undefined,
         fatherName: extractedFather || found?.fatherName || "",
         motherName: extractedMother || found?.motherName || "",
@@ -1758,6 +2002,8 @@ export const SchoolEcosystem: React.FC<Props> = ({
         phone: extractedPhone || found?.phone || "",
         monthlyFee: found?.monthlyFee ?? extractedFee,
         photoUrl: found?.photoUrl || "",
+        verificationToken: resolvedQrToken || (found as any)?.verificationToken || undefined,
+        qrExpiresAt: resolvedQrExp || (found as any)?.qrExpiresAt || undefined,
         schoolId: resolvedSchoolId,
         schoolName: extractedSchoolName || (found as any)?.schoolName || "",
         linkedAt: new Date().toISOString()
@@ -1833,6 +2079,19 @@ export const SchoolEcosystem: React.FC<Props> = ({
 
       const guardKeyInitial = `${resolvedSchoolId}__${finalRecord.id}`;
       pendingSlotRegistrationKeysRef.current.add(guardKeyInitial);
+
+      // Clear any previous manual unlink mark if user explicitly re-links this student
+      try {
+        if (uid) {
+          const rawUnlinked = localStorage.getItem(`nst_user_manual_unlink_${uid}`);
+          if (rawUnlinked) {
+            const nextUnlinked = (JSON.parse(rawUnlinked) as string[]).filter(
+              (x) => x !== recordCompositeKey && x !== String(finalRecord.id)
+            );
+            localStorage.setItem(`nst_user_manual_unlink_${uid}`, JSON.stringify(nextUnlinked));
+          }
+        }
+      } catch {}
 
       // Append or update in multi-school + multi-student list using strict composite key (schoolId__studentId)
       const initialUpdatedList = mergeLinkedList(linkedStudents, finalRecord);
@@ -1913,41 +2172,178 @@ export const SchoolEcosystem: React.FC<Props> = ({
   const handleSelectLinkedStudent = (studentKeyToActivate: string) => {
     setActiveStudentKey(studentKeyToActivate);
     void saveUserLinkedStudents(uid, linkedStudents, studentKeyToActivate);
+    const chosen =
+      linkedStudents.find((s) => getStudentLinkKey(s, defaultSchoolId) === studentKeyToActivate) ||
+      linkedStudents.find((s) => s.id === studentKeyToActivate || s.admissionNo === studentKeyToActivate);
+    if (chosen) {
+      try {
+        const curRaw = localStorage.getItem("nst_current_user");
+        const curObj = curRaw ? JSON.parse(curRaw) : (user ? { ...user } : { id: uid, uid });
+        const nextUserObj = {
+          ...curObj,
+          schoolId: chosen.schoolId || curObj?.schoolId || defaultSchoolId,
+          schoolName: chosen.schoolName || curObj?.schoolName || "",
+          studentId: chosen.id || curObj?.studentId,
+          admissionNo: chosen.admissionNo || curObj?.admissionNo,
+          classId: chosen.classId || curObj?.classId,
+          className: chosen.className || curObj?.className,
+          rollNo: chosen.rollNo || curObj?.rollNo,
+          userType: "SCHOOL_STUDENT",
+        };
+        localStorage.setItem("nst_current_user", JSON.stringify(nextUserObj));
+        localStorage.setItem("nsta_cached_user", JSON.stringify(nextUserObj));
+        if (nextUserObj.schoolId) {
+          localStorage.setItem("nst_active_school_id", String(nextUserObj.schoolId));
+        }
+      } catch {}
+    }
   };
 
   const handleRemoveLinkedStudent = (studentKeyToRemove: string) => {
-    setLinkedStudents((prev) => {
-      const removedTargets = prev.filter((s) => {
-        const k = getStudentLinkKey(s, defaultSchoolId);
-        return k === studentKeyToRemove || s.id === studentKeyToRemove || s.admissionNo === studentKeyToRemove;
-      });
-      const remaining = prev.filter((s) => {
-        const k = getStudentLinkKey(s, defaultSchoolId);
-        return k !== studentKeyToRemove && s.id !== studentKeyToRemove && s.admissionNo !== studentKeyToRemove;
-      });
-      const nextActive = remaining[0] ? getStudentLinkKey(remaining[0], defaultSchoolId) : "";
-      setActiveStudentKey(nextActive);
-      try {
-        setLocalUserLinkedStudents(uid, remaining, nextActive);
-        localStorage.setItem("nst_linked_students", JSON.stringify(remaining));
-        localStorage.setItem(`nst_user_linked_students_${uid}`, JSON.stringify({ students: remaining, activeStudentKey: nextActive }));
-        if (nextActive && remaining[0]) {
-          localStorage.setItem("nst_current_user", JSON.stringify(remaining[0]));
+    const matchesKey = (s: any) => {
+      const k = getStudentLinkKey(s, defaultSchoolId);
+      return (
+        k === studentKeyToRemove ||
+        s?.id === studentKeyToRemove ||
+        s?.admissionNo === studentKeyToRemove
+      );
+    };
+
+    const removedTargets = linkedStudents.filter(matchesKey);
+    const remaining = linkedStudents.filter((s) => !matchesKey(s));
+    const nextActive = remaining[0] ? getStudentLinkKey(remaining[0], defaultSchoolId) : "";
+
+    setLinkedStudents(remaining);
+    setActiveStudentKey(nextActive);
+
+    try {
+      if (uid) {
+        const rawUnlinked = localStorage.getItem(`nst_user_manual_unlink_${uid}`);
+        const unlinkedSet = new Set<string>(rawUnlinked ? JSON.parse(rawUnlinked) : []);
+        removedTargets.forEach((rm) => {
+          const k = getStudentLinkKey(rm, defaultSchoolId);
+          if (k) unlinkedSet.add(k);
+          if (rm?.id) unlinkedSet.add(String(rm.id));
+        });
+        localStorage.setItem(`nst_user_manual_unlink_${uid}`, JSON.stringify(Array.from(unlinkedSet)));
+      }
+    } catch {}
+
+    try {
+      setLocalUserLinkedStudents(uid, remaining, nextActive);
+      localStorage.setItem("nst_linked_students", JSON.stringify(remaining));
+      localStorage.setItem(
+        `nst_user_linked_students_${uid}`,
+        JSON.stringify({ students: remaining, activeStudentKey: nextActive })
+      );
+
+      const curRaw = localStorage.getItem("nst_current_user");
+      const curObj = curRaw ? JSON.parse(curRaw) : (user ? { ...user } : { id: uid, uid });
+
+      if (remaining.length > 0 && remaining[0]) {
+        const nextPrimary = remaining[0];
+        const nextUserObj = {
+          ...curObj,
+          schoolId: nextPrimary.schoolId || curObj?.schoolId || defaultSchoolId,
+          schoolName: nextPrimary.schoolName || curObj?.schoolName || "",
+          studentId: nextPrimary.id,
+          admissionNo: nextPrimary.admissionNo,
+          classId: nextPrimary.classId,
+          className: nextPrimary.className,
+          rollNo: nextPrimary.rollNo,
+          userType: "SCHOOL_STUDENT",
+        };
+        localStorage.setItem("nst_current_user", JSON.stringify(nextUserObj));
+        localStorage.setItem("nsta_cached_user", JSON.stringify(nextUserObj));
+        if (nextUserObj.schoolId) {
+          localStorage.setItem("nst_active_school_id", String(nextUserObj.schoolId));
         }
-      } catch {}
-      void saveUserLinkedStudents(uid, remaining, nextActive);
-      void syncLinkedStudentsToPushSubscription(uid, remaining);
-      removedTargets.forEach((rm) => {
-        if (rm?.id) {
-          void unregisterStudentIdCardLinkSlot({
-            schoolId: rm.schoolId || defaultSchoolId,
-            studentId: rm.id,
+        void saveSchoolUserProfile({
+          uid,
+          schoolId: nextPrimary.schoolId || defaultSchoolId,
+          role: "SCHOOL_STUDENT",
+          name: nextPrimary.name || curObj?.name || displayName || "Student",
+          email: effectiveEmail || curObj?.email || "",
+          studentRef: nextPrimary.id,
+          classId: nextPrimary.classId || "cls_nursery",
+          sessionId: profile?.sessionId || "2026-27",
+        });
+      } else {
+        localStorage.removeItem("nst_active_student");
+        const cleanedUserObj: any = { ...curObj };
+        delete cleanedUserObj.studentId;
+        delete cleanedUserObj.admissionNo;
+        delete cleanedUserObj.classId;
+        delete cleanedUserObj.className;
+        delete cleanedUserObj.rollNo;
+        delete cleanedUserObj.userType;
+        if (cleanedUserObj.schoolRole === "STUDENT") {
+          delete cleanedUserObj.schoolRole;
+        }
+        localStorage.setItem("nst_current_user", JSON.stringify(cleanedUserObj));
+        localStorage.setItem("nsta_cached_user", JSON.stringify(cleanedUserObj));
+        void saveUserToLive(cleanedUserObj, { immediate: true }).catch(() => {});
+        setProfile((prevProf) =>
+          prevProf ? { ...prevProf, studentRef: "", classId: "" } : prevProf
+        );
+        if (profile || uid) {
+          void saveSchoolUserProfile({
             uid,
+            schoolId: profile?.schoolId || defaultSchoolId || "",
+            role: (profile?.role as any) || "SCHOOL_STUDENT",
+            name: curObj?.name || displayName || "Student",
+            email: effectiveEmail || curObj?.email || "",
+            studentRef: "",
+            classId: "",
+            sessionId: profile?.sessionId || "2026-27",
           });
         }
-      });
-      return remaining;
+      }
+    } catch {}
+
+    void saveUserLinkedStudents(uid, remaining, nextActive);
+    void syncLinkedStudentsToPushSubscription(uid, remaining);
+    removedTargets.forEach((rm) => {
+      if (rm?.id) {
+        void unregisterStudentIdCardLinkSlot({
+          schoolId: rm.schoolId || defaultSchoolId,
+          studentId: rm.id,
+          uid,
+        });
+      }
     });
+
+    const removedNames = removedTargets.map((s) => s?.name).filter(Boolean).join(", ");
+    if (remaining.length === 0) {
+      const isPureDirectStudentAuth =
+        user?.provider === "qr_student_id" ||
+        user?.provider === "face_recognition_login" ||
+        user?.provider === "student_record";
+      if (isPureDirectStudentAuth && onLogout) {
+        toast.success(
+          removedNames
+            ? `✅ ${removedNames} ko is ID se hata diya gaya. Ab aap sahi Student ID se login / QR scan kar sakte hain.`
+            : "✅ Student ko ID se hata diya gaya. Ab sahi Student ID se login karein."
+        );
+        setTimeout(() => {
+          try {
+            onLogout();
+          } catch {}
+        }, 700);
+      } else {
+        toast.success(
+          removedNames
+            ? `✅ ${removedNames} ko aapki ID se hata diya gaya. Ab aap sahi Student ID Card QR scan karke jod sakte hain.`
+            : "✅ Student ko aapki ID se hata diya gaya. Ab aap sahi Student jod sakte hain."
+        );
+      }
+    } else {
+      toast.success(
+        removedNames
+          ? `✅ ${removedNames} ko aapki ID se hata diya gaya.`
+          : "✅ Student ko aapki ID se hata diya gaya."
+      );
+    }
   };
 
   const handleUnlinkTeacher = () => {
@@ -2410,12 +2806,19 @@ export const SchoolEcosystem: React.FC<Props> = ({
                 <span>Visit Our Website</span>
               </button>
             )}
-            {onLogout && !["", "STUDENT", "SCHOOL_STUDENT", "PARENT"].includes(String(userRole || user?.role || "").trim().toUpperCase()) ? (
+            {onLogout ? (
               <button
+                type="button"
                 onClick={onLogout}
-                className={`text-xs font-semibold cursor-pointer ${erpTheme === "white" ? "text-rose-600 hover:text-rose-800" : "text-rose-400 hover:text-rose-300"}`}
+                className={`px-2.5 py-1 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition shrink-0 ${
+                  erpTheme === "white"
+                    ? "bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700"
+                    : "bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/35 text-rose-300 hover:text-rose-200"
+                }`}
+                title="Account Logout"
               >
-                Logout
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden xs:inline">Logout</span>
               </button>
             ) : null}
           </div>
@@ -2534,6 +2937,42 @@ export const SchoolEcosystem: React.FC<Props> = ({
                 </div>
                 <ChevronRight className={`w-5 h-5 group-hover:translate-x-1 transition-all shrink-0 ml-2 ${
                   erpTheme === "white" ? "text-slate-500 group-hover:text-emerald-600" : "text-slate-400 group-hover:text-emerald-400"
+                }`} />
+              </button>
+            )}
+
+            {/* 3. Account Logout / Switch Account */}
+            {onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                className={`w-full p-4 rounded-2xl border transition-all text-left flex items-center justify-between group shadow-md cursor-pointer active:scale-[0.99] ${
+                  erpTheme === "white"
+                    ? "bg-white hover:bg-rose-50/70 border-rose-200 hover:border-rose-400"
+                    : "bg-gradient-to-r from-rose-950/35 via-slate-900 to-slate-900 border-rose-500/35 hover:border-rose-400/70 hover:bg-slate-900/90"
+                }`}
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center group-hover:scale-105 transition-transform shrink-0 ${
+                    erpTheme === "white"
+                      ? "bg-rose-50 border-rose-200 text-rose-600"
+                      : "bg-rose-500/15 border-rose-500/30 text-rose-400"
+                  }`}>
+                    <LogOut className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className={`font-bold text-sm flex items-center gap-1.5 ${erpTheme === "white" ? "text-slate-900" : "text-white"}`}>
+                      Account Logout
+                    </h3>
+                    <p className={`text-[11px] truncate ${erpTheme === "white" ? "text-slate-600" : "text-slate-400"}`}>
+                      {email || user?.mobile || (displayName && displayName !== "Student" ? displayName : "")
+                        ? `${email || user?.mobile || displayName} से लॉग आउट करें`
+                        : "इस अकाउंट से लॉग आउट करके दूसरा अकाउंट लॉगिन करें"}
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className={`w-5 h-5 group-hover:translate-x-1 transition-all shrink-0 ml-2 ${
+                  erpTheme === "white" ? "text-slate-500 group-hover:text-rose-600" : "text-slate-400 group-hover:text-rose-400"
                 }`} />
               </button>
             )}

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   Award,
   BookOpen,
@@ -14,6 +15,7 @@ import {
   Loader2,
   Lock,
   Pause,
+  Pin,
   Play,
   Printer,
   RefreshCw,
@@ -41,6 +43,7 @@ import {
 } from "../../utils/entrancePaperPdf";
 import { mountAndPrintA4Sync } from "../../utils/a4PrintHelper";
 import { A4PrintPreviewOverlay } from "./A4PrintPreviewOverlay";
+import { useExamSecurityGuard } from "../../utils/examSecurityGuard";
 
 interface Props {
   school: Partial<School> & { id: string; name?: string };
@@ -189,6 +192,18 @@ export const StudentQuestionBankView: React.FC<Props> = ({
     }, 1000);
     return () => window.clearInterval(t);
   }, [practicePaper, practiceRunning, practiceSubmitted]);
+
+  const examSecurity = useExamSecurityGuard({
+    active: Boolean(practicePaper) && practiceRunning && !practiceSubmitted,
+    examLabel: practicePaper?.paperTitle || "Practice Paper",
+    maxViolations: 3,
+    autoSubmitOnMax: true,
+    onAutoSubmit: () => {
+      setPracticeRunning(false);
+      setPracticeSubmitted(true);
+      toast.error("एंटी-चीट उल्लंघन सीमा पूरी होने पर Practice Test ऑटो-सबमिट हो गया!");
+    },
+  });
 
   const sessionsList = useMemo(() => {
     const s = new Set<string>();
@@ -371,6 +386,42 @@ export const StudentQuestionBankView: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {!practiceSubmitted && (
+              <>
+                <span
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold"
+                  title="Anti-Cheat Secure Mode: Screenshot, Screen Recording, Copy & App Switch Blocked"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>
+                    Secure Mode
+                    {examSecurity.violationCount > 0
+                      ? ` · ⚠️ ${examSecurity.violationCount}/${examSecurity.maxViolations}`
+                      : ""}
+                  </span>
+                </span>
+                {examSecurity.isNativeAndroid &&
+                  (examSecurity.isScreenPinned ? (
+                    <span
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-sky-950/60 border border-sky-500/40 text-sky-300 text-[11px] font-bold"
+                      title="Android Screen Pinning Active"
+                    >
+                      <Pin className="w-3.5 h-3.5" />
+                      <span>Pinned</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => examSecurity.requestScreenPinning()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-950/60 border border-amber-500/50 text-amber-200 text-[11px] font-bold hover:bg-amber-900/60 cursor-pointer"
+                      title="Tap to lock exam screen (Screen Pinning)"
+                    >
+                      <Pin className="w-3.5 h-3.5" />
+                      <span>Pin Screen</span>
+                    </button>
+                  ))}
+              </>
+            )}
             <div className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-amber-400 font-mono text-xs font-black inline-flex items-center gap-1.5 tabular-nums">
               <Clock className="w-3.5 h-3.5" />
               <span>{formatTimer(practiceSecondsLeft)}</span>
@@ -411,6 +462,22 @@ export const StudentQuestionBankView: React.FC<Props> = ({
             )}
           </div>
         </div>
+
+        {examSecurity.warningBanner && !practiceSubmitted && (
+          <div className="rounded-xl bg-rose-950/70 border border-rose-500/40 px-3.5 py-2.5 text-rose-200 text-xs font-bold flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span className="truncate">{examSecurity.warningBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={examSecurity.dismissWarning}
+              className="text-[11px] underline shrink-0 cursor-pointer"
+            >
+              OK
+            </button>
+          </div>
+        )}
 
         {/* Result Summary Banner after Submit */}
         {practiceSubmitted && (

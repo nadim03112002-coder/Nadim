@@ -6,8 +6,10 @@ import {
   CalendarPlus,
   Check,
   CheckCircle2,
+  ClipboardList,
   Edit3,
   Globe,
+  ListPlus,
   Loader2,
   Megaphone,
   Plus,
@@ -42,11 +44,16 @@ import {
   ANNUAL_CATEGORY_META,
   ANNUAL_FREQUENCY_META,
   ANNUAL_WING_META,
+  EXAM_RESULT_PRESETS,
+  EXTRA_CURRICULAR_PRESETS,
+  buildPresetAnnualActivityItem,
   buildStandardAnnualActivityTemplate,
+  isExamScheduleActivity,
   matchesStudentClassToWing,
   persistAnnualActivityCache,
   resolveAnnualActivityPlan,
   sortAnnualActivities,
+  type CuratedActivityPreset,
 } from "../../utils/annualActivityMaster";
 
 interface Props {
@@ -61,19 +68,22 @@ interface Props {
   onBack?: () => void;
 }
 
-const EMPTY_FORM = (defaultMonth = 4): Partial<AnnualActivityItem> => ({
+const EMPTY_FORM = (
+  defaultMonth = 4,
+  section: "activities" | "exams" = "activities"
+): Partial<AnnualActivityItem> => ({
   title: "",
   titleHi: "",
   monthIndex: defaultMonth,
   date: "",
-  weekSlot: "",
-  category: "CULTURAL",
-  frequency: "MONTHLY",
+  weekSlot: section === "exams" ? "Term Exam" : "",
+  category: section === "exams" ? "ACADEMIC" : "CULTURAL",
+  frequency: section === "exams" ? "TERM_EXAM" : "MONTHLY",
   wing: "ALL",
   targetClasses: "Nursery - Class 12",
   inchargeTeacherId: "",
   inchargeTeacherName: "",
-  venue: "School Assembly Ground / Campus",
+  venue: section === "exams" ? "Examination Hall / Classrooms" : "School Assembly Ground / Campus",
   description: "",
   notifyParents: true,
   notifyTeachers: true,
@@ -112,11 +122,13 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
   const [syncingEvents, setSyncingEvents] = useState(false);
   const [broadcastingId, setBroadcastingId] = useState<string | null>(null);
 
+  // Section Splitter: Co-Curricular Annual Activities vs Exam & Result Schedule
+  const [activeSection, setActiveSection] = useState<"activities" | "exams">("activities");
+  const [isPresetsOpen, setIsPresetsOpen] = useState(false);
+
   // Filters
   const [selectedMonth, setSelectedMonth] = useState<number | "ALL">("ALL");
-  const [selectedWing, setSelectedWing] = useState<AnnualActivityWing | "FILTER_ALL">(
-    mode === "student" ? "FILTER_ALL" : "FILTER_ALL"
-  );
+  const [selectedWing, setSelectedWing] = useState<AnnualActivityWing | "FILTER_ALL">("FILTER_ALL");
   const [onlyMyWing, setOnlyMyWing] = useState<boolean>(mode === "student" && Boolean(studentClassName));
   const [onlyMyIncharge, setOnlyMyIncharge] = useState<boolean>(false);
   const [selectedCategory, setSelectedCategory] = useState<AnnualActivityCategory | "ALL">("ALL");
@@ -126,7 +138,7 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
   // Modal Form
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [formState, setFormState] = useState<Partial<AnnualActivityItem>>(() => EMPTY_FORM(4));
+  const [formState, setFormState] = useState<Partial<AnnualActivityItem>>(() => EMPTY_FORM(4, "activities"));
 
   useEffect(() => {
     if (!hasUnsavedChanges) {
@@ -156,12 +168,29 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
 
   const sortedItems = useMemo(() => sortAnnualActivities(plan.items || []), [plan.items]);
 
+  const coCurricularItems = useMemo(
+    () => sortedItems.filter((item) => !isExamScheduleActivity(item)),
+    [sortedItems]
+  );
+
+  const examResultItems = useMemo(
+    () => sortedItems.filter((item) => isExamScheduleActivity(item)),
+    [sortedItems]
+  );
+
+  const activeSectionItems = useMemo(
+    () => (activeSection === "exams" ? examResultItems : coCurricularItems),
+    [activeSection, examResultItems, coCurricularItems]
+  );
+
   // Summary metrics
   const stats = useMemo(() => {
-    const all = sortedItems;
+    const all = activeSectionItems;
     const weekly = all.filter((i) => i.frequency === "WEEKLY_SAT").length;
     const monthly = all.filter((i) => i.frequency === "MONTHLY" || i.frequency === "BIWEEKLY").length;
     const megaOrExam = all.filter((i) => i.frequency === "ANNUAL" || i.frequency === "TERM_EXAM").length;
+    const examPapersCount = all.filter((i) => i.category === "ACADEMIC").length;
+    const resultPtmCount = all.filter((i) => i.category === "PTM_PARENT").length;
     const completed = all.filter((i) => i.status === "COMPLETED").length;
     const myIncharge = isTeacher
       ? all.filter(
@@ -171,22 +200,31 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
               i.inchargeTeacherName?.toLowerCase() === currentTeacherName.toLowerCase())
         ).length
       : 0;
-    return { total: all.length, weekly, monthly, megaOrExam, completed, myIncharge };
-  }, [sortedItems, isTeacher, currentTeacherId, currentTeacherName]);
+    return {
+      total: all.length,
+      weekly,
+      monthly,
+      megaOrExam,
+      examPapersCount,
+      resultPtmCount,
+      completed,
+      myIncharge,
+    };
+  }, [activeSectionItems, isTeacher, currentTeacherId, currentTeacherName]);
 
   // Month counts map
   const monthCounts = useMemo(() => {
     const map = new Map<number, number>();
-    for (const item of sortedItems) {
+    for (const item of activeSectionItems) {
       map.set(item.monthIndex, (map.get(item.monthIndex) || 0) + 1);
     }
     return map;
-  }, [sortedItems]);
+  }, [activeSectionItems]);
 
   // Upcoming item spotlight
   const nextUpcoming = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10);
-    const eligible = sortedItems.filter((item) => {
+    const eligible = activeSectionItems.filter((item) => {
       if (item.status === "CANCELLED" || item.status === "COMPLETED") return false;
       if (isStudent && studentClassName && !matchesStudentClassToWing(studentClassName, item.wing)) {
         return false;
@@ -194,13 +232,13 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
       return Boolean(item.date && item.date >= today);
     });
     eligible.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
-    return eligible[0] || sortedItems[0] || null;
-  }, [sortedItems, isStudent, studentClassName]);
+    return eligible[0] || activeSectionItems[0] || null;
+  }, [activeSectionItems, isStudent, studentClassName]);
 
   // Filtered list
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return sortedItems.filter((item) => {
+    return activeSectionItems.filter((item) => {
       if (selectedMonth !== "ALL" && item.monthIndex !== selectedMonth) return false;
       if (selectedCategory !== "ALL" && item.category !== selectedCategory) return false;
       if (selectedFrequency !== "ALL" && item.frequency !== selectedFrequency) return false;
@@ -222,7 +260,7 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
       return true;
     });
   }, [
-    sortedItems,
+    activeSectionItems,
     selectedMonth,
     selectedCategory,
     selectedFrequency,
@@ -307,10 +345,57 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
     );
   };
 
-  const handleOpenAdd = () => {
+  const handleOpenAdd = (sectionOverride?: "activities" | "exams") => {
+    const targetSection = sectionOverride || activeSection;
     setEditingId(null);
-    setFormState(EMPTY_FORM(selectedMonth === "ALL" ? 4 : selectedMonth));
+    setFormState(EMPTY_FORM(selectedMonth === "ALL" ? 4 : selectedMonth, targetSection));
     setIsEditorOpen(true);
+  };
+
+  const existingTitleMonthKeys = useMemo(
+    () =>
+      new Set(
+        (plan.items || []).map(
+          (x) => `${x.monthIndex}:${(x.title || "").trim().toLowerCase()}`
+        )
+      ),
+    [plan.items]
+  );
+
+  const handleAddSinglePreset = async (preset: CuratedActivityPreset) => {
+    const key = `${preset.monthIndex}:${preset.title.trim().toLowerCase()}`;
+    if (existingTitleMonthKeys.has(key)) {
+      toast.info("Yeh activity aapke calendar me pehle se maujood hai.");
+      return;
+    }
+    const newItem = buildPresetAnnualActivityItem(preset, plan.sessionLabel || sessionLabelDefault);
+    const nextPlan: AnnualActivityPlanConfig = {
+      ...plan,
+      items: [...(plan.items || []), newItem],
+    };
+    await persistPlanToCloud(nextPlan, `"${preset.title}" calendar me add ho gayi!`);
+  };
+
+  const handleAddMissingPresets = async (presets: CuratedActivityPreset[], label: string) => {
+    const missing = presets.filter(
+      (p) => !existingTitleMonthKeys.has(`${p.monthIndex}:${p.title.trim().toLowerCase()}`)
+    );
+    if (missing.length === 0) {
+      toast.info(`Sabhi ${label} pehle se calendar me maujood hain!`);
+      return;
+    }
+    const created = missing.map((p) =>
+      buildPresetAnnualActivityItem(p, plan.sessionLabel || sessionLabelDefault)
+    );
+    const nextPlan: AnnualActivityPlanConfig = {
+      ...plan,
+      items: [...(plan.items || []), ...created],
+    };
+    setIsPresetsOpen(false);
+    await persistPlanToCloud(
+      nextPlan,
+      `${created.length} nayi ${label} successfully add ho gayin!`
+    );
   };
 
   const handleOpenEdit = (item: AnnualActivityItem) => {
@@ -492,33 +577,39 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
                   Session {plan.sessionLabel || sessionLabelDefault} · April – March
                 </p>
                 <h2 className="text-[15px] sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight leading-snug break-words">
-                  Annual Activity Plan (वार्षिक गतिविधि कैलेंडर)
+                  {activeSection === "exams"
+                    ? "Exam & Result Schedule (परीक्षा व परिणाम कैलेंडर)"
+                    : "Annual Activity Plan (वार्षिक गतिविधि कैलेंडर)"}
                 </h2>
               </div>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug break-words">
-              {isAdmin
-                ? "Saturday Clubs, Assemblies, Monthly Themes, Term Exams & Mega Functions — master calendar."
-                : isTeacher
-                  ? "Poore saal ki school activities, Saturday clubs aur aapki assigned duties."
-                  : `${studentClassName ? `${studentClassName} · ` : ""}Poore academic year ki school activities, PTMs aur holidays.`}
+              {activeSection === "exams"
+                ? "Unit Tests (PA-1/2/3), Half-Yearly, Pre-Board, Practicals, Admit Card & Result Declaration dates."
+                : isAdmin
+                  ? "Saturday Clubs, Assemblies, Sports, Festivals & Co-Curricular events — Exam schedule alag tab me hai."
+                  : isTeacher
+                    ? "Poore saal ki school activities, Saturday clubs aur aapki assigned duties."
+                    : `${studentClassName ? `${studentClassName} · ` : ""}Poore academic year ki school activities, festivals aur holidays.`}
             </p>
           </div>
 
           <div
             className={`w-full lg:w-auto min-w-0 ${
-              isAdmin ? "grid grid-cols-3 sm:flex sm:flex-wrap" : "flex flex-wrap"
+              isAdmin ? "grid grid-cols-2 sm:flex sm:flex-wrap" : "flex flex-wrap"
             } items-center gap-1.5 sm:gap-2`}
           >
             <button
               type="button"
               onClick={handlePrintPdf}
-              disabled={sortedItems.length === 0}
+              disabled={activeSectionItems.length === 0}
               className="h-8 px-2 sm:px-3 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer transition-colors"
             >
               <Printer className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate sm:hidden">Print PDF</span>
-              <span className="hidden sm:inline">Print / PDF Prospectus</span>
+              <span className="hidden sm:inline">
+                {activeSection === "exams" ? "Print Exam Schedule" : "Print / PDF Prospectus"}
+              </span>
             </button>
 
             {isAdmin && (
@@ -541,12 +632,29 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
 
                 <button
                   type="button"
-                  onClick={handleOpenAdd}
+                  onClick={() => setIsPresetsOpen(true)}
+                  className="h-8 px-2 sm:px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors shadow-xs"
+                  title="Ready-made Extra Activities ya Exam Dates 1-Click me jodein"
+                >
+                  <ListPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate sm:hidden">More Presets</span>
+                  <span className="hidden sm:inline">
+                    {activeSection === "exams" ? "Exam Presets" : "+ Extra Presets"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenAdd(activeSection)}
                   className="h-8 px-2 sm:px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors shadow-xs"
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate sm:hidden">Add</span>
-                  <span className="hidden sm:inline">Add Activity</span>
+                  <span className="truncate sm:hidden">
+                    {activeSection === "exams" ? "Add Exam" : "Add New"}
+                  </span>
+                  <span className="hidden sm:inline">
+                    {activeSection === "exams" ? "Add Exam / Result" : "Add Activity"}
+                  </span>
                 </button>
 
                 {hasUnsavedChanges && (
@@ -554,7 +662,7 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
                     type="button"
                     onClick={() => persistPlanToCloud(plan, "Annual Activity Plan save ho gaya!")}
                     disabled={saving}
-                    className="col-span-3 sm:col-span-1 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    className="col-span-2 sm:col-span-1 h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                   >
                     {saving ? <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" /> : <Save className="w-3.5 h-3.5 shrink-0" />}
                     <span>Save Plan</span>
@@ -563,6 +671,61 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
               </>
             )}
           </div>
+        </div>
+
+        {/* Dedicated Section Switcher: Annual Co-Curricular Activities vs Exam & Result Schedule */}
+        <div className="w-full min-w-0 grid grid-cols-2 gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl sm:rounded-2xl p-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSection("activities");
+              setSelectedCategory("ALL");
+              setSelectedFrequency("ALL");
+            }}
+            className={`px-3 py-2 rounded-lg sm:rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              activeSection === "activities"
+                ? "bg-indigo-600 text-white shadow-sm"
+                : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Annual Activities</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${
+                activeSection === "activities"
+                  ? "bg-white/20 text-white"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+              }`}
+            >
+              {coCurricularItems.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSection("exams");
+              setSelectedCategory("ALL");
+              setSelectedFrequency("ALL");
+            }}
+            className={`px-3 py-2 rounded-lg sm:rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              activeSection === "exams"
+                ? "bg-amber-600 text-white shadow-sm"
+                : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            }`}
+          >
+            <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Exam &amp; Result</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${
+                activeSection === "exams"
+                  ? "bg-white/20 text-white"
+                  : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+              }`}
+            >
+              {examResultItems.length}
+            </span>
+          </button>
         </div>
 
         {/* Admin Controls Strip: Visibility + 1-Click Master Load */}
@@ -670,12 +833,12 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
         )}
 
         {/* KPI Summary Strip + Next Spotlight */}
-        {sortedItems.length > 0 && (
+        {activeSectionItems.length > 0 && (
           <div className="w-full min-w-0 grid grid-cols-2 lg:grid-cols-5 gap-2 sm:gap-2.5">
             <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 sm:p-3">
               <div className="flex items-baseline justify-between gap-2">
                 <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                  Total Planned
+                  {activeSection === "exams" ? "Total Exams & Results" : "Total Activities"}
                 </p>
                 <span className="text-[10px] text-slate-400">Apr–Mar</span>
               </div>
@@ -686,40 +849,42 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
             <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 sm:p-3">
               <div className="flex items-baseline justify-between gap-2">
                 <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                  Saturday Clubs
+                  {activeSection === "exams" ? "Exams & Practicals" : "Saturday Clubs"}
                 </p>
-                <span className="text-[10px] text-slate-400">CCA</span>
+                <span className="text-[10px] text-slate-400">
+                  {activeSection === "exams" ? "Tests" : "CCA"}
+                </span>
               </div>
               <p className="text-lg sm:text-xl font-black text-indigo-600 dark:text-indigo-400 font-mono tabular-nums mt-0.5">
-                {stats.weekly}
+                {activeSection === "exams" ? stats.examPapersCount : stats.weekly}
               </p>
             </div>
             <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 sm:p-3">
               <div className="flex items-baseline justify-between gap-2">
                 <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                  Monthly &amp; 2x
+                  {activeSection === "exams" ? "Result & Admit Card" : "Monthly & 2x"}
                 </p>
                 <span className="text-[10px] text-slate-400">PTM</span>
               </div>
               <p className="text-lg sm:text-xl font-black text-amber-600 dark:text-amber-400 font-mono tabular-nums mt-0.5">
-                {stats.monthly}
+                {activeSection === "exams" ? stats.resultPtmCount : stats.monthly}
               </p>
             </div>
             <div className="min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 sm:p-3">
               <div className="flex items-baseline justify-between gap-2">
                 <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                  Exams &amp; Annual
+                  {activeSection === "exams" ? "Completed" : "Mega & Annual"}
                 </p>
                 <span className="text-[10px] text-slate-400">{stats.completed} Done</span>
               </div>
               <p className="text-lg sm:text-xl font-black text-emerald-600 dark:text-emerald-400 font-mono tabular-nums mt-0.5">
-                {stats.megaOrExam}
+                {activeSection === "exams" ? stats.completed : stats.megaOrExam}
               </p>
             </div>
             <div className="col-span-2 lg:col-span-1 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2.5 sm:p-3 flex flex-row lg:flex-col items-center lg:items-start justify-between gap-2">
               <div className="min-w-0 flex-1">
                 <p className="text-[10px] font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
-                  {isTeacher ? "My Duties" : "Next Up"}
+                  {isTeacher ? "My Duties" : activeSection === "exams" ? "Next Exam" : "Next Up"}
                 </p>
                 {isTeacher && stats.myIncharge > 0 ? (
                   <p className="text-sm sm:text-base font-black text-slate-900 dark:text-white font-mono tabular-nums mt-0.5">
@@ -751,41 +916,59 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
         )}
 
         {/* Empty State */}
-        {sortedItems.length === 0 ? (
+        {activeSectionItems.length === 0 ? (
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-10 text-center space-y-3.5">
             <div className="w-11 h-11 rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 mx-auto flex items-center justify-center">
               <CalendarPlus className="w-5 h-5" />
             </div>
             <div className="max-w-lg mx-auto space-y-1">
               <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {isAdmin
-                  ? "Abhi Annual Activity Plan set nahi hai"
-                  : "School Annual Activity Plan jald update hoga"}
+                {activeSection === "exams"
+                  ? isAdmin
+                    ? "Abhi Exam & Result Schedule set nahi hai"
+                    : "Exam & Result Schedule jald update hoga"
+                  : isAdmin
+                    ? "Abhi Annual Activity Plan set nahi hai"
+                    : "School Annual Activity Plan jald update hoga"}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                {isAdmin
-                  ? "1 click me April se March tak 90+ Balanced School Activities (Saturday Clubs, Festivals, Science Expo, Sports Day, PTMs & Exams) load karein, ya apni custom activity add karein."
-                  : "Jab School Admin Annual Activity Plan publish karenge, tab poore saal ka calendar yahan dikhai dega."}
+                {activeSection === "exams"
+                  ? isAdmin
+                    ? "1-Click me Unit Tests (PA-1/2/3), Half-Yearly, Pre-Board, Admit Card aur Annual Result Day load karein ya khud add karein."
+                    : "Jab School Admin Exam aur Result schedule publish karenge, tab saari dates yahan alag dikhai dengi."
+                  : isAdmin
+                    ? "1 click me April se March tak 90+ Balanced School Activities load karein, ya Extra Activity Presets se nayi activities add karein."
+                    : "Jab School Admin Annual Activity Plan publish karenge, tab poore saal ka calendar yahan dikhai dega."}
               </p>
             </div>
             {isAdmin && (
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {sortedItems.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleLoadMasterTemplate(true)}
+                    disabled={saving}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                    <span>1-Click Load Standard Year Plan (90+ Items)</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => handleLoadMasterTemplate(true)}
-                  disabled={saving}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => setIsPresetsOpen(true)}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                  <span>1-Click Load Standard Year Plan (90 Activities)</span>
+                  <ListPlus className="w-3.5 h-3.5" />
+                  <span>{activeSection === "exams" ? "Load Exam & Result Presets" : "Browse Extra Activity Presets"}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={handleOpenAdd}
+                  onClick={() => handleOpenAdd(activeSection)}
                   className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Add Custom Activity</span>
+                  <span>{activeSection === "exams" ? "Add Custom Exam / Result" : "Add Custom Activity"}</span>
                 </button>
               </div>
             )}
@@ -804,7 +987,7 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
                       : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
                   }`}
                 >
-                  All Year ({sortedItems.length})
+                  All Year ({activeSectionItems.length})
                 </button>
                 {ACADEMIC_MONTHS.map((m) => {
                   const cnt = monthCounts.get(m.monthIndex) || 0;
@@ -891,7 +1074,7 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
                     <span>Sirf meri class ({studentClassName}) ke hisab se filter karein</span>
                   </label>
                   <span className="text-[11px] text-slate-500 font-mono tabular-nums">
-                    Showing {filteredItems.length} of {sortedItems.length}
+                    Showing {filteredItems.length} of {activeSectionItems.length}
                   </span>
                 </div>
               )}
@@ -921,19 +1104,19 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300 tabular-nums">
-                          {items.length} Activities
+                          {items.length} {activeSection === "exams" ? "Exam Events" : "Activities"}
                         </span>
                         {isAdmin && (
                           <button
                             type="button"
                             onClick={() => {
                               setEditingId(null);
-                              setFormState(EMPTY_FORM(month.monthIndex));
+                              setFormState(EMPTY_FORM(month.monthIndex, activeSection));
                               setIsEditorOpen(true);
                             }}
                             className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 cursor-pointer"
                           >
-                            + Add in {month.shortName}
+                            + Add {activeSection === "exams" ? "Exam" : "in"} {month.shortName}
                           </button>
                         )}
                       </div>
@@ -1113,16 +1296,21 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
             </div>
           </div>
           <div className="text-right">
-            <p className="text-sm font-black text-black">ANNUAL ACTIVITY PLAN</p>
+            <p className="text-sm font-black text-black">
+              {activeSection === "exams"
+                ? "EXAMINATION & RESULT SCHEDULE"
+                : "ANNUAL ACTIVITY PLAN"}
+            </p>
             <p className="text-[11px] font-semibold text-slate-700">
-              Session {plan.sessionLabel || sessionLabelDefault} · {sortedItems.length} Activities
+              Session {plan.sessionLabel || sessionLabelDefault} · {activeSectionItems.length}{" "}
+              {activeSection === "exams" ? "Exam Events" : "Activities"}
             </p>
           </div>
         </div>
 
         <div className="space-y-4">
           {ACADEMIC_MONTHS.map((m) => {
-            const items = sortedItems.filter((it) => it.monthIndex === m.monthIndex);
+            const items = activeSectionItems.filter((it) => it.monthIndex === m.monthIndex);
             if (items.length === 0) return null;
             return (
               <div key={m.monthIndex} className="break-inside-avoid">
@@ -1184,7 +1372,11 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
           >
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {editingId ? "Edit Annual Activity" : "Add New Annual Activity"}
+                {editingId
+                  ? "Edit Activity / Schedule"
+                  : activeSection === "exams"
+                    ? "Add Exam / Result Milestone"
+                    : "Add New Annual Activity"}
               </h3>
               <button
                 type="button"
@@ -1426,10 +1618,141 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
                 className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                <span>{editingId ? "Update Activity" : "Save Activity"}</span>
+                <span>{editingId ? "Update" : "Save"}</span>
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* ── QUICK ADD CURATED PRESETS MODAL (Extra Activities + Exam/Result) ── */}
+      {isPresetsOpen && isAdmin && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 print:hidden">
+          <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  {activeSection === "exams"
+                    ? "📝 Exam & Result Quick Presets"
+                    : "✨ Extra Annual Activities Catalog"}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {activeSection === "exams"
+                    ? "Unit Tests, Practicals, Pre-Boards, Admit Card & Result Days 1-click me jodein."
+                    : "Nayi Co-Curricular activities (Robotics, Debate, Book Fair, Excursion, Safety Drills) 1-click me add karein."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPresetsOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-2.5">
+              {(activeSection === "exams" ? EXAM_RESULT_PRESETS : EXTRA_CURRICULAR_PRESETS).map((preset) => {
+                const alreadyAdded = existingTitleMonthKeys.has(
+                  `${preset.monthIndex}:${preset.title.trim().toLowerCase()}`
+                );
+                const monthName =
+                  ACADEMIC_MONTHS.find((m) => m.monthIndex === preset.monthIndex)?.name || "";
+                const cat = ANNUAL_CATEGORY_META[preset.category] || ANNUAL_CATEGORY_META.CULTURAL;
+                return (
+                  <div
+                    key={preset.key}
+                    className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                      alreadyAdded
+                        ? "bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/50"
+                        : "bg-slate-50/70 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700"
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
+                          {monthName} · {preset.weekSlot}
+                        </span>
+                        <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                          {cat.label}
+                        </span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                          · {ANNUAL_WING_META[preset.wing].shortLabel}
+                        </span>
+                      </div>
+                      <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                        {preset.title}
+                      </p>
+                      <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        {preset.titleHi}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {preset.description}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={saving || alreadyAdded}
+                      onClick={() => void handleAddSinglePreset(preset)}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold shrink-0 inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                        alreadyAdded
+                          ? "bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 cursor-default"
+                          : "bg-indigo-600 hover:bg-indigo-500 text-white"
+                      }`}
+                    >
+                      {alreadyAdded ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Added</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/40">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPresetsOpen(false);
+                  handleOpenAdd(activeSection);
+                }}
+                className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                + Custom Entry Likhein
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsPresetsOpen(false)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() =>
+                    void handleAddMissingPresets(
+                      activeSection === "exams" ? EXAM_RESULT_PRESETS : EXTRA_CURRICULAR_PRESETS,
+                      activeSection === "exams" ? "Exam & Result Events" : "Extra Activities"
+                    )
+                  }
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                  <span>Add All Missing</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

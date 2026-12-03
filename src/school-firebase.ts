@@ -3022,44 +3022,84 @@ export const getActiveCloudStudents = async (
     let fsOk = false;
     let rtdbOk = false;
 
-    // Firestore-first (RTDB fallback only if Firestore fails)
-    if (db) {
-      try {
-        const snap: any = await withTimeout(getDocs(col(`schools/${schoolId}/students`)), 3500);
-        fsOk = true;
-        (snap?.docs || []).forEach((docSnap: any) => {
-          const data = docSnap.data() as SchoolStudent;
-          const sid = data?.id || docSnap.id;
-          if (!sid) return;
-          if (!useDemo && isDemoRecord(data)) return;
-          rawMap.set(sid, { ...data, id: sid, schoolId: data?.schoolId || schoolId });
-        });
-      } catch {}
-    }
+    const mergeIntoRawMap = (sid: string, candidate: any) => {
+      if (!sid || !candidate || typeof candidate !== "object") return;
+      if (!useDemo && isDemoRecord(candidate)) return;
+      const existing = rawMap.get(sid) as any;
+      const nextRec = { ...candidate, id: sid, schoolId: candidate.schoolId || schoolId } as any;
+      if (!existing) {
+        rawMap.set(sid, nextRec);
+        return;
+      }
+      // Respect explicit deactivation/deletion from either cloud store
+      const existingInactive = !isActiveSchoolStudentRecord(existing);
+      const nextInactive = !isActiveSchoolStudentRecord(nextRec);
+      const existingUpdated = Date.parse(existing.updatedAt || existing.createdAt || "") || 0;
+      const nextUpdated = Date.parse(nextRec.updatedAt || nextRec.createdAt || "") || 0;
+      const merged =
+        nextUpdated >= existingUpdated
+          ? { ...existing, ...nextRec }
+          : { ...nextRec, ...existing };
+      if (existingInactive || nextInactive) {
+        if (existing.isDeleted || nextRec.isDeleted) merged.isDeleted = true;
+        if (existing.active === false || nextRec.active === false) merged.active = false;
+        if (existing.tcIssued === true || nextRec.tcIssued === true) merged.tcIssued = true;
+      }
+      rawMap.set(sid, merged);
+    };
 
-    if (!fsOk && rtdb) {
-      try {
-        const snap: any = await withTimeout(get(ref(rtdb, `schools/${schoolId}/students`)), 3000);
-        rtdbOk = true;
-        const val = snap?.val?.();
-        if (val && typeof val === "object") {
-          Object.entries(val).forEach(([k, v]: [string, any]) => {
-            if (!v || typeof v !== "object") return;
-            const sid = v.id || k;
-            if (!useDemo && isDemoRecord(v)) return;
-            rawMap.set(sid, { ...v, id: sid, schoolId: v.schoolId || schoolId } as SchoolStudent);
+    // Query BOTH Firestore/Supabase bridge AND Firebase RTDB/Supabase RTDB so neither store hides students in the other
+    await Promise.allSettled([
+      (async () => {
+        if (!db) return;
+        try {
+          const snap: any = await withTimeout(getDocs(col(`schools/${schoolId}/students`)), 3500);
+          fsOk = true;
+          (snap?.docs || []).forEach((docSnap: any) => {
+            const data = docSnap.data() as SchoolStudent;
+            const sid = data?.id || docSnap.id;
+            mergeIntoRawMap(sid, data);
           });
+        } catch {}
+      })(),
+      (async () => {
+        if (rtdb) {
+          try {
+            const snap: any = await withTimeout(get(ref(rtdb, `schools/${schoolId}/students`)), 3200);
+            rtdbOk = true;
+            const val = snap?.val?.();
+            if (val && typeof val === "object") {
+              Object.entries(val).forEach(([k, v]: [string, any]) => {
+                if (!v || typeof v !== "object") return;
+                const sid = v.id || k;
+                mergeIntoRawMap(sid, v);
+              });
+            }
+          } catch {}
         }
-      } catch {}
-    }
+        try {
+          const sbVal = await withTimeout(sbRtdbGet<Record<string, any>>(`schools/${schoolId}/students`), 2200);
+          if (sbVal && typeof sbVal === "object") {
+            rtdbOk = true;
+            Object.entries(sbVal).forEach(([k, v]: [string, any]) => {
+              if (!v || typeof v !== "object") return;
+              const sid = v.id || k;
+              mergeIntoRawMap(sid, v);
+            });
+          }
+        } catch {}
+      })(),
+    ]);
 
     const cloudVerified = fsOk || rtdbOk;
     const rawAllRecords = Array.from(rawMap.values());
     const activeCloud = rawAllRecords.filter((s) => isActiveSchoolStudentRecord(s));
 
     if (cloudVerified) {
-      setLocalStudents(schoolId, activeCloud);
-      markSchoolCacheFresh(cacheKey, remoteVer);
+      if (activeCloud.length > 0) {
+        setLocalStudents(schoolId, activeCloud);
+        markSchoolCacheFresh(cacheKey, remoteVer);
+      }
       return { students: activeCloud, cloudVerified: true, rawAllRecords };
     }
 
@@ -7545,6 +7585,203 @@ export const promoteStudents = async (
   return { success: true, count };
 };
 
+export const moveStudentToSession = async (
+  schoolId: string,
+  params: {
+    studentId: string;
+    targetSessionId: string;
+    targetClassId: string;
+    targetClassName?: string;
+    targetSection?: string;
+    moveFeesToTargetSession?: boolean;
+  }
+): Promise<{
+  student: SchoolStudent | null;
+  movedFeesCount: number;
+  updatedAdmissionAppsCount: number;
+}> => {
+  const {
+    studentId,
+    targetSessionId,
+    targetClassId,
+    targetClassName,
+    targetSection,
+    moveFeesToTargetSession = true,
+  } = params;
+
+  if (!schoolId || !studentId || !targetSessionId || !targetClassId) {
+    throw new Error("Missing required fields for moving student session.");
+  }
+
+  const localStudents = getLocalStudents(schoolId);
+  const existing =
+    localStudents.find((s) => s.id === studentId || s.admissionNo === studentId) ||
+    (await getStudent(schoolId, studentId).catch(() => null));
+
+  const studentPatch: Partial<SchoolStudent> & Record<string, any> = {
+    sessionId: targetSessionId,
+    classId: targetClassId,
+    ...(targetClassName ? { className: targetClassName } : {}),
+    ...(targetSection !== undefined ? { section: targetSection } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+
+  await updateStudent(schoolId, studentId, studentPatch);
+
+  let updatedStudent: SchoolStudent | null = existing
+    ? { ...existing, ...studentPatch }
+    : (getLocalStudents(schoolId).find((s) => s.id === studentId) || null);
+
+  let movedFeesCount = 0;
+  if (moveFeesToTargetSession) {
+    const feePatch = sanitizeForFirestore({
+      sessionId: targetSessionId,
+      classId: targetClassId,
+      ...(targetClassName ? { className: targetClassName } : {}),
+      updatedAt: new Date().toISOString(),
+    });
+
+    const feeDocIds = new Set<string>();
+    const localFees = getLocalFees(schoolId);
+    let localChanged = false;
+    const nextLocalFees = localFees.map((f: any) => {
+      if (f && f.studentId === studentId) {
+        localChanged = true;
+        movedFeesCount++;
+        const isAdm = f.feeType === "admission" || f.receiptCategory === "admission";
+        if (f._docId) {
+          feeDocIds.add(String(f._docId));
+        } else if (isAdm && (f.receiptNo || f.month)) {
+          feeDocIds.add(`${studentId}_adm_${f.receiptNo || f.month}`);
+        } else if (f.month) {
+          feeDocIds.add(`${studentId}_${f.month}`);
+        }
+        return { ...f, ...feePatch };
+      }
+      return f;
+    });
+
+    if (localChanged) {
+      setLocalFees(schoolId, nextLocalFees);
+      markSchoolCacheFresh(`${LOCAL_FEES_PREFIX}${schoolId}`);
+      markSchoolCacheFresh(`nst_std_fees_${schoolId}_${studentId}`);
+      markSchoolCacheFresh(`nst_raw_fees_${schoolId}`);
+    }
+
+    if (db) {
+      try {
+        const snap = await withTimeout(
+          getDocs(query(col(`schools/${schoolId}/fees`), where("studentId", "==", studentId))),
+          3000
+        );
+        const fsUpdates: Promise<any>[] = [];
+        snap.docs.forEach((docSnap) => {
+          feeDocIds.add(docSnap.id);
+          fsUpdates.push(
+            withTimeout(setDoc(d(`schools/${schoolId}/fees/${docSnap.id}`), feePatch, { merge: true }), 2500).catch(() => {})
+          );
+        });
+        if (snap.docs.length > movedFeesCount) {
+          movedFeesCount = snap.docs.length;
+        }
+        await Promise.all(fsUpdates);
+      } catch {}
+    }
+
+    if (rtdb) {
+      try {
+        if (feeDocIds.size > 0) {
+          await Promise.all(
+            Array.from(feeDocIds).map((docId) =>
+              withTimeout(update(ref(rtdb, `schools/${schoolId}/fees/${docId}`), feePatch), 2000).catch(() => {})
+            )
+          );
+        } else {
+          const snap = await withTimeout(get(ref(rtdb, `schools/${schoolId}/fees`)), 2500);
+          const val = snap?.val?.();
+          if (val && typeof val === "object") {
+            const rtdbOps: Promise<any>[] = [];
+            Object.entries(val).forEach(([docId, item]: [string, any]) => {
+              if (item && item.studentId === studentId) {
+                rtdbOps.push(
+                  withTimeout(update(ref(rtdb, `schools/${schoolId}/fees/${docId}`), feePatch), 2000).catch(() => {})
+                );
+              }
+            });
+            await Promise.all(rtdbOps);
+          }
+        }
+      } catch {}
+    }
+
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("fee-updated", { detail: { schoolId, studentId } })
+      );
+    }
+    touchSchoolSyncVersion(schoolId, "fees");
+  }
+
+  let updatedAdmissionAppsCount = 0;
+  try {
+    const admCacheKey = LOCAL_ADMISSIONS_KEY(schoolId);
+    const localApps = getSchoolCacheSync<import('./school-types').AdmissionApplication[]>(admCacheKey, []);
+    const admPatch = sanitizeForFirestore({
+      sessionId: targetSessionId,
+      targetSessionId: targetSessionId,
+      classId: targetClassId,
+      ...(targetClassName ? { className: targetClassName } : {}),
+    });
+    const matchedAppIds = new Set<string>();
+    if (Array.isArray(localApps) && localApps.length > 0) {
+      const nextApps = localApps.map((app) => {
+        const isMatch =
+          app &&
+          (app.enrolledStudentId === studentId ||
+            (existing?.admissionNo && app.applicationNo === existing.admissionNo));
+        if (isMatch) {
+          if (app.id) matchedAppIds.add(app.id);
+          updatedAdmissionAppsCount++;
+          return { ...app, ...admPatch };
+        }
+        return app;
+      });
+      if (updatedAdmissionAppsCount > 0) {
+        setSchoolCacheSync(admCacheKey, nextApps);
+        markSchoolCacheFresh(admCacheKey);
+      }
+    }
+    if (db && matchedAppIds.size === 0) {
+      try {
+        const snap = await withTimeout(
+          getDocs(query(col(`schools/${schoolId}/admissions`), where("enrolledStudentId", "==", studentId))),
+          2500
+        );
+        snap.docs.forEach((ds) => matchedAppIds.add(ds.id));
+      } catch {}
+    }
+    if (matchedAppIds.size > 0) {
+      await Promise.all(
+        Array.from(matchedAppIds).map(async (appId) => {
+          if (db) {
+            await withTimeout(setDoc(d(`schools/${schoolId}/admissions/${appId}`), admPatch, { merge: true }), 2500).catch(() => {});
+          }
+          if (rtdb) {
+            await withTimeout(update(ref(rtdb, `schools/${schoolId}/admissions/${appId}`), admPatch), 2000).catch(() => {});
+          }
+        })
+      );
+      touchSchoolSyncVersion(schoolId, "admissions");
+    }
+  } catch {}
+
+  return {
+    student: updatedStudent,
+    movedFeesCount,
+    updatedAdmissionAppsCount,
+  };
+};
+
 
 // ── UTILITY ──────────────────────────────────────────────────────────────────
 
@@ -8532,32 +8769,78 @@ export const getStudentLinkKey = (st: { schoolId?: string; id?: string } | null 
 export const findStudentInSchoolRemote = async (
   schoolId: string,
   studentId?: string,
-  admissionNo?: string
+  admissionNo?: string,
+  phone?: string
 ): Promise<import('./school-types').SchoolStudent | null> => {
   if (!schoolId) return null;
-  if (rtdb && studentId) {
+  const cleanId = String(studentId || "").trim();
+  const cleanAdm = String(admissionNo || "").trim().toLowerCase();
+  const cleanDigits = String(phone || "").replace(/\D/g, "").slice(-10);
+
+  if (rtdb && cleanId) {
     try {
-      const snap = await withTimeout(get(ref(rtdb, `schools/${schoolId}/students/${studentId}`)), 2000);
+      const snap = await withTimeout(get(ref(rtdb, `schools/${schoolId}/students/${cleanId}`)), 2200);
       const val = snap?.val?.();
-      if (val && val.id) return val as import('./school-types').SchoolStudent;
+      if (val && (val.id || cleanId)) return { ...val, id: val.id || cleanId } as import('./school-types').SchoolStudent;
     } catch {}
   }
-  if (db && studentId) {
+  try {
+    if (cleanId) {
+      const sbDirect = await withTimeout(sbRtdbGet<any>(`schools/${schoolId}/students/${cleanId}`), 1800);
+      if (sbDirect && (sbDirect.id || cleanId)) {
+        return { ...sbDirect, id: sbDirect.id || cleanId } as import('./school-types').SchoolStudent;
+      }
+    }
+  } catch {}
+  if (db && cleanId) {
     try {
-      const snap = await withTimeout(getDoc(d(`schools/${schoolId}/students/${studentId}`)), 2500);
+      const snap = await withTimeout(getDoc(d(`schools/${schoolId}/students/${cleanId}`)), 2500);
       if (snap.exists()) return snap.data() as import('./school-types').SchoolStudent;
     } catch {}
   }
-  if (admissionNo && db) {
+
+  const matchesCandidate = (s: any): boolean => {
+    if (!s || typeof s !== "object") return false;
+    if (cleanId && s.id === cleanId) return true;
+    if (cleanAdm && s.admissionNo && String(s.admissionNo).trim().toLowerCase() === cleanAdm) return true;
+    if (cleanDigits.length === 10) {
+      const sp = String(s.phone || "").replace(/\D/g, "").slice(-10);
+      const sw = String(s.whatsappNo || "").replace(/\D/g, "").slice(-10);
+      if (sp === cleanDigits || sw === cleanDigits) return true;
+    }
+    return false;
+  };
+
+  if (cleanAdm || cleanDigits.length === 10) {
+    if (db) {
+      try {
+        const snap = await withTimeout(getDocs(col(`schools/${schoolId}/students`)), 2500);
+        const all = snap.docs.map((doc) => doc.data() as import('./school-types').SchoolStudent);
+        const match = all.find(matchesCandidate);
+        if (match) return match;
+      } catch {}
+    }
+    if (rtdb) {
+      try {
+        const snap = await withTimeout(get(ref(rtdb, `schools/${schoolId}/students`)), 2500);
+        const val = snap?.val?.();
+        if (val && typeof val === "object") {
+          const all = Object.values(val) as import('./school-types').SchoolStudent[];
+          const match = all.find(matchesCandidate);
+          if (match) return match;
+        }
+      } catch {}
+    }
     try {
-      const snap = await withTimeout(getDocs(col(`schools/${schoolId}/students`)), 2500);
-      const all = snap.docs.map((doc) => doc.data() as import('./school-types').SchoolStudent);
-      const match = all.find(
-        (s) => s.admissionNo && s.admissionNo.toLowerCase() === admissionNo.toLowerCase()
-      );
-      if (match) return match;
+      const sbAll = await withTimeout(sbRtdbGet<Record<string, any>>(`schools/${schoolId}/students`), 2000);
+      if (sbAll && typeof sbAll === "object") {
+        const all = Object.values(sbAll) as import('./school-types').SchoolStudent[];
+        const match = all.find(matchesCandidate);
+        if (match) return match;
+      }
     } catch {}
   }
+
   return null;
 };
 
@@ -8801,7 +9084,7 @@ export const verifyLinkedStudentsAuthoritative = async (
     schoolIds.map(async (schId) => {
       try {
         const [{ cloudVerified, students: activeList, rawAllRecords }, deletedRtdbSet] = await Promise.all([
-          getActiveCloudStudents(schId),
+          getActiveCloudStudents(schId, true),
           (async () => {
             const setIds = new Set<string>();
             if (rtdb) {
@@ -8912,13 +9195,36 @@ export const verifyLinkedStudentsAuthoritative = async (
         schoolId: activeMatch.schoolId || schId,
         schoolName: linked.schoolName || activeMatch.schoolName || "",
       });
-    } else if (!check.hasRosterData) {
-      // Only tombstones existed or roster returned empty — keep linked student safely
-      validStudents.push(linked);
     } else {
-      verifiedAnySchool = true;
-      // School's full cloud roster responded cleanly, and this student no longer exists in it!
-      removedStudents.push(linked);
+      // Direct per-student cloud lookup before ever assuming removal (protects RTDB/Firestore replication lag)
+      const directRemote = await findStudentInSchoolRemote(
+        schId,
+        linked.id,
+        linked.admissionNo,
+        linked.phone
+      ).catch(() => null);
+
+      if (directRemote) {
+        if (isActiveSchoolStudentRecord(directRemote)) {
+          verifiedAnySchool = true;
+          validStudents.push({
+            ...linked,
+            ...directRemote,
+            type: "STUDENT",
+            schoolId: directRemote.schoolId || schId,
+            schoolName: linked.schoolName || (directRemote as any).schoolName || "",
+          });
+        } else {
+          removedStudents.push(linked);
+        }
+      } else if (!check.hasRosterData) {
+        // Only tombstones existed or roster returned empty — keep linked student safely
+        validStudents.push(linked);
+      } else {
+        verifiedAnySchool = true;
+        // School's full cloud roster + direct lookup both confirmed this student no longer exists!
+        removedStudents.push(linked);
+      }
     }
   }
 

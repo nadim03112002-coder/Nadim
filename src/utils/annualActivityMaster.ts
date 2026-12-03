@@ -1298,3 +1298,370 @@ export function matchesStudentClassToWing(
   if (num >= 9) return wing === "SENIOR";
   return true;
 }
+
+const EXAM_TITLE_PATTERN =
+  /\b(exam|exams|examination|test|tests|unit\s*test|pa-?\d|result|results|admit\s*card|hall\s*ticket|assessment|evaluation|marksheet|report\s*card|practical|viva|pre-?board|half-?yearly|annual\s*exam|supplementary)\b|परीक्षा|परिणाम|रिजल्ट|एडमिट|मूल्यांकन|प्रैक्टिकल|प्री-बोर्ड/i;
+
+export function isExamScheduleActivity(
+  item: Pick<AnnualActivityItem, "category" | "frequency" | "title" | "titleHi">
+): boolean {
+  if (item.frequency === "TERM_EXAM") return true;
+  const text = `${item.title || ""} ${item.titleHi || ""}`;
+  if (item.category === "ACADEMIC" && EXAM_TITLE_PATTERN.test(text)) return true;
+  if (item.category === "PTM_PARENT" && EXAM_TITLE_PATTERN.test(text)) return true;
+  return false;
+}
+
+export interface CuratedActivityPreset {
+  key: string;
+  monthIndex: number;
+  day?: number;
+  nthSaturday?: 1 | 2 | 3 | 4;
+  weekSlot: string;
+  title: string;
+  titleHi: string;
+  category: AnnualActivityCategory;
+  frequency: AnnualActivityFrequency;
+  wing: AnnualActivityWing;
+  venue?: string;
+  description: string;
+}
+
+export const EXTRA_CURRICULAR_PRESETS: CuratedActivityPreset[] = [
+  {
+    key: "preset_robotics_coding",
+    monthIndex: 7,
+    nthSaturday: 4,
+    weekSlot: "4th Saturday",
+    title: "Coding, AI Awareness & Robotics Lab Showcase",
+    titleHi: "कोडिंग, एआई व रोबोटिक्स कार्यशाला",
+    category: "SCIENCE_ECO",
+    frequency: "ANNUAL",
+    wing: "MIDDLE",
+    venue: "Computer & Innovation Lab",
+    description: "Hands-on logic building, block coding, smart sensor demos, and responsible AI learning.",
+  },
+  {
+    key: "preset_debate_elocution",
+    monthIndex: 8,
+    nthSaturday: 2,
+    weekSlot: "2nd Saturday",
+    title: "Inter-House Debate, Extempore & GK Quiz",
+    titleHi: "अंतर-सदनीय वाद-विवाद व सामान्य ज्ञान क्विज़",
+    category: "SATURDAY_CLUB",
+    frequency: "MONTHLY",
+    wing: "SENIOR",
+    venue: "School Auditorium",
+    description: "Stage confidence, bilingual speaking, rapid-fire GK buzzer rounds, and trophy points.",
+  },
+  {
+    key: "preset_book_fair",
+    monthIndex: 11,
+    nthSaturday: 2,
+    weekSlot: "2nd Saturday",
+    title: "Annual Book Fair, Storytelling & Author Hour",
+    titleHi: "वार्षिक पुस्तक मेला व कहानी वाचन उत्सव",
+    category: "CULTURAL",
+    frequency: "ANNUAL",
+    wing: "ALL",
+    venue: "School Library & Courtyard",
+    description: "Reading passports, bookmark crafts, parent book browsing, and library reading challenges.",
+  },
+  {
+    key: "preset_heritage_trip",
+    monthIndex: 11,
+    nthSaturday: 4,
+    weekSlot: "4th Saturday",
+    title: "Educational Field Trip & Science Museum Excursion",
+    titleHi: "शैक्षणिक भ्रमण व विज्ञान संग्रहालय यात्रा",
+    category: "SCIENCE_ECO",
+    frequency: "ANNUAL",
+    wing: "ALL",
+    venue: "City Science Centre / Heritage Park",
+    description: "Supervised outdoor educational excursion with parent consent slips and field observation notes.",
+  },
+  {
+    key: "preset_grandparents_day",
+    monthIndex: 10,
+    nthSaturday: 3,
+    weekSlot: "3rd Saturday",
+    title: "Grandparents Honor Day & Family Talent Morning",
+    titleHi: "दादा-दादी सम्मान दिवस व पारिवारिक कार्यक्रम",
+    category: "PTM_PARENT",
+    frequency: "ANNUAL",
+    wing: "PRE_PRIMARY",
+    venue: "Main Assembly Stage",
+    description: "Heartwarming folk songs, rangoli, indoor games, and storytelling with grandparents.",
+  },
+  {
+    key: "preset_art_waste_expo",
+    monthIndex: 7,
+    nthSaturday: 3,
+    weekSlot: "3rd Saturday",
+    title: "Best-Out-Of-Waste, Craft & Clay Art Exhibition",
+    titleHi: "वेस्ट से बेस्ट, शिल्प व क्ले आर्ट प्रदर्शनी",
+    category: "SATURDAY_CLUB",
+    frequency: "WEEKLY_SAT",
+    wing: "PRIMARY",
+    venue: "Activity Hall",
+    description: "Eco-friendly craft models, origami, diya/pot decoration, and creative gallery walk.",
+  },
+  {
+    key: "preset_olympiad_prep",
+    monthIndex: 9,
+    nthSaturday: 1,
+    weekSlot: "1st Saturday",
+    title: "Math, Science & English Olympiad Talent Drive",
+    titleHi: "ओलंपियाड प्रतिभा चयन व अभ्यास सत्र",
+    category: "ACADEMIC",
+    frequency: "MONTHLY",
+    wing: "ALL",
+    venue: "Respective Classrooms",
+    description: "Logical reasoning & aptitude mock practice to prepare bright minds for national Olympiads.",
+  },
+  {
+    key: "preset_financial_market_day",
+    monthIndex: 12,
+    nthSaturday: 3,
+    weekSlot: "3rd Saturday",
+    title: "Bal Bazaar: Financial Literacy & Entrepreneurship Day",
+    titleHi: "बाल बाज़ार व वित्तीय साक्षरता दिवस",
+    category: "SATURDAY_CLUB",
+    frequency: "ANNUAL",
+    wing: "MIDDLE",
+    venue: "School Playground Stalls",
+    description: "Students run mini stalls, practice budgeting, digital/cash billing math, and teamwork.",
+  },
+  {
+    key: "preset_cyber_safety",
+    monthIndex: 1,
+    nthSaturday: 2,
+    weekSlot: "2nd Saturday",
+    title: "Cyber Safety, Anti-Bullying & Screen Detox Seminar",
+    titleHi: "साइबर सुरक्षा व डिजिटल संतुलन कार्यशाला",
+    category: "SAFETY_HEALTH",
+    frequency: "ANNUAL",
+    wing: "SENIOR",
+    venue: "Seminar Hall",
+    description: "Safe internet habits, password hygiene, digital manners, and mental wellness talk.",
+  },
+  {
+    key: "preset_plantation_rally",
+    monthIndex: 7,
+    day: 15,
+    weekSlot: "15 Jul",
+    title: "Van Mahotsav Green Campus & Tree Plantation Rally",
+    titleHi: "वन महोत्सव वृक्षारोपण व हरित कैंपस रैली",
+    category: "SCIENCE_ECO",
+    frequency: "ANNUAL",
+    wing: "ALL",
+    venue: "School Garden & Neighbourhood",
+    description: "Each class adopts and names a sapling with eco-club watering schedule for the year.",
+  },
+  {
+    key: "preset_first_aid_safety",
+    monthIndex: 8,
+    nthSaturday: 4,
+    weekSlot: "4th Saturday",
+    title: "First-Aid, Road Traffic & Fire Safety Mock Drill",
+    titleHi: "प्राथमिक उपचार, ट्रैफिक व सुरक्षा मॉक ड्रिल",
+    category: "SAFETY_HEALTH",
+    frequency: "BIWEEKLY",
+    wing: "ALL",
+    venue: "School Courtyard",
+    description: "Practical bandaging, emergency helpline awareness, school bus discipline, and evacuation drill.",
+  },
+  {
+    key: "preset_career_alumni",
+    monthIndex: 2,
+    nthSaturday: 1,
+    weekSlot: "1st Saturday",
+    title: "Career Counseling & Senior Alumni Mentorship Meet",
+    titleHi: "करियर मार्गदर्शन व पूर्व छात्र संवाद",
+    category: "PTM_PARENT",
+    frequency: "ANNUAL",
+    wing: "SENIOR",
+    venue: "Auditorium",
+    description: "Stream selection, competitive exam roadmap, and Q&A with successful alumni and mentors.",
+  },
+];
+
+export const EXAM_RESULT_PRESETS: CuratedActivityPreset[] = [
+  {
+    key: "exam_pa1",
+    monthIndex: 5,
+    day: 14,
+    weekSlot: "Mid May",
+    title: "Unit Test 1 / Periodic Assessment 1 (PA-1)",
+    titleHi: "प्रथम इकाई परीक्षा (Unit Test 1 / PA-1)",
+    category: "ACADEMIC",
+    frequency: "TERM_EXAM",
+    wing: "ALL",
+    venue: "Examination Hall / Classrooms",
+    description: "First periodic written test covering April–May foundational chapters.",
+  },
+  {
+    key: "exam_pa1_result",
+    monthIndex: 7,
+    nthSaturday: 2,
+    weekSlot: "2nd Saturday",
+    title: "PA-1 Result Review & Copy Inspection PTM",
+    titleHi: "PA-1 परीक्षा परिणाम व उत्तर-पुस्तिका अवलोकन पीटीएम",
+    category: "PTM_PARENT",
+    frequency: "TERM_EXAM",
+    wing: "ALL",
+    venue: "Respective Classrooms",
+    description: "Answer sheet showcase, subject teacher feedback, and early improvement plan.",
+  },
+  {
+    key: "exam_pa2",
+    monthIndex: 8,
+    day: 21,
+    weekSlot: "3rd Week Aug",
+    title: "Unit Test 2 / Periodic Assessment 2 (PA-2)",
+    titleHi: "द्वितीय इकाई परीक्षा (Unit Test 2 / PA-2)",
+    category: "ACADEMIC",
+    frequency: "TERM_EXAM",
+    wing: "ALL",
+    venue: "Examination Classrooms",
+    description: "Mid-term evaluation before Half-Yearly exams across all core subjects.",
+  },
+  {
+    key: "exam_half_yearly_practical",
+    monthIndex: 9,
+    day: 12,
+    weekSlot: "2nd Week Sep",
+    title: "Half-Yearly Oral, Practical & Notebook Assessment",
+    titleHi: "अर्धवार्षिक मौखिक, प्रैक्टिकल व कॉपी मूल्यांकन",
+    category: "ACADEMIC",
+    frequency: "TERM_EXAM",
+    wing: "ALL",
+    venue: "Labs & Classrooms",
+    description: "Internal assessment marks, lab viva, reading test, and project file grading.",
+  },
+  {
+    key: "exam_half_yearly",
+    monthIndex: 9,
+    day: 18,
+    weekSlot: "3rd Week Sep",
+    title: "Half-Yearly / Term-1 Main Examinations",
+    titleHi: "अर्धवार्षिक मुख्य परीक्षा (Half-Yearly Exam)",
+    category: "ACADEMIC",
+    frequency: "TERM_EXAM",
+    wing: "ALL",
+    venue: "Main Exam Centre / Sitting Plan",
+    description: "Term-1 summative written examinations conducted with official Admit Card & timetable.",
+  },
+  {
+    key: "exam_half_yearly_result",
+    monthIndex: 10,
+    nthSaturday: 2,
+    weekSlot: "2nd Saturday",
+    title: "Half-Yearly Result Declaration & Rank Card PTM",
+    titleHi: "अर्धवार्षिक परीक्षा परिणाम व रैंक कार्ड वितरण",
+    category: "PTM_PARENT",
+    frequency: "TERM_EXAM",
+    wing: "ALL",
+    venue: "School Campus & Portal",
+    description: "Publishing Term-1 marksheet, merit badges, and parent-teacher review meeting.",
+  },
+  {
+    key: "exam_pa3",
+    monthIndex: 12,
+    day: 12,
+    weekSlot: "2nd Week Dec",
+    title: "Unit Test 3 / Periodic Assessment 3 (PA-3)",
+    titleHi: "तृतीय इकाई परीक्षा (Unit Test 3 / PA-3)",
+    category: "ACADEMIC",
+    frequency: "TERM_EXAM",
+    wing: "ALL",
+    venue: "Classrooms",
+    description: "Term-2 mid-quarter assessment to verify syllabus completion and revision.",
+  },
+  {
+    key: "exam_preboard",
+    monthIndex: 1,
+    day: 16,
+    weekSlot: "3rd Week Jan",
+    title: "Pre-Board / Pre-Annual Full-Syllabus Mock Exam",
+    titleHi: "प्री-बोर्ड / प्री-वार्षिक संपूर्ण पाठ्यक्रम परीक्षा",
+    category: "ACADEMIC",
+    frequency: "TERM_EXAM",
+    wing: "SENIOR",
+    venue: "Board Pattern Exam Hall",
+    description: "Full-syllabus practice papers with strict board timing and invigilation.",
+  },
+  {
+    key: "exam_admit_card",
+    monthIndex: 2,
+    nthSaturday: 4,
+    weekSlot: "4th Saturday",
+    title: "Annual Exam Admit Card Issue & Timetable Briefing",
+    titleHi: "वार्षिक परीक्षा एडमिट कार्ड वितरण व समय-सारणी निर्देश",
+    category: "PTM_PARENT",
+    frequency: "TERM_EXAM",
+    wing: "ALL",
+    venue: "Admin Counter & Classrooms",
+    description: "Hall Ticket handover, roll number slip verification, and exam discipline rules.",
+  },
+  {
+    key: "exam_annual_final",
+    monthIndex: 3,
+    day: 5,
+    weekSlot: "1st Week Mar",
+    title: "Annual / Final Examinations (All Classes)",
+    titleHi: "वार्षिक मुख्य परीक्षा (Annual Final Exam)",
+    category: "ACADEMIC",
+    frequency: "TERM_EXAM",
+    wing: "ALL",
+    venue: "Exam Rooms / Verified Sitting Plan",
+    description: "Final session-end written examinations across all subjects.",
+  },
+  {
+    key: "exam_annual_result",
+    monthIndex: 3,
+    day: 27,
+    weekSlot: "Late Mar",
+    title: "Final Result Declaration, Marksheet & Rank Awards",
+    titleHi: "वार्षिक परीक्षा परिणाम, अंकपत्र व मेरिट सम्मान समारोह",
+    category: "PTM_PARENT",
+    frequency: "TERM_EXAM",
+    wing: "ALL",
+    venue: "Main Assembly & Classrooms",
+    description: "Annual Report Card publication, class toppers & 100% attendance trophies, and promotion.",
+  },
+];
+
+export function buildPresetAnnualActivityItem(
+  preset: CuratedActivityPreset,
+  sessionLabel?: string
+): AnnualActivityItem {
+  const startYear = inferSessionStartYear(sessionLabel);
+  const calYear = getCalendarYearForAcademicMonth(preset.monthIndex, startYear);
+  const date = preset.day
+    ? fixedYmd(calYear, preset.monthIndex, preset.day)
+    : preset.nthSaturday
+      ? getNthWeekdayYmd(calYear, preset.monthIndex, 6, preset.nthSaturday)
+      : undefined;
+
+  return {
+    id: `act_${preset.key}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    title: preset.title,
+    titleHi: preset.titleHi,
+    monthIndex: preset.monthIndex,
+    date,
+    weekSlot: preset.weekSlot,
+    category: preset.category,
+    frequency: preset.frequency,
+    wing: preset.wing,
+    targetClasses: ANNUAL_WING_META[preset.wing].classesHint,
+    venue: preset.venue || "School Campus",
+    description: preset.description,
+    notifyParents: true,
+    notifyTeachers: true,
+    showOnWebsite: true,
+    status: "PLANNED",
+    createdAt: new Date().toISOString(),
+  };
+}
+

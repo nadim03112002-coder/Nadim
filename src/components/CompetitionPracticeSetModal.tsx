@@ -21,6 +21,7 @@ import {
   AlertTriangle,
   Flame,
   ShieldCheck,
+  Pin,
   Info
 } from 'lucide-react';
 import {
@@ -35,6 +36,7 @@ import { playSoundClick, playSoundCorrect, playSoundWrong, playSoundVictory } fr
 import { renderMathInHtml, formatExplanationHtml } from '../utils/mathUtils';
 import McqQuestionDisplay from './McqQuestionDisplay';
 import { SetLeaderboardModal } from './SetLeaderboardModal';
+import { useExamSecurityGuard } from '../utils/examSecurityGuard';
 
 interface Props {
   meta: PracticeSetMeta;
@@ -202,6 +204,14 @@ export const CompetitionPracticeSetModal: React.FC<Props> = ({
     }
   };
 
+  const examSecurity = useExamSecurityGuard({
+    active: !isResultOpen && !isReviewMode && questions.length > 0,
+    examLabel: meta.title,
+    maxViolations: 3,
+    autoSubmitOnMax: true,
+    onAutoSubmit: () => handleForceSubmit(),
+  });
+
   const attemptedCount = Object.keys(answers).length;
   const unattemptedCount = questions.length - attemptedCount;
   const reviewCount = markedForReview.size;
@@ -251,7 +261,44 @@ export const CompetitionPracticeSetModal: React.FC<Props> = ({
         </div>
 
         {/* Timer & Palette Toggle */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {!isResultOpen && !isReviewMode && (
+            <>
+              <span
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold"
+                title="Anti-Cheat Secure Mode: Screenshot, Screen Recording, Copy & App Switch Blocked"
+              >
+                <ShieldCheck size={12} />
+                <span>
+                  Secure
+                  {examSecurity.violationCount > 0
+                    ? ` · ⚠️ ${examSecurity.violationCount}/${examSecurity.maxViolations}`
+                    : ''}
+                </span>
+              </span>
+              {examSecurity.isNativeAndroid && (
+                examSecurity.isScreenPinned ? (
+                  <span
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-sky-500/15 border border-sky-400/30 text-sky-300 text-[10px] font-bold"
+                    title="Android Screen Pinning Active"
+                  >
+                    <Pin size={12} />
+                    <span>Pinned</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => examSecurity.requestScreenPinning()}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold hover:bg-amber-500/30 cursor-pointer"
+                    title="Tap to lock exam screen (Screen Pinning)"
+                  >
+                    <Pin size={12} />
+                    <span>Pin Screen</span>
+                  </button>
+                )
+              )}
+            </>
+          )}
           {!isResultOpen && (
             <div className={`flex items-center gap-1 px-2.5 py-1 rounded-xl font-mono text-xs font-black shadow-xs border transition-colors ${
               isLowTime
@@ -284,6 +331,22 @@ export const CompetitionPracticeSetModal: React.FC<Props> = ({
           )}
         </div>
       </div>
+
+      {examSecurity.warningBanner && !isResultOpen && !isReviewMode && (
+        <div className="shrink-0 bg-rose-950/90 border-b border-rose-500/40 px-3 sm:px-4 py-2 text-rose-200 text-xs font-bold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle size={14} className="text-rose-400 shrink-0" />
+            <span className="truncate">{examSecurity.warningBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={examSecurity.dismissWarning}
+            className="text-[11px] underline shrink-0 cursor-pointer"
+          >
+            OK
+          </button>
+        </div>
+      )}
 
       {/* ── SECTION TABS BAR ── */}
       <div className="shrink-0 flex items-center gap-1 px-3 py-1.5 bg-slate-800/60 border-b border-slate-700/40 overflow-x-auto no-scrollbar">

@@ -4,7 +4,7 @@ import QRCode from "react-qr-code";
 import {
   X, CreditCard, Calendar, IndianRupee, Printer, Phone, MessageCircle,
   CheckCircle, XCircle, AlertCircle, User, Award, Shield, Check,
-  Clock, ArrowRight, ExternalLink, ReceiptText, Eye, Edit3, Save,
+  Clock, ArrowRight, ArrowRightLeft, ExternalLink, ReceiptText, Eye, Edit3, Save,
   FileText, BookOpen, GraduationCap, CheckCircle2, Copy, Sparkles, MapPin,
   Bus, HeartPulse, UserCheck, AlertTriangle, ArrowUpRight, CheckSquare, Sparkle, Tag,
   Users, Activity, Star, RefreshCw, FileCheck, Download, Loader2,
@@ -12,10 +12,11 @@ import {
 } from "lucide-react";
 import {
   getStudentFees, getMonthlyAttendance, currentMonthStr, saveFee,
-  markFeePaid, updateStudent, getExams, getStudents, getAccountants, autoSettleFeeCallFollowUp
+  markFeePaid, updateStudent, getExams, getStudents, getAccountants, autoSettleFeeCallFollowUp,
+  getSessions, getClasses, moveStudentToSession, isDemoSessionId
 } from "../../school-firebase";
 import { BLOOD_GROUPS } from "../../school-types";
-import type { School, SchoolClass, SchoolStudent, MonthlyFee, AttendanceRecord, ExamEntry, SchoolAccountant } from "../../school-types";
+import type { School, SchoolClass, SchoolSession, SchoolStudent, MonthlyFee, AttendanceRecord, ExamEntry, SchoolAccountant } from "../../school-types";
 import { toast } from "sonner";
 import { OfficialFeeReceiptModal } from "./OfficialFeeReceiptModal";
 import { getSavedSchoolLogo } from "./feeReceiptUtils";
@@ -51,9 +52,12 @@ interface Props {
   student: SchoolStudent | null;
   school: School | null;
   classes?: SchoolClass[];
+  sessions?: SchoolSession[];
+  activeSession?: SchoolSession | null;
   currentMonth?: string;
   adminUid?: string;
   onFeeUpdated?: () => void;
+  onRequestMoveSession?: (student: SchoolStudent) => void;
   initialTab?: StudentQuickActionTab;
 }
 
@@ -73,9 +77,12 @@ export const StudentQuickActionModal: React.FC<Props> = ({
   student,
   school,
   classes = [],
+  sessions = [],
+  activeSession = null,
   currentMonth = currentMonthStr(),
   adminUid = "admin",
   onFeeUpdated,
+  onRequestMoveSession,
   initialTab = "profile",
 }) => {
   const [activeStudent, setActiveStudent] = useState<SchoolStudent | null>(student);
@@ -175,6 +182,12 @@ export const StudentQuickActionModal: React.FC<Props> = ({
   const [issuingTc, setIssuingTc] = useState(false);
   const [tcSuccessToast, setTcSuccessToast] = useState(false);
   const [confirmAdminAction, setConfirmAdminAction] = useState<"promote" | "tc" | "toggle_active" | null>(null);
+  const [inlineSessions, setInlineSessions] = useState<SchoolSession[]>(sessions || []);
+  const [inlineTargetSessionId, setInlineTargetSessionId] = useState<string>("");
+  const [inlineTargetClasses, setInlineTargetClasses] = useState<SchoolClass[]>([]);
+  const [inlineTargetClassId, setInlineTargetClassId] = useState<string>("");
+  const [inlineMoveFeesToo, setInlineMoveFeesToo] = useState<boolean>(true);
+  const [movingInlineSession, setMovingInlineSession] = useState<boolean>(false);
 
   useEffect(() => {
     setActiveStudent(student);
@@ -265,6 +278,23 @@ export const StudentQuickActionModal: React.FC<Props> = ({
       setActiveTab(initialTab);
     }
   }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    if (!isOpen || !school?.id || onRequestMoveSession) return;
+    const loadSessionsForMove = async () => {
+      const pool = sessions && sessions.length > 0 ? sessions : await getSessions(school.id).catch(() => []);
+      const real = (pool || []).filter((s) => s && s.id && !isDemoSessionId(s.id));
+      setInlineSessions(real);
+      const other = real.find((s) => s.id !== (activeStudent?.sessionId || student?.sessionId));
+      if (other) {
+        setInlineTargetSessionId(other.id);
+        const cls = await getClasses(school.id, other.id).catch(() => []);
+        setInlineTargetClasses(cls || []);
+        setInlineTargetClassId(cls?.[0]?.id || "");
+      }
+    };
+    void loadSessionsForMove();
+  }, [isOpen, school?.id, student?.id, sessions?.length]);
 
   useEffect(() => {
     if (!isOpen || !student || !school?.id) return;
@@ -3006,6 +3036,107 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                     </button>
                   )}
                 </div>
+              </div>
+
+              {/* 3. Move Student to Another Academic Session */}
+              <div className="p-4 bg-indigo-50/60 dark:bg-indigo-950/20 rounded-2xl border border-indigo-200 dark:border-indigo-800 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <h5 className="font-extrabold text-xs text-indigo-900 dark:text-indigo-300 uppercase flex items-center gap-1.5">
+                      <ArrowRightLeft className="w-4 h-4 text-indigo-600" />
+                      <span>3. दूसरे सत्र में मूव करें (Move to Another Session)</span>
+                    </h5>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      गलती से किसी गलत सत्र में जुड़ गया हो तो छात्र को सही सत्र व कक्षा में भेजें।
+                    </p>
+                  </div>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-300 font-semibold">
+                    Current: <strong>{(sessions.find(s => s.id === cur.sessionId) || inlineSessions.find(s => s.id === cur.sessionId) || activeSession)?.name || cur.sessionId || "Current"}</strong>
+                  </span>
+                </div>
+
+                {onRequestMoveSession ? (
+                  <button
+                    type="button"
+                    onClick={() => onRequestMoveSession(cur)}
+                    className="w-full sm:w-auto px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    <span>दूसरा सत्र चुनकर मूव करें (Move Session)</span>
+                  </button>
+                ) : (
+                  <div className="space-y-2.5 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <select
+                        value={inlineTargetSessionId}
+                        onChange={async (e) => {
+                          const sid = e.target.value;
+                          setInlineTargetSessionId(sid);
+                          if (school?.id && sid) {
+                            const cls = await getClasses(school.id, sid).catch(() => []);
+                            setInlineTargetClasses(cls || []);
+                            setInlineTargetClassId(cls?.[0]?.id || "");
+                          }
+                        }}
+                        className="px-3 py-2 border rounded-xl bg-white dark:bg-slate-700 dark:border-slate-600 font-bold"
+                      >
+                        <option value="">नया सत्र चुनें (Select Session)</option>
+                        {inlineSessions.filter(s => s.id !== cur.sessionId).map(s => (
+                          <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                      </select>
+                      <select
+                        value={inlineTargetClassId}
+                        onChange={(e) => setInlineTargetClassId(e.target.value)}
+                        className="px-3 py-2 border rounded-xl bg-white dark:bg-slate-700 dark:border-slate-600 font-bold"
+                      >
+                        <option value="">कक्षा चुनें (Select Class)</option>
+                        {inlineTargetClasses.map(c => (
+                          <option key={c.id} value={c.id}>{c.name}{c.section ? ` (${c.section})` : ""}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={inlineMoveFeesToo}
+                        onChange={(e) => setInlineMoveFeesToo(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-indigo-600"
+                      />
+                      <span>छात्र की फीस रिकॉर्ड भी नए सत्र में मूव करें</span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={movingInlineSession || !inlineTargetSessionId || !inlineTargetClassId}
+                      onClick={async () => {
+                        if (!school?.id || !cur.id || !inlineTargetSessionId || !inlineTargetClassId) return;
+                        setMovingInlineSession(true);
+                        try {
+                          const targetCls = inlineTargetClasses.find(c => c.id === inlineTargetClassId);
+                          const clsLabel = targetCls ? `${targetCls.name}${targetCls.section ? ` (${targetCls.section})` : ""}`.trim() : cur.className;
+                          await moveStudentToSession(school.id, {
+                            studentId: cur.id,
+                            targetSessionId: inlineTargetSessionId,
+                            targetClassId: inlineTargetClassId,
+                            targetClassName: clsLabel,
+                            targetSection: targetCls?.section ?? cur.section,
+                            moveFeesToTargetSession: inlineMoveFeesToo,
+                          });
+                          setActiveStudent(prev => prev ? { ...prev, sessionId: inlineTargetSessionId, classId: inlineTargetClassId, className: clsLabel } : prev);
+                          toast.success(`${cur.name} को नए सत्र में सफलतापूर्वक मूव कर दिया गया!`);
+                          if (onFeeUpdated) onFeeUpdated();
+                        } catch {
+                          toast.error("सत्र बदलने में त्रुटि हुई।");
+                        } finally {
+                          setMovingInlineSession(false);
+                        }
+                      }}
+                      className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl font-bold cursor-pointer"
+                    >
+                      {movingInlineSession ? "Moving..." : "Confirm Move Session"}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}

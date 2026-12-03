@@ -5,7 +5,7 @@ import {
   subscribeToAllStudents, saveSession, saveClass, saveSubject, saveMultipleSubjects, saveTeacher, saveStudent,
   deleteClass, deleteSubject, deleteTeacher, deleteStudent, updateStudent, deleteSession,
   updateSchool, updateSession, updateClass, updateTeacher,
-  generateId, getSchool, getLocalSchools, getSessions, setSchoolLockCode,
+  generateId, getSchool, getLocalSchools, getSessions, getClasses, moveStudentToSession, setSchoolLockCode,
   assignSchoolSubAdminByEmail, getSchoolAdmins, removeSchoolUserByUid,
   getAllMonthlyFees, getSchoolFeeHistory, currentMonthStr, saveFee, markFeePaid, isStudentInClass, isDemoRecord, isDemoSessionId,
   shouldUseDemoForSchool, getLocalAttendance, getLocalFees,
@@ -151,7 +151,7 @@ import {
   CreditCard, Megaphone, TrendingUp, Briefcase, FileSpreadsheet,
   ClipboardList, Globe, UserPlus, QrCode, GraduationCap, CheckCircle2,
   Printer, Search, Sparkles, Mail, PenTool, Loader2, AlertCircle, LogOut, LogIn,
-  Home, Image as ImageIcon, Clock, Book, Package, MessageSquare, Bell, ArrowRight,
+  Home, Image as ImageIcon, Clock, Book, Package, MessageSquare, Bell, ArrowRight, ArrowRightLeft,
   Youtube, Check, Menu, BarChart3, PieChart, Camera, Share2, Film, CheckCheck, RefreshCw, Upload, ExternalLink, Filter, Send, RotateCw, RotateCcw, Bus, Sliders,
   Sun, Moon, Palette,
   Cake, Gift,
@@ -440,6 +440,158 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     outStartTime: DEFAULT_OUT_START_TIME,
   });
   const [showAttScheduleEditor, setShowAttScheduleEditor] = useState(false);
+
+  // Move Student to Another Session Modal State
+  const [moveSessionStudent, setMoveSessionStudent] = useState<SchoolStudent | null>(null);
+  const [moveTargetSessionId, setMoveTargetSessionId] = useState<string>("");
+  const [moveTargetClassId, setMoveTargetClassId] = useState<string>("");
+  const [moveTargetClasses, setMoveTargetClasses] = useState<SchoolClass[]>([]);
+  const [loadingMoveTargetClasses, setLoadingMoveTargetClasses] = useState<boolean>(false);
+  const [moveFeesToo, setMoveFeesToo] = useState<boolean>(true);
+  const [movingStudentSession, setMovingStudentSession] = useState<boolean>(false);
+
+  const loadClassesForMoveSession = async (targetSessId: string, sourceStudent?: SchoolStudent | null) => {
+    if (!targetSessId || !schoolId) {
+      setMoveTargetClasses([]);
+      setMoveTargetClassId("");
+      return;
+    }
+    setLoadingMoveTargetClasses(true);
+    try {
+      const fetched = await getClasses(schoolId, targetSessId);
+      const valid = (fetched || []).filter((c) => c && !isDemoRecord(c));
+      setMoveTargetClasses(valid);
+      if (valid.length > 0 && sourceStudent) {
+        const curCls = displayedClasses.find((c) => c.id === sourceStudent.classId);
+        const curName = String(curCls?.name || sourceStudent.className || "").trim().toLowerCase();
+        const curSec = String(curCls?.section || sourceStudent.section || "").trim().toLowerCase();
+        const matched =
+          valid.find(
+            (c) =>
+              String(c.name || "").trim().toLowerCase() === curName &&
+              String(c.section || "").trim().toLowerCase() === curSec
+          ) ||
+          valid.find((c) => String(c.name || "").trim().toLowerCase() === curName) ||
+          valid[0];
+        setMoveTargetClassId(matched?.id || valid[0]?.id || "");
+      } else {
+        setMoveTargetClassId(valid[0]?.id || "");
+      }
+    } catch {
+      setMoveTargetClasses([]);
+      setMoveTargetClassId("");
+    } finally {
+      setLoadingMoveTargetClasses(false);
+    }
+  };
+
+  const openMoveSessionModal = (studentToMove: SchoolStudent) => {
+    const realSessions = (displayedSessions || []).filter(
+      (sess) => sess && sess.id && !isDemoSessionId(sess.id) && !isDemoRecord(sess)
+    );
+    const otherSessions = realSessions.filter((sess) => sess.id !== studentToMove.sessionId);
+    const defaultTargetSessId = otherSessions[0]?.id || realSessions[0]?.id || "";
+    setMoveSessionStudent(studentToMove);
+    setMoveTargetSessionId(defaultTargetSessId);
+    setMoveFeesToo(true);
+    setMoveTargetClasses([]);
+    setMoveTargetClassId("");
+    if (defaultTargetSessId) {
+      void loadClassesForMoveSession(defaultTargetSessId, studentToMove);
+    }
+  };
+
+  const executeMoveStudentSession = async () => {
+    if (!moveSessionStudent || !moveTargetSessionId) return;
+    if (moveSessionStudent.sessionId === moveTargetSessionId && moveTargetClassId === moveSessionStudent.classId) {
+      toast.info("कृपया छात्र को मूव करने के लिए कोई दूसरा सत्र या कक्षा चुनें।");
+      return;
+    }
+    setMovingStudentSession(true);
+    try {
+      let resolvedClassId = moveTargetClassId;
+      let resolvedClassObj = moveTargetClasses.find((c) => c.id === resolvedClassId) || null;
+
+      // If target session has no classes yet, auto-copy student's current class into target session
+      if (!resolvedClassObj && moveTargetClasses.length === 0) {
+        const srcCls =
+          displayedClasses.find((c) => c.id === moveSessionStudent.classId) ||
+          classes.find((c) => c.id === moveSessionStudent.classId);
+        const newClassId = generateId();
+        const clonedClass: SchoolClass = {
+          ...(srcCls ? (({ isDemo: _drop, ...rest }: any) => rest)(srcCls) : {}),
+          id: newClassId,
+          schoolId,
+          sessionId: moveTargetSessionId,
+          name: srcCls?.name || moveSessionStudent.className || "Class 1",
+          section: srcCls?.section || moveSessionStudent.section || "",
+          defaultFee: Number(srcCls?.defaultFee ?? moveSessionStudent.monthlyFee ?? 0),
+          createdAt: new Date().toISOString(),
+        };
+        await saveClass(clonedClass);
+        resolvedClassObj = clonedClass;
+        resolvedClassId = newClassId;
+      }
+
+      if (!resolvedClassId) {
+        toast.error("कृपया नए सत्र की कक्षा चुनें।");
+        setMovingStudentSession(false);
+        return;
+      }
+
+      const targetClassLabel = resolvedClassObj
+        ? `${resolvedClassObj.name}${resolvedClassObj.section ? ` (${resolvedClassObj.section})` : ""}`.trim()
+        : (moveSessionStudent.className || "Class");
+
+      const res = await moveStudentToSession(schoolId, {
+        studentId: moveSessionStudent.id,
+        targetSessionId: moveTargetSessionId,
+        targetClassId: resolvedClassId,
+        targetClassName: targetClassLabel,
+        targetSection: resolvedClassObj?.section ?? moveSessionStudent.section,
+        moveFeesToTargetSession: moveFeesToo,
+      });
+
+      setStudents((prev) =>
+        prev.map((st) =>
+          st.id === moveSessionStudent.id
+            ? {
+                ...st,
+                sessionId: moveTargetSessionId,
+                classId: resolvedClassId,
+                className: targetClassLabel,
+                ...(resolvedClassObj?.section !== undefined ? { section: resolvedClassObj.section } : {}),
+              }
+            : st
+        )
+      );
+
+      if (moveFeesToo) {
+        setAllFees((prev) =>
+          prev.map((f) =>
+            f.studentId === moveSessionStudent.id
+              ? { ...f, sessionId: moveTargetSessionId, classId: resolvedClassId, className: targetClassLabel }
+              : f
+          )
+        );
+      }
+
+      const targetSessName =
+        (displayedSessions || []).find((sess) => sess.id === moveTargetSessionId)?.name || moveTargetSessionId;
+      toast.success(
+        `✅ ${moveSessionStudent.name} को "${targetSessName}" (${targetClassLabel}) में मूव कर दिया गया!` +
+          (res.movedFeesCount > 0 ? ` (${res.movedFeesCount} फीस रिकॉर्ड भी अपडेट हुए)` : "")
+      );
+      if (editingStudentId === moveSessionStudent.id) {
+        setEditingStudentId(null);
+      }
+      setMoveSessionStudent(null);
+    } catch (err: any) {
+      toast.error("सत्र बदलने में समस्या आई: " + (err?.message || "पुनः प्रयास करें"));
+    } finally {
+      setMovingStudentSession(false);
+    }
+  };
 
   useEffect(() => {
     if (!schoolId) return;
@@ -8949,9 +9101,15 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           student={quickActionStudent}
           school={school}
           classes={classes}
+          sessions={displayedSessions}
+          activeSession={activeSession}
           currentMonth={feeMonth || currentMonthStr()}
           adminUid={adminUid}
           initialTab={quickActionInitialTab}
+          onRequestMoveSession={(st) => {
+            setQuickActionStudent(null);
+            openMoveSessionModal(st);
+          }}
         />
         {school && showDirectAdmissionModal && (
           <DirectAdmissionModal
@@ -9147,6 +9305,164 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             </div>
           </div>
         )}
+        {/* Move Student to Another Academic Session Modal */}
+        {moveSessionStudent && (() => {
+          const realSessions = (displayedSessions || []).filter(
+            (sess) => sess && sess.id && !isDemoSessionId(sess.id) && !isDemoRecord(sess)
+          );
+          const currentSessObj = realSessions.find((sess) => sess.id === moveSessionStudent.sessionId);
+          const otherSessions = realSessions.filter((sess) => sess.id !== moveSessionStudent.sessionId);
+          return (
+            <div className="fixed inset-0 z-[9999] bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in">
+              <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full p-5 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-2xl space-y-4">
+                <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center shrink-0">
+                      <ArrowRightLeft className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="font-black text-base text-slate-800 dark:text-white truncate">
+                        सत्र बदलें (Move to Another Session)
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        {moveSessionStudent.name} • Roll #{moveSessionStudent.rollNo || "—"}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={movingStudentSession}
+                    onClick={() => setMoveSessionStudent(null)}
+                    className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
+                  <p className="text-slate-500 dark:text-slate-400 font-semibold">वर्तमान सत्र एवं कक्षा (Current):</p>
+                  <p className="font-black text-slate-800 dark:text-white">
+                    {currentSessObj?.name || moveSessionStudent.sessionId || "Current Session"} •{" "}
+                    <span className="text-indigo-600 dark:text-indigo-400">
+                      {displayedClasses.find((c) => c.id === moveSessionStudent.classId)?.name || moveSessionStudent.className || "Class"}
+                    </span>
+                  </p>
+                </div>
+
+                {otherSessions.length === 0 ? (
+                  <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 space-y-2">
+                    <p className="font-bold">अभी कोई दूसरा Academic Session उपलब्ध नहीं है।</p>
+                    <p>पहले Session Manager से नया सत्र जोड़ें, फिर छात्र को उसमें मूव करें।</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoveSessionStudent(null);
+                        setShowSessionModal(true);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-bold cursor-pointer"
+                    >
+                      Session Manager खोलें
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        नया सत्र चुनें (Target Academic Session) *
+                      </label>
+                      <select
+                        value={moveTargetSessionId}
+                        onChange={(e) => {
+                          const nextSessId = e.target.value;
+                          setMoveTargetSessionId(nextSessId);
+                          void loadClassesForMoveSession(nextSessId, moveSessionStudent);
+                        }}
+                        className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold"
+                      >
+                        {otherSessions.map((sess) => (
+                          <option key={sess.id} value={sess.id}>
+                            {sess.name} ({sess.startDate?.slice(0, 4)}–{sess.endDate?.slice(2, 4)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        नए सत्र में कक्षा चुनें (Target Class) *
+                      </label>
+                      {loadingMoveTargetClasses ? (
+                        <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-slate-500">
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>नए सत्र की कक्षाएं लोड हो रही हैं...</span>
+                        </div>
+                      ) : moveTargetClasses.length > 0 ? (
+                        <select
+                          value={moveTargetClassId}
+                          onChange={(e) => setMoveTargetClassId(e.target.value)}
+                          className="w-full px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold"
+                        >
+                          {moveTargetClasses.map((cls) => (
+                            <option key={cls.id} value={cls.id}>
+                              {cls.name}{cls.section ? ` (${cls.section})` : ""}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-800 dark:text-blue-200 font-semibold">
+                          चुने गए सत्र में अभी कोई कक्षा नहीं बनी है — मूव करने पर वर्तमान कक्षा (
+                          <strong>
+                            {displayedClasses.find((c) => c.id === moveSessionStudent.classId)?.name || moveSessionStudent.className || "Class"}
+                          </strong>
+                          ) नए सत्र में स्वतः बन जाएगी।
+                        </div>
+                      )}
+                    </div>
+
+                    <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 cursor-pointer text-xs">
+                      <input
+                        type="checkbox"
+                        checked={moveFeesToo}
+                        onChange={(e) => setMoveFeesToo(e.target.checked)}
+                        className="w-4 h-4 mt-0.5 accent-indigo-600 rounded shrink-0"
+                      />
+                      <span className="text-slate-700 dark:text-slate-200 font-semibold leading-snug">
+                        इस छात्र के फीस और एडमिशन रिकॉर्ड भी नए सत्र में मूव करें (Move student&apos;s fees &amp; admission record too)
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    disabled={movingStudentSession}
+                    onClick={() => setMoveSessionStudent(null)}
+                    className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 font-bold text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                  >
+                    रद्द करें (Cancel)
+                  </button>
+                  {otherSessions.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={movingStudentSession || loadingMoveTargetClasses || !moveTargetSessionId}
+                      onClick={executeMoveStudentSession}
+                      className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-black text-xs transition cursor-pointer shadow-md shadow-indigo-600/30 flex items-center justify-center gap-1.5"
+                    >
+                      {movingStudentSession ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <ArrowRightLeft className="w-4 h-4" />
+                      )}
+                      <span>{movingStudentSession ? "Moving..." : "हाँ, सत्र में मूव करें"}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Academic Session Manager Modal (Switch, Add, Edit Sessions) */}
         {showSessionModal && (
           <div className="fixed inset-0 z-[9999] bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in">
@@ -15962,13 +16278,23 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                         एडमिशन के समय भरी गई हर जानकारी यहाँ से बदली जा सकती है
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setAdmissionPrintPayload({ student: s })}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-300 text-xs font-bold cursor-pointer shrink-0"
-                    >
-                      <Printer className="w-3.5 h-3.5" /> Print Form
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => openMoveSessionModal(s)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-bold cursor-pointer shrink-0"
+                        title="गलती से किसी दूसरे सत्र में जुड़ गया हो तो यहाँ से दूसरे सत्र में मूव करें"
+                      >
+                        <ArrowRightLeft className="w-3.5 h-3.5" /> सत्र बदलें
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAdmissionPrintPayload({ student: s })}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-300 text-xs font-bold cursor-pointer shrink-0"
+                      >
+                        <Printer className="w-3.5 h-3.5" /> Print Form
+                      </button>
+                    </div>
                   </div>
 
                   {/* Section 1: Basic & Academic */}
@@ -16058,11 +16384,40 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                         </select>
                       </div>
                       <div>
-                        <label className="text-[11px] text-slate-500 mb-1 block font-semibold">Religion</label>
-                        <input type="text" value={editStudentForm.religion || ""}
-                          onChange={e => setEditStudentForm((p: any) => ({ ...p, religion: toUpperFormText(e.target.value) }))}
-                          placeholder="HINDU / MUSLIM / ETC."
-                          className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-transparent text-slate-800 dark:text-white text-sm uppercase" />
+                        <label className="text-[11px] text-slate-500 mb-1 block font-semibold">Religion (धर्म)</label>
+                        {(() => {
+                          const presets = ["Hindu", "Muslim", "Sikh", "Christian", "Buddhist", "Jain"];
+                          const rawRel = String(editStudentForm.religion || "").trim();
+                          const matched = presets.find((r) => r.toLowerCase() === rawRel.toLowerCase());
+                          const selVal = !rawRel ? "" : matched ? matched : "Other";
+                          return (
+                            <>
+                              <select
+                                value={selVal}
+                                onChange={e => setEditStudentForm((p: any) => ({ ...p, religion: e.target.value }))}
+                                className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-white dark:bg-slate-800 text-slate-800 dark:text-white text-sm font-semibold"
+                              >
+                                <option value="">-- धर्म चुनें (Select Religion) --</option>
+                                <option value="Hindu">Hindu (हिंदू)</option>
+                                <option value="Muslim">Muslim (मुस्लिम)</option>
+                                <option value="Sikh">Sikh (सिख)</option>
+                                <option value="Christian">Christian (ईसाई)</option>
+                                <option value="Buddhist">Buddhist (बौद्ध)</option>
+                                <option value="Jain">Jain (जैन)</option>
+                                <option value="Other">Other (अन्य)</option>
+                              </select>
+                              {selVal === "Other" && (
+                                <input
+                                  type="text"
+                                  value={rawRel.toLowerCase() === "other" ? "" : rawRel}
+                                  onChange={e => setEditStudentForm((p: any) => ({ ...p, religion: toUpperFormText(e.target.value) || "Other" }))}
+                                  placeholder="अन्य धर्म लिखें (Optional)"
+                                  className="mt-1.5 w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-transparent text-slate-800 dark:text-white text-sm uppercase"
+                                />
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                       <div>
                         <label className="text-[11px] text-slate-500 mb-1 block font-semibold">Student Aadhaar</label>
@@ -16321,6 +16676,14 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                     title="Print Admission Form / Receipt"
                   >
                     <Printer className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openMoveSessionModal(s)}
+                    className="p-1.5 rounded-lg hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-indigo-600 dark:text-indigo-400 cursor-pointer"
+                    title="Move Student to Another Session (दूसरे सत्र में मूव करें)"
+                  >
+                    <ArrowRightLeft className="w-4 h-4" />
                   </button>
                   <button onClick={() => {
                     setEditingStudentId(s.id);
