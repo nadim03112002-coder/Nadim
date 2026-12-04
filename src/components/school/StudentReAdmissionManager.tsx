@@ -264,6 +264,7 @@ export const StudentReAdmissionManager: React.FC<Props> = ({
   const [editPhone, setEditPhone] = useState<string>("");
   const [editWhatsapp, setEditWhatsapp] = useState<string>("");
   const [editAadhaar, setEditAadhaar] = useState<string>("");
+  const [editBirthCertificateNo, setEditBirthCertificateNo] = useState<string>("");
   const [editAddress, setEditAddress] = useState<string>("");
 
   // Last Completed / Document Studio States
@@ -481,6 +482,7 @@ export const StudentReAdmissionManager: React.FC<Props> = ({
     setEditPhone(bioSrc.phone || "");
     setEditWhatsapp(bioSrc.whatsappNo || bioSrc.phone || "");
     setEditAadhaar(bioSrc.aadhaarNo || "");
+    setEditBirthCertificateNo(bioSrc.birthCertificateNo || "");
     setEditAddress(bioSrc.address || "");
 
     if (existingTargetStudent) {
@@ -724,6 +726,7 @@ export const StudentReAdmissionManager: React.FC<Props> = ({
         phone: editPhone.trim() || selectedStudent.phone,
         whatsappNo: editWhatsapp.trim() || editPhone.trim() || selectedStudent.whatsappNo,
         aadhaarNo: editAadhaar.trim() || selectedStudent.aadhaarNo,
+        birthCertificateNo: editBirthCertificateNo.trim().toUpperCase() || selectedStudent.birthCertificateNo,
         address: editAddress.trim() || selectedStudent.address,
         sessionId: targetSession.id,
         classId: targetClassId,
@@ -1801,6 +1804,18 @@ export const StudentReAdmissionManager: React.FC<Props> = ({
                           value={editAadhaar}
                           onChange={(e) => setEditAadhaar(e.target.value)}
                           className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-semibold text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-emerald-700 dark:text-emerald-400 mb-1">
+                          Birth Cert. No. (आधार न होने पर)
+                        </label>
+                        <input
+                          type="text"
+                          value={editBirthCertificateNo}
+                          onChange={(e) => setEditBirthCertificateNo(e.target.value.toUpperCase())}
+                          placeholder="Birth Cert. Reg. No."
+                          className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-semibold uppercase text-slate-900 dark:text-white"
                         />
                       </div>
                       <div className="sm:col-span-2">

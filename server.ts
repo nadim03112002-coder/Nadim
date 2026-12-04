@@ -119,6 +119,7 @@ import {
   restoreDeviceSessionHandler,
   revokeDeviceSessionHandler,
 } from "./api/_deviceSession.js";
+import { handleSchoolKvSync, handleSchoolKvQuery } from "./api/_schoolSync.js";
 
 function sanitizePushUrl(raw?: unknown): string {
   const s = String(raw || "/").trim();
@@ -1933,7 +1934,15 @@ async function startServer() {
     res.setHeader("Content-Type", "application/javascript");
     res.setHeader("Service-Worker-Allowed", "/");
     res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
-    const requestedFile = req.path.endsWith("firebase-messaging-sw.js") ? "firebase-messaging-sw.js" : "sw.js";
+    const isFcmLegacy = req.path.endsWith("firebase-messaging-sw.js");
+    const requestedFile = isFcmLegacy ? "firebase-messaging-sw.js" : "sw.js";
+    // In production, always prefer the VitePWA Workbox-compiled dist/sw.js (with full offline precache manifest)
+    if (isProduction && !isFcmLegacy) {
+      const builtSwPath = path.join(ROOT_DIR, "dist", "sw.js");
+      if (fs.existsSync(builtSwPath)) {
+        return res.sendFile(builtSwPath);
+      }
+    }
     const primaryPath = path.join(ROOT_DIR, "public", requestedFile);
     if (fs.existsSync(primaryPath)) {
       return res.sendFile(primaryPath);
@@ -3192,6 +3201,28 @@ async function startServer() {
       return res.status(result.status).json(result.body);
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Failed to clear alerts" });
+    }
+  });
+
+  app.post("/api/school/kv-sync", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const result = await handleSchoolKvSync(req.body || {}, caller);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "School sync failed" });
+    }
+  });
+
+  app.post("/api/school/kv-query", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const result = await handleSchoolKvQuery(req.body || {}, caller);
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "School query failed" });
     }
   });
 

@@ -60,39 +60,48 @@ export function lazyWithRetry<T extends React.ComponentType<any>>(
   moduleName = "Module"
 ): React.LazyExoticComponent<T> {
   return React.lazy(async () => {
-    const maxAttempts = 3;
+    const offlineAtStart = typeof navigator !== "undefined" && navigator.onLine === false;
+    const maxAttempts = offlineAtStart ? 1 : 3;
+    const timeoutMs = offlineAtStart ? 3500 : 10000;
     let lastErr: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        return await withTimeout(importer(), 10000, moduleName);
+        return await withTimeout(importer(), timeoutMs, moduleName);
       } catch (err) {
         lastErr = err;
-        if (attempt < maxAttempts) {
+        if (attempt < maxAttempts && (typeof navigator === "undefined" || navigator.onLine !== false)) {
           await new Promise((res) => window.setTimeout(res, attempt * 500));
+        } else {
+          break;
         }
       }
     }
-    const FallbackCard: React.FC = () => (
-      <div className="min-h-[260px] flex flex-col items-center justify-center p-6 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 m-3 shadow-sm">
-        <div className="w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center mb-3">
-          <WifiOff className="w-6 h-6" />
+    const FallbackCard: React.FC = () => {
+      const isOfflineNow = typeof navigator !== "undefined" && navigator.onLine === false;
+      return (
+        <div className="min-h-[260px] flex flex-col items-center justify-center p-6 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 m-3 shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center mb-3">
+            <WifiOff className="w-6 h-6" />
+          </div>
+          <h3 className="text-sm font-black text-slate-900 dark:text-white">
+            {isOfflineNow ? `${moduleName} अभी ऑफ़लाइन उपलब्ध नहीं है` : `${moduleName} load nahi ho saka`}
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xs">
+            {isOfflineNow
+              ? "इस सेक्शन को पहली बार खोलने के लिए इंटरनेट ज़रूरी है। नेट आते ही यह अपने-आप सेव हो जाएगा।"
+              : "Network slow ya naya app update aaya ho sakta hai. Dobara koshish karein."}
+          </p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            {isOfflineNow ? "Retry" : "Reload Page"}
+          </button>
         </div>
-        <h3 className="text-sm font-black text-slate-900 dark:text-white">
-          {moduleName} load nahi ho saka
-        </h3>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xs">
-          Network slow ya naya app update aaya ho sakta hai. Dobara koshish karein.
-        </p>
-        <button
-          type="button"
-          onClick={() => window.location.reload()}
-          className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow cursor-pointer"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          Reload Page
-        </button>
-      </div>
-    );
+      );
+    };
     void lastErr;
     return { default: FallbackCard as unknown as T };
   });

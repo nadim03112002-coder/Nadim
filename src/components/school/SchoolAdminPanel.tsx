@@ -1352,7 +1352,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     motherName: "", motherOccupation: "", motherQualification: "", motherPhone: "", motherWhatsapp: "", motherAadhaar: "",
     phone: "", whatsappNo: "", email: "", dateOfBirth: "", monthlyFee: 0, photoUrl: "", bloodGroup: "",
     gender: "", category: "", religion: "", nationality: "", motherTongue: "", identificationMark: "",
-    aadhaarNo: "", apaarId: "", address: "", city: "", pincode: "", correspondenceAddress: "",
+    aadhaarNo: "", birthCertificateNo: "", apaarId: "", address: "", city: "", pincode: "", correspondenceAddress: "",
     annualIncome: "", emergencyContact: "", emergencyPhone: "", emergencyRelation: "", medicalHistory: "",
     previousSchool: "", previousMarks: "", previousBoard: "", previousTcNo: "",
     usesBus: false, busRoute: "", busStop: "", busFee: 0, homeLat: "", homeLng: "",
@@ -1597,7 +1597,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     // REAL ACADEMIC SESSION: ZERO DUMMY DATA! Only real students for this school & active session.
     const realStudents = students.filter(s => !isDemoRecord(s));
     if (activeSession?.id) {
-      return realStudents.filter(s => s.sessionId === activeSession.id);
+      return realStudents.filter(
+        s => s.sessionId === activeSession.id || (!s.sessionId && Boolean(activeSession.active))
+      );
     }
     return realStudents;
   }, [students, schoolDemoActive, activeSession]);
@@ -1864,6 +1866,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       });
       const savedSessionId = typeof localStorage !== "undefined" ? localStorage.getItem(`nst_active_session_${schoolId}`) : null;
       const isSavedDemo = Boolean(savedSessionId && isDemoSessionId(savedSessionId));
+      const schoolPreferredId = !isSavedDemo ? (school?.activeSessionId || null) : null;
       const active = isSavedDemo
         ? {
             id: DEMO_SESSION_ID,
@@ -1875,9 +1878,15 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             isDemo: true,
             createdAt: "2026-04-01T00:00:00Z"
           }
-        : ((savedSessionId && cleanSess.find(s => s.id === savedSessionId)) ||
+        : ((schoolPreferredId && cleanSess.find(s => s.id === schoolPreferredId)) ||
+           (savedSessionId && cleanSess.find(s => s.id === savedSessionId)) ||
            cleanSess.find(s => s.active) ||
            cleanSess[0] || null);
+      if (active?.id && !isSavedDemo && typeof localStorage !== "undefined") {
+        try {
+          localStorage.setItem(`nst_active_session_${schoolId}`, active.id);
+        } catch {}
+      }
       setDemoDataEnabled(isSavedDemo);
       setDemoEnabled(isSavedDemo);
       setActiveSession(prev => {
@@ -2073,13 +2082,32 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     };
   }, [schoolId]);
 
+  // Sync activeSession whenever authoritative school.activeSessionId finishes loading from cloud
+  useEffect(() => {
+    const preferredId = school?.activeSessionId;
+    if (!preferredId || isDemoSessionId(preferredId) || sessions.length === 0) return;
+    const savedSessionId = typeof localStorage !== "undefined" ? localStorage.getItem(`nst_active_session_${schoolId}`) : null;
+    if (savedSessionId && isDemoSessionId(savedSessionId)) return;
+    const matched = sessions.find(s => s.id === preferredId);
+    if (!matched) return;
+    if (typeof localStorage !== "undefined" && savedSessionId !== matched.id) {
+      try {
+        localStorage.setItem(`nst_active_session_${schoolId}`, matched.id);
+      } catch {}
+    }
+    setActiveSession(prev => {
+      if (prev?.id === matched.id && prev?.active === true && prev?.name === matched.name) return prev;
+      return { ...matched, active: true };
+    });
+  }, [school?.activeSessionId, sessions, schoolId]);
+
   useEffect(() => {
     let isCurrentView = true;
     if (!initialCachedSchool && !school) setSchoolLoading(true);
     const safetyTimer = setTimeout(() => {
       if (isCurrentView) setSchoolLoading(false);
     }, 1800);
-    getSchool(schoolId).then(s => {
+    getSchool(schoolId, true).then(s => {
       if (!isCurrentView || !s) return;
       setSchool(prev => {
         if (
@@ -2090,6 +2118,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           prev.lockCode === s.lockCode &&
           prev.lockCodeActive === s.lockCodeActive &&
           prev.activeAdminProfileId === s.activeAdminProfileId &&
+          prev.activeSessionId === s.activeSessionId &&
+          prev.activeSessionName === s.activeSessionName &&
           JSON.stringify(prev.adminProfiles || []) === JSON.stringify(s.adminProfiles || []) &&
           JSON.stringify(prev.subscription) === JSON.stringify(s.subscription) &&
           JSON.stringify(prev.brandTheme || null) === JSON.stringify(s.brandTheme || null)
@@ -2215,39 +2245,50 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   };
 
   const addClass = async () => {
-    if (!classForm.name.trim() || !activeSession) return;
-    setSaving(true);
-    const id = generateId();
-    const streamVal = isSeniorClass(classForm.name) ? (classForm.stream || "Science") : undefined;
-    await saveClass({
-      id, schoolId, sessionId: activeSession.id,
-      name: classForm.name,
-      section: classForm.section,
-      stream: streamVal,
-      defaultFee: Number(classForm.defaultFee) || 0,
-      createdAt: new Date().toISOString()
-    });
-
-    // Auto-create pre-configured stream / grade subjects
-    if (classForm.autoAddSubjects) {
-      const defaultSubs = getDefaultSubjectsForClass(classForm.name, streamVal);
-      if (defaultSubs && defaultSubs.length > 0) {
-        const newSubs: SchoolSubject[] = defaultSubs.map(subName => ({
-          id: generateId(),
-          schoolId,
-          sessionId: activeSession.id,
-          classId: id,
-          name: subName,
-          stream: streamVal,
-          createdAt: new Date().toISOString()
-        }));
-        await saveMultipleSubjects(newSubs);
-      }
+    const targetSession = activeSession || sessions.find(s => s.active) || sessions[0];
+    if (!classForm.name.trim() || !targetSession) {
+      if (!targetSession) toast.error("Kripya pehle ek Academic Session select karein.");
+      return;
     }
+    setSaving(true);
+    try {
+      const id = generateId();
+      const streamVal = isSeniorClass(classForm.name) ? (classForm.stream || "Science") : undefined;
+      await saveClass({
+        id, schoolId, sessionId: targetSession.id,
+        name: classForm.name,
+        section: classForm.section,
+        stream: streamVal,
+        defaultFee: Number(classForm.defaultFee) || 0,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
 
-    setClassForm({ name: "", section: "", stream: "Science", autoAddSubjects: true, defaultFee: 0 });
-    setShowForm(null);
-    setSaving(false);
+      // Auto-create pre-configured stream / grade subjects
+      if (classForm.autoAddSubjects) {
+        const defaultSubs = getDefaultSubjectsForClass(classForm.name, streamVal);
+        if (defaultSubs && defaultSubs.length > 0) {
+          const newSubs: SchoolSubject[] = defaultSubs.map(subName => ({
+            id: generateId(),
+            schoolId,
+            sessionId: targetSession.id,
+            classId: id,
+            name: subName,
+            stream: streamVal,
+            createdAt: new Date().toISOString()
+          }));
+          await saveMultipleSubjects(newSubs);
+        }
+      }
+
+      setClassForm({ name: "", section: "", stream: "Science", autoAddSubjects: true, defaultFee: 0 });
+      setShowForm(null);
+      toast.success(`✅ ${classForm.name} save ho gayi`);
+    } catch (err: any) {
+      toast.error(err?.message || "Class save karne me samasya aayi.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const addSubject = async () => {
@@ -2458,7 +2499,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   };
 
   const addStudent = async () => {
-    if (!studentForm.name.trim() || !selectedClass || !activeSession) return;
+    const targetSession = activeSession || sessions.find(s => s.active) || sessions[0];
+    if (!studentForm.name.trim() || !selectedClass || !targetSession) return;
     const maxStudents = getSchoolMaxStudents(school);
     const isUnlimitedCap = maxStudents >= 5000 || school?.subscription?.tier === "whitelabel_5000";
     if (!isUnlimitedCap && displayedStudents.length >= maxStudents) {
@@ -2469,23 +2511,30 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       return;
     }
     setSaving(true);
-    const id = generateId();
-    const savedStudent = await saveStudent({
-      id, schoolId, sessionId: activeSession.id, classId: selectedClass.id,
-      className: `${selectedClass.name}${selectedClass.section ? ` (${selectedClass.section})` : ""}`,
-      name: toUpperFormText(studentForm.name.trim()), rollNo: toUpperFormText(studentForm.rollNo),
-      admissionNo: toUpperFormText(studentForm.admissionNo), fatherName: toUpperFormText(studentForm.fatherName),
-      motherName: toUpperFormText(studentForm.motherName), phone: studentForm.phone,
-      dateOfBirth: studentForm.dateOfBirth,
-      bloodGroup: studentForm.bloodGroup || "",
-      monthlyFee: Number(studentForm.monthlyFee) || 0,
-      active: true, joinDate: new Date().toISOString().split("T")[0],
-      createdAt: new Date().toISOString()
-    });
-    setStudentForm({ name: "", rollNo: "", admissionNo: "", fatherName: "", motherName: "", phone: "", dateOfBirth: "", bloodGroup: "", monthlyFee: (selectedClass as any)?.defaultFee || 0 });
-    setShowForm(null);
-    setSaving(false);
-    setSelectedStudentForIdCard({ student: savedStudent });
+    try {
+      const id = generateId();
+      const nowIso = new Date().toISOString();
+      const savedStudent = await saveStudent({
+        id, schoolId, sessionId: targetSession.id, classId: selectedClass.id,
+        className: `${selectedClass.name}${selectedClass.section ? ` (${selectedClass.section})` : ""}`,
+        name: toUpperFormText(studentForm.name.trim()), rollNo: toUpperFormText(studentForm.rollNo),
+        admissionNo: toUpperFormText(studentForm.admissionNo), fatherName: toUpperFormText(studentForm.fatherName),
+        motherName: toUpperFormText(studentForm.motherName), phone: studentForm.phone,
+        dateOfBirth: studentForm.dateOfBirth,
+        bloodGroup: studentForm.bloodGroup || "",
+        monthlyFee: Number(studentForm.monthlyFee) || 0,
+        active: true, joinDate: nowIso.split("T")[0],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      setStudentForm({ name: "", rollNo: "", admissionNo: "", fatherName: "", motherName: "", phone: "", dateOfBirth: "", bloodGroup: "", monthlyFee: (selectedClass as any)?.defaultFee || 0 });
+      setShowForm(null);
+      setSelectedStudentForIdCard({ student: savedStudent });
+    } catch (err: any) {
+      toast.error(err?.message || "Student save karne me samasya aayi.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   // ── Edit handlers ─────────────────────────────────────────────────────────
@@ -2562,13 +2611,19 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     setSelectedClass(null);
     setSelectedSubject(null);
     setActiveSession({ ...session, active: true });
+    if (!isDemoTarget) {
+      setSchool(prev => prev ? { ...prev, activeSessionId: session.id, activeSessionName: session.name } : prev);
+    }
     // NEVER write partial updates for Demo session or invalid sessions
     const realSessionsToSync = sessions.filter(
       item => item && item.id && item.name && !isDemoSessionId(item.id)
     );
-    await Promise.all(realSessionsToSync.map(item =>
-      updateSession(schoolId, item.id, { active: !isDemoTarget && item.id === session.id })
-    ));
+    await Promise.all([
+      ...realSessionsToSync.map(item =>
+        updateSession(schoolId, item.id, { active: !isDemoTarget && item.id === session.id })
+      ),
+      ...(!isDemoTarget ? [updateSchool(schoolId, { activeSessionId: session.id, activeSessionName: session.name })] : []),
+    ]);
     setSaving(false);
     setShowSessionModal(false);
     setDemoMessage(`✅ सत्र बदला गया: ${session.name}`);
@@ -3018,6 +3073,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       motherTongue: toUpperFormText(editStudentForm.motherTongue || "") || undefined,
       identificationMark: toUpperFormText(editStudentForm.identificationMark || "") || undefined,
       aadhaarNo: editStudentForm.aadhaarNo || undefined,
+      birthCertificateNo: toUpperFormText(editStudentForm.birthCertificateNo || "") || undefined,
       apaarId: toUpperFormText(editStudentForm.apaarId || "") || undefined,
       address: toUpperFormText(editStudentForm.address || "") || undefined,
       city: toUpperFormText(editStudentForm.city || "") || undefined,
@@ -12246,6 +12302,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           students={displayedStudents}
           staff={displayedStaff}
           teachers={displayedTeachers}
+          activeSession={activeSession}
           onBack={() => setView("dashboard")}
         />
       </LazyPanelBoundary>
@@ -12274,6 +12331,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           school={school!}
           classes={displayedClasses}
           students={displayedStudents}
+          activeSession={activeSession}
           onBack={() => setView("dashboard")}
         />
       </LazyPanelBoundary>
@@ -16459,6 +16517,13 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                           className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-transparent text-slate-800 dark:text-white text-sm" />
                       </div>
                       <div>
+                        <label className="text-[11px] text-emerald-700 dark:text-emerald-400 mb-1 block font-semibold">Birth Certificate No. (आधार न होने पर)</label>
+                        <input type="text" value={editStudentForm.birthCertificateNo || ""}
+                          onChange={e => setEditStudentForm((p: any) => ({ ...p, birthCertificateNo: toUpperFormText(e.target.value) }))}
+                          placeholder="Birth Cert. Reg. No."
+                          className="w-full px-3 py-2 border border-emerald-300 dark:border-emerald-700 rounded-lg bg-transparent text-slate-800 dark:text-white text-sm uppercase font-mono" />
+                      </div>
+                      <div>
                         <label className="text-[11px] text-slate-500 mb-1 block font-semibold">APAAR / PEN ID</label>
                         <input type="text" value={editStudentForm.apaarId || ""}
                           onChange={e => setEditStudentForm((p: any) => ({ ...p, apaarId: toUpperFormText(e.target.value) }))}
@@ -16748,6 +16813,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                       motherTongue: s.motherTongue || "",
                       identificationMark: s.identificationMark || "",
                       aadhaarNo: s.aadhaarNo || "",
+                      birthCertificateNo: s.birthCertificateNo || "",
                       apaarId: s.apaarId || "",
                       address: s.address || "",
                       city: s.city || "",

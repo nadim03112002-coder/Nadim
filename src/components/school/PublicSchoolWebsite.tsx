@@ -1,5 +1,4 @@
 import React, { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import AndroidBatteryIndicator from "../AndroidBatteryIndicator";
 import { PremiumLoadingState } from "./PremiumLoadingState";
 import { useBackHandler } from "../../utils/backNavigation";
 import type {
@@ -162,6 +161,10 @@ const EntranceTestModal = lazyWithRetry(
   () => import("./EntranceTestModal").then((m) => ({ default: m.EntranceTestModal })),
   "Entrance Test Modal"
 );
+const BoardPracticeModal = lazyWithRetry(
+  () => import("./BoardPracticeModal").then((m) => ({ default: m.BoardPracticeModal })),
+  "Board Practice Modal"
+);
 
 interface Props {
   school: School;
@@ -266,12 +269,21 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   const [erpShowcaseTab, setErpShowcaseTab] = useState<"ALL" | "USP" | "PARENTS">("ALL");
   const [activeMemoryPreview, setActiveMemoryPreview] = useState<any | null>(null);
   const [isEntranceTestOpen, setIsEntranceTestOpen] = useState(false);
+  const [isBoardPracticeOpen, setIsBoardPracticeOpen] = useState(false);
   const [logoImgFailed, setLogoImgFailed] = useState(false);
+  const [logoImgLoaded, setLogoImgLoaded] = useState(false);
   const [heroBannerFailed, setHeroBannerFailed] = useState(false);
+  const [heroImgLoaded, setHeroImgLoaded] = useState(false);
+  const [heroFallbackFailed, setHeroFallbackFailed] = useState(false);
   const [failedMediaMap, setFailedMediaMap] = useState<Record<string, boolean>>({});
+  const [loadedMediaMap, setLoadedMediaMap] = useState<Record<string, boolean>>({});
   const markMediaFailed = (key: string) => {
     if (!key) return;
     setFailedMediaMap((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+  };
+  const markMediaLoaded = (key: string) => {
+    if (!key) return;
+    setLoadedMediaMap((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
   };
 
   // Live Campus Data (auto-loads if parent only passed school object)
@@ -302,6 +314,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   useBackHandler(isQrScannerOpen, () => setIsQrScannerOpen(false), 30);
   useBackHandler(Boolean(activeMemoryPreview), () => setActiveMemoryPreview(null), 25);
   useBackHandler(isEntranceTestOpen, () => setIsEntranceTestOpen(false), 20);
+  useBackHandler(isBoardPracticeOpen, () => setIsBoardPracticeOpen(false), 20);
   useBackHandler(isSchoolDrawerOpen, () => setIsSchoolDrawerOpen(false), 18);
   useBackHandler(activeSection !== "home", () => {
     setActiveSection("home");
@@ -821,7 +834,56 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
     websiteCfg.heroSubheadline ||
     (allowCustomWebsite ? school?.tagline : "") ||
     `${school?.name || "Our institution"}${school?.address ? `, ${school.address},` : ""} unites structured K–12 academics with verifiable digital records, transparent fee ledgers, and responsive parent communication.`;
-  const heroBannerUrl = allowCustomWebsite && websiteCfg.heroBannerUrl ? websiteCfg.heroBannerUrl : campusHeroImg;
+  const rawCustomHeroBanner =
+    allowCustomWebsite && typeof websiteCfg.heroBannerUrl === "string"
+      ? websiteCfg.heroBannerUrl.trim()
+      : "";
+  const isRenderableCustomHero = Boolean(
+    rawCustomHeroBanner &&
+      !rawCustomHeroBanner.startsWith("fbmedia://") &&
+      !rawCustomHeroBanner.startsWith("rtdbmedia://")
+  );
+  const heroBannerUrl = isRenderableCustomHero ? rawCustomHeroBanner : campusHeroImg;
+  useEffect(() => {
+    setHeroBannerFailed(false);
+    setHeroFallbackFailed(false);
+    setHeroImgLoaded(false);
+  }, [heroBannerUrl]);
+  const campusFacilitiesList = useMemo(() => {
+    const customList =
+      allowCustomWebsite && Array.isArray(websiteCfg.campusFacilities)
+        ? websiteCfg.campusFacilities
+        : [];
+    if (customList.length > 0) {
+      return customList;
+    }
+    return [
+      {
+        id: "fac_academic",
+        title: "Safe Academic Block",
+        description:
+          "CCTV-monitored campus gates, spacious ventilated classrooms, and clean drinking water stations.",
+        imageUrl: isRenderableCustomHero && !heroBannerFailed ? rawCustomHeroBanner : "",
+        defaultSlot: "academic" as const,
+      },
+      {
+        id: "fac_stem",
+        title: "Smart Classrooms & STEM Labs",
+        description:
+          "Interactive digital boards, computer workspace, and hands-on science experiment kits.",
+        imageUrl: "",
+        defaultSlot: "stem" as const,
+      },
+      {
+        id: "fac_sports",
+        title: "Sports & Athletics Arena",
+        description:
+          "Dedicated running track, outdoor games ground, and trained physical education mentors.",
+        imageUrl: "",
+        defaultSlot: "sports" as const,
+      },
+    ];
+  }, [allowCustomWebsite, websiteCfg.campusFacilities, isRenderableCustomHero, heroBannerFailed, rawCustomHeroBanner]);
   const principalMessage =
     websiteCfg.principalMessage ||
     `Dear Parents and Students, at ${school?.name || "our school"}, every child receives personal mentorship, disciplined study habits, and complete digital transparency so families remain closely connected with academic progress.`;
@@ -1172,14 +1234,24 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
 
   const bannerColor = school?.bannerColor || "#1e3a8a";
   const savedLogo = getSavedSchoolLogo(school?.logoUrl, school?.id);
-  const hasValidLogo = Boolean(savedLogo && !isAppLogo(savedLogo) && !logoImgFailed);
+  const resolvedSavedLogo = savedLogo ? resolveTelegramUrl(savedLogo) : "";
+  const isRenderableSavedLogo = Boolean(
+    resolvedSavedLogo &&
+      !isAppLogo(resolvedSavedLogo) &&
+      !resolvedSavedLogo.startsWith("fbmedia://") &&
+      !resolvedSavedLogo.startsWith("rtdbmedia://")
+  );
+  const hasValidLogo = Boolean(isRenderableSavedLogo && !logoImgFailed);
 
   useEffect(() => {
     setLogoImgFailed(false);
-  }, [savedLogo, school?.id]);
+    setLogoImgLoaded(false);
+  }, [resolvedSavedLogo, school?.id]);
 
   useEffect(() => {
     setHeroBannerFailed(false);
+    setHeroFallbackFailed(false);
+    setHeroImgLoaded(false);
   }, [heroBannerUrl, school?.id]);
   const cleanPhoneDigits = (websiteCfg.whatsappNumber || school?.phone || "").replace(/\D/g, "");
   const primaryPhone = (school?.phone || "").split(",")[0]?.trim() || "";
@@ -2222,27 +2294,34 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
         )
       )}
 
-      {/* Primary Top Navigation Header (Clean 3-Zone Contract, Compact Mobile Height <= 12%) */}
+      {/* Primary Top Navigation Header (Clean 3-Zone Contract, Compact Mobile Height) */}
       <header className="bg-white/95 dark:bg-[#0B1324]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/90">
-        <div className="max-w-6xl mx-auto px-3 sm:px-4 h-14 sm:h-16 flex items-center justify-between gap-3 sm:gap-6">
+        <div className="max-w-6xl mx-auto px-3 sm:px-4 h-13 sm:h-15 flex items-center justify-between gap-3 sm:gap-6">
           {/* Zone 1: Brand Wordmark + Multi-School Drawer Trigger */}
           <div className="flex items-center gap-2.5 min-w-0 flex-1 lg:flex-initial">
-            {hasValidLogo ? (
-              <img
-                src={resolveTelegramUrl(savedLogo)}
-                alt={school.name}
-                referrerPolicy="no-referrer"
-                onError={() => setLogoImgFailed(true)}
-                className="w-8 h-8 sm:w-9 sm:h-9 object-contain rounded-lg bg-white p-0.5 border border-slate-200 shrink-0"
-              />
-            ) : (
-              <div
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg text-white font-bold text-xs flex items-center justify-center shrink-0"
-                style={{ backgroundColor: bannerColor }}
-              >
+            <div
+              className="relative w-8 h-8 sm:w-9 sm:h-9 rounded-lg text-white font-bold text-xs flex items-center justify-center shrink-0 overflow-hidden border border-slate-200/80 dark:border-slate-700/80"
+              style={{ backgroundColor: bannerColor }}
+            >
+              <span aria-hidden={hasValidLogo && logoImgLoaded}>
                 {(school.name || "SC").slice(0, 2).toUpperCase()}
-              </div>
-            )}
+              </span>
+              {hasValidLogo && (
+                <img
+                  src={resolvedSavedLogo}
+                  alt={school.name}
+                  referrerPolicy="no-referrer"
+                  onLoad={(e) => {
+                    if (e.currentTarget.naturalWidth > 0) setLogoImgLoaded(true);
+                    else setLogoImgFailed(true);
+                  }}
+                  onError={() => setLogoImgFailed(true)}
+                  className={`absolute inset-0 w-full h-full object-contain bg-white p-0.5 transition-opacity duration-200 ${
+                    logoImgLoaded ? "opacity-100" : "opacity-0"
+                  }`}
+                />
+              )}
+            </div>
 
             {hasMultipleSchools && onSelectSchool ? (
               <button
@@ -2251,13 +2330,13 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                 className="flex items-center gap-1 text-left min-w-0 py-1 px-1.5 -ml-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer group"
                 title="Switch School Campus"
               >
-                <span className="text-xs sm:text-[15px] font-bold tracking-tight text-slate-950 dark:text-white truncate max-w-[165px] sm:max-w-[240px]">
+                <span className="text-[13px] sm:text-[15px] font-bold tracking-tight text-slate-950 dark:text-white truncate max-w-[205px] sm:max-w-[260px]">
                   {school.name}
                 </span>
                 <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-900 dark:group-hover:text-white shrink-0" />
               </button>
             ) : (
-              <span className="text-xs sm:text-[15px] font-bold tracking-tight text-slate-950 dark:text-white truncate max-w-[175px] sm:max-w-[260px]">
+              <span className="text-[13px] sm:text-[15px] font-bold tracking-tight text-slate-950 dark:text-white truncate max-w-[210px] sm:max-w-[270px]">
                 {school.name}
               </span>
             )}
@@ -2291,7 +2370,6 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
 
           {/* Zone 3: Right Controls */}
           <div className="flex items-center gap-2 shrink-0">
-            <AndroidBatteryIndicator tone="auto" />
             {isAuthenticated && onSwitchToPortal ? (
               <button
                 type="button"
@@ -2474,50 +2552,55 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                 : `radial-gradient(ellipse 65% 55% at 85% 10%, ${hexWithAlpha(webTheme.accentColor, 0.18)}, transparent 70%), radial-gradient(ellipse 50% 45% at 10% 90%, ${hexWithAlpha(webTheme.primaryColor, 0.28)}, transparent 70%)`,
             }}
           >
-            <div className="max-w-6xl mx-auto px-4 pt-8 pb-8 lg:pt-14 lg:pb-12 space-y-8 lg:space-y-10">
+            <div className="max-w-6xl mx-auto px-4 pt-6 pb-7 lg:pt-14 lg:pb-12 space-y-6 lg:space-y-10">
               <div
                 className={
                   webTheme.heroStyle === "centered_banner" || webTheme.heroStyle === "heritage_crest"
-                    ? "max-w-4xl mx-auto flex flex-col items-center text-center gap-7"
-                    : "grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-10 items-stretch"
+                    ? "max-w-4xl mx-auto flex flex-col items-center text-center gap-6"
+                    : "grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-stretch"
                 }
               >
                 <div
                   className={
                     webTheme.heroStyle === "centered_banner" || webTheme.heroStyle === "heritage_crest"
-                      ? "flex flex-col items-center space-y-4 sm:space-y-5"
-                      : "lg:col-span-6 flex flex-col justify-center space-y-4 sm:space-y-5"
+                      ? "flex flex-col items-center space-y-3.5 sm:space-y-5"
+                      : "lg:col-span-6 flex flex-col justify-center space-y-3.5 sm:space-y-5"
                   }
                 >
                   <div className="space-y-2">
                     <div
-                      className="inline-flex items-center gap-2 px-3 py-1 text-[11px] sm:text-xs font-bold tracking-wide border"
-                      style={{
-                        backgroundColor: hexWithAlpha(webTheme.accentColor, isLightWebsite ? 0.12 : 0.16),
-                        borderColor: hexWithAlpha(webTheme.accentColor, 0.35),
-                        color: isLightWebsite ? webTheme.primaryColor : webTheme.accentColor,
-                        borderRadius: webRadius,
-                      }}
+                      className={`flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-semibold ${
+                        webTheme.heroStyle === "centered_banner" || webTheme.heroStyle === "heritage_crest"
+                          ? "justify-center"
+                          : ""
+                      }`}
                     >
-                      <span>{admissionsOpen ? heroBadge : school.name}</span>
+                      <span
+                        className="font-bold tracking-wide"
+                        style={{ color: isLightWebsite ? webTheme.primaryColor : webTheme.accentColor }}
+                      >
+                        {admissionsOpen ? heroBadge : school.name}
+                      </span>
+                      {school.address && (
+                        <>
+                          <span aria-hidden="true" className={isLightWebsite ? "text-slate-300" : "text-white/25"}>
+                            ·
+                          </span>
+                          <span className={`inline-flex items-center gap-1 font-medium ${isLightWebsite ? "text-slate-600" : "text-white/75"}`}>
+                            <MapPin className="w-3.5 h-3.5 shrink-0" style={{ color: webTheme.accentColor }} />
+                            <span className="leading-snug">{school.address}</span>
+                          </span>
+                        </>
+                      )}
                     </div>
-
-                    {school.address && (
-                      <div className={`flex items-start gap-1.5 ${isLightWebsite ? "text-slate-600" : "text-white/80"}`}>
-                        <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: webTheme.accentColor }} />
-                        <span className={`text-xs sm:text-[13px] font-medium leading-snug ${isLightWebsite ? "text-slate-600" : "text-white/80"}`}>
-                          {school.address}
-                        </span>
-                      </div>
-                    )}
                   </div>
 
                   <h1
-                    className={`text-3xl sm:text-4xl lg:text-[3.25rem] font-bold tracking-tight leading-[1.1] ${
+                    className={`text-3xl sm:text-4xl lg:text-[3.15rem] font-bold tracking-tight leading-[1.12] ${
                       isLightWebsite ? "text-slate-950" : "text-white"
                     }`}
                     style={{
-                      fontFamily: webFonts.display,
+                      fontFamily: "'Playfair Display', Georgia, serif",
                       textWrap: "balance",
                       color: isLightWebsite ? "#0F172A" : "#ffffff",
                     }}
@@ -2525,20 +2608,25 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                     {heroHeadline}
                   </h1>
 
-                  <p className={`text-sm sm:text-[15px] leading-relaxed max-w-xl ${isLightWebsite ? "text-slate-600" : "text-white/80"}`}>
+                  <p className={`text-sm sm:text-[15px] leading-relaxed max-w-xl ${isLightWebsite ? "text-slate-600" : "text-white/75"}`}>
                     {heroSubheadline}
                   </p>
 
-                  <div className={`flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3 pt-1 ${
-                    webTheme.heroStyle === "centered_banner" || webTheme.heroStyle === "heritage_crest"
-                      ? "justify-center"
-                      : ""
-                  }`}>
+                  {/* Primary Action Row (1 Dominant Primary CTA + 1 Quiet Secondary CTA) */}
+                  <div
+                    className={`grid ${
+                      admissionsOpen && onOpenAdmission ? "grid-cols-2" : "grid-cols-1"
+                    } sm:flex sm:flex-wrap items-center gap-2.5 pt-1 w-full ${
+                      webTheme.heroStyle === "centered_banner" || webTheme.heroStyle === "heritage_crest"
+                        ? "sm:justify-center max-w-md"
+                        : "max-w-lg"
+                    }`}
+                  >
                     {admissionsOpen && onOpenAdmission ? (
                       <button
                         type="button"
                         onClick={onOpenAdmission}
-                        className="px-6 py-3 font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shadow-lg transition-all hover:opacity-90 cursor-pointer"
+                        className="px-4 sm:px-6 py-2.5 sm:py-3 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shadow-sm transition-opacity hover:opacity-92 cursor-pointer"
                         style={{
                           backgroundColor: webTheme.accentColor,
                           color: webAccentInk,
@@ -2546,92 +2634,128 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                         }}
                       >
                         <UserPlus className="w-4 h-4 shrink-0" />
-                        <span>Apply Online ({sessionLabel})</span>
+                        <span>Apply Online</span>
                       </button>
                     ) : null}
 
-                    <div className={showEntranceExamOnSite ? "grid grid-cols-2 sm:flex gap-2.5" : "flex gap-2.5"}>
+                    <button
+                      type="button"
+                      onClick={() => navigateSection("campus")}
+                      className="px-4 sm:px-5 py-2.5 sm:py-3 font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer border"
+                      style={{
+                        backgroundColor: isLightWebsite ? "#ffffff" : "rgba(255,255,255,0.06)",
+                        borderColor: isLightWebsite ? "#CBD5E1" : "rgba(255,255,255,0.16)",
+                        color: isLightWebsite ? "#0F172A" : "#ffffff",
+                        borderRadius: webRadius,
+                      }}
+                    >
+                      <span>Fees &amp; Seats</span>
+                      <ArrowRight
+                        className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0"
+                        style={{ color: isLightWebsite ? webTheme.primaryColor : webTheme.accentColor }}
+                      />
+                    </button>
+                  </div>
+
+                  {/* Unified Slim Quick-Access Strip (Replaces multi-card button clutter) */}
+                  <div
+                    className={`grid ${
+                      showEntranceExamOnSite ? "grid-cols-3" : "grid-cols-2"
+                    } w-full ${
+                      webTheme.heroStyle === "centered_banner" || webTheme.heroStyle === "heritage_crest"
+                        ? "max-w-md"
+                        : "max-w-lg"
+                    } rounded-xl border overflow-hidden divide-x ${
+                      isLightWebsite
+                        ? "bg-white/90 border-slate-200 divide-slate-200 text-slate-800"
+                        : "bg-white/[0.04] border-white/12 divide-white/10 text-white/90"
+                    }`}
+                  >
+                    {showEntranceExamOnSite && (
                       <button
                         type="button"
-                        onClick={() => navigateSection("campus")}
-                        className={`${showEntranceExamOnSite ? "px-4 py-2.5 sm:py-3" : "w-full sm:w-auto px-5 py-3"} font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer border`}
-                        style={{
-                          backgroundColor: isLightWebsite ? webTheme.primaryColor : "rgba(255,255,255,0.1)",
-                          borderColor: isLightWebsite ? webTheme.primaryColor : "rgba(255,255,255,0.2)",
-                          color: isLightWebsite ? webPrimaryInk : "#ffffff",
-                          borderRadius: webRadius,
-                        }}
+                        onClick={() => setIsEntranceTestOpen(true)}
+                        className={`px-2 sm:px-3.5 py-2.5 text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer min-w-0 ${
+                          isLightWebsite ? "hover:bg-slate-50" : "hover:bg-white/[0.07]"
+                        }`}
                       >
-                        <span>Fees &amp; Seats</span>
-                        <ArrowRight className="w-3.5 h-3.5 shrink-0" style={{ color: isLightWebsite ? webPrimaryInk : webTheme.accentColor }} />
+                        {canUseEntranceExam ? (
+                          <GraduationCap
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{ color: isLightWebsite ? webTheme.primaryColor : webTheme.accentColor }}
+                          />
+                        ) : (
+                          <Lock className="w-3 h-3 shrink-0 opacity-75" />
+                        )}
+                        <span className="truncate">Entrance Test</span>
                       </button>
-                      {showEntranceExamOnSite && (
-                        <button
-                          type="button"
-                          onClick={() => setIsEntranceTestOpen(true)}
-                          className={`px-4 py-2.5 sm:py-3 rounded-xl font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-                            canUseEntranceExam
-                              ? "bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/45 text-emerald-300"
-                              : "bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/45 text-amber-200"
-                          }`}
-                        >
-                          {canUseEntranceExam ? (
-                            <GraduationCap className="w-4 h-4 shrink-0 text-emerald-300" />
-                          ) : (
-                            <Lock className="w-3.5 h-3.5 shrink-0 text-amber-300" />
-                          )}
-                          <span>Entrance Test</span>
-                          {!canUseEntranceExam && (
-                            <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-200 border border-amber-400/35">
-                              Elite
-                            </span>
-                          )}
-                        </button>
-                      )}
-                      {hasCustomNativeApkConfigured(school) ? (
-                        <a
-                          href={getSchoolNativeSafeApkHref(school)}
-                          download={
-                            isAndroidNativeWebView()
-                              ? undefined
-                              : buildSchoolApkFileName(school.name, websiteCfg.customApkFileName)
-                          }
-                          onClick={(e) => {
-                            const apkName = buildSchoolApkFileName(school.name, websiteCfg.customApkFileName);
-                            if (isAndroidNativeWebView()) {
-                              e.preventDefault();
-                              triggerAndroidApkDownloadHandoff(getSchoolDirectApkDownloadPath(school), school);
-                              toast.success(
-                                `Chrome me ${apkName} download start ho raha hai — Phone ke Downloads / Files folder me save hoga`
-                              );
-                              return;
-                            }
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setIsBoardPracticeOpen(true)}
+                      className={`px-2 sm:px-3.5 py-2.5 text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer min-w-0 ${
+                        isLightWebsite ? "hover:bg-slate-50" : "hover:bg-white/[0.07]"
+                      }`}
+                    >
+                      <BookOpen
+                        className="w-3.5 h-3.5 shrink-0"
+                        style={{ color: isLightWebsite ? webTheme.primaryColor : webTheme.accentColor }}
+                      />
+                      <span className="truncate">100-MCQ Lab</span>
+                    </button>
+
+                    {hasCustomNativeApkConfigured(school) ? (
+                      <a
+                        href={getSchoolNativeSafeApkHref(school)}
+                        download={
+                          isAndroidNativeWebView()
+                            ? undefined
+                            : buildSchoolApkFileName(school.name, websiteCfg.customApkFileName)
+                        }
+                        onClick={(e) => {
+                          const apkName = buildSchoolApkFileName(school.name, websiteCfg.customApkFileName);
+                          if (isAndroidNativeWebView()) {
+                            e.preventDefault();
+                            triggerAndroidApkDownloadHandoff(getSchoolDirectApkDownloadPath(school), school);
                             toast.success(
-                              `Downloading ${apkName} — Phone ke Downloads folder me dikhega`
+                              `Chrome me ${apkName} download start ho raha hai — Phone ke Downloads / Files folder me save hoga`
                             );
-                          }}
-                          className={`${
-                            showEntranceExamOnSite ? "col-span-2 sm:col-span-1" : ""
-                          } px-4 py-2.5 sm:py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer shadow-md shadow-emerald-500/20`}
-                        >
-                          <Download className="w-4 h-4 shrink-0" />
-                          <span>Download App (.APK)</span>
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            document.getElementById("official-school-app")?.scrollIntoView({ behavior: "smooth" });
-                          }}
-                          className={`${
-                            showEntranceExamOnSite ? "col-span-2 sm:col-span-1" : ""
-                          } px-4 py-2.5 sm:py-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer`}
-                        >
-                          <Download className="w-4 h-4 shrink-0" />
-                          <span>School App (.APK)</span>
-                        </button>
-                      )}
-                    </div>
+                            return;
+                          }
+                          toast.success(
+                            `Downloading ${apkName} — Phone ke Downloads folder me dikhega`
+                          );
+                        }}
+                        className={`px-2 sm:px-3.5 py-2.5 text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer min-w-0 ${
+                          isLightWebsite ? "hover:bg-slate-50" : "hover:bg-white/[0.07]"
+                        }`}
+                      >
+                        <Download
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            isLightWebsite ? "text-emerald-600" : "text-emerald-400"
+                          }`}
+                        />
+                        <span className="truncate">School App</span>
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          document.getElementById("official-school-app")?.scrollIntoView({ behavior: "smooth" });
+                        }}
+                        className={`px-2 sm:px-3.5 py-2.5 text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer min-w-0 ${
+                          isLightWebsite ? "hover:bg-slate-50" : "hover:bg-white/[0.07]"
+                        }`}
+                      >
+                        <Download
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            isLightWebsite ? "text-emerald-600" : "text-emerald-400"
+                          }`}
+                        />
+                        <span className="truncate">School App</span>
+                      </button>
+                    )}
                   </div>
 
                   {offerActive && (
@@ -2639,21 +2763,29 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={scrollToOfferShowcase}
-                        className="group inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-amber-400/10 hover:bg-amber-400/15 border border-amber-400/25 text-left text-xs text-amber-200 transition-colors cursor-pointer"
+                        className={`group inline-flex items-center gap-2.5 text-left text-xs transition-colors cursor-pointer ${
+                          isLightWebsite
+                            ? "text-slate-700 hover:text-slate-950"
+                            : "text-amber-200/90 hover:text-amber-200"
+                        }`}
                       >
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-400 text-slate-950 font-mono font-black tabular-nums text-[11px] shrink-0">
-                          {offerDiscountPct > 0 ? `${offerDiscountPct}% OFF` : "SPECIAL OFFER"}
+                        <span
+                          className="font-mono font-extrabold tabular-nums"
+                          style={{ color: webTheme.accentColor }}
+                        >
+                          {offerDiscountPct > 0 ? `${offerDiscountPct}% OFF` : "ADMISSION OFFER"}
                         </span>
-                        <span className="font-semibold text-amber-100 truncate">
+                        <span aria-hidden="true" className="opacity-40">·</span>
+                        <span className="font-medium underline underline-offset-4 decoration-white/25 truncate">
                           {admissionOfferCfg?.title || "View Admission Package & Offer Gallery"}
                         </span>
-                        <ArrowRight className="w-3.5 h-3.5 text-amber-300 shrink-0 transition-transform group-hover:translate-x-0.5" />
+                        <ArrowRight className="w-3.5 h-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" />
                       </button>
                     </div>
                   )}
                 </div>
 
-                {/* Right Editorial Campus Frame (matches row height on desktop) */}
+                {/* Right Editorial Campus Frame (Zero-Broken-Image resilient rendering) */}
                 <div
                   className={
                     webTheme.heroStyle === "centered_banner" || webTheme.heroStyle === "heritage_crest"
@@ -2661,29 +2793,71 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                       : "lg:col-span-6 flex"
                   }
                 >
-                  <div className="w-full rounded-2xl overflow-hidden border border-white/20 bg-slate-950 shadow-2xl shadow-black/50 relative aspect-[16/10] lg:aspect-auto lg:min-h-[340px]">
-                    <img
-                      src={heroBannerFailed ? campusHeroImg : resolveTelegramUrl(heroBannerUrl)}
-                      alt={`${school.name} Campus`}
-                      referrerPolicy="no-referrer"
-                      onError={() => setHeroBannerFailed(true)}
-                      className="w-full h-full object-cover"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#040811] via-[#040811]/35 to-black/15" />
+                  <div
+                    className="w-full rounded-2xl overflow-hidden border border-white/15 bg-slate-950 shadow-2xl shadow-black/40 relative aspect-[16/10] lg:aspect-auto lg:min-h-[360px]"
+                    style={{
+                      backgroundImage: `radial-gradient(circle at 25% 25%, ${hexWithAlpha(webTheme.primaryColor, 0.55)}, transparent 60%), radial-gradient(circle at 80% 80%, ${hexWithAlpha(webTheme.accentColor, 0.25)}, transparent 55%), linear-gradient(135deg, #0B1324 0%, #111C33 100%)`,
+                    }}
+                  >
+                    {/* Subtle Architectural Fallback Emblem (always visible until photo loads cleanly) */}
+                    {(!heroImgLoaded || heroFallbackFailed) && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center pointer-events-none">
+                        <div className="w-14 h-14 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center text-amber-300 mb-3">
+                          <Building2 className="w-7 h-7" />
+                        </div>
+                        <p
+                          className="text-base sm:text-lg font-bold text-white/90 max-w-xs leading-snug"
+                          style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
+                        >
+                          {school.name}
+                        </p>
+                        {school.address && (
+                          <p className="text-[11px] text-white/55 mt-1 max-w-xs truncate">
+                            {school.address}
+                          </p>
+                        )}
+                      </div>
+                    )}
 
-                    {/* Top-right Verified Campus Pill */}
-                    <div className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/55 border border-white/20 backdrop-blur-md text-[10px] font-bold text-amber-300 inline-flex items-center gap-1">
-                      <ShieldCheck className="w-3 h-3 text-emerald-400 shrink-0" />
-                      <span>Verified Campus</span>
-                    </div>
+                    {!heroFallbackFailed && (
+                      <img
+                        src={heroBannerFailed ? campusHeroImg : resolveTelegramUrl(heroBannerUrl)}
+                        alt={`${school.name} Campus`}
+                        referrerPolicy="no-referrer"
+                        onLoad={(e) => {
+                          if (e.currentTarget.naturalWidth > 0) {
+                            setHeroImgLoaded(true);
+                          } else if (!heroBannerFailed && heroBannerUrl !== campusHeroImg) {
+                            setHeroBannerFailed(true);
+                          } else {
+                            setHeroFallbackFailed(true);
+                          }
+                        }}
+                        onError={() => {
+                          if (!heroBannerFailed && heroBannerUrl !== campusHeroImg) {
+                            setHeroBannerFailed(true);
+                          } else {
+                            setHeroFallbackFailed(true);
+                          }
+                        }}
+                        className={`w-full h-full object-cover transition-opacity duration-300 ${
+                          heroImgLoaded ? "opacity-100" : "opacity-0"
+                        }`}
+                      />
+                    )}
+
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#040811]/90 via-[#040811]/25 to-transparent" />
 
                     <div className="absolute bottom-0 inset-x-0 p-4 sm:p-5 flex items-end justify-between gap-3">
                       <div className="min-w-0 flex-1">
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300 drop-shadow-xs">
-                          Official Campus Showcase
+                        <p className="text-[11px] font-semibold text-amber-300/95 inline-flex items-center gap-1.5">
+                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <span>Verified Campus</span>
+                          <span aria-hidden="true" className="text-white/35">·</span>
+                          <span className="text-white/75 font-medium">Session {sessionLabel}</span>
                         </p>
                         <p
-                          className="text-sm sm:text-base font-bold text-white leading-snug drop-shadow-xs truncate mt-0.5"
+                          className="text-sm sm:text-base font-bold text-white leading-snug truncate mt-0.5"
                           style={{ color: "#ffffff" }}
                         >
                           {school.name}
@@ -2693,9 +2867,9 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                         type="button"
                         onClick={() => navigateSection("gallery")}
                         style={{ color: "#ffffff" }}
-                        className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 backdrop-blur-md text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                        className="px-3.5 py-2 rounded-xl bg-white/14 hover:bg-white/24 border border-white/25 backdrop-blur-md text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer inline-flex items-center gap-1.5"
                       >
-                        <span>Campus Gallery</span>
+                        <span>Gallery</span>
                         <ArrowRight className="w-3.5 h-3.5 text-amber-300" />
                       </button>
                     </div>
@@ -2704,28 +2878,67 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
               </div>
 
               {/* Full-Width 4-Column Architectural KPI & Trust Strip */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 border-t border-white/15 pt-6 gap-5 sm:gap-6">
+              <div
+                className={`grid grid-cols-2 lg:grid-cols-4 border-t pt-6 gap-5 sm:gap-6 ${
+                  isLightWebsite ? "border-slate-200" : "border-white/15"
+                }`}
+              >
                 <div className="space-y-1">
-                  <p className="text-[11px] text-white/60 font-medium">Principal / Academic Head</p>
-                  <p className="text-sm sm:text-base font-bold text-white truncate" style={{ color: "#ffffff" }}>
+                  <p className={`text-[11px] font-medium ${isLightWebsite ? "text-slate-500" : "text-white/60"}`}>
+                    Principal / Academic Head
+                  </p>
+                  <p
+                    className={`text-sm sm:text-base font-bold truncate ${
+                      isLightWebsite ? "text-slate-950" : "text-white"
+                    }`}
+                  >
                     {school.principalName || "Academic Principal"}
                   </p>
                 </div>
-                <div className="space-y-1 lg:border-l lg:border-white/10 lg:pl-6">
-                  <p className="text-[11px] text-white/60 font-medium">Dedicated Faculty</p>
-                  <p className="text-sm sm:text-base font-bold text-white tabular-nums" style={{ color: "#ffffff" }}>
+                <div
+                  className={`space-y-1 lg:border-l lg:pl-6 ${
+                    isLightWebsite ? "lg:border-slate-200" : "lg:border-white/10"
+                  }`}
+                >
+                  <p className={`text-[11px] font-medium ${isLightWebsite ? "text-slate-500" : "text-white/60"}`}>
+                    Dedicated Faculty
+                  </p>
+                  <p
+                    className={`text-sm sm:text-base font-bold tabular-nums ${
+                      isLightWebsite ? "text-slate-950" : "text-white"
+                    }`}
+                  >
                     {visibleTeachers.length || teachersList.length} Subject Mentors
                   </p>
                 </div>
-                <div className="space-y-1 lg:border-l lg:border-white/10 lg:pl-6">
-                  <p className="text-[11px] text-white/60 font-medium">Academic Classes</p>
-                  <p className="text-sm sm:text-base font-bold text-white tabular-nums" style={{ color: "#ffffff" }}>
+                <div
+                  className={`space-y-1 lg:border-l lg:pl-6 ${
+                    isLightWebsite ? "lg:border-slate-200" : "lg:border-white/10"
+                  }`}
+                >
+                  <p className={`text-[11px] font-medium ${isLightWebsite ? "text-slate-500" : "text-white/60"}`}>
+                    Academic Classes
+                  </p>
+                  <p
+                    className={`text-sm sm:text-base font-bold tabular-nums ${
+                      isLightWebsite ? "text-slate-950" : "text-white"
+                    }`}
+                  >
                     {sortedClasses.length > 0 ? `${sortedClasses.length} Structured Classes` : "Nursery to Class 12"}
                   </p>
                 </div>
-                <div className="space-y-1 lg:border-l lg:border-white/10 lg:pl-6">
-                  <p className="text-[11px] text-white/60 font-medium">Verification &amp; Registry</p>
-                  <p className="text-sm sm:text-base font-bold text-amber-400 font-mono tabular-nums truncate">
+                <div
+                  className={`space-y-1 lg:border-l lg:pl-6 ${
+                    isLightWebsite ? "lg:border-slate-200" : "lg:border-white/10"
+                  }`}
+                >
+                  <p className={`text-[11px] font-medium ${isLightWebsite ? "text-slate-500" : "text-white/60"}`}>
+                    Verification &amp; Registry
+                  </p>
+                  <p
+                    className="text-sm sm:text-base font-bold font-mono tabular-nums truncate"
+                    style={{ color: isLightWebsite ? webTheme.primaryColor : webTheme.accentColor }}
+                  >
                     {regNo || "QR Registry Active"}
                   </p>
                 </div>
@@ -3783,31 +3996,51 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                   </div>
 
                   {/* Parent Feature 5: School Store & Uniform/Book Reservations */}
-                  <div className="bg-white dark:bg-[#0B1324] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-4 sm:col-span-2 lg:col-span-2">
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                      <div className="space-y-2.5 max-w-xl">
-                        <div className="flex items-center gap-2">
-                          <ShoppingBag className="w-5 h-5 text-violet-600 dark:text-violet-400" />
-                          <span className="font-mono text-[11px] font-bold text-slate-400">05.</span>
-                        </div>
-                        <h4 className="text-base font-bold text-slate-950 dark:text-white">
-                          Live School Store &amp; 24-Hour Pickup Reservations
-                        </h4>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                          Check real-time school inventory for uniforms, textbooks, notebooks, and ID badges. Reserve items online with zero upfront payment and collect at the campus counter with a 24-hour pickup voucher.
-                        </p>
+                  <div className="bg-white dark:bg-[#0B1324] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-4">
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <ShoppingBag className="w-5 h-5 text-violet-600 dark:text-violet-400" />
+                        <span className="font-mono text-[11px] font-bold text-slate-400">05.</span>
                       </div>
-                      <div className="flex flex-wrap sm:flex-col gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => (onSwitchToPortal || onOpenAccount)?.()}
-                          className="px-4 py-2 rounded-lg bg-[#070D19] dark:bg-amber-400 text-white dark:text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <ShoppingBag className="w-3.5 h-3.5" />
-                          <span>Open School Store</span>
-                        </button>
-                      </div>
+                      <h4 className="text-base font-bold text-slate-950 dark:text-white">
+                        Live School Store &amp; 24-Hour Pickup
+                      </h4>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        Check live campus inventory for uniforms, textbooks, notebooks, and ID badges. Reserve online with zero upfront payment and pick up within 24 hours.
+                      </p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => (onSwitchToPortal || onOpenAccount)?.()}
+                      className="text-xs font-bold text-indigo-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 cursor-pointer self-start"
+                    >
+                      <span>Open School Store</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Feature 6: Free Class 9 & 10 Lesson-Wise & 100-MCQ Mix Practice */}
+                  <div className="bg-gradient-to-br from-indigo-50/90 via-white to-amber-50/70 dark:from-[#0E172E] dark:via-[#0B1324] dark:to-[#111C33] border border-indigo-200 dark:border-indigo-800/80 rounded-2xl p-5 flex flex-col justify-between gap-4">
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <GraduationCap className="w-5 h-5 text-indigo-600 dark:text-amber-400" />
+                        <span className="font-mono text-[11px] font-bold text-indigo-500 dark:text-amber-300">06 · FREE</span>
+                      </div>
+                      <h4 className="text-base font-bold text-slate-950 dark:text-white">
+                        Class 9 &amp; 10 Board 100-MCQ Practice Lab
+                      </h4>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        Physics, Chemistry, Biology, Maths, History, Geography, Polity &amp; Economics ke har lesson se 100 MCQs aur 100-MCQ Mega Mix — instant answer, explanation aur Galat Sawal revision ke saath.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsBoardPracticeOpen(true)}
+                      className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer self-start"
+                    >
+                      <PlayCircle className="w-3.5 h-3.5" />
+                      <span>Start Free 100-MCQ Practice</span>
+                    </button>
                   </div>
                 </div>
 
@@ -4321,43 +4554,99 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                 Campus Facilities &amp; Infrastructure
               </h2>
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-              {[
-                {
-                  img: heroBannerUrl || campusHeroImg,
-                  title: "Safe Academic Block",
-                  desc: "CCTV-monitored campus gates, spacious ventilated classrooms, and clean drinking water stations.",
-                },
-                {
-                  img: smartLabImg,
-                  title: "Smart Classrooms & STEM Labs",
-                  desc: "Interactive digital boards, computer workspace, and hands-on science experiment kits.",
-                },
-                {
-                  img: sportsArenaImg,
-                  title: "Sports & Athletics Arena",
-                  desc: "Dedicated running track, outdoor games ground, and trained physical education mentors.",
-                },
-              ].map((spot) => (
-                <div
-                  key={spot.title}
-                  className="bg-white dark:bg-[#0B1324] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden"
-                >
-                  <div className="aspect-[4/3] bg-slate-950">
-                    <img
-                      src={failedMediaMap[`spot_${spot.title}`] ? campusHeroImg : resolveTelegramUrl(spot.img)}
-                      alt={spot.title}
-                      referrerPolicy="no-referrer"
-                      onError={() => markMediaFailed(`spot_${spot.title}`)}
-                      className="w-full h-full object-cover"
-                    />
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {campusFacilitiesList.map((spot, idx) => {
+                const cardKey = spot.id || `fac_${idx}`;
+                const fallbackImg =
+                  spot.defaultSlot === "stem"
+                    ? smartLabImg
+                    : spot.defaultSlot === "sports"
+                    ? sportsArenaImg
+                    : campusHeroImg;
+                const rawUrl = typeof spot.imageUrl === "string" ? spot.imageUrl.trim() : "";
+                const usableCustom = Boolean(
+                  rawUrl &&
+                    !rawUrl.startsWith("fbmedia://") &&
+                    !rawUrl.startsWith("rtdbmedia://")
+                );
+                const primaryFailed = Boolean(failedMediaMap[`spot_primary_${cardKey}`]);
+                const fallbackFailed = Boolean(failedMediaMap[`spot_fallback_${cardKey}`]);
+                const resolvedImg =
+                  usableCustom && !primaryFailed ? resolveTelegramUrl(rawUrl) : fallbackImg;
+                const isLoaded = Boolean(loadedMediaMap[`spot_${cardKey}_${resolvedImg}`]);
+
+                return (
+                  <div
+                    key={cardKey}
+                    className="bg-white dark:bg-[#0B1324] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden group"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!fallbackFailed) {
+                          setActiveMemoryPreview({
+                            id: cardKey,
+                            title: spot.title,
+                            category: "Campus Infrastructure",
+                            description: spot.description || "",
+                            imageUrl: resolvedImg,
+                          });
+                        }
+                      }}
+                      className="block w-full text-left aspect-[4/3] bg-slate-950 relative overflow-hidden cursor-pointer"
+                      style={{
+                        backgroundImage: `radial-gradient(circle at 25% 25%, ${hexWithAlpha(webTheme.primaryColor, 0.45)}, transparent 60%), linear-gradient(135deg, #0B1324 0%, #111C33 100%)`,
+                      }}
+                    >
+                      {(!isLoaded || fallbackFailed) && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center p-5 text-center pointer-events-none">
+                          <div className="w-11 h-11 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center text-amber-300 mb-2">
+                            <Building2 className="w-5 h-5" />
+                          </div>
+                          <p className="text-xs font-bold text-white/85 line-clamp-2 max-w-[220px]">
+                            {spot.title}
+                          </p>
+                        </div>
+                      )}
+
+                      {!fallbackFailed && (
+                        <img
+                          src={resolvedImg}
+                          alt={spot.title}
+                          referrerPolicy="no-referrer"
+                          onLoad={(e) => {
+                            if (e.currentTarget.naturalWidth > 0) {
+                              markMediaLoaded(`spot_${cardKey}_${resolvedImg}`);
+                            } else if (usableCustom && !primaryFailed) {
+                              markMediaFailed(`spot_primary_${cardKey}`);
+                            } else {
+                              markMediaFailed(`spot_fallback_${cardKey}`);
+                            }
+                          }}
+                          onError={() => {
+                            if (usableCustom && !primaryFailed) {
+                              markMediaFailed(`spot_primary_${cardKey}`);
+                            } else {
+                              markMediaFailed(`spot_fallback_${cardKey}`);
+                            }
+                          }}
+                          className={`w-full h-full object-cover transition-all duration-300 group-hover:scale-[1.02] ${
+                            isLoaded ? "opacity-100" : "opacity-0"
+                          }`}
+                        />
+                      )}
+                    </button>
+                    <div className="p-5 space-y-1.5">
+                      <h3 className="text-sm font-bold text-slate-950 dark:text-white">{spot.title}</h3>
+                      {spot.description && (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                          {spot.description}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <div className="p-5 space-y-1.5">
-                    <h3 className="text-sm font-bold text-slate-950 dark:text-white">{spot.title}</h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">{spot.desc}</p>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
 
@@ -6322,6 +6611,29 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
               } else {
                 navigateSection("admissions");
               }
+            }}
+          />
+        </Suspense>
+      )}
+
+      {isBoardPracticeOpen && (
+        <Suspense fallback={null}>
+          <BoardPracticeModal
+            isOpen={true}
+            onClose={() => setIsBoardPracticeOpen(false)}
+            school={school}
+            initialClassLevel={10}
+            onOpenAdmission={() => {
+              setIsBoardPracticeOpen(false);
+              if (onOpenAdmission) {
+                onOpenAdmission();
+              } else {
+                navigateSection("admissions");
+              }
+            }}
+            onViewFees={() => {
+              setIsBoardPracticeOpen(false);
+              navigateSection("campus");
             }}
           />
         </Suspense>

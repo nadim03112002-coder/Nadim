@@ -36,12 +36,17 @@ import {
   Download,
   RefreshCw,
   Palette,
+  Building2,
+  RotateCcw,
 } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch } from "../../utils/authFetch";
 import { LoadingVideoPreview } from "./LoadingVideoPreview";
 import { SchoolThemeStudioModal } from "./SchoolThemeStudioModal";
 import { resolveWebsiteTheme } from "../../utils/schoolThemeEngine";
+import campusHeroImg from "../../assets/images/school_campus_hero_1794756374517.jpg";
+import smartLabImg from "../../assets/images/smart_classroom_lab_1794756374079.jpg";
+import sportsArenaImg from "../../assets/images/school_sports_arena_1794756373791.jpg";
 import {
   hasCustomWebsiteCmsAccess,
   isSchoolUltraPlan,
@@ -54,6 +59,7 @@ import {
   type SchoolSession,
   type SchoolTeacher,
   type SchoolWebsiteConfig,
+  type SchoolWebsiteFacilityItem,
   type SchoolWebsiteHighlight,
 } from "../../school-types";
 import {
@@ -144,6 +150,39 @@ const DEFAULT_HIGHLIGHTS: SchoolWebsiteHighlight[] = [
   },
 ];
 
+const DEFAULT_CAMPUS_FACILITIES: SchoolWebsiteFacilityItem[] = [
+  {
+    id: "fac_academic",
+    title: "Safe Academic Block",
+    description:
+      "CCTV-monitored campus gates, spacious ventilated classrooms, and clean drinking water stations.",
+    imageUrl: "",
+    defaultSlot: "academic",
+  },
+  {
+    id: "fac_stem",
+    title: "Smart Classrooms & STEM Labs",
+    description:
+      "Interactive digital boards, computer workspace, and hands-on science experiment kits.",
+    imageUrl: "",
+    defaultSlot: "stem",
+  },
+  {
+    id: "fac_sports",
+    title: "Sports & Athletics Arena",
+    description:
+      "Dedicated running track, outdoor games ground, and trained physical education mentors.",
+    imageUrl: "",
+    defaultSlot: "sports",
+  },
+];
+
+const resolveDefaultFacilityImage = (slot?: SchoolWebsiteFacilityItem["defaultSlot"]): string => {
+  if (slot === "stem") return smartLabImg;
+  if (slot === "sports") return sportsArenaImg;
+  return campusHeroImg;
+};
+
 export const SchoolWebsiteCms: React.FC<Props> = ({
   school,
   teachers,
@@ -164,7 +203,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
     sessions: cmsSessions,
   });
 
-  const [activeTab, setActiveTab] = useState<"hero" | "offer" | "leadership" | "teachers" | "memories" | "contact">("hero");
+  const [activeTab, setActiveTab] = useState<"hero" | "campus" | "offer" | "leadership" | "teachers" | "memories" | "contact">("hero");
   const [saving, setSaving] = useState(false);
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -297,6 +336,24 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
       ? existingCfg.highlights
       : DEFAULT_HIGHLIGHTS
   );
+
+  // Campus Facilities & School Photos (Fees -> Campus Facilities & Infrastructure)
+  const [campusFacilities, setCampusFacilities] = useState<SchoolWebsiteFacilityItem[]>(() => {
+    if (Array.isArray(existingCfg.campusFacilities) && existingCfg.campusFacilities.length > 0) {
+      return existingCfg.campusFacilities.map((f, idx) => ({
+        id: f.id || `fac_${idx}`,
+        title: f.title || `Campus Photo ${idx + 1}`,
+        description: f.description || "",
+        imageUrl: f.imageUrl || "",
+        defaultSlot: f.defaultSlot,
+      }));
+    }
+    return DEFAULT_CAMPUS_FACILITIES.map((f) => ({ ...f }));
+  });
+  const [campusNewTitleDraft, setCampusNewTitleDraft] = useState("");
+  const [campusNewDescDraft, setCampusNewDescDraft] = useState("");
+  const [campusNewUrlDraft, setCampusNewUrlDraft] = useState("");
+  const [campusImgErrorMap, setCampusImgErrorMap] = useState<Record<string, boolean>>({});
 
   // Hidden Teacher IDs
   const [hiddenTeacherIds, setHiddenTeacherIds] = useState<string[]>(
@@ -741,6 +798,137 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
     });
   };
 
+  const handleReplaceFacilityPhoto = async (idx: number, file: File | undefined) => {
+    if (!file) return;
+    const fac = campusFacilities[idx];
+    const uploadKey = `campus_${fac?.id || idx}`;
+    setUploadingKey(uploadKey);
+    try {
+      const res = await compressImageFileToDataUrl(file, {
+        maxWidth: 1200,
+        maxHeight: 900,
+        maxSizeBytes: 220 * 1024,
+      });
+      setCampusFacilities((prev) =>
+        prev.map((item, i) => (i === idx ? { ...item, imageUrl: res.dataUrl } : item))
+      );
+      if (fac?.id) {
+        setCampusImgErrorMap((prev) => {
+          if (!prev[fac.id]) return prev;
+          const next = { ...prev };
+          delete next[fac.id];
+          return next;
+        });
+      }
+      toast.success(`फोटो बदल दी गई (${res.sizeKB} KB)! अब "Save Website Changes" दबाएं।`);
+    } catch (err) {
+      console.warn("Campus facility image upload failed:", err);
+      toast.error("फोटो प्रोसेस नहीं हो पाई। कृपया दूसरी इमेज चुनें।");
+    } finally {
+      setUploadingKey(null);
+    }
+  };
+
+  const handleUploadMultipleFacilityPhotos = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploadingKey("campus_multi");
+    const added: SchoolWebsiteFacilityItem[] = [];
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        if (!file.type.startsWith("image/")) continue;
+        const res = await compressImageFileToDataUrl(file, {
+          maxWidth: 1200,
+          maxHeight: 900,
+          maxSizeBytes: 220 * 1024,
+        });
+        const cleanFileTitle = file.name
+          .replace(/\.[^.]+$/, "")
+          .replace(/[_-]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        const fallbackTitle =
+          campusNewTitleDraft.trim() ||
+          (cleanFileTitle && !/^(img|dsc|screenshot|pxl|photo)/i.test(cleanFileTitle)
+            ? cleanFileTitle.slice(0, 50)
+            : `School Campus View #${campusFacilities.length + added.length + 1}`);
+        added.push({
+          id: `fac_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+          title:
+            files.length > 1 && campusNewTitleDraft.trim()
+              ? `${campusNewTitleDraft.trim()} (${i + 1})`
+              : fallbackTitle,
+          description:
+            campusNewDescDraft.trim() ||
+            "Dedicated school campus space designed for safe, focused student learning and activities.",
+          imageUrl: res.dataUrl,
+        });
+      }
+      if (added.length > 0) {
+        setCampusFacilities((prev) => [...prev, ...added]);
+        setCampusNewTitleDraft("");
+        setCampusNewDescDraft("");
+        toast.success(`${added.length} नई स्कूल फोटो जोड़ी गईं! अब "Save Website Changes" दबाएं।`);
+      }
+    } catch (err) {
+      console.warn("Multi campus photo upload failed:", err);
+      toast.error("फोटो अपलोड करने में समस्या आई।");
+    } finally {
+      setUploadingKey(null);
+    }
+  };
+
+  const handleAddFacilityCardByUrl = () => {
+    const cleanUrl = campusNewUrlDraft.trim();
+    const cleanTitle = campusNewTitleDraft.trim();
+    if (!cleanUrl && !cleanTitle) {
+      toast.error("कृपया Image URL या कार्ड का Title लिखें।");
+      return;
+    }
+    setCampusFacilities((prev) => [
+      ...prev,
+      {
+        id: `fac_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        title: cleanTitle || `School Campus View #${prev.length + 1}`,
+        description:
+          campusNewDescDraft.trim() ||
+          "Dedicated school campus space designed for safe, focused student learning and activities.",
+        imageUrl: cleanUrl,
+      },
+    ]);
+    setCampusNewUrlDraft("");
+    setCampusNewTitleDraft("");
+    setCampusNewDescDraft("");
+    toast.success("नया Campus Photo कार्ड जोड़ा गया! अब Save दबाएं।");
+  };
+
+  const moveFacilityCard = (idx: number, dir: -1 | 1) => {
+    setCampusFacilities((prev) => {
+      const target = idx + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const temp = copy[idx];
+      copy[idx] = copy[target];
+      copy[target] = temp;
+      return copy;
+    });
+  };
+
+  const handleRestoreDefaultFacilities = () => {
+    setCampusFacilities((prev) => {
+      const existingIds = new Set(prev.map((p) => p.id));
+      const missingDefaults = DEFAULT_CAMPUS_FACILITIES.filter((d) => !existingIds.has(d.id)).map((d) => ({
+        ...d,
+      }));
+      if (missingDefaults.length === 0) {
+        return DEFAULT_CAMPUS_FACILITIES.map((d) => ({ ...d }));
+      }
+      return [...missingDefaults, ...prev];
+    });
+    setCampusImgErrorMap({});
+    toast.success("डिफ़ॉल्ट 3 Campus कार्ड वापस जोड़ दिए गए!");
+  };
+
   const handleTeacherPhotoUpload = async (teacher: SchoolTeacher, file: File | undefined) => {
     await handleCompressAndSet(file, `teacher_${teacher.id}`, async (dataUrl) => {
       await updateTeacher(school.id, teacher.id, { photoUrl: dataUrl });
@@ -956,6 +1144,13 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
         googleMapsUrl: googleMapsUrl.trim(),
         officeHours: officeHours.trim(),
         highlights,
+        campusFacilities: campusFacilities.map((f, idx) => ({
+          id: f.id || `fac_${Date.now()}_${idx}`,
+          title: (f.title || "").trim() || `Campus Photo ${idx + 1}`,
+          description: (f.description || "").trim(),
+          imageUrl: (f.imageUrl || "").trim(),
+          ...(f.defaultSlot ? { defaultSlot: f.defaultSlot } : {}),
+        })),
         hiddenTeacherIds,
         topTickerEnabled,
         topTickerSpeed,
@@ -1329,6 +1524,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
       <div className="w-full max-w-full min-w-0 flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
         {[
           { id: "hero", label: "Hero Banner & Admission", icon: Sparkles },
+          { id: "campus", label: `Campus Photos (${campusFacilities.length})`, icon: Building2 },
           {
             id: "offer",
             label:
@@ -1601,6 +1797,26 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
             </div>
           </div>
 
+          {/* Quick Jump to Campus Facilities & Extra School Photos */}
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="min-w-0">
+              <p className="font-bold text-slate-900 dark:text-white">
+                Campus Facilities &amp; School Photos ({campusFacilities.length} Cards)
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Fees पेज के नीचे दिखने वाली स्कूल की तस्वीरें (Safe Academic Block, STEM Lab, Sports Arena) बदलें या स्कूल की नई तस्वीरें जोड़ें।
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab("campus")}
+              className="px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              <span>Manage Campus Photos</span>
+            </button>
+          </div>
+
           {/* Top Publicity Ticker / Scrolling Marquee Editor */}
           <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1749,6 +1965,330 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
               />
               <span>Set as Default Landing School on Public Website (/)</span>
             </label>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 1.2: CAMPUS FACILITIES & SCHOOL PHOTOS (FEES TAB INFRASTRUCTURE SECTION) */}
+      {activeTab === "campus" && (
+        <div className="space-y-5 text-xs min-w-0 max-w-full">
+          {/* Top Summary + Add More School Photos Bar */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 space-y-4 min-w-0">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <span>Campus Facilities &amp; School Photos (कैंपस की तस्वीरें बदलें और नई जोड़ें)</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                  यहाँ से आप वेबसाइट के <strong>Fees → Campus Facilities &amp; Infrastructure</strong> सेक्शन की पुरानी तस्वीरों को अपनी स्कूल की असली फोटो से{" "}
+                  <strong>Replace</strong> कर सकते हैं और स्कूल की <strong>जितनी चाहें उतनी नई फोटो</strong> जोड़ सकते हैं।
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleRestoreDefaultFacilities}
+                  className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Restore Defaults</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveWebsiteConfig}
+                  disabled={saving}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
+                >
+                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  <span>{saving ? "Saving..." : "Save Photos"}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Add Extra School Pictures Panel */}
+            <div className="p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/70 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                  <h4 className="font-black text-indigo-950 dark:text-indigo-100 flex items-center gap-1.5">
+                    <Plus className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <span>Add More School Pictures (स्कूल की और फोटो जोड़ें)</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                    एक साथ 1 या कई स्कूल फोटो (बिल्डिंग, क्लासरूम, लाइब्रेरी, बस, कंप्यूटर लैब, प्लेग्राउंड) गैलरी से चुनें।
+                  </p>
+                </div>
+                <label className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 shadow-xs">
+                  {uploadingKey === "campus_multi" ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Images className="w-4 h-4" />
+                  )}
+                  <span>
+                    {uploadingKey === "campus_multi" ? "Uploading Photos..." : "+ Add School Photos (Multi-Select)"}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleUploadMultipleFacilityPhotos(e.target.files);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1 border-t border-indigo-200/70 dark:border-indigo-800/50">
+                <input
+                  type="text"
+                  value={campusNewTitleDraft}
+                  onChange={(e) => setCampusNewTitleDraft(e.target.value)}
+                  placeholder="Optional Title (e.g. Library, Computer Lab, School Bus)"
+                  className="sm:col-span-4 px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white placeholder:text-slate-400 font-semibold"
+                />
+                <input
+                  type="text"
+                  value={campusNewDescDraft}
+                  onChange={(e) => setCampusNewDescDraft(e.target.value)}
+                  placeholder="Short description (optional)"
+                  className="sm:col-span-4 px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white placeholder:text-slate-400"
+                />
+                <div className="sm:col-span-4 flex gap-2">
+                  <input
+                    type="text"
+                    value={campusNewUrlDraft}
+                    onChange={(e) => setCampusNewUrlDraft(e.target.value)}
+                    placeholder="Or paste Image URL..."
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white placeholder:text-slate-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddFacilityCardByUrl}
+                    className="px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white font-bold shrink-0 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Facility / Campus Cards Editor Grid */}
+            {campusFacilities.length === 0 ? (
+              <div className="p-8 text-center rounded-2xl bg-slate-50 dark:bg-slate-950 border border-dashed border-slate-300 dark:border-slate-700 space-y-3">
+                <Building2 className="w-8 h-8 mx-auto text-slate-400" />
+                <p className="text-slate-600 dark:text-slate-300 font-semibold">
+                  अभी कोई Campus Photo कार्ड नहीं है। ऊपर "+ Add School Photos" से फोटो जोड़ें या डिफ़ॉल्ट 3 कार्ड वापस लाएं।
+                </p>
+                <button
+                  type="button"
+                  onClick={handleRestoreDefaultFacilities}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Restore Default 3 Facility Cards</span>
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {campusFacilities.map((fac, idx) => {
+                  const rawCustomUrl = (fac.imageUrl || "").trim();
+                  const hasCustomUrl = Boolean(
+                    rawCustomUrl &&
+                      !rawCustomUrl.startsWith("fbmedia://") &&
+                      !rawCustomUrl.startsWith("rtdbmedia://")
+                  );
+                  const fallbackSrc = resolveDefaultFacilityImage(fac.defaultSlot);
+                  const imgFailed = Boolean(campusImgErrorMap[fac.id]);
+                  const previewSrc = hasCustomUrl && !imgFailed ? resolveTelegramUrl(rawCustomUrl) : fallbackSrc;
+                  const isBusy = uploadingKey === `campus_${fac.id || idx}`;
+
+                  return (
+                    <div
+                      key={fac.id || idx}
+                      className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 overflow-hidden flex flex-col justify-between"
+                    >
+                      <div>
+                        <div className="aspect-[4/3] bg-slate-950 relative overflow-hidden">
+                          <img
+                            src={previewSrc}
+                            alt={fac.title || `Campus Photo ${idx + 1}`}
+                            referrerPolicy="no-referrer"
+                            onLoad={(e) => {
+                              if (e.currentTarget.naturalWidth === 0 && hasCustomUrl && !imgFailed) {
+                                setCampusImgErrorMap((prev) => ({ ...prev, [fac.id]: true }));
+                              }
+                            }}
+                            onError={() => {
+                              if (hasCustomUrl && !imgFailed) {
+                                setCampusImgErrorMap((prev) => ({ ...prev, [fac.id]: true }));
+                              }
+                            }}
+                            className="w-full h-full object-cover"
+                          />
+                          <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                hasCustomUrl && !imgFailed
+                                  ? "bg-emerald-600 text-white"
+                                  : "bg-slate-900/85 text-slate-200 border border-white/15"
+                              }`}
+                            >
+                              {hasCustomUrl && !imgFailed
+                                ? "Custom Photo"
+                                : fac.defaultSlot
+                                ? "Default Photo"
+                                : "Fallback Photo"}
+                            </span>
+                            {imgFailed && hasCustomUrl && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-600 text-white">
+                                Old Link Broken
+                              </span>
+                            )}
+                          </div>
+                          <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => moveFacilityCard(idx, -1)}
+                              disabled={idx === 0}
+                              className="p-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-900 text-white disabled:opacity-35 cursor-pointer"
+                              title="Move Left"
+                            >
+                              <ArrowLeft className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => moveFacilityCard(idx, 1)}
+                              disabled={idx === campusFacilities.length - 1}
+                              className="p-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-900 text-white disabled:opacity-35 cursor-pointer"
+                              title="Move Right"
+                            >
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="p-3.5 space-y-2.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-center inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                              {isBusy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Camera className="w-3.5 h-3.5" />
+                              )}
+                              <span>{isBusy ? "Uploading..." : "Replace Photo"}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  void handleReplaceFacilityPhoto(idx, e.target.files?.[0]);
+                                  e.target.value = "";
+                                }}
+                              />
+                            </label>
+                            {rawCustomUrl && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCampusFacilities((prev) =>
+                                    prev.map((item, i) => (i === idx ? { ...item, imageUrl: "" } : item))
+                                  );
+                                  setCampusImgErrorMap((prev) => {
+                                    const next = { ...prev };
+                                    delete next[fac.id];
+                                    return next;
+                                  });
+                                }}
+                                className="py-2 px-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 font-bold inline-flex items-center gap-1 cursor-pointer"
+                                title={fac.defaultSlot ? "Reset to Default Picture" : "Clear Image URL"}
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>{fac.defaultSlot ? "Default" : "Clear"}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCampusFacilities((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="py-2 px-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-300 font-bold inline-flex items-center justify-center cursor-pointer"
+                              title="Remove Card"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div>
+                            <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                              Card Title
+                            </label>
+                            <input
+                              type="text"
+                              value={fac.title}
+                              onChange={(e) =>
+                                setCampusFacilities((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, title: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="e.g. Safe Academic Block"
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white font-bold"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                              Description
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={fac.description || ""}
+                              onChange={(e) =>
+                                setCampusFacilities((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, description: e.target.value } : item
+                                  )
+                                )
+                              }
+                              placeholder="Short description shown below the photo..."
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                              Image URL (Optional)
+                            </label>
+                            <input
+                              type="text"
+                              value={fac.imageUrl || ""}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCampusFacilities((prev) =>
+                                  prev.map((item, i) => (i === idx ? { ...item, imageUrl: val } : item))
+                                );
+                                setCampusImgErrorMap((prev) => {
+                                  if (!prev[fac.id]) return prev;
+                                  const next = { ...prev };
+                                  delete next[fac.id];
+                                  return next;
+                                });
+                              }}
+                              placeholder="Upload photo above or paste URL..."
+                              className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 text-[11px]"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

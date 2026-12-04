@@ -1,5 +1,9 @@
 import crypto from "crypto";
-import { getKvDocFromSupabase } from "./_supabaseServer.js";
+import {
+  getKvDocFromSupabase,
+  getSchoolFromSupabase,
+  queryKvCollectionFromSupabase,
+} from "./_supabaseServer.js";
 
 const FIREBASE_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || "nst2512-6a2e4").trim();
 const RTDB_BASE_URL = (
@@ -765,22 +769,47 @@ export async function isAuthorizedSchoolAdmin(
     return true;
   }
 
-  // Fallback: verify against school's registered adminEmail / adminUid in DB
-  if (caller.email && caller.emailVerified) {
+  // Verify against school_users profile for this caller
+  try {
+    const schoolUser =
+      (await getKvDocFromSupabase<any>(`school_users/${caller.uid}`)) ||
+      (await rtdbAdminFetch<any>(`school_users/${caller.uid}`));
+    if (schoolUser && typeof schoolUser === "object") {
+      const suSchool = String(schoolUser.schoolId || "").trim();
+      const suRole = String(schoolUser.role || schoolUser.schoolRole || "").trim().toUpperCase();
+      if ((!suSchool || suSchool === cleanSchoolId) && isSchoolAdminRoleValue(suRole)) {
+        return true;
+      }
+    }
+  } catch {}
+
+  // Fallback: verify against school's registered adminEmail / adminUid in DB (Supabase schools table or RTDB)
+  try {
     const schoolDoc =
+      (await getSchoolFromSupabase(cleanSchoolId)) ||
       (await getKvDocFromSupabase<any>(`schools/${cleanSchoolId}`)) ||
-      (await rtdbAdminFetch<any>(`schools/${cleanSchoolId}/info`)) ||
-      (await rtdbAdminFetch<any>(`schools_profiles/${cleanSchoolId}`));
+      (await rtdbAdminFetch<any>(`schools_profiles/${cleanSchoolId}`)) ||
+      (await rtdbAdminFetch<any>(`schools/${cleanSchoolId}/info`));
     if (schoolDoc && typeof schoolDoc === "object") {
       const adminEmail = String(schoolDoc.adminEmail || schoolDoc.email || "")
         .trim()
         .toLowerCase();
       const adminUid = String(schoolDoc.adminUid || "").trim();
-      if ((adminEmail && adminEmail === caller.email) || (adminUid && adminUid === caller.uid)) {
+      if (adminUid && adminUid === caller.uid) {
+        return true;
+      }
+      const canMatchEmail = Boolean(
+        caller.email &&
+          (caller.emailVerified ||
+            caller.signInProvider === "password" ||
+            caller.signInProvider === "app_session" ||
+            caller.signInProvider === "custom")
+      );
+      if (canMatchEmail && adminEmail && adminEmail === caller.email) {
         return true;
       }
     }
-  }
+  } catch {}
 
   return false;
 }
@@ -799,29 +828,43 @@ export async function isAuthorizedSchoolStaff(
     return true;
   }
 
-  // Fallback: verify against school_users profile or school teacher roster in DB
+  // Fallback: verify against school_users profile, users profile, or school staff rosters in DB
   try {
-    const schoolUser =
-      (await getKvDocFromSupabase<any>(`school_users/${caller.uid}`)) ||
-      (await rtdbAdminFetch<any>(`school_users/${caller.uid}`));
-    if (schoolUser && typeof schoolUser === "object") {
-      const suSchool = String(schoolUser.schoolId || "").trim();
-      const suRole = String(schoolUser.role || schoolUser.schoolRole || "").trim().toUpperCase();
-      if (
-        (!suSchool || suSchool === cleanSchoolId) &&
-        (isSchoolStaffRoleValue(suRole) || suRole === "DRIVER")
-      ) {
-        return true;
+    const [schoolUser, userDoc] = await Promise.all([
+      getKvDocFromSupabase<any>(`school_users/${caller.uid}`).then(
+        (v) => v || rtdbAdminFetch<any>(`school_users/${caller.uid}`)
+      ),
+      getKvDocFromSupabase<any>(`users/${caller.uid}`).then(
+        (v) => v || rtdbAdminFetch<any>(`users/${caller.uid}`)
+      ),
+    ]);
+    for (const prof of [schoolUser, userDoc]) {
+      if (prof && typeof prof === "object") {
+        const suSchool = String(prof.schoolId || "").trim();
+        const suRole = String(prof.role || prof.schoolRole || "").trim().toUpperCase();
+        if (
+          (!suSchool || suSchool === cleanSchoolId) &&
+          (isSchoolStaffRoleValue(suRole) || suRole === "DRIVER")
+        ) {
+          return true;
+        }
       }
     }
 
-    const teachersMap =
-      (await getKvDocFromSupabase<any>(`schools/${cleanSchoolId}/teachers`)) ||
-      (await rtdbAdminFetch<any>(`schools/${cleanSchoolId}/teachers`));
-    if (teachersMap && typeof teachersMap === "object") {
-      const entries = Array.isArray(teachersMap) ? teachersMap : Object.values(teachersMap);
+    const rosterCols = ["teachers", "accountants", "staff"];
+    for (const colName of rosterCols) {
+      const colPath = `schools/${cleanSchoolId}/${colName}`;
+      const [sbRows, rtdbVal] = await Promise.all([
+        queryKvCollectionFromSupabase<any>(colPath, { schoolId: cleanSchoolId, limit: 500 }).catch(() => null),
+        rtdbAdminFetch<any>(colPath).catch(() => null),
+      ]);
+      const entries: any[] = [];
+      if (Array.isArray(sbRows)) sbRows.forEach((r) => r?.data && entries.push(r.data));
+      if (rtdbVal && typeof rtdbVal === "object") {
+        (Array.isArray(rtdbVal) ? rtdbVal : Object.values(rtdbVal)).forEach((v) => v && entries.push(v));
+      }
       const matched = entries.some((t: any) => {
-        if (!t || typeof t !== "object") return false;
+        if (!t || typeof t !== "object" || t.active === false || t.isDeleted === true) return false;
         const tUid = String(t.uid || t.userId || t.id || "").trim();
         const tEmail = String(t.email || "").trim().toLowerCase();
         return (tUid && tUid === caller.uid) || (caller.email && tEmail && tEmail === caller.email);

@@ -125,8 +125,11 @@ function getColorCanvasCtx(): CanvasRenderingContext2D | null {
  * Replaces oklch(...) / oklab(...) / color-mix(...) / lab(...) functions inside any CSS string
  * with crisp rgb(...) / rgba(...) strings compatible with html2canvas v1.4.
  */
+const UNSUPPORTED_COLOR_FN_RE = /(?:oklch|oklab|color-mix|lab|lch)\(/i;
+
 export function normalizeCssColorFunctions(value: string): string {
   if (!value) return "";
+  if (!UNSUPPORTED_COLOR_FN_RE.test(value)) return value;
   let out = value.replace(/oklch\([^)]+\)/gi, (match) => {
     const ctx = getColorCanvasCtx();
     if (ctx) {
@@ -291,11 +294,34 @@ async function fetchImageAsDataUrl(url: string): Promise<string | null> {
   return dataUrl;
 }
 
+function scaleGridTemplateTracks(rawGrid: string): string {
+  const trimmed = String(rawGrid || "").trim();
+  if (!trimmed || trimmed === "none") return trimmed;
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1 && tokens.every((t) => /^\d+(?:\.\d+)?px$/i.test(t))) {
+    const nums = tokens.map((t) => Math.max(1, Math.round(parseFloat(t))));
+    if (nums.every((n) => Math.abs(n - nums[0]) <= 2)) {
+      return `repeat(${nums.length}, minmax(0, 1fr))`;
+    }
+    return nums.map((n) => `${n}fr`).join(" ");
+  }
+  return trimmed;
+}
+
+export interface CloneMaterializeOptions {
+  targetWidthPx?: number;
+  sourceWidthPx?: number;
+  isCr80?: boolean;
+}
+
 /**
  * Deeply clones a live DOM subtree and materializes all computed CSS styles inline with
  * color functions normalized so an isolated, Tailwind-free iframe renders pixel-identical output.
  */
-export async function cloneElementWithMaterializedStyles(sourceRoot: HTMLElement): Promise<HTMLElement> {
+export async function cloneElementWithMaterializedStyles(
+  sourceRoot: HTMLElement,
+  options: CloneMaterializeOptions = {}
+): Promise<HTMLElement> {
   const clonedRoot = sourceRoot.cloneNode(true) as HTMLElement;
   const srcNodes: Element[] = [sourceRoot, ...Array.from(sourceRoot.querySelectorAll("*"))];
   const dstNodes: Element[] = [clonedRoot, ...Array.from(clonedRoot.querySelectorAll("*"))];
@@ -303,6 +329,10 @@ export async function cloneElementWithMaterializedStyles(sourceRoot: HTMLElement
     sourceRoot.getAttribute("data-pdf-lock-light") === "true" ||
     sourceRoot.classList.contains("nst-isolated-print-light") ||
     sourceRoot.classList.contains("cr80-id-card");
+
+  const sourceRootWidth = Math.max(1, options.sourceWidthPx || sourceRoot.getBoundingClientRect().width || sourceRoot.offsetWidth || 794);
+  const targetWidthPx = options.targetWidthPx || sourceRootWidth;
+  const widthMismatchForA4 = !options.isCr80 && Math.abs(targetWidthPx - sourceRootWidth) > 10;
 
   const imgTasks: Promise<void>[] = [];
 
@@ -313,9 +343,30 @@ export async function cloneElementWithMaterializedStyles(sourceRoot: HTMLElement
     try {
       const cs = window.getComputedStyle(src);
       const dstStyle = (dst as HTMLElement).style;
+      const tag = dst.tagName.toUpperCase();
+      const isReplacedOrGraphic =
+        dst instanceof SVGElement ||
+        tag === "IMG" ||
+        tag === "SVG" ||
+        tag === "CANVAS" ||
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT";
+      const isTableCell = tag === "TD" || tag === "TH";
+      const hasExplicitInlineW = Boolean((src as HTMLElement).style?.width);
+      const hasExplicitInlineH = Boolean((src as HTMLElement).style?.height);
+
       if (dstStyle) {
         const isSvg = dst instanceof SVGElement;
         const propList = isSvg ? SVG_PROPS_TO_COPY : COMPUTED_PROPS_TO_COPY;
+        const parentW = src.parentElement ? src.parentElement.getBoundingClientRect().width : sourceRootWidth;
+        const srcRectW = src.getBoundingClientRect().width;
+        const isFluidContainerWidth =
+          !isReplacedOrGraphic &&
+          !hasExplicitInlineW &&
+          parentW > 0 &&
+          (srcRectW >= parentW * 0.88 || srcRectW >= sourceRootWidth * 0.85);
+
         for (const prop of propList) {
           // Inside light-locked printable cards, avoid copying horizontal/vertical ellipsis overflow on text tags so html2canvas never clips glyph descenders
           if (
@@ -326,6 +377,44 @@ export async function cloneElementWithMaterializedStyles(sourceRoot: HTMLElement
             dstStyle.setProperty(prop, "visible");
             continue;
           }
+
+          // When expanding a narrow tablet/mobile container to crisp A4 desktop width (794/1122px),
+          // avoid locking fluid boxes/tables/text heights to narrow tablet pixel dimensions.
+          if (widthMismatchForA4 && !isReplacedOrGraphic) {
+            if (prop === "width") {
+              if (i === 0) {
+                dstStyle.setProperty("width", `${targetWidthPx}px`);
+                continue;
+              }
+              if (isTableCell && parentW > 0 && srcRectW > 0) {
+                const pct = Math.min(100, Math.round((srcRectW / parentW) * 1000) / 10);
+                dstStyle.setProperty("width", `${pct}%`);
+                continue;
+              }
+              if (tag === "TABLE" || isFluidContainerWidth) {
+                dstStyle.setProperty("width", "100%");
+                continue;
+              }
+              if (srcRectW > 220) {
+                // Non-small layout block: let flex/grid/block flow naturally at A4 width
+                continue;
+              }
+            }
+            if ((prop === "min-width" || prop === "max-width") && (i === 0 || isFluidContainerWidth || srcRectW > 220)) {
+              continue;
+            }
+            if ((prop === "height" || prop === "min-height" || prop === "max-height") && !hasExplicitInlineH && i > 0) {
+              continue;
+            }
+            if (prop === "grid-template-columns") {
+              const gridVal = cs.getPropertyValue(prop);
+              if (gridVal && gridVal !== "none") {
+                dstStyle.setProperty(prop, scaleGridTemplateTracks(gridVal));
+              }
+              continue;
+            }
+          }
+
           const val = cs.getPropertyValue(prop);
           if (!val || val === "none" || val === "normal" || val === "auto") {
             if (prop === "display" || prop === "position" || prop === "background-image") {
@@ -346,6 +435,18 @@ export async function cloneElementWithMaterializedStyles(sourceRoot: HTMLElement
         const cls = typeof src.className === "string" ? src.className : "";
         if (/\b(?:print:hidden|no-print)\b/.test(cls)) {
           dstStyle.setProperty("display", "none", "important");
+        }
+      }
+
+      // Preserve live <canvas> pixel contents (QR codes, charts, signatures)
+      if (src instanceof HTMLCanvasElement && dst instanceof HTMLCanvasElement && src.width > 0 && src.height > 0) {
+        try {
+          dst.width = src.width;
+          dst.height = src.height;
+          const dCtx = dst.getContext("2d");
+          if (dCtx) dCtx.drawImage(src, 0, 0);
+        } catch {
+          // Skip tainted canvas
         }
       }
 
@@ -393,7 +494,7 @@ export async function cloneElementWithMaterializedStyles(sourceRoot: HTMLElement
   if (imgTasks.length > 0) {
     await Promise.race([
       Promise.allSettled(imgTasks),
-      new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+      new Promise<void>((resolve) => setTimeout(resolve, 4000)),
     ]);
   }
 
@@ -411,14 +512,20 @@ export async function captureElementCrispCanvas(
     heightPx?: number;
     scale?: number;
     backgroundColor?: string;
+    isCr80?: boolean;
   } = {}
 ): Promise<HTMLCanvasElement> {
   const rect = element.getBoundingClientRect();
-  const widthPx = Math.max(200, Math.round(options.widthPx || rect.width || element.offsetWidth || 794));
+  const sourceWidthPx = Math.max(200, Math.round(rect.width || element.offsetWidth || 794));
+  const widthPx = Math.max(200, Math.round(options.widthPx || sourceWidthPx));
   const bgColor = options.backgroundColor || "#ffffff";
   const scale = options.scale || 2;
 
-  const materializedClone = await cloneElementWithMaterializedStyles(element);
+  const materializedClone = await cloneElementWithMaterializedStyles(element, {
+    targetWidthPx: widthPx,
+    sourceWidthPx,
+    isCr80: options.isCr80,
+  });
   materializedClone.style.margin = "0";
   materializedClone.style.boxShadow = "none";
   if (options.widthPx) {
@@ -458,6 +565,7 @@ export async function captureElementCrispCanvas(
         padding: 0 !important;
         background: ${bgColor} !important;
         width: ${widthPx}px !important;
+        overflow-x: hidden !important;
         -webkit-font-smoothing: antialiased;
       }
     </style>
@@ -469,26 +577,29 @@ export async function captureElementCrispCanvas(
     iDoc.body.appendChild(materializedClone);
 
     const imgs = Array.from(iDoc.images || []);
-    await Promise.all([
-      Promise.all(
-        imgs.map(
-          (img) =>
-            new Promise<void>((resolve) => {
-              if (img.complete) return resolve();
-              img.addEventListener("load", () => resolve(), { once: true });
-              img.addEventListener("error", () => resolve(), { once: true });
-              setTimeout(() => resolve(), 1500);
-            })
-        )
-      ),
-      (iDoc as any).fonts?.ready?.catch?.(() => {}) || Promise.resolve(),
-      new Promise<void>((r) => setTimeout(r, 90)),
-    ]);
+    const allComplete = imgs.every((img) => img.complete);
+    if (!allComplete) {
+      await Promise.all([
+        Promise.all(
+          imgs.map(
+            (img) =>
+              new Promise<void>((resolve) => {
+                if (img.complete) return resolve();
+                img.addEventListener("load", () => resolve(), { once: true });
+                img.addEventListener("error", () => resolve(), { once: true });
+                setTimeout(() => resolve(), 800);
+              })
+          )
+        ),
+        (iDoc as any).fonts?.ready?.catch?.(() => {}) || Promise.resolve(),
+      ]);
+    } else {
+      await ((iDoc as any).fonts?.ready?.catch?.(() => {}) || Promise.resolve());
+    }
 
     const measuredH = Math.max(
       options.heightPx || 0,
       materializedClone.scrollHeight || 0,
-      Math.round(rect.height) || 0,
       200
     );
     iframe.style.height = `${measuredH + 24}px`;
@@ -513,6 +624,72 @@ export async function captureElementCrispCanvas(
   } finally {
     if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
   }
+}
+
+/**
+ * Scans upward slightly from targetY to locate a clean white/blank gap row so multi-page
+ * auto_slice PDFs break between lines/questions instead of cutting straight through text.
+ */
+function findCleanSliceBoundary(
+  canvas: HTMLCanvasElement,
+  startY: number,
+  idealSliceH: number
+): number {
+  const targetY = startY + idealSliceH;
+  if (targetY >= canvas.height) return canvas.height - startY;
+
+  const searchWindow = Math.min(130, Math.floor(idealSliceH * 0.14));
+  const minCutY = startY + Math.floor(idealSliceH * 0.55);
+  const scanTop = Math.max(minCutY, targetY - searchWindow);
+  const bandH = targetY - scanTop;
+  if (bandH < 8) return idealSliceH;
+
+  try {
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return idealSliceH;
+    const width = canvas.width;
+    const imgData = ctx.getImageData(0, scanTop, width, bandH).data;
+    const stepX = Math.max(2, Math.floor(width / 220));
+
+    // Look from bottom (closest to targetY) upward for a horizontal row of >= 4 consecutive clean white scanlines
+    let consecutiveWhite = 0;
+    let bestSingleWhiteY = -1;
+
+    for (let dy = bandH - 1; dy >= 0; dy--) {
+      let darkPixels = 0;
+      const rowOffset = dy * width * 4;
+      for (let x = 12; x < width - 12; x += stepX) {
+        const idx = rowOffset + x * 4;
+        const r = imgData[idx];
+        const g = imgData[idx + 1];
+        const b = imgData[idx + 2];
+        const a = imgData[idx + 3];
+        if (a > 20 && (r < 242 || g < 242 || b < 242)) {
+          darkPixels++;
+          if (darkPixels > 2) break;
+        }
+      }
+
+      if (darkPixels <= 2) {
+        consecutiveWhite++;
+        if (bestSingleWhiteY < 0) bestSingleWhiteY = scanTop + dy;
+        if (consecutiveWhite >= 5) {
+          // Cut in the middle of the clean white gap
+          return Math.max(120, scanTop + dy + 2 - startY);
+        }
+      } else {
+        consecutiveWhite = 0;
+      }
+    }
+
+    if (bestSingleWhiteY > minCutY) {
+      return Math.max(120, bestSingleWhiteY - startY);
+    }
+  } catch {
+    // Fallback to exact geometric slice
+  }
+
+  return idealSliceH;
 }
 
 function sanitizePdfFilename(filename: string): string {
@@ -565,6 +742,7 @@ export async function exportElementToPdf(
     heightPx: options.heightPx,
     scale: options.scale ?? (isCr80 ? 3.5 : 2),
     backgroundColor: options.backgroundColor || "#ffffff",
+    isCr80,
   });
 
   if (isCr80) {
@@ -611,13 +789,17 @@ export async function exportElementToPdf(
     const y = margin;
     pdf.addImage(canvas.toDataURL("image/png"), "PNG", x, y, drawW, drawH, undefined, "FAST");
   } else {
-    // Auto-slice across multiple A4 pages cleanly without distortion
+    // Auto-slice across multiple A4 pages cleanly at whitespace boundaries without slicing lines
     const sliceHeightPx = Math.floor((canvas.width * printableH) / printableW);
     let offsetPx = 0;
     let pageIdx = 0;
 
     while (offsetPx < canvas.height) {
-      const currentSliceH = Math.min(sliceHeightPx, canvas.height - offsetPx);
+      const remainingH = canvas.height - offsetPx;
+      const currentSliceH =
+        remainingH <= sliceHeightPx
+          ? remainingH
+          : findCleanSliceBoundary(canvas, offsetPx, sliceHeightPx);
       const sliceCanvas = document.createElement("canvas");
       sliceCanvas.width = canvas.width;
       sliceCanvas.height = currentSliceH;
@@ -640,8 +822,8 @@ export async function exportElementToPdf(
       if (pageIdx > 0) pdf.addPage("a4", orientation);
       const drawH = (currentSliceH * printableW) / canvas.width;
       pdf.addImage(
-        sliceCanvas.toDataURL("image/png"),
-        "PNG",
+        sliceCanvas.toDataURL("image/jpeg", 0.95),
+        "JPEG",
         margin,
         margin,
         printableW,
@@ -783,7 +965,11 @@ export async function exportHtmlDocumentToPdf(
   let pageIdx = 0;
 
   while (offsetPx < canvas.height) {
-    const currentSliceH = Math.min(sliceHeightPx, canvas.height - offsetPx);
+    const remainingH = canvas.height - offsetPx;
+    const currentSliceH =
+      remainingH <= sliceHeightPx
+        ? remainingH
+        : findCleanSliceBoundary(canvas, offsetPx, sliceHeightPx);
     const sliceCanvas = document.createElement("canvas");
     sliceCanvas.width = canvas.width;
     sliceCanvas.height = currentSliceH;
@@ -796,8 +982,8 @@ export async function exportHtmlDocumentToPdf(
     if (pageIdx > 0) pdf.addPage("a4", orientation);
     const drawH = (currentSliceH * printableW) / canvas.width;
     pdf.addImage(
-      sliceCanvas.toDataURL("image/png"),
-      "PNG",
+      sliceCanvas.toDataURL("image/jpeg", 0.95),
+      "JPEG",
       margin,
       margin,
       printableW,

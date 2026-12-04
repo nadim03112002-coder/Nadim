@@ -16,6 +16,7 @@ import {
   sbLimit as limit,
   sbBridgeOnSnapshot as onSnapshot,
   sbBridgeWriteBatch as writeBatch,
+  serverSchoolKvQuery,
 } from "./services/supabaseSchoolBridge";
 import { isSupabaseSchemaReady, sbRtdbGet, sbRtdbSet } from "./services/supabaseDbAdapter";
 
@@ -106,6 +107,7 @@ import {
   setPersistedSchoolSyncVersions,
 } from "./utils/schoolIndexedDb";
 import { uploadImageToImgBB } from "./services/imgbbService";
+import { enqueueOfflineSyncItem, isNetworkOfflineImmediate } from "./services/offlineSyncService";
 
 export const isDemoSessionId = (sessionId?: string | null): boolean => {
   if (!sessionId) return false;
@@ -142,11 +144,14 @@ export const shouldUseDemoForSchool = (schoolId?: string, sessionId?: string): b
 };
 
 // Automatically converts heavy Base64 data:image strings into lightweight Cloud CDN URLs (~80 bytes)
-// so no Firestore document ever approaches the 1 MB limit!
+// When offline, immediately preserves base64 locally; offlineSyncService auto-uploads it to ImgBB on reconnect!
 const ensureCloudImageUrl = async (val?: string | null, filenamePrefix = "school_asset"): Promise<string> => {
   if (!val || typeof val !== "string") return "";
   const trimmed = val.trim();
   if (!trimmed.startsWith("data:image/")) return trimmed;
+  if (isNetworkOfflineImmediate()) {
+    return trimmed;
+  }
   try {
     return await uploadImageToImgBB(trimmed, `${filenamePrefix}_${Date.now()}.png`);
   } catch (err) {
@@ -528,7 +533,9 @@ const normalizeDefaultSchoolBrand = (sc: School): School => {
   const existingCfg = (sc as any).websiteConfig || {};
   const mergedCfg: Record<string, any> = { ...defCfg };
   for (const [k, v] of Object.entries(existingCfg)) {
-    if (v !== undefined && v !== null && String(v).trim() !== "") {
+    if (Array.isArray(v)) {
+      mergedCfg[k] = v;
+    } else if (v !== undefined && v !== null && String(v).trim() !== "") {
       mergedCfg[k] = k === "heroBannerUrl" ? stripDeadDefaultTgUrl(String(v)) : v;
     }
   }
@@ -680,13 +687,31 @@ const normalizeSchoolPhotoAssets = async (target: any, schoolId: string) => {
       }
       cfg.admissionOffer = { ...cfg.admissionOffer, images: normalizedOfferImgs };
     }
+    if (Array.isArray(cfg.campusFacilities)) {
+      const normalizedFacilities = [];
+      for (let i = 0; i < cfg.campusFacilities.length; i++) {
+        const fac = cfg.campusFacilities[i];
+        if (!fac || typeof fac !== "object") continue;
+        let nextImg = fac.imageUrl;
+        if (nextImg && typeof nextImg === "string" && nextImg.startsWith("data:image/")) {
+          nextImg = await ensureCloudImageUrl(nextImg, `web_campus_${schoolId}_${fac.id || i}`);
+        }
+        normalizedFacilities.push({ ...fac, imageUrl: nextImg || "" });
+      }
+      cfg.campusFacilities = normalizedFacilities;
+    }
     target.websiteConfig = cfg;
   }
 };
 
 export const saveSchool = async (school: School) => {
   clearSchoolFromDeletedList(school.id);
-  const cleanMeta = stripNestedSchoolCollections({ ...school });
+  const nowIso = new Date().toISOString();
+  const cleanMeta = stripNestedSchoolCollections({
+    ...school,
+    updatedAt: (school as any).updatedAt || nowIso,
+    createdAt: school.createdAt || nowIso,
+  });
   await normalizeSchoolPhotoAssets(cleanMeta, school.id);
   if (cleanMeta.logoUrl) {
     setSchoolLogoSync(school.id, cleanMeta.logoUrl);
@@ -699,23 +724,47 @@ export const saveSchool = async (school: School) => {
   const next = [sanitized, ...current.filter((s: any) => s.id !== school.id)];
   setLocalSchools(next);
 
-  // 2. Ensure a clean default Academic Session exists for brand-new schools so classes can be added right away
-  if (school.id && school.id !== DEFAULT_SCHOOL_ID && school.id !== "dps_gurgaon_sector45") {
-    const defaultSession: SchoolSession = sanitizeForFirestore({
-      id: `sess_${school.id}_2026_27`,
-      schoolId: school.id,
-      name: "Academic Session 2026-27",
-      startDate: "2026-04-01",
-      endDate: "2027-03-31",
-      active: true,
-      createdAt: new Date().toISOString(),
-    });
-    if (rtdb) {
-      update(ref(rtdb, `schools/${school.id}/sessions/${defaultSession.id}`), defaultSession).catch(() => {});
-    }
-    if (db) {
-      setDoc(d(`schools/${school.id}/sessions/${defaultSession.id}`), defaultSession, { merge: true }).catch(() => {});
-    }
+  // 2. Only seed an initial default Academic Session when a brand-new school has NO sessions anywhere yet
+  if (
+    school.id &&
+    school.id !== DEFAULT_SCHOOL_ID &&
+    school.id !== "dps_gurgaon_sector45" &&
+    !cleanMeta.activeSessionId &&
+    getLocalSessions(school.id).length === 0
+  ) {
+    void (async () => {
+      try {
+        let hasExistingRemote = false;
+        if (db) {
+          try {
+            const existingSnap: any = await withTimeout(getDocs(col(`schools/${school.id}/sessions`)), 2000);
+            if ((existingSnap?.docs?.length || 0) > 0) hasExistingRemote = true;
+          } catch {}
+        }
+        if (!hasExistingRemote && rtdb) {
+          try {
+            const existingRtdb: any = await withTimeout(get(ref(rtdb, `schools/${school.id}/sessions`)), 1800);
+            const val = existingRtdb?.val?.();
+            if (val && typeof val === "object" && Object.keys(val).length > 0) hasExistingRemote = true;
+          } catch {}
+        }
+        if (hasExistingRemote || getLocalSessions(school.id).length > 0) return;
+
+        const { currentStartYear, currentLabel } = buildDynamicSessionBounds();
+        const currentEndShort = String((currentStartYear + 1) % 100).padStart(2, "0");
+        const defaultSession: SchoolSession = sanitizeForFirestore({
+          id: `sess_${school.id}_${currentStartYear}_${currentEndShort}`,
+          schoolId: school.id,
+          name: `Academic Session ${currentLabel}`,
+          startDate: `${currentStartYear}-04-01`,
+          endDate: `${currentStartYear + 1}-03-31`,
+          active: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        await saveSession(defaultSession);
+      } catch {}
+    })();
   }
 
   // 3. CRITICAL MULTI-SCHOOL SAFETY: Use update() (NEVER set()) on RTDB `schools/${school.id}`
@@ -731,7 +780,7 @@ export const saveSchool = async (school: School) => {
     }
   }
 
-  // 4. Save to Firestore with merge: true so no existing fields are lost
+  // 4. Save to Firestore / Supabase bridge with merge: true so no existing fields are lost
   if (db) {
     try {
       await withTimeout(setDoc(d(`schools/${school.id}`), sanitized, { merge: true }), 3000);
@@ -748,7 +797,15 @@ export const saveSchool = async (school: School) => {
   return sanitized;
 };
 
-export const getSchool = async (schoolId: string): Promise<School | null> => {
+const pickNewerSchoolRecord = (a?: School | null, b?: School | null): School | null => {
+  if (!a) return b || null;
+  if (!b) return a || null;
+  const aTs = Date.parse((a as any).updatedAt || a.createdAt || "") || 0;
+  const bTs = Date.parse((b as any).updatedAt || b.createdAt || "") || 0;
+  return bTs >= aTs ? { ...a, ...b } : { ...b, ...a };
+};
+
+export const getSchool = async (schoolId: string, forceRefresh = false): Promise<School | null> => {
   if (!schoolId) return null;
   const resolvedId = schoolId === "dps_gurgaon_sector45" ? DEFAULT_SCHOOL_ID : schoolId;
   const deletedIds = getDeletedSchoolIds();
@@ -769,35 +826,47 @@ export const getSchool = async (schoolId: string): Promise<School | null> => {
     return updated;
   };
 
-  const local = getLocalSchools().find(s => s.id === resolvedId);
-  if (local) return sanitize(local);
+  const local = getLocalSchools().find(s => s.id === resolvedId) || null;
+  if (!forceRefresh && local && isSchoolCacheFresh(LOCAL_SCHOOLS_KEY, 60 * 1000)) {
+    return sanitize(local);
+  }
 
-  // 1. Primary: Supabase schools table (or auto-seed from Firestore)
+  let bestCloud: School | null = null;
+
+  // 1. Primary: Supabase / Firestore / Server bridge
   try {
     const sbSnap = await withTimeout(getDoc(d(`schools/${resolvedId}`)), 2500);
     if (sbSnap.exists() && !deletedIds.has(resolvedId)) {
-      return sanitize({ ...(sbSnap.data() as School), id: resolvedId });
+      bestCloud = pickNewerSchoolRecord(bestCloud, stripNestedSchoolCollections({ ...(sbSnap.data() as School), id: resolvedId }));
     }
   } catch {}
 
   if (rtdb) {
     try {
-      const profileSnap = await withTimeout(get(ref(rtdb, `schools_profiles/${resolvedId}`)), 1800);
-      const profileVal = (profileSnap as any)?.val?.();
+      const [profRes, mainRes] = await Promise.allSettled([
+        withTimeout(get(ref(rtdb, `schools_profiles/${resolvedId}`)), 1800),
+        withTimeout(get(ref(rtdb, `schools/${resolvedId}`)), 2000),
+      ]);
+      const profileVal = profRes.status === "fulfilled" ? (profRes.value as any)?.val?.() : null;
       if (profileVal && (profileVal.id || profileVal.name) && !deletedIds.has(resolvedId)) {
-        const clean = sanitize({ id: resolvedId, ...profileVal } as School);
-        if (clean) void setDoc(d(`schools/${resolvedId}`), clean, { merge: true }).catch(() => {});
-        return clean;
+        bestCloud = pickNewerSchoolRecord(bestCloud, stripNestedSchoolCollections({ id: resolvedId, ...profileVal } as School));
       }
-
-      const snap = await withTimeout(get(ref(rtdb, `schools/${resolvedId}`)), 2000);
-      const val = (snap as any)?.val?.();
-      if (val && (val.id || val.name) && !deletedIds.has(resolvedId)) {
-        const clean = sanitize({ id: resolvedId, ...val } as School);
-        if (clean) void setDoc(d(`schools/${resolvedId}`), clean, { merge: true }).catch(() => {});
-        return clean;
+      const mainVal = mainRes.status === "fulfilled" ? (mainRes.value as any)?.val?.() : null;
+      if (mainVal && (mainVal.id || mainVal.name) && !deletedIds.has(resolvedId)) {
+        bestCloud = pickNewerSchoolRecord(bestCloud, stripNestedSchoolCollections({ id: resolvedId, ...mainVal } as School));
       }
     } catch {}
+  }
+
+  const merged = pickNewerSchoolRecord(local, bestCloud);
+  if (merged) {
+    const clean = sanitize(merged);
+    if (clean) {
+      const cur = getLocalSchools();
+      setLocalSchools([...cur.filter(s => s.id !== resolvedId), clean]);
+      markSchoolCacheFresh(LOCAL_SCHOOLS_KEY);
+    }
+    return clean;
   }
 
   if (resolvedId === DEFAULT_SCHOOL_ID && !deletedIds.has(DEFAULT_SCHOOL_ID)) {
@@ -880,17 +949,11 @@ export const subscribeToSchool = (schoolId: string, cb: (s: School | null) => vo
     if (!active) return;
     deliverLocal();
     const hasLocal = getLocalSchools().some(s => s.id === schoolId);
-    if (db && (!hasLocal || !isSchoolCacheFresh(LOCAL_SCHOOLS_KEY, 2 * 60 * 1000))) {
-      getDoc(d(`schools/${schoolId}`))
-        .then(snap => {
+    if (!hasLocal || !isSchoolCacheFresh(LOCAL_SCHOOLS_KEY, 60 * 1000)) {
+      getSchool(schoolId, true)
+        .then(fresh => {
           if (!active || getDeletedSchoolIds().has(schoolId)) return;
-          if (snap.exists()) {
-            const fresh = normalizeDefaultSchoolBrand(stripNestedSchoolCollections({ ...(snap.data() as School), id: schoolId }));
-            const cur = getLocalSchools();
-            setLocalSchools([...cur.filter(s => s.id !== schoolId), fresh]);
-            markSchoolCacheFresh(LOCAL_SCHOOLS_KEY);
-            cb(fresh);
-          }
+          if (fresh) cb(fresh);
         })
         .catch(() => {});
     }
@@ -959,7 +1022,10 @@ export const subscribeToAllSchools = (
 };
 
 export const updateSchool = async (schoolId: string, data: Partial<School>) => {
-  const prepared: any = { ...stripNestedSchoolCollections(data) };
+  const prepared: any = {
+    ...stripNestedSchoolCollections(data),
+    updatedAt: (data as any)?.updatedAt || new Date().toISOString(),
+  };
   await normalizeSchoolPhotoAssets(prepared, schoolId);
 
   const sanitized = sanitizeForFirestore(prepared);
@@ -989,6 +1055,7 @@ export const updateSchool = async (schoolId: string, data: Partial<School>) => {
     next.push({ id: schoolId, name: sanitized.name || "School", ...sanitized } as School);
   }
   setLocalSchools(next);
+  markSchoolCacheFresh(LOCAL_SCHOOLS_KEY);
 
   // Instantly notify active screens strictly for this schoolId
   if (typeof window !== "undefined") {
@@ -1007,7 +1074,7 @@ export const updateSchool = async (schoolId: string, data: Partial<School>) => {
     } catch {}
   }
 
-  // Firestore (setDoc with merge: true so it never fails if doc wasn't created yet)
+  // Firestore / Supabase / Server sync (merge: true so it never fails if doc wasn't created yet)
   if (db && schoolId) {
     try {
       await withTimeout(setDoc(d(`schools/${schoolId}`), sanitized, { merge: true }), 3000);
@@ -1145,11 +1212,47 @@ export const setLocalSessions = (schoolId: string, sessions: SchoolSession[]) =>
   } catch {}
 };
 
+const DELETED_SESSIONS_PREFIX = "nst_deleted_sessions_";
+
+const getLocalDeletedSessionIds = (schoolId: string): Set<string> => {
+  try {
+    const raw = localStorage.getItem(`${DELETED_SESSIONS_PREFIX}${schoolId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed.map(String));
+    }
+  } catch {}
+  return new Set<string>();
+};
+
+const markSessionDeletedLocal = (schoolId: string, sessionId: string) => {
+  try {
+    const set = getLocalDeletedSessionIds(schoolId);
+    set.add(sessionId);
+    localStorage.setItem(`${DELETED_SESSIONS_PREFIX}${schoolId}`, JSON.stringify(Array.from(set)));
+  } catch {}
+};
+
+const clearSessionDeletedLocal = (schoolId: string, sessionId: string) => {
+  try {
+    const set = getLocalDeletedSessionIds(schoolId);
+    if (set.delete(sessionId)) {
+      localStorage.setItem(`${DELETED_SESSIONS_PREFIX}${schoolId}`, JSON.stringify(Array.from(set)));
+    }
+  } catch {}
+};
+
 export const saveSession = async (session: SchoolSession) => {
   if (shouldUseDemoForSchool(session.schoolId)) {
     addDemoSession(session);
   }
-  const sanitized = sanitizeForFirestore(session);
+  const nowIso = new Date().toISOString();
+  const sanitized = sanitizeForFirestore({
+    ...session,
+    createdAt: session.createdAt || nowIso,
+    updatedAt: (session as any).updatedAt || nowIso,
+  });
+  clearSessionDeletedLocal(session.schoolId, session.id);
   const cacheKey = `${LOCAL_SESSIONS_PREFIX}${session.schoolId}`;
   try {
     const cur = getLocalSessions(session.schoolId);
@@ -1161,9 +1264,11 @@ export const saveSession = async (session: SchoolSession) => {
   }
   if (rtdb) {
     try { await withTimeout(set(ref(rtdb, `schools/${session.schoolId}/sessions/${session.id}`), sanitized), 2000); } catch {}
+    try { await withTimeout(remove(ref(rtdb, `schools/${session.schoolId}/deleted_sessions/${session.id}`)), 1500); } catch {}
   }
   if (db) {
-    try { await withTimeout(setDoc(d(`schools/${session.schoolId}/sessions/${session.id}`), sanitized), 3000); } catch {}
+    try { await withTimeout(setDoc(d(`schools/${session.schoolId}/sessions/${session.id}`), sanitized, { merge: true }), 3000); } catch {}
+    try { await withTimeout(deleteDoc(d(`schools/${session.schoolId}/deleted_sessions/${session.id}`)), 1500); } catch {}
   }
   touchSchoolSyncVersion(session.schoolId, "sessions");
 };
@@ -1264,52 +1369,120 @@ export const getSessions = async (schoolId: string): Promise<SchoolSession[]> =>
       "sessions",
       cacheKey,
       () => getLocalSessions(schoolId).filter(s => isValidRealSessionRecord(s, isDemoSchool)).length > 0,
-      15 * 60 * 1000
+      2 * 60 * 1000
     );
 
-    const localFiltered = getLocalSessions(schoolId).filter(s => isValidRealSessionRecord(s, isDemoSchool));
+    const localDeleted = getLocalDeletedSessionIds(schoolId);
+    const localFiltered = getLocalSessions(schoolId).filter(
+      s => isValidRealSessionRecord(s, isDemoSchool) && !localDeleted.has(s.id)
+    );
     if (!fetch && localFiltered.length > 0) {
       return ensureOctoberUpcomingSession(schoolId, localFiltered);
     }
 
-    let gotRemote = false;
-    if (db) {
-      try {
-        const snap = await withTimeout(getDocs(col(`schools/${schoolId}/sessions`)), 2500);
-        const list = (snap as any).docs.map((docSnap: any) => docSnap.data() as SchoolSession);
-        const filtered = list.filter((s: any) => isValidRealSessionRecord(s, isDemoSchool));
-        if (filtered.length > 0) {
-          gotRemote = true;
-          const res = ensureOctoberUpcomingSession(schoolId, filtered);
-          setLocalSessions(schoolId, res);
-          markSchoolCacheFresh(cacheKey, remoteVer);
-          return res;
-        }
-      } catch {}
-    }
+    const mergedMap = new Map<string, SchoolSession>();
+    const mergeSession = (candidate: any) => {
+      if (!isValidRealSessionRecord(candidate, isDemoSchool)) return;
+      if (localDeleted.has(candidate.id)) return;
+      const existing = mergedMap.get(candidate.id);
+      if (!existing) {
+        mergedMap.set(candidate.id, candidate as SchoolSession);
+        return;
+      }
+      const exTs = Date.parse((existing as any).updatedAt || existing.createdAt || "") || 0;
+      const nxTs = Date.parse(candidate.updatedAt || candidate.createdAt || "") || 0;
+      mergedMap.set(candidate.id, nxTs >= exTs ? { ...existing, ...candidate } : { ...candidate, ...existing });
+    };
 
-    if (!gotRemote && rtdb) {
-      try {
-        const snap = await withTimeout(get(ref(rtdb, `schools/${schoolId}/sessions`)), 2000);
-        const val = (snap as any)?.val?.();
-        if (val && typeof val === "object") {
-          const list: SchoolSession[] = Object.values(val);
-          const filtered = list.filter(s => isValidRealSessionRecord(s, isDemoSchool));
-          if (filtered.length > 0) {
-            const res = ensureOctoberUpcomingSession(schoolId, filtered);
-            setLocalSessions(schoolId, res);
-            markSchoolCacheFresh(cacheKey, remoteVer);
-            return res;
+    const remoteDeleted = new Set<string>(localDeleted);
+    let cloudResponded = false;
+
+    await Promise.allSettled([
+      (async () => {
+        if (!db) return;
+        try {
+          const [snap, delSnap] = await Promise.allSettled([
+            withTimeout(getDocs(col(`schools/${schoolId}/sessions`)), 3000),
+            withTimeout(getDocs(col(`schools/${schoolId}/deleted_sessions`)), 2000),
+          ]);
+          if (delSnap.status === "fulfilled") {
+            ((delSnap.value as any)?.docs || []).forEach((ds: any) => {
+              if (ds?.id) remoteDeleted.add(ds.id);
+            });
+          }
+          if (snap.status === "fulfilled") {
+            cloudResponded = true;
+            ((snap.value as any)?.docs || []).forEach((docSnap: any) => {
+              const data = docSnap.data() as SchoolSession;
+              if (data) mergeSession({ ...data, id: data.id || docSnap.id });
+            });
+          }
+        } catch {}
+      })(),
+      (async () => {
+        if (!rtdb) return;
+        try {
+          const [snap, delSnap] = await Promise.allSettled([
+            withTimeout(get(ref(rtdb, `schools/${schoolId}/sessions`)), 2500),
+            withTimeout(get(ref(rtdb, `schools/${schoolId}/deleted_sessions`)), 1800),
+          ]);
+          if (delSnap.status === "fulfilled") {
+            const delVal = (delSnap.value as any)?.val?.();
+            if (delVal && typeof delVal === "object") {
+              Object.keys(delVal).forEach((id) => remoteDeleted.add(id));
+            }
+          }
+          if (snap.status === "fulfilled") {
+            const val = (snap.value as any)?.val?.();
+            if (val && typeof val === "object") {
+              cloudResponded = true;
+              Object.entries(val).forEach(([k, v]: [string, any]) => {
+                if (v && typeof v === "object") mergeSession({ ...v, id: v.id || k });
+              });
+            }
+          }
+        } catch {}
+      })(),
+    ]);
+
+    // Preserve recently created local sessions (last 15 min) that haven't settled in cloud yet
+    const nowMs = Date.now();
+    for (const loc of localFiltered) {
+      if (remoteDeleted.has(loc.id)) continue;
+      if (!mergedMap.has(loc.id)) {
+        const ts = Date.parse((loc as any).updatedAt || loc.createdAt || "") || 0;
+        if (!cloudResponded || (ts > 0 && nowMs - ts < 15 * 60 * 1000)) {
+          mergeSession(loc);
+          if (cloudResponded) {
+            void saveSession(loc).catch(() => {});
           }
         }
-      } catch {}
+      }
+    }
+
+    let finalSessions = Array.from(mergedMap.values()).filter(s => !remoteDeleted.has(s.id));
+
+    // Align `active` flags with authoritative `school.activeSessionId` if present
+    try {
+      const schoolDoc = getLocalSchools().find(s => s.id === schoolId) || await getSchool(schoolId);
+      const preferredId = schoolDoc?.activeSessionId;
+      if (preferredId && finalSessions.some(s => s.id === preferredId)) {
+        finalSessions = finalSessions.map(s => ({ ...s, active: s.id === preferredId }));
+      }
+    } catch {}
+
+    if (finalSessions.length > 0) {
+      const res = ensureOctoberUpcomingSession(schoolId, finalSessions);
+      setLocalSessions(schoolId, res);
+      markSchoolCacheFresh(cacheKey, remoteVer);
+      return res;
     }
 
     if (localFiltered.length > 0) {
       return ensureOctoberUpcomingSession(schoolId, localFiltered);
     }
 
-    // Auto-provision current active session (and next session if Oct-Mar) for newly added schools
+    // Auto-provision current active session (and next session if Oct-Mar) ONLY when truly zero sessions exist
     const { currentStartYear, currentLabel } = buildDynamicSessionBounds();
     const currentEndShort = String((currentStartYear + 1) % 100).padStart(2, "0");
     const autoSession: SchoolSession = {
@@ -1320,7 +1493,8 @@ export const getSessions = async (schoolId: string): Promise<SchoolSession[]> =>
       endDate: `${currentStartYear + 1}-03-31`,
       active: true,
       createdAt: new Date().toISOString(),
-    };
+      updatedAt: new Date().toISOString(),
+    } as SchoolSession;
     saveSession(autoSession).catch(() => {});
     return ensureOctoberUpcomingSession(schoolId, [autoSession]);
   });
@@ -1385,7 +1559,10 @@ export const updateSession = async (schoolId: string, sessionId: string, data: P
   if (shouldUseDemoForSchool(schoolId)) {
     updateDemoSession(sessionId, data);
   }
-  const sanitized = sanitizeForFirestore(data);
+  const sanitized = sanitizeForFirestore({
+    ...data,
+    updatedAt: (data as any)?.updatedAt || new Date().toISOString(),
+  });
   try {
     const cur = getLocalSessions(schoolId);
     setLocalSessions(schoolId, cur.map(s => s.id === sessionId ? { ...s, ...sanitized } : s));
@@ -1407,6 +1584,8 @@ export const deleteSession = async (schoolId: string, sessionId: string) => {
   if (shouldUseDemoForSchool(schoolId)) {
     deleteDemoSession(sessionId);
   }
+  const deletedAt = new Date().toISOString();
+  markSessionDeletedLocal(schoolId, sessionId);
   try {
     const cur = getLocalSessions(schoolId);
     setLocalSessions(schoolId, cur.filter(s => s.id !== sessionId));
@@ -1416,21 +1595,61 @@ export const deleteSession = async (schoolId: string, sessionId: string) => {
     window.dispatchEvent(new CustomEvent("sessions-updated", { detail: { schoolId } }));
   }
   if (rtdb) {
-    try { await withTimeout(remove(ref(rtdb, `schools/${schoolId}/sessions/${sessionId}`)), 2000); } catch {}
+    try {
+      await Promise.allSettled([
+        withTimeout(remove(ref(rtdb, `schools/${schoolId}/sessions/${sessionId}`)), 2000),
+        withTimeout(set(ref(rtdb, `schools/${schoolId}/deleted_sessions/${sessionId}`), { id: sessionId, deletedAt }), 2000),
+      ]);
+    } catch {}
   }
   if (db) {
-    try { await withTimeout(deleteDoc(d(`schools/${schoolId}/sessions/${sessionId}`)), 2500); } catch {}
+    try {
+      await Promise.allSettled([
+        withTimeout(deleteDoc(d(`schools/${schoolId}/sessions/${sessionId}`)), 2500),
+        withTimeout(setDoc(d(`schools/${schoolId}/deleted_sessions/${sessionId}`), { id: sessionId, deletedAt }, { merge: true }), 2000),
+      ]);
+    } catch {}
   }
   touchSchoolSyncVersion(schoolId, "sessions");
 };
 
 // ── CLASSES ──────────────────────────────────────────────────────────────────
 const LOCAL_CLASSES_PREFIX = "nst_school_classes_";
+const DELETED_CLASSES_PREFIX = "nst_deleted_classes_";
+
+const getLocalDeletedClassIds = (schoolId: string): Set<string> => {
+  try {
+    const raw = localStorage.getItem(`${DELETED_CLASSES_PREFIX}${schoolId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed.map(String));
+    }
+  } catch {}
+  return new Set<string>();
+};
+
+const markClassDeletedLocal = (schoolId: string, classId: string) => {
+  try {
+    const set = getLocalDeletedClassIds(schoolId);
+    set.add(classId);
+    localStorage.setItem(`${DELETED_CLASSES_PREFIX}${schoolId}`, JSON.stringify(Array.from(set)));
+  } catch {}
+};
+
+const clearClassDeletedLocal = (schoolId: string, classId: string) => {
+  try {
+    const set = getLocalDeletedClassIds(schoolId);
+    if (set.delete(classId)) {
+      localStorage.setItem(`${DELETED_CLASSES_PREFIX}${schoolId}`, JSON.stringify(Array.from(set)));
+    }
+  } catch {}
+};
 
 export const getLocalClasses = (schoolId: string): SchoolClass[] => {
   try {
+    const deleted = getLocalDeletedClassIds(schoolId);
     const list = getSchoolCacheSync<SchoolClass[]>(`${LOCAL_CLASSES_PREFIX}${schoolId}`, []);
-    const arr = Array.isArray(list) ? list : [];
+    const arr = Array.isArray(list) ? list.filter(c => c && c.id && !deleted.has(c.id)) : [];
     const filtered = !shouldUseDemoForSchool(schoolId) ? arr.filter(c => !isDemoRecord(c)) : arr;
     return sortSchoolClasses(filtered);
   } catch {
@@ -1440,13 +1659,20 @@ export const getLocalClasses = (schoolId: string): SchoolClass[] => {
 
 export const setLocalClasses = (schoolId: string, classes: SchoolClass[]) => {
   try {
-    const arr = Array.isArray(classes) ? classes : [];
+    const deleted = getLocalDeletedClassIds(schoolId);
+    const arr = Array.isArray(classes) ? classes.filter(c => c && c.id && !deleted.has(c.id)) : [];
     setSchoolCacheSync(`${LOCAL_CLASSES_PREFIX}${schoolId}`, sortSchoolClasses(arr));
   } catch {}
 };
 
 export const saveClass = async (cls: SchoolClass) => {
-  const sanitized = sanitizeForFirestore(cls);
+  const nowIso = new Date().toISOString();
+  const sanitized = sanitizeForFirestore({
+    ...cls,
+    createdAt: cls.createdAt || nowIso,
+    updatedAt: (cls as any).updatedAt || nowIso,
+  });
+  clearClassDeletedLocal(cls.schoolId, cls.id);
   const cacheKey = `${LOCAL_CLASSES_PREFIX}${cls.schoolId}`;
   // Cache in IndexedDB + RAM immediately
   try {
@@ -1461,9 +1687,11 @@ export const saveClass = async (cls: SchoolClass) => {
 
   if (rtdb) {
     try { await withTimeout(set(ref(rtdb, `schools/${cls.schoolId}/classes/${cls.id}`), sanitized), 2000); } catch {}
+    try { await withTimeout(remove(ref(rtdb, `schools/${cls.schoolId}/deleted_classes/${cls.id}`)), 1500); } catch {}
   }
   if (db) {
-    try { await withTimeout(setDoc(d(`schools/${cls.schoolId}/classes/${cls.id}`), sanitized), 3000); } catch {}
+    try { await withTimeout(setDoc(d(`schools/${cls.schoolId}/classes/${cls.id}`), sanitized, { merge: true }), 3000); } catch {}
+    try { await withTimeout(deleteDoc(d(`schools/${cls.schoolId}/deleted_classes/${cls.id}`)), 1500); } catch {}
   }
   touchSchoolSyncVersion(cls.schoolId, "classes");
 };
@@ -1489,41 +1717,106 @@ export const getClasses = async (schoolId: string, sessionId?: string): Promise<
       "classes",
       cacheKey,
       () => getLocalClasses(schoolId).length > 0,
-      15 * 60 * 1000
+      2 * 60 * 1000
     );
 
-    const local = getLocalClasses(schoolId) as SchoolClass[];
+    const localDeleted = getLocalDeletedClassIds(schoolId);
+    const local = (getLocalClasses(schoolId) as SchoolClass[]).filter(c => !localDeleted.has(c.id));
     if (!fetch && local.length > 0) {
       return local;
     }
 
-    let gotFs = false;
-    if (db) {
-      try {
-        const snap = await withTimeout(getDocs(col(`schools/${schoolId}/classes`)), 2500);
-        const allRaw = (snap as any).docs.map((docSnap: any) => docSnap.data() as SchoolClass);
-        const all = allRaw.filter((c: any) => c && !isDemoRecord(c));
-        gotFs = true;
-        if (all.length > 0) {
-          setLocalClasses(schoolId, all);
-          markSchoolCacheFresh(cacheKey, remoteVer);
-          return sortSchoolClasses(all) as SchoolClass[];
+    const mergedMap = new Map<string, SchoolClass>();
+    const remoteDeleted = new Set<string>(localDeleted);
+    let cloudResponded = false;
+
+    const mergeClass = (candidate: any) => {
+      if (!candidate || typeof candidate !== "object") return;
+      const id = String(candidate.id || "").trim();
+      if (!id || isDemoRecord(candidate) || remoteDeleted.has(id)) return;
+      const nextRec = { ...candidate, id, schoolId: candidate.schoolId || schoolId } as SchoolClass;
+      const existing = mergedMap.get(id);
+      if (!existing) {
+        mergedMap.set(id, nextRec);
+        return;
+      }
+      const exTs = Date.parse((existing as any).updatedAt || existing.createdAt || "") || 0;
+      const nxTs = Date.parse((nextRec as any).updatedAt || nextRec.createdAt || "") || 0;
+      mergedMap.set(id, nxTs >= exTs ? { ...existing, ...nextRec } : { ...nextRec, ...existing });
+    };
+
+    // Query BOTH Supabase/Firestore/Server bridge AND RTDB concurrently so neither store hides newer classes
+    await Promise.allSettled([
+      (async () => {
+        if (!db) return;
+        try {
+          const [snap, delSnap] = await Promise.allSettled([
+            withTimeout(getDocs(col(`schools/${schoolId}/classes`)), 3200),
+            withTimeout(getDocs(col(`schools/${schoolId}/deleted_classes`)), 2000),
+          ]);
+          if (delSnap.status === "fulfilled") {
+            ((delSnap.value as any)?.docs || []).forEach((ds: any) => {
+              if (ds?.id) remoteDeleted.add(ds.id);
+            });
+          }
+          if (snap.status === "fulfilled") {
+            cloudResponded = true;
+            ((snap.value as any)?.docs || []).forEach((docSnap: any) => {
+              const data = docSnap.data() as SchoolClass;
+              if (data) mergeClass({ ...data, id: data.id || docSnap.id });
+            });
+          }
+        } catch {}
+      })(),
+      (async () => {
+        if (!rtdb) return;
+        try {
+          const [snap, delSnap] = await Promise.allSettled([
+            withTimeout(get(ref(rtdb, `schools/${schoolId}/classes`)), 2500),
+            withTimeout(get(ref(rtdb, `schools/${schoolId}/deleted_classes`)), 1800),
+          ]);
+          if (delSnap.status === "fulfilled") {
+            const delVal = (delSnap.value as any)?.val?.();
+            if (delVal && typeof delVal === "object") {
+              Object.keys(delVal).forEach((id) => remoteDeleted.add(id));
+            }
+          }
+          if (snap.status === "fulfilled") {
+            const val = (snap.value as any)?.val?.();
+            if (val && typeof val === "object") {
+              cloudResponded = true;
+              Object.entries(val).forEach(([k, v]: [string, any]) => {
+                if (v && typeof v === "object") mergeClass({ ...v, id: v.id || k });
+              });
+            }
+          }
+        } catch {}
+      })(),
+    ]);
+
+    // Protect recently created/updated local classes (last 15 min) that haven't settled in cloud yet
+    const nowMs = Date.now();
+    for (const loc of local) {
+      if (remoteDeleted.has(loc.id)) continue;
+      if (!mergedMap.has(loc.id)) {
+        const ts = Date.parse((loc as any).updatedAt || loc.createdAt || "") || 0;
+        if (!cloudResponded || (ts > 0 && nowMs - ts < 15 * 60 * 1000)) {
+          mergeClass(loc);
+          if (cloudResponded) {
+            void saveClass(loc).catch(() => {});
+          }
         }
-      } catch {}
+      }
     }
 
-    if (!gotFs && rtdb) {
-      try {
-        const snap = await withTimeout(get(ref(rtdb, `schools/${schoolId}/classes`)), 2000);
-        const val = (snap as any)?.val?.();
-        if (val && typeof val === "object") {
-          const allRaw: SchoolClass[] = Object.values(val);
-          const all = allRaw.filter(c => c && !isDemoRecord(c));
-          setLocalClasses(schoolId, all);
-          markSchoolCacheFresh(cacheKey, remoteVer);
-          return sortSchoolClasses(all) as SchoolClass[];
-        }
-      } catch {}
+    const finalClasses = sortSchoolClasses(
+      Array.from(mergedMap.values()).filter(c => !remoteDeleted.has(c.id))
+    ) as SchoolClass[];
+
+    if (cloudResponded || finalClasses.length > 0) {
+      setLocalClasses(schoolId, finalClasses);
+      markSchoolCacheFresh(cacheKey, remoteVer);
+      return finalClasses;
     }
 
     if (local.length > 0) markSchoolCacheFresh(cacheKey, remoteVer);
@@ -1585,7 +1878,10 @@ export const subscribeToClasses = (schoolId: string, sessionId: string, cb: (cla
 };
 
 export const updateClass = async (schoolId: string, classId: string, data: Partial<SchoolClass>) => {
-  const sanitized = sanitizeForFirestore(data);
+  const sanitized = sanitizeForFirestore({
+    ...data,
+    updatedAt: (data as any)?.updatedAt || new Date().toISOString(),
+  });
   const cacheKey = `${LOCAL_CLASSES_PREFIX}${schoolId}`;
   try {
     const cur = getLocalClasses(schoolId);
@@ -1606,6 +1902,8 @@ export const updateClass = async (schoolId: string, classId: string, data: Parti
 
 export const deleteClass = async (schoolId: string, classId: string) => {
   const cacheKey = `${LOCAL_CLASSES_PREFIX}${schoolId}`;
+  const deletedAt = new Date().toISOString();
+  markClassDeletedLocal(schoolId, classId);
   try {
     const cur = getLocalClasses(schoolId);
     setLocalClasses(schoolId, cur.filter(c => c.id !== classId));
@@ -1615,10 +1913,20 @@ export const deleteClass = async (schoolId: string, classId: string) => {
     window.dispatchEvent(new CustomEvent("classes-updated", { detail: { schoolId } }));
   }
   if (rtdb) {
-    try { await withTimeout(remove(ref(rtdb, `schools/${schoolId}/classes/${classId}`)), 2000); } catch {}
+    try {
+      await Promise.allSettled([
+        withTimeout(remove(ref(rtdb, `schools/${schoolId}/classes/${classId}`)), 2000),
+        withTimeout(set(ref(rtdb, `schools/${schoolId}/deleted_classes/${classId}`), { id: classId, deletedAt }), 2000),
+      ]);
+    } catch {}
   }
   if (db) {
-    try { await withTimeout(deleteDoc(d(`schools/${schoolId}/classes/${classId}`)), 2500); } catch {}
+    try {
+      await Promise.allSettled([
+        withTimeout(deleteDoc(d(`schools/${schoolId}/classes/${classId}`)), 2500),
+        withTimeout(setDoc(d(`schools/${schoolId}/deleted_classes/${classId}`), { id: classId, deletedAt }, { merge: true }), 2000),
+      ]);
+    } catch {}
   }
   touchSchoolSyncVersion(schoolId, "classes");
 };
@@ -2531,9 +2839,36 @@ export const saveStudent = async (
   ensureEvent("DIGITAL_ID_CREATED", "Digital Student ID Generated", "School ERP", `Adm No: ${student.admissionNo || student.id}`);
   ensureEvent("QR_VERIFICATION_ACTIVE", "QR Verification Card Activated", "Security Desk", `Token: ${ver.token}`);
 
+  // Ensure a student is never saved with an empty sessionId
+  let resolvedSessionId = String(student.sessionId || "").trim();
+  if (!resolvedSessionId && student.schoolId) {
+    try {
+      const savedSess = typeof localStorage !== "undefined"
+        ? String(localStorage.getItem(`nst_active_session_${student.schoolId}`) || "").trim()
+        : "";
+      if (savedSess && !isDemoSessionId(savedSess)) {
+        resolvedSessionId = savedSess;
+      }
+    } catch {}
+    if (!resolvedSessionId) {
+      const sc = getLocalSchools().find(s => s.id === student.schoolId);
+      if (sc?.activeSessionId && !isDemoSessionId(sc.activeSessionId)) {
+        resolvedSessionId = sc.activeSessionId;
+      }
+    }
+    if (!resolvedSessionId) {
+      const locSess = getLocalSessions(student.schoolId).filter(s => !isDemoSessionId(s.id));
+      const picked = locSess.find(s => s.active) || locSess[0];
+      if (picked?.id) resolvedSessionId = picked.id;
+    }
+  }
+
   const prepared: SchoolStudent = {
     ...student,
+    sessionId: resolvedSessionId || student.sessionId || "",
     active: student.active !== false,
+    createdAt: student.createdAt || nowIso,
+    updatedAt: (student as any).updatedAt || nowIso,
     verificationToken: ver.token,
     qrIssuedAt: ver.issuedAt,
     qrExpiresAt: ver.expiresAt,
@@ -2617,7 +2952,11 @@ export const saveStudent = async (
     );
   }
   if (db) {
-    try { await withTimeout(setDoc(d(`schools/${student.schoolId}/students/${student.id}`), sanitized), 3000); } catch {}
+    try { await withTimeout(setDoc(d(`schools/${student.schoolId}/students/${student.id}`), sanitized, { merge: true }), 3000); } catch {}
+    try { await withTimeout(deleteDoc(d(`schools/${student.schoolId}/deleted_students/${student.id}`)), 1500); } catch {}
+  }
+  if (rtdb) {
+    try { await withTimeout(remove(ref(rtdb, `schools/${student.schoolId}/deleted_students/${student.id}`)), 1500); } catch {}
   }
   touchSchoolSyncVersion(student.schoolId, "students");
 
@@ -3008,7 +3347,7 @@ export const getActiveCloudStudents = async (
       "students",
       cacheKey,
       () => getLocalStudents(schoolId).length > 0 || isSchoolCacheFresh(cacheKey, 24 * 60 * 60 * 1000),
-      5 * 60 * 1000
+      2 * 60 * 1000
     );
 
     const localActive = getLocalStudents(schoolId).filter(
@@ -3020,8 +3359,10 @@ export const getActiveCloudStudents = async (
     }
 
     const rawMap = new Map<string, SchoolStudent>();
+    const remoteDeletedIds = new Set<string>();
     let fsOk = false;
     let rtdbOk = false;
+    let serverOk = false;
 
     const mergeIntoRawMap = (sid: string, candidate: any) => {
       if (!sid || !candidate || typeof candidate !== "object") return;
@@ -3049,7 +3390,7 @@ export const getActiveCloudStudents = async (
       rawMap.set(sid, merged);
     };
 
-    // Query BOTH Firestore/Supabase bridge AND Firebase RTDB/Supabase RTDB so neither store hides students in the other
+    // Query Firestore/Supabase bridge, authenticated Server endpoint, AND Firebase RTDB/Supabase RTDB concurrently
     await Promise.allSettled([
       (async () => {
         if (!db) return;
@@ -3064,17 +3405,45 @@ export const getActiveCloudStudents = async (
         } catch {}
       })(),
       (async () => {
+        if (useDemo) return;
+        try {
+          const res = await withTimeout(
+            serverSchoolKvQuery({ kind: "collection", path: `schools/${schoolId}/students`, schoolId }),
+            3200
+          );
+          if (res?.ok && Array.isArray(res.rows) && res.rows.length > 0) {
+            serverOk = true;
+            res.rows.forEach((row: any) => {
+              const data = row?.data && typeof row.data === "object" ? row.data : row;
+              const sid = data?.id || row?.id;
+              if (sid) mergeIntoRawMap(String(sid), data);
+            });
+          }
+        } catch {}
+      })(),
+      (async () => {
         if (rtdb) {
           try {
-            const snap: any = await withTimeout(get(ref(rtdb, `schools/${schoolId}/students`)), 3200);
-            rtdbOk = true;
-            const val = snap?.val?.();
-            if (val && typeof val === "object") {
-              Object.entries(val).forEach(([k, v]: [string, any]) => {
-                if (!v || typeof v !== "object") return;
-                const sid = v.id || k;
-                mergeIntoRawMap(sid, v);
-              });
+            const [snap, delSnap] = await Promise.allSettled([
+              withTimeout(get(ref(rtdb, `schools/${schoolId}/students`)), 3200),
+              withTimeout(get(ref(rtdb, `schools/${schoolId}/deleted_students`)), 1800),
+            ]);
+            if (delSnap.status === "fulfilled") {
+              const delVal = (delSnap.value as any)?.val?.();
+              if (delVal && typeof delVal === "object") {
+                Object.keys(delVal).forEach((id) => remoteDeletedIds.add(id));
+              }
+            }
+            if (snap.status === "fulfilled") {
+              rtdbOk = true;
+              const val = (snap.value as any)?.val?.();
+              if (val && typeof val === "object") {
+                Object.entries(val).forEach(([k, v]: [string, any]) => {
+                  if (!v || typeof v !== "object") return;
+                  const sid = v.id || k;
+                  mergeIntoRawMap(sid, v);
+                });
+              }
             }
           } catch {}
         }
@@ -3092,9 +3461,25 @@ export const getActiveCloudStudents = async (
       })(),
     ]);
 
-    const cloudVerified = fsOk || rtdbOk;
+    const cloudVerified = fsOk || rtdbOk || serverOk;
+    // Preserve recently saved local active students (last 15 min) not marked deleted in cloud and retry sync
+    const nowMs = Date.now();
+    for (const loc of localActive) {
+      if (remoteDeletedIds.has(loc.id)) continue;
+      const inRaw = rawMap.get(loc.id);
+      if (!inRaw) {
+        const ts = Date.parse((loc as any).updatedAt || loc.createdAt || "") || 0;
+        if (!cloudVerified || (ts > 0 && nowMs - ts < 15 * 60 * 1000)) {
+          mergeIntoRawMap(loc.id, loc);
+          if (cloudVerified) {
+            void saveStudent(loc, { skipAutoWelcome: true }).catch(() => {});
+          }
+        }
+      }
+    }
+
     const rawAllRecords = Array.from(rawMap.values());
-    const activeCloud = rawAllRecords.filter((s) => isActiveSchoolStudentRecord(s));
+    const activeCloud = rawAllRecords.filter((s) => isActiveSchoolStudentRecord(s) && !remoteDeletedIds.has(s.id));
 
     if (cloudVerified) {
       if (activeCloud.length > 0) {
@@ -3397,7 +3782,10 @@ export const subscribeToStudent = (
 };
 
 export const updateStudent = async (schoolId: string, studentId: string, data: Partial<SchoolStudent>) => {
-  const prepared: any = { ...data };
+  const prepared: any = {
+    ...data,
+    updatedAt: (data as any)?.updatedAt || new Date().toISOString(),
+  };
   if (prepared.photoUrl && typeof prepared.photoUrl === "string" && prepared.photoUrl.startsWith("data:image/")) {
     prepared.photoUrl = await ensureCloudImageUrl(prepared.photoUrl, `std_${schoolId}_${studentId}`);
   }
@@ -4398,7 +4786,9 @@ export const markStudentQrAttendance = async (params: {
     };
 
     let txOutcome: TxOutcome | null = null;
-    if (await isSupabaseSchemaReady().catch(() => false)) {
+    const isOfflineNow = isNetworkOfflineImmediate();
+
+    if (!isOfflineNow && (await isSupabaseSchemaReady().catch(() => false))) {
       try {
         const [snap, studentSnap] = await withTimeout(
           Promise.all([getDoc(docRef), getDoc(studentDocRef)]),
@@ -4415,7 +4805,7 @@ export const markStudentQrAttendance = async (params: {
         console.warn("[school-firebase] Supabase markStudentQrAttendance fallback:", sbErr);
       }
     }
-    if (!txOutcome && db) {
+    if (!isOfflineNow && !txOutcome && db) {
       await ensureFirebaseAuthSession().catch(() => null);
       try {
         const { doc: fsDocRef } = await import("firebase/firestore");
@@ -4441,29 +4831,74 @@ export const markStudentQrAttendance = async (params: {
     }
 
     // RTDB atomic fallback if Firestore failed (e.g. permission-denied for School PIN login) or unavailable
-    if (!txOutcome && rtdb) {
+    if (!isOfflineNow && !txOutcome && rtdb) {
       await ensureFirebaseAuthSession().catch(() => null);
-      let latestOutcome: TxOutcome | null = null;
-      const rtdbAttRef = ref(rtdb, `schools/${params.schoolId}/attendance/${docId}`);
-      await withTimeout(
-        rtdbRunTransaction(rtdbAttRef, (currentVal: any) => {
-          const outcome = computeQrAttendanceOutcome(
-            currentVal && typeof currentVal === "object" ? (currentVal as AttendanceRecord) : null,
-            null
-          );
-          latestOutcome = outcome;
-          if (outcome.committed && outcome.result.record) {
-            return outcome.result.record;
-          }
-          return undefined;
-        }),
-        4500
-      );
-      txOutcome = latestOutcome;
+      try {
+        let latestOutcome: TxOutcome | null = null;
+        const rtdbAttRef = ref(rtdb, `schools/${params.schoolId}/attendance/${docId}`);
+        await withTimeout(
+          rtdbRunTransaction(rtdbAttRef, (currentVal: any) => {
+            const outcome = computeQrAttendanceOutcome(
+              currentVal && typeof currentVal === "object" ? (currentVal as AttendanceRecord) : null,
+              null
+            );
+            latestOutcome = outcome;
+            if (outcome.committed && outcome.result.record) {
+              return outcome.result.record;
+            }
+            return undefined;
+          }),
+          4500
+        );
+        txOutcome = latestOutcome;
+      } catch (rtErr) {
+        console.warn("[school-firebase] RTDB markStudentQrAttendance failed, falling back to offline queue:", rtErr);
+      }
     }
 
+    // OFFLINE-FIRST FALLBACK: Save punch immediately to local cache & enqueue for automatic cloud sync!
     if (!txOutcome) {
-      throw new Error("क्लाउड डेटाबेस सेव असफल रहा। कृपया नेटवर्क जांच कर पुनः प्रयास करें।");
+      const localList = getLocalAttendance(params.schoolId);
+      const localExisting = localList.find((r: any) => `${r.classId}_${r.date}` === docId) || null;
+      const localStudents = getLocalStudents(params.schoolId);
+      const localStudent = localStudents.find((s: any) => s.id === params.studentId) || null;
+      const offlineOutcome = computeQrAttendanceOutcome(localExisting as AttendanceRecord | null, localStudent);
+      if (offlineOutcome.committed && offlineOutcome.result.record) {
+        try {
+          const updated = [
+            offlineOutcome.result.record,
+            ...localList.filter((r: any) => `${r.classId}_${r.date}` !== docId),
+          ];
+          setLocalAttendance(params.schoolId, updated);
+        } catch {}
+        const docPath = `schools/${params.schoolId}/attendance/${docId}`;
+        enqueueOfflineSyncItem({
+          coalesceKey: `qr_att:${docPath}`,
+          kind: "CUSTOM_ACTION",
+          category: "Attendance",
+          label: `QR Attendance: ${params.studentName || params.studentId} (${date})`,
+          schoolId: params.schoolId,
+          entityCollection: "attendance",
+          entityId: docId,
+          customAction: {
+            type: "MARK_STUDENT_QR_ATTENDANCE",
+            payload: {
+              ...params,
+              docPath,
+              record: offlineOutcome.result.record,
+            },
+          },
+        });
+        return {
+          ...offlineOutcome.result,
+          cloudSaved: false,
+          message: `${offlineOutcome.result.message} (ऑफ़लाइन सेव — नेट आते ही सिंक होगा)`,
+        };
+      }
+      return {
+        ...offlineOutcome.result,
+        cloudSaved: false,
+      };
     }
 
     if (txOutcome.committed && txOutcome.result.record) {
@@ -5044,33 +5479,37 @@ export const markStaffAttendanceAtomic = async (params: {
   let committedDay: StaffDailyAttendanceRecord | null = null;
   let rejectedOutcome: StaffTxRejection | null = null;
   let lastCloudError: any = null;
+  let savedOfflineQueued = false;
+  const isOfflineNow = isNetworkOfflineImmediate();
 
   // 1. SUPABASE FIRST (Works seamlessly regardless of Firebase anonymous auth restrictions)
-  try {
-    if (await isSupabaseSchemaReady().catch(() => false)) {
-      const snap = await withTimeout(getDoc(docRef), 3000);
-      let existingData: any = snap && snap.exists() ? snap.data() : null;
-      if (!existingData) {
-        const localFallback = getStaffDailyAttendance(params.schoolId, date);
-        if (localFallback && Object.keys(localFallback.records || {}).length > 0) {
-          existingData = localFallback;
+  if (!isOfflineNow) {
+    try {
+      if (await isSupabaseSchemaReady().catch(() => false)) {
+        const snap = await withTimeout(getDoc(docRef), 3000);
+        let existingData: any = snap && snap.exists() ? snap.data() : null;
+        if (!existingData) {
+          const localFallback = getStaffDailyAttendance(params.schoolId, date);
+          if (localFallback && Object.keys(localFallback.records || {}).length > 0) {
+            existingData = localFallback;
+          }
+        }
+        const outcome = computeStaffOutcome(existingData);
+        if ('rejection' in outcome) {
+          rejectedOutcome = outcome.rejection;
+        } else {
+          await withTimeout(setDoc(docRef, outcome.dayObj, { merge: false }), 3500);
+          committedDay = outcome.dayObj;
         }
       }
-      const outcome = computeStaffOutcome(existingData);
-      if ('rejection' in outcome) {
-        rejectedOutcome = outcome.rejection;
-      } else {
-        await withTimeout(setDoc(docRef, outcome.dayObj, { merge: false }), 3500);
-        committedDay = outcome.dayObj;
-      }
+    } catch (sbErr) {
+      lastCloudError = sbErr;
+      console.warn("[school-firebase] markStaffAttendanceAtomic Supabase path fallback:", sbErr);
     }
-  } catch (sbErr) {
-    lastCloudError = sbErr;
-    console.warn("[school-firebase] markStaffAttendanceAtomic Supabase path fallback:", sbErr);
   }
 
   // 2. FIREBASE RTDB TRANSACTION FALLBACK (Ensure Firebase Auth session first)
-  if (!committedDay && !rejectedOutcome && dayRef) {
+  if (!isOfflineNow && !committedDay && !rejectedOutcome && dayRef) {
     await ensureFirebaseAuthSession().catch(() => null);
     try {
       let rtdbRej: StaffTxRejection | null = null;
@@ -5098,7 +5537,7 @@ export const markStaffAttendanceAtomic = async (params: {
   }
 
   // 3. FIRESTORE TRANSACTION FALLBACK
-  if (!committedDay && !rejectedOutcome && db) {
+  if (!isOfflineNow && !committedDay && !rejectedOutcome && db) {
     await ensureFirebaseAuthSession().catch(() => null);
     try {
       const { doc: fsDocRef } = await import("firebase/firestore");
@@ -5130,6 +5569,42 @@ export const markStaffAttendanceAtomic = async (params: {
     }
   }
 
+  // 4. OFFLINE-FIRST FALLBACK: Save punch locally & queue for automatic cloud sync when internet returns!
+  if (!committedDay && !rejectedOutcome) {
+    const rawMsg = String(lastCloudError?.message || "");
+    const isPermErr = !isOfflineNow && /permission[_-]?denied/i.test(rawMsg);
+    if (!isPermErr) {
+      const localDay = getStaffDailyAttendance(params.schoolId, date);
+      const offlineOutcome = computeStaffOutcome(localDay);
+      if ('rejection' in offlineOutcome) {
+        rejectedOutcome = offlineOutcome.rejection;
+      } else {
+        committedDay = offlineOutcome.dayObj;
+        savedOfflineQueued = true;
+        const docPath = `schools/${params.schoolId}/staff_attendance/${date}`;
+        const rtdbPath = `school_staff_attendance/${params.schoolId}/${date}`;
+        enqueueOfflineSyncItem({
+          coalesceKey: `staff_att:${docPath}`,
+          kind: "CUSTOM_ACTION",
+          category: "Staff Attendance",
+          label: `Staff Attendance: ${params.staffName} (${date})`,
+          schoolId: params.schoolId,
+          entityCollection: "staff_attendance",
+          entityId: date,
+          customAction: {
+            type: "MARK_STAFF_ATOMIC_ATTENDANCE",
+            payload: {
+              ...params,
+              docPath,
+              rtdbPath,
+              dayObj: committedDay,
+            },
+          },
+        });
+      }
+    }
+  }
+
   if (rejectedOutcome) {
     return {
       ...rejectedOutcome,
@@ -5152,28 +5627,33 @@ export const markStaffAttendanceAtomic = async (params: {
 
   const savedEntry = committedDay.records?.[params.staffId];
 
-  // Update IndexedDB cache & broadcast event ONLY after cloud save commits
+  // Update IndexedDB cache & broadcast event immediately
   try {
     const staffAttKey = `nst_staff_daily_att_${params.schoolId}_${date}`;
     setSchoolCacheSync(staffAttKey, committedDay);
     markSchoolCacheFresh(staffAttKey);
-    touchSchoolSyncVersion(params.schoolId, "staff_attendance");
+    if (!savedOfflineQueued) {
+      touchSchoolSyncVersion(params.schoolId, "staff_attendance");
+    }
   } catch {}
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("staff-daily-attendance-updated", { detail: committedDay }));
   }
-  if (dayRef) {
-    void set(dayRef, committedDay).catch(() => {});
-  }
-  if (db) {
-    void setDoc(docRef, committedDay).catch(() => {});
+  if (!savedOfflineQueued) {
+    if (dayRef) {
+      void set(dayRef, committedDay).catch(() => {});
+    }
+    if (db) {
+      void setDoc(docRef, committedDay).catch(() => {});
+    }
   }
 
   const finalAction = (savedEntry?.scanType || "in") as "in" | "out";
   const finalIsLate = Boolean((savedEntry as any)?.isLate || savedEntry?.status === "late");
+  const offlineSuffix = savedOfflineQueued ? " (ऑफ़लाइन सेव — नेट आते ही सिंक होगा)" : "";
   return {
     success: true,
-    cloudSaved: true,
+    cloudSaved: !savedOfflineQueued,
     action: finalAction,
     isLate: finalIsLate,
     alreadyMarked: false,
@@ -5183,11 +5663,11 @@ export const markStaffAttendanceAtomic = async (params: {
     outTimestamp: savedEntry?.outTimestamp,
     stayDuration: savedEntry?.stayDuration,
     message:
-      finalAction === "in"
+      (finalAction === "in"
         ? finalIsLate
           ? `⚠️ शिक्षक ${params.staffName} का आगमन (Late) दर्ज हुआ (${savedEntry?.inTime})।`
           : `शिक्षक ${params.staffName} का आगमन (IN) दर्ज हुआ (${savedEntry?.inTime})।`
-        : `शिक्षक ${params.staffName} का प्रस्थान (OUT) दर्ज हुआ (${savedEntry?.outTime})।`,
+        : `शिक्षक ${params.staffName} का प्रस्थान (OUT) दर्ज हुआ (${savedEntry?.outTime})।`) + offlineSuffix,
     record: committedDay,
   };
 };

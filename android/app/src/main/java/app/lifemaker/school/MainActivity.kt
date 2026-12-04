@@ -43,6 +43,7 @@ import android.view.animation.LinearInterpolator
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
+import android.webkit.ServiceWorkerController
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -99,6 +100,8 @@ class MainActivity : AppCompatActivity() {
     private var isHidingBootVideo: Boolean = false
     private var bootVideoSafetyRunnable: Runnable? = null
     private var hasMainFrameError: Boolean = false
+    private var triedOfflineCacheFallback: Boolean = false
+    private var lastRequestedMainUrl: String = ""
     @Volatile
     var wasNativeBootVideoPlayedThisLaunch: Boolean = false
     @Volatile
@@ -445,10 +448,17 @@ class MainActivity : AppCompatActivity() {
         retryButton.setOnClickListener {
             performNativeHaptic("light")
             hasMainFrameError = false
+            triedOfflineCacheFallback = false
             offlineOverlay.visibility = View.GONE
             splashOverlay.visibility = View.GONE
             nativeBootVideoContainer.visibility = View.GONE
-            webView.reload()
+            applyOfflineAwareCacheMode()
+            val targetUrl = lastRequestedMainUrl.ifBlank { resolveLaunchUrl(intent) }
+            if (webView.url.isNullOrBlank()) {
+                webView.loadUrl(targetUrl)
+            } else {
+                webView.reload()
+            }
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -472,6 +482,15 @@ class MainActivity : AppCompatActivity() {
         })
 
         val initialUrl = resolveLaunchUrl(intent)
+        lastRequestedMainUrl = initialUrl
+        triedOfflineCacheFallback = false
+        applyOfflineAwareCacheMode()
+        if (!isNetworkConnected()) {
+            wasOfflineBannerShown = true
+            networkBanner.setBackgroundColor(Color.parseColor("#B45309"))
+            networkBanner.text = "ऑफ़लाइन मोड — सेव किया गया ऐप खुल रहा है"
+            networkBanner.visibility = View.VISIBLE
+        }
         webView.loadUrl(initialUrl)
 
         requestNotificationPermissionIfNeeded()
@@ -831,6 +850,10 @@ class MainActivity : AppCompatActivity() {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 runOnUiThread {
+                    applyOfflineAwareCacheMode()
+                    if (::webView.isInitialized && webAppBridge.isTrustedHostActive) {
+                        webView.evaluateJavascript("try{window.dispatchEvent(new Event('online'));}catch(e){}", null)
+                    }
                     if (wasOfflineBannerShown) {
                         wasOfflineBannerShown = false
                         networkBanner.setBackgroundColor(Color.parseColor("#059669"))
@@ -840,6 +863,7 @@ class MainActivity : AppCompatActivity() {
                         }, 1800L)
                         if (hasMainFrameError) {
                             hasMainFrameError = false
+                            triedOfflineCacheFallback = false
                             offlineOverlay.visibility = View.GONE
                             webView.reload()
                         }
@@ -850,9 +874,13 @@ class MainActivity : AppCompatActivity() {
             override fun onLost(network: Network) {
                 runOnUiThread {
                     if (!isNetworkConnected()) {
+                        applyOfflineAwareCacheMode()
+                        if (::webView.isInitialized && webAppBridge.isTrustedHostActive) {
+                            webView.evaluateJavascript("try{window.dispatchEvent(new Event('offline'));}catch(e){}", null)
+                        }
                         wasOfflineBannerShown = true
-                        networkBanner.setBackgroundColor(Color.parseColor("#B91C1C"))
-                        networkBanner.text = "इंटरनेट कनेक्शन नहीं है — पुनः जुड़ रहा है..."
+                        networkBanner.setBackgroundColor(Color.parseColor("#B45309"))
+                        networkBanner.text = "ऑफ़लाइन मोड सक्रिय — सेव किया गया डेटा उपलब्ध है"
                         networkBanner.visibility = View.VISIBLE
                     }
                 }
@@ -874,6 +902,26 @@ class MainActivity : AppCompatActivity() {
             cm.unregisterNetworkCallback(cb)
         } catch (_: Exception) {}
         networkCallback = null
+    }
+
+    private fun applyOfflineAwareCacheMode(forceCacheOnly: Boolean = false) {
+        val mode = when {
+            forceCacheOnly -> WebSettings.LOAD_CACHE_ONLY
+            isNetworkConnected() -> WebSettings.LOAD_DEFAULT
+            else -> WebSettings.LOAD_CACHE_ELSE_NETWORK
+        }
+        if (::webView.isInitialized) {
+            try {
+                webView.settings.cacheMode = mode
+            } catch (_: Exception) {}
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                val swSettings = ServiceWorkerController.getInstance().serviceWorkerWebSettings
+                swSettings.cacheMode = mode
+                swSettings.allowContentAccess = true
+            } catch (_: Exception) {}
+        }
     }
 
     private fun isNetworkConnected(): Boolean {
@@ -1015,7 +1063,7 @@ class MainActivity : AppCompatActivity() {
         settings.loadWithOverviewMode = true
         settings.setSupportZoom(false)
         settings.builtInZoomControls = false
-        settings.cacheMode = WebSettings.LOAD_DEFAULT
+        applyOfflineAwareCacheMode()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.safeBrowsingEnabled = true
         }
@@ -1087,8 +1135,16 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 swipeRefresh.isRefreshing = false
                 if (!hasMainFrameError) {
+                    triedOfflineCacheFallback = false
                     offlineOverlay.visibility = View.GONE
                     hideSplashSmoothly()
+                    if (!isNetworkConnected()) {
+                        networkBanner.postDelayed({
+                            if (!isFinishing && !isDestroyed && !isNetworkConnected() && !hasMainFrameError) {
+                                networkBanner.text = "ऑफ़लाइन मोड — ऐप कैश से चल रहा है"
+                            }
+                        }, 1200L)
+                    }
                 }
                 if (webAppBridge.isTrustedHostActive) {
                     view?.evaluateJavascript(
@@ -1132,6 +1188,18 @@ class MainActivity : AppCompatActivity() {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
+                    if (!isNetworkConnected() && !triedOfflineCacheFallback) {
+                        triedOfflineCacheFallback = true
+                        hasMainFrameError = false
+                        applyOfflineAwareCacheMode(forceCacheOnly = true)
+                        val fallbackCacheUrl = BuildConfig.APP_BASE_URL.ifBlank { lastRequestedMainUrl }
+                        if (fallbackCacheUrl.isNotBlank()) {
+                            view?.post {
+                                view.loadUrl(fallbackCacheUrl)
+                            }
+                            return
+                        }
+                    }
                     hasMainFrameError = true
                     swipeRefresh.isRefreshing = false
                     splashOverlay.visibility = View.GONE

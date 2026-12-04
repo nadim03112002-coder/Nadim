@@ -1262,6 +1262,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
   const [enrollMonthlyFee, setEnrollMonthlyFee] = useState("0");
   const [enrollPhotoUrl, setEnrollPhotoUrl] = useState("");
   const [enrollStudentAadhaar, setEnrollStudentAadhaar] = useState("");
+  const [enrollBirthCertificateNo, setEnrollBirthCertificateNo] = useState("");
   const [enrollFatherAadhaar, setEnrollFatherAadhaar] = useState("");
   const [enrollMotherAadhaar, setEnrollMotherAadhaar] = useState("");
   const [enrollApaarId, setEnrollApaarId] = useState("");
@@ -1735,6 +1736,8 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
     childSensitivity: false,
     childSensitivityRemarks: "",
     aadhaarNo: "",
+    birthCertificateNo: "",
+    studentIdProofMode: "aadhaar" as "aadhaar" | "birth_certificate",
     fatherAadhaar: "",
     motherAadhaar: "",
     phone: "",
@@ -2059,6 +2062,8 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
       emergencyWhatsapp: src.emergencyWhatsapp || "",
       medicalHistory: src.medicalHistory || prev.medicalHistory,
       aadhaarNo: src.aadhaarNo || "",
+      birthCertificateNo: src.birthCertificateNo || "",
+      studentIdProofMode: !src.aadhaarNo && src.birthCertificateNo ? "birth_certificate" : "aadhaar",
       fatherAadhaar: src.fatherAadhaar || "",
       motherAadhaar: src.motherAadhaar || "",
       phone: src.phone || prev.phone,
@@ -2214,6 +2219,8 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
       photoUrl: "",
       apaarId: "",
       aadhaarNo: "",
+      birthCertificateNo: "",
+      studentIdProofMode: "aadhaar" as const,
       uploadedDocuments: {},
       paymentScreenshotUrl: "",
       transactionRef: "",
@@ -2621,6 +2628,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         dateOfBirth: app.dateOfBirth || existing?.dateOfBirth,
         bloodGroup: app.bloodGroup || existing?.bloodGroup,
         aadhaarNo: app.aadhaarNo || existing?.aadhaarNo,
+        birthCertificateNo: app.birthCertificateNo || existing?.birthCertificateNo,
         apaarId: app.apaarId || existing?.apaarId,
         fatherName: app.fatherName,
         fatherOccupation: app.fatherOccupation || existing?.fatherOccupation,
@@ -2748,6 +2756,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
       isOnlyChild: Boolean(app.isOnlyChild),
       photoUrl: app.photoUrl || "",
       aadhaarNo: app.aadhaarNo || "",
+      birthCertificateNo: app.birthCertificateNo || "",
       apaarId: app.apaarId || "",
       fatherName: app.fatherName || "",
       fatherQualification: app.fatherQualification || "",
@@ -2871,6 +2880,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         isOnlyChild: Boolean(editAppDraft.isOnlyChild) || undefined,
         photoUrl: editAppDraft.photoUrl || undefined,
         aadhaarNo: editAppDraft.aadhaarNo || undefined,
+        birthCertificateNo: toUpperFormText(editAppDraft.birthCertificateNo || "") || undefined,
         apaarId: toUpperFormText(editAppDraft.apaarId || "") || undefined,
         fatherName: toUpperFormText(String(editAppDraft.fatherName || "").trim()),
         fatherQualification: toUpperFormText(editAppDraft.fatherQualification || "") || undefined,
@@ -2974,6 +2984,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           isOnlyChild: updatedApp.isOnlyChild,
           photoUrl: updatedApp.photoUrl,
           aadhaarNo: updatedApp.aadhaarNo,
+          birthCertificateNo: updatedApp.birthCertificateNo,
           apaarId: updatedApp.apaarId,
           fatherName: updatedApp.fatherName,
           fatherQualification: updatedApp.fatherQualification,
@@ -3193,6 +3204,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
     setEnrollMonthlyFee(String(defMonthly));
     setEnrollPhotoUrl(app.photoUrl || "");
     setEnrollStudentAadhaar(app.aadhaarNo || "");
+    setEnrollBirthCertificateNo(app.birthCertificateNo || "");
     setEnrollFatherAadhaar(app.fatherAadhaar || "");
     setEnrollMotherAadhaar(app.motherAadhaar || "");
     setEnrollApaarId(app.apaarId || "");
@@ -3341,15 +3353,10 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
 
   const handleEnrollSiblingPresetPct = (pct: number) => {
     setEnrollSiblingDiscountPct(pct);
-    const offerBaseCon = enrollFeeItems.reduce((s, r) => s + (Number(r.offerCon) || 0), 0);
-    const remainingAfterOffer = Math.max(0, enrollEligibleGrossExclBus - offerBaseCon);
-    const admDisc = pct > 0 ? Math.round((remainingAfterOffer * pct) / 100) : 0;
-    setEnrollConcession(offerBaseCon + admDisc);
-    setEnrollPaidManual(false);
-    if (enrollApplyMonthlySibling) {
-      const mDisc = pct > 0 ? Math.round((enrollBaseMonthlyFee * pct) / 100) : 0;
-      setEnrollMonthlyFee(String(Math.max(0, enrollBaseMonthlyFee - mDisc)));
-    }
+    // 5% Sibling discount applies strictly to Monthly Tuition Fee, NEVER to Admission Fee
+    setEnrollApplyMonthlySibling(pct > 0);
+    const mDisc = pct > 0 ? Math.round((enrollBaseMonthlyFee * pct) / 100) : 0;
+    setEnrollMonthlyFee(String(Math.max(0, enrollBaseMonthlyFee - mDisc)));
   };
 
   const handleEnrollToggleMonthlySibling = (enabled: boolean) => {
@@ -3451,6 +3458,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         motherPhone: form.motherPhone.trim() || undefined,
         motherWhatsapp: form.motherWhatsapp.trim() || undefined,
         aadhaarNo: form.aadhaarNo.trim() || undefined,
+        birthCertificateNo: toUpperFormText(form.birthCertificateNo.trim()) || undefined,
         fatherAadhaar: form.fatherAadhaar.trim() || undefined,
         motherAadhaar: form.motherAadhaar.trim() || undefined,
         phone: form.phone.trim(),
@@ -3773,6 +3781,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           motherPhone: form.motherPhone.trim() || undefined,
           motherWhatsapp: form.motherWhatsapp.trim() || undefined,
           aadhaarNo: form.aadhaarNo.trim() || undefined,
+          birthCertificateNo: toUpperFormText(form.birthCertificateNo.trim()) || undefined,
           fatherAadhaar: form.fatherAadhaar.trim() || undefined,
           motherAadhaar: form.motherAadhaar.trim() || undefined,
           phone: form.phone.trim(),
@@ -4184,6 +4193,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         fatherQualification: enrollingApp.fatherQualification,
         motherQualification: enrollingApp.motherQualification,
         aadhaarNo: enrollStudentAadhaar.trim() || enrollingApp.aadhaarNo || undefined,
+        birthCertificateNo: toUpperFormText(enrollBirthCertificateNo.trim()) || enrollingApp.birthCertificateNo || undefined,
         fatherAadhaar: enrollFatherAadhaar.trim() || enrollingApp.fatherAadhaar || undefined,
         motherAadhaar: enrollMotherAadhaar.trim() || enrollingApp.motherAadhaar || undefined,
         phone: enrollingApp.phone,
@@ -8411,6 +8421,14 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                               </strong>
                             </div>
                           )}
+                          {submittedApp.birthCertificateNo && (
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">Birth Cert. No.:</span>
+                              <strong className="text-slate-800 dark:text-white font-mono">
+                                {submittedApp.birthCertificateNo}
+                              </strong>
+                            </div>
+                          )}
                         </div>
 
                         <div className="p-4 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/60 space-y-2 text-xs">
@@ -10163,20 +10181,66 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                       </div>
                     )}
 
-                    {/* Student Aadhaar */}
+                    {/* Student Aadhaar OR Birth Certificate Number */}
                     {fieldSettings.showStudentAadhaar && (
                       <div>
-                        <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 mb-1">
-                          Student Aadhaar (12-Digit)
-                        </label>
-                        <input
-                          type="text"
-                          maxLength={14}
-                          value={form.aadhaarNo}
-                          onChange={(e) => setForm({ ...form, aadhaarNo: e.target.value.replace(/[^\d\s]/g, "") })}
-                          placeholder="XXXX XXXX XXXX"
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-sm font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                        />
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+                          <label className="block text-xs font-bold text-slate-800 dark:text-slate-200">
+                            {form.studentIdProofMode === "birth_certificate"
+                              ? "Birth Certificate No. (जन्म प्रमाण पत्र सं.)"
+                              : "Student Aadhaar (12-Digit)"}
+                          </label>
+                          <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
+                            <button
+                              type="button"
+                              onClick={() => setForm({ ...form, studentIdProofMode: "aadhaar" })}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors cursor-pointer ${
+                                form.studentIdProofMode !== "birth_certificate"
+                                  ? "bg-indigo-600 text-white shadow-xs"
+                                  : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                              }`}
+                            >
+                              Aadhaar Card
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setForm({ ...form, studentIdProofMode: "birth_certificate" })}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors cursor-pointer ${
+                                form.studentIdProofMode === "birth_certificate"
+                                  ? "bg-emerald-600 text-white shadow-xs"
+                                  : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                              }`}
+                            >
+                              आधार नहीं? Birth Cert. No.
+                            </button>
+                          </div>
+                        </div>
+                        {form.studentIdProofMode !== "birth_certificate" ? (
+                          <input
+                            type="text"
+                            maxLength={14}
+                            value={form.aadhaarNo}
+                            onChange={(e) => setForm({ ...form, aadhaarNo: e.target.value.replace(/[^\d\s]/g, "") })}
+                            placeholder="XXXX XXXX XXXX"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-sm font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          />
+                        ) : (
+                          <div>
+                            <input
+                              type="text"
+                              maxLength={32}
+                              value={form.birthCertificateNo}
+                              onChange={(e) =>
+                                setForm({ ...form, birthCertificateNo: toUpperFormText(e.target.value) })
+                              }
+                              placeholder="E.G. B-2021-BR-004512 / REG. NO."
+                              className="w-full px-3.5 py-2.5 rounded-xl border border-emerald-400 dark:border-emerald-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 text-sm font-mono font-semibold uppercase focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                            />
+                            <p className="mt-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                              यदि छात्र का आधार कार्ड अभी नहीं बना है, तो जन्म प्रमाण पत्र संख्या (Birth Certificate Number) दर्ज करें।
+                            </p>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -12000,8 +12064,8 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Aadhaar / APAAR & Bus */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {/* Aadhaar / Birth Certificate / APAAR & Bus */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
               <div>
                 <label className="block text-[10px] font-bold text-slate-500 mb-1">Student Aadhaar</label>
                 <input
@@ -12011,6 +12075,17 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                   onChange={(e) => setEnrollStudentAadhaar(e.target.value.replace(/[^\d\s]/g, ""))}
                   placeholder="12-digit"
                   className="w-full px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-xs font-mono font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-emerald-600 dark:text-emerald-400 mb-1">Birth Cert. No.</label>
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={enrollBirthCertificateNo}
+                  onChange={(e) => setEnrollBirthCertificateNo(toUpperFormText(e.target.value))}
+                  placeholder="If no Aadhaar"
+                  className="w-full px-2.5 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-xs font-mono font-semibold uppercase"
                 />
               </div>
               <div>
@@ -13199,6 +13274,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                   ["motherTongue", "Mother Tongue"],
                   ["identificationMark", "Identification Mark"],
                   ["aadhaarNo", "Student Aadhaar"],
+                  ["birthCertificateNo", "Birth Certificate No."],
                   ["apaarId", "APAAR / PEN ID"],
                   ["previousSchool", "Previous School"],
                   ["previousMarks", "Previous Marks / Grade"],

@@ -82,6 +82,10 @@ import type { LucentViewerTab } from "./SchoolLucentViewer";
 import { DEFAULT_SUBJECTS_BY_CLASS } from "./ClassCurriculumNotesManager";
 const CustomPlayer = lazyWithRetry(() => import("../CustomPlayer").then(m => ({ default: m.CustomPlayer })), "Video Player");
 const GroupStudyModal = lazyWithRetry(loadGroupStudyModal, "Online Test");
+const BoardPracticeModal = lazyWithRetry(
+  () => import("./BoardPracticeModal").then((m) => ({ default: m.BoardPracticeModal })),
+  "Board Practice"
+);
 import {
   subscribeToActiveRooms,
   doesRoomMatchStudentClass,
@@ -352,6 +356,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   const [classworkDateFilter, setClassworkDateFilter] = useState<string>("ALL");
   const [classworkSubjectFilter, setClassworkSubjectFilter] = useState<string>("ALL");
   const [communityInitialFilter, setCommunityInitialFilter] = useState<"ALL" | "HOLIDAY" | "NOTICE" | "EVENT_MEDIA" | "HOMEWORK">("ALL");
+  const [showBoardPracticeModal, setShowBoardPracticeModal] = useState(false);
 
   useEffect(() => {
     if (!schoolId) return;
@@ -3066,6 +3071,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   useBackHandler(Boolean(birthdayModalData), () => setBirthdayModalData(null), 25);
   useBackHandler(Boolean(selectedChapterNotes), () => setSelectedChapterNotes(null), 24);
   useBackHandler(Boolean(selectedSchoolNote), () => setSelectedSchoolNote(null), 24);
+  useBackHandler(showBoardPracticeModal, () => setShowBoardPracticeModal(false), 24);
   useBackHandler(Boolean(selectedSyllabusSubject), () => setSelectedSyllabusSubject(null), 22);
   useBackHandler(Boolean(selectedSchoolSubject), () => setSelectedSchoolSubject(null), 22);
   useBackHandler(showClassSyllabusModal, () => setShowClassSyllabusModal(false), 20);
@@ -6666,6 +6672,16 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                     </p>
                   </div>
                 </div>
+                {(selectedClassLevel === "9" || selectedClassLevel === "10" || isSelectedBoardClass) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowBoardPracticeModal(true)}
+                    className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs inline-flex items-center gap-1.5 shadow-sm cursor-pointer shrink-0"
+                  >
+                    <GraduationCap className="w-4 h-4" />
+                    <span>Class {selectedClassLevel === "9" ? "9" : "10"} 100-MCQ Lab</span>
+                  </button>
+                )}
               </div>
 
               {/* 5-Tab Navigation Strip inside Advance */}
@@ -7069,7 +7085,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
 
                   {/* Family & Contact Grid (Compact, Balanced, No Empty Gaps) */}
                   <div className={`grid gap-2.5 pt-3.5 border-t ${dividerBorder} ${
-                    activeStudent.aadhaarNo ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-2 sm:grid-cols-3"
+                    activeStudent.aadhaarNo || activeStudent.birthCertificateNo ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-2 sm:grid-cols-3"
                   }`}>
                     <div className={`px-3 py-2.5 rounded-xl border ${subtleCell}`}>
                       <span className={`block text-[11px] font-medium ${mutedText}`}>Father&apos;s Name</span>
@@ -7086,7 +7102,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                     </div>
 
                     <div className={`px-3 py-2.5 rounded-xl border ${subtleCell} ${
-                      activeStudent.aadhaarNo ? "" : "col-span-2 sm:col-span-1"
+                      activeStudent.aadhaarNo || activeStudent.birthCertificateNo ? "" : "col-span-2 sm:col-span-1"
                     }`}>
                       <span className={`block text-[11px] font-medium ${mutedText}`}>Mobile Number</span>
                       <span className={`block text-xs sm:text-sm font-semibold tabular-nums truncate mt-0.5 ${
@@ -7096,11 +7112,15 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                       </span>
                     </div>
 
-                    {activeStudent.aadhaarNo && (
+                    {(activeStudent.aadhaarNo || activeStudent.birthCertificateNo) && (
                       <div className={`px-3 py-2.5 rounded-xl border ${subtleCell}`}>
-                        <span className={`block text-[11px] font-medium ${mutedText}`}>Aadhaar Number</span>
+                        <span className={`block text-[11px] font-medium ${mutedText}`}>
+                          {activeStudent.aadhaarNo ? "Aadhaar Number" : "Birth Cert. No."}
+                        </span>
                         <span className="block text-xs sm:text-sm font-semibold font-mono tabular-nums truncate mt-0.5">
-                          {maskSensitiveData ? maskSensitive2Chars(activeStudent.aadhaarNo, true) : activeStudent.aadhaarNo}
+                          {activeStudent.aadhaarNo
+                            ? (maskSensitiveData ? maskSensitive2Chars(activeStudent.aadhaarNo, true) : activeStudent.aadhaarNo)
+                            : activeStudent.birthCertificateNo}
                         </span>
                       </div>
                     )}
@@ -9064,6 +9084,17 @@ export const StudentSchoolPanel: React.FC<Props> = ({
               setActiveTab("advance");
               setAdvanceTab("online_test");
             }}
+          />
+        </Suspense>
+      )}
+      {showBoardPracticeModal && school && (
+        <Suspense fallback={null}>
+          <BoardPracticeModal
+            isOpen={true}
+            onClose={() => setShowBoardPracticeModal(false)}
+            school={school}
+            initialClassLevel={selectedClassLevel === "9" ? 9 : 10}
+            hideSchoolPromo={true}
           />
         </Suspense>
       )}

@@ -43,7 +43,11 @@ export interface OfflineCustomAction {
     | "SAVE_USER_LIVE"
     | "SAVE_CHAPTER_DATA"
     | "SAVE_SYSTEM_SETTINGS"
-    | "ATTENDANCE_BATCH_ALERTS";
+    | "ATTENDANCE_BATCH_ALERTS"
+    | "BRIDGE_SET_DOC"
+    | "BRIDGE_DELETE_DOC"
+    | "BRIDGE_BATCH"
+    | "BRIDGE_RTDB_WRITE";
   payload: any;
 }
 
@@ -168,6 +172,118 @@ function getIsOnline(): boolean {
 
 export function isNetworkOfflineImmediate(): boolean {
   return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
+const COLLECTION_META_MAP: Record<string, { category: OfflineSyncCategory; title: string }> = {
+  students: { category: "Student", title: "Student" },
+  fees: { category: "Fee", title: "Fee Record" },
+  fee_receipts: { category: "Fee", title: "Fee Receipt" },
+  fee_call_followups: { category: "Fee", title: "Fee Follow-up" },
+  upi_payment_proofs: { category: "Fee", title: "UPI Proof" },
+  attendance: { category: "Attendance", title: "Student Attendance" },
+  staff_attendance: { category: "Staff Attendance", title: "Staff Attendance" },
+  admin_attendance: { category: "Staff Attendance", title: "Admin Attendance" },
+  exams: { category: "Marks/Exam", title: "Exam / Marks" },
+  admit_cards: { category: "Marks/Exam", title: "Admit Card" },
+  mcq_results: { category: "Marks/Exam", title: "MCQ Test Result" },
+  homework: { category: "Homework", title: "Homework" },
+  classes: { category: "Class/Subject", title: "Class" },
+  subjects: { category: "Class/Subject", title: "Subject" },
+  lessons: { category: "Notes/Study", title: "Lesson" },
+  daily_lectures: { category: "Notes/Study", title: "Daily Lecture" },
+  sessions: { category: "Class/Subject", title: "Session" },
+  teachers: { category: "Staff/HRM", title: "Teacher" },
+  staff: { category: "Staff/HRM", title: "Staff Member" },
+  accountants: { category: "Staff/HRM", title: "Accountant" },
+  leaves: { category: "Staff/HRM", title: "Leave Request" },
+  payroll_policy_adj: { category: "Staff/HRM", title: "Payroll Adjustment" },
+  expenses: { category: "Expense", title: "Expense Voucher" },
+  store_sales: { category: "Expense", title: "Store Sale" },
+  store_items: { category: "Expense", title: "Store Item" },
+  notices: { category: "Notice/Event", title: "Notice" },
+  holidays: { category: "Notice/Event", title: "Holiday" },
+  events: { category: "Notice/Event", title: "School Event" },
+  admissions: { category: "Admission", title: "Admission Application" },
+  inquiries: { category: "Admission", title: "Admission Inquiry" },
+  messages: { category: "Message", title: "Message" },
+  community_posts: { category: "Message", title: "Community Post" },
+  certificates: { category: "Student", title: "Certificate" },
+  sim_call_logs: { category: "Fee", title: "Call Log" },
+};
+
+export function classifySchoolPath(
+  rawPath: string,
+  data?: Record<string, any> | null,
+  isDelete = false
+): {
+  category: OfflineSyncCategory;
+  label: string;
+  schoolId?: string;
+  entityCollection?: string;
+  entityId?: string;
+} {
+  const parts = String(rawPath || "")
+    .split("/")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const verb = isDelete ? "Delete" : "Save";
+  const hint =
+    data && typeof data === "object"
+      ? String(
+          data.studentName ||
+            data.name ||
+            data.title ||
+            data.staffName ||
+            data.receiptNo ||
+            data.month ||
+            data.date ||
+            ""
+        )
+          .trim()
+          .slice(0, 42)
+      : "";
+
+  if (parts[0] === "schools") {
+    const schoolId = parts[1];
+    if (parts.length === 2) {
+      return {
+        category: "School Profile",
+        label: `${verb} School Profile${hint ? `: ${hint}` : ""}`,
+        schoolId,
+        entityCollection: "schools",
+        entityId: schoolId,
+      };
+    }
+    const colName = parts[2] || "";
+    const entityId = parts[3] || "";
+    const mapped = COLLECTION_META_MAP[colName] || {
+      category: "General" as OfflineSyncCategory,
+      title: colName ? colName.replace(/_/g, " ") : "School Record",
+    };
+    return {
+      category: mapped.category,
+      label: `${verb} ${mapped.title}${hint ? `: ${hint}` : entityId ? ` (${entityId.slice(0, 14)})` : ""}`,
+      schoolId,
+      entityCollection: colName,
+      entityId,
+    };
+  }
+
+  if (parts[0] === "users") {
+    return {
+      category: "General",
+      label: `${verb} User Profile${hint ? `: ${hint}` : ""}`,
+      entityCollection: "users",
+      entityId: parts[1] || "",
+    };
+  }
+
+  return {
+    category: "General",
+    label: `${verb} ${parts[0] || "Record"}${hint ? `: ${hint}` : ""}`,
+    entityCollection: parts[0] || undefined,
+    entityId: parts[1] || undefined,
+  };
 }
 
 export function getOfflineSyncSnapshot(): OfflineSyncSnapshot {
@@ -313,6 +429,18 @@ export function ensureOfflineSyncInitialized() {
   listenersSetup = true;
 
   const triggerSync = () => {
+    // Re-queue transient failed items automatically when network returns
+    if (getIsOnline()) {
+      let revived = false;
+      memQueue = memQueue.map((it) => {
+        if (it.status === "failed" && !isPermanentFirebaseError(it.lastError)) {
+          revived = true;
+          return { ...it, status: "pending", retryCount: 0, lastError: undefined };
+        }
+        return it;
+      });
+      if (revived) persistQueue();
+    }
     emitSnapshot();
     if (getIsOnline() && memQueue.some((i) => i.status === "pending")) {
       void flushOfflineSyncQueue();
@@ -342,7 +470,7 @@ export function ensureOfflineSyncInitialized() {
     if (getIsOnline() && !isSyncingNow && memQueue.some((i) => i.status === "pending")) {
       void flushOfflineSyncQueue();
     }
-  }, 15000);
+  }, 12000);
 }
 
 /**
@@ -392,11 +520,32 @@ export function enqueueOfflineSyncItem(
       };
     }
 
+    let mergedCustomAction = input.customAction;
+    if (
+      prev.kind === "CUSTOM_ACTION" &&
+      input.kind === "CUSTOM_ACTION" &&
+      prev.customAction?.type === "BRIDGE_SET_DOC" &&
+      input.customAction?.type === "BRIDGE_SET_DOC" &&
+      input.customAction.payload?.merge !== false &&
+      prev.customAction.payload?.data &&
+      input.customAction.payload?.data
+    ) {
+      mergedCustomAction = {
+        type: "BRIDGE_SET_DOC",
+        payload: {
+          ...input.customAction.payload,
+          merge: prev.customAction.payload.merge,
+          data: { ...prev.customAction.payload.data, ...input.customAction.payload.data },
+        },
+      };
+    }
+
     const updatedItem: OfflineSyncItem = {
       ...prev,
       ...input,
       firestoreOp: mergedFirestoreOp,
       rtdbOp: mergedRtdbOp,
+      customAction: mergedCustomAction,
       id: prev.id,
       createdAt: prev.createdAt,
       updatedAt: nowIso,
@@ -490,10 +639,110 @@ export function applyPendingSchoolEntityOverlay<T extends Record<string, any>>(
           map.set(eid, { ...(existing || {}), ...data, id: data.id || eid } as T);
         }
       }
+    } else if (q.kind === "CUSTOM_ACTION" && q.customAction) {
+      if (q.customAction.type === "BRIDGE_DELETE_DOC") {
+        map.delete(eid);
+      } else if (q.customAction.type === "BRIDGE_SET_DOC" && q.customAction.payload?.data) {
+        const data = q.customAction.payload.data;
+        const existing = map.get(eid);
+        map.set(eid, { ...(existing || {}), ...data, id: data.id || eid } as T);
+      }
     }
   }
 
   return Array.from(map.values());
+}
+
+/**
+ * Inspect pending BRIDGE_* mutations for a single document path so offline reads stay 100% consistent.
+ */
+export function getPendingBridgeDocOverlay(docPath: string): {
+  status: "none" | "deleted" | "written";
+  data?: Record<string, any>;
+  merge?: boolean;
+} {
+  const clean = String(docPath || "").split("/").map((p) => p.trim()).filter(Boolean).join("/");
+  if (!clean || memQueue.length === 0) return { status: "none" };
+  let state: { status: "none" | "deleted" | "written"; data?: Record<string, any>; merge?: boolean } = {
+    status: "none",
+  };
+  for (const q of memQueue) {
+    if (q.kind !== "CUSTOM_ACTION" || !q.customAction) continue;
+    const { type, payload } = q.customAction;
+    if (type === "BRIDGE_SET_DOC" && payload?.path === clean) {
+      state = {
+        status: "written",
+        merge: payload.merge !== false,
+        data:
+          payload.merge !== false && state.data
+            ? { ...state.data, ...(payload.data || {}) }
+            : { ...(payload.data || {}) },
+      };
+    } else if (type === "BRIDGE_DELETE_DOC" && payload?.path === clean) {
+      state = { status: "deleted" };
+    } else if (type === "BRIDGE_BATCH" && Array.isArray(payload?.ops)) {
+      for (const op of payload.ops) {
+        if (op?.path !== clean) continue;
+        if (op.type === "delete") {
+          state = { status: "deleted" };
+        } else if (op.type === "set") {
+          state = {
+            status: "written",
+            merge: op.merge !== false,
+            data:
+              op.merge !== false && state.data
+                ? { ...state.data, ...(op.data || {}) }
+                : { ...(op.data || {}) },
+          };
+        }
+      }
+    }
+  }
+  return state;
+}
+
+/**
+ * Apply pending BRIDGE_* mutations onto a collection list for immediate offline-first consistency.
+ */
+export function applyPendingBridgeCollectionOverlay(
+  collectionPath: string,
+  rows: Array<{ id: string; data: any }>
+): Array<{ id: string; data: any }> {
+  const cleanCol = String(collectionPath || "").split("/").map((p) => p.trim()).filter(Boolean).join("/");
+  if (!cleanCol || memQueue.length === 0) return rows;
+  const prefix = `${cleanCol}/`;
+  const map = new Map<string, any>();
+  for (const r of rows) {
+    if (r?.id) map.set(r.id, r.data);
+  }
+  let touched = false;
+  const applyOp = (opType: "set" | "delete", path: string, data?: any, merge = true) => {
+    if (!path.startsWith(prefix)) return;
+    const rest = path.slice(prefix.length);
+    if (!rest || rest.includes("/")) return;
+    touched = true;
+    if (opType === "delete") {
+      map.delete(rest);
+    } else if (data && typeof data === "object") {
+      const existing = map.get(rest);
+      map.set(rest, merge && existing ? { ...existing, ...data, id: data.id || rest } : { ...data, id: data.id || rest });
+    }
+  };
+  for (const q of memQueue) {
+    if (q.kind !== "CUSTOM_ACTION" || !q.customAction) continue;
+    const { type, payload } = q.customAction;
+    if (type === "BRIDGE_SET_DOC" && payload?.path) {
+      applyOp("set", payload.path, payload.data, payload.merge !== false);
+    } else if (type === "BRIDGE_DELETE_DOC" && payload?.path) {
+      applyOp("delete", payload.path);
+    } else if (type === "BRIDGE_BATCH" && Array.isArray(payload?.ops)) {
+      for (const op of payload.ops) {
+        if (op?.path) applyOp(op.type, op.path, op.data, op.merge !== false);
+      }
+    }
+  }
+  if (!touched) return rows;
+  return Array.from(map.entries()).map(([id, data]) => ({ id, data }));
 }
 
 /**
@@ -572,6 +821,47 @@ async function resolveDeferredImageUploads(item: OfflineSyncItem): Promise<void>
   }
 }
 
+const AUTO_UPLOAD_IMAGE_FIELDS = [
+  "photoUrl",
+  "photo",
+  "logoUrl",
+  "imageUrl",
+  "receiptUrl",
+  "attachmentUrl",
+  "signatureUrl",
+  "principalPhotoUrl",
+  "fatherPhotoUrl",
+  "motherPhotoUrl",
+  "studentPhoto",
+  "staffPhoto",
+  "proofImageUrl",
+  "heroBannerUrl",
+];
+
+async function uploadDeferredBase64ImagesInObject(obj: any, prefix = "offline_sync"): Promise<any> {
+  if (!obj || typeof obj !== "object") return obj;
+  let imgbbMod: typeof import("./imgbbService") | null = null;
+  const clone = Array.isArray(obj) ? [...obj] : { ...obj };
+  for (const key of AUTO_UPLOAD_IMAGE_FIELDS) {
+    const val = (clone as any)[key];
+    if (typeof val === "string" && val.startsWith("data:image/")) {
+      try {
+        if (!imgbbMod) imgbbMod = await import("./imgbbService");
+        const cdnUrl = await withShortTimeout(
+          imgbbMod.uploadImageToImgBB(val, `${prefix}_${key}_${Date.now()}.png`),
+          8000
+        );
+        if (cdnUrl && !cdnUrl.startsWith("data:image/")) {
+          (clone as any)[key] = cdnUrl;
+        }
+      } catch {
+        // Keep base64 fallback safely if CDN unreachable
+      }
+    }
+  }
+  return clone;
+}
+
 async function executeSingleSyncItem(item: OfflineSyncItem): Promise<void> {
   const [{ db, rtdb }, fsMod, rtdbMod] = await Promise.all([
     import("../firebase"),
@@ -584,6 +874,67 @@ async function executeSingleSyncItem(item: OfflineSyncItem): Promise<void> {
 
   if (item.kind === "CUSTOM_ACTION" && item.customAction) {
     const { type, payload } = item.customAction;
+
+    if (type === "BRIDGE_SET_DOC") {
+      const bridge = await import("./supabaseSchoolBridge");
+      const cleanData = await uploadDeferredBase64ImagesInObject(
+        payload.data || {},
+        item.entityCollection || "school"
+      );
+      await bridge.sbBridgeSetDocDirect(payload.path, cleanData, { merge: payload.merge !== false });
+      return;
+    }
+
+    if (type === "BRIDGE_DELETE_DOC") {
+      const bridge = await import("./supabaseSchoolBridge");
+      await bridge.sbBridgeDeleteDocDirect(payload.path);
+      return;
+    }
+
+    if (type === "BRIDGE_BATCH") {
+      const bridge = await import("./supabaseSchoolBridge");
+      const rawOps = Array.isArray(payload?.ops) ? payload.ops : [];
+      const preparedOps = await Promise.all(
+        rawOps.map(async (op: any) =>
+          op?.type === "set"
+            ? {
+                ...op,
+                data: await uploadDeferredBase64ImagesInObject(op.data || {}, "batch"),
+              }
+            : op
+        )
+      );
+      await bridge.sbBridgeCommitBatchDirect(preparedOps);
+      return;
+    }
+
+    if (type === "BRIDGE_RTDB_WRITE") {
+      const { path, op, data } = payload || {};
+      if (!path) return;
+      let anyRtOk = false;
+      let lastErr: any = null;
+      if (rtdb) {
+        try {
+          const r = rtdbMod.ref(rtdb, path);
+          if (op === "remove") await withShortTimeout(rtdbMod.remove(r), 4500);
+          else if (op === "update") await withShortTimeout(rtdbMod.update(r, data || {}), 4500);
+          else await withShortTimeout(rtdbMod.set(r, data ?? null), 4500);
+          anyRtOk = true;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      try {
+        const { sbRtdbSet } = await import("./supabaseDbAdapter");
+        const ok = await withShortTimeout(sbRtdbSet(path, op === "remove" ? null : data), 4500);
+        if (ok) anyRtOk = true;
+      } catch (err) {
+        if (!lastErr) lastErr = err;
+      }
+      if (!anyRtOk && lastErr) throw lastErr;
+      return;
+    }
+
     if (type === "SAVE_CLASS_ATTENDANCE") {
       const schoolFb = await import("../school-firebase");
       await schoolFb.saveAttendanceDirectCloud(payload.record);
@@ -618,13 +969,29 @@ async function executeSingleSyncItem(item: OfflineSyncItem): Promise<void> {
 
     if (type === "MARK_STUDENT_QR_ATTENDANCE") {
       const schoolFb = await import("../school-firebase");
-      await schoolFb.replayOfflineStudentAttendancePunch(payload);
+      if (payload?.record && payload?.docPath) {
+        const bridge = await import("./supabaseSchoolBridge");
+        await bridge.sbBridgeSetDocDirect(payload.docPath, payload.record, { merge: true });
+        if (rtdb) {
+          void rtdbMod.set(rtdbMod.ref(rtdb, payload.docPath), payload.record).catch(() => {});
+        }
+      } else {
+        await schoolFb.replayOfflineStudentAttendancePunch(payload);
+      }
       return;
     }
 
     if (type === "MARK_STAFF_ATOMIC_ATTENDANCE") {
       const schoolFb = await import("../school-firebase");
-      await schoolFb.replayOfflineStaffAttendancePunch(payload);
+      if (payload?.dayObj && payload?.docPath) {
+        const bridge = await import("./supabaseSchoolBridge");
+        await bridge.sbBridgeSetDocDirect(payload.docPath, payload.dayObj, { merge: true });
+        if (rtdb && payload.rtdbPath) {
+          void rtdbMod.set(rtdbMod.ref(rtdb, payload.rtdbPath), payload.dayObj).catch(() => {});
+        }
+      } else {
+        await schoolFb.replayOfflineStaffAttendancePunch(payload);
+      }
       return;
     }
 
@@ -803,6 +1170,11 @@ export async function flushOfflineSyncQueue(forceIncludeFailed = false): Promise
       lastSyncedAtState = new Date().toISOString();
       lastSyncedCountState = synced;
       persistQueue();
+      if (typeof window !== "undefined") {
+        try {
+          window.dispatchEvent(new CustomEvent("nst-offline-sync-completed", { detail: { synced } }));
+        } catch {}
+      }
     }
   } finally {
     isSyncingNow = false;

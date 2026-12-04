@@ -577,8 +577,12 @@ export function buildWhatsAppReceiptMessage(
       const lastDueAmt = Number(receiptData.lastDueAmount || 0);
       const lastDueDt = receiptData.lastDueDate || "";
       const netPayableTotal = Math.max(balanceDue, totalBill);
-      const curMonthRate = Number(options.fee.monthlyAmount) || 0;
-      const slabs = getSchoolFeeDiscountSlabs(options.schoolDetails?.schoolId);
+      const isAdmissionSlip =
+        options.fee.feeType === "admission" ||
+        options.fee.receiptCategory === "admission" ||
+        String(options.fee.receiptNo || "").toUpperCase().startsWith("ADM-");
+      const curMonthRate = isAdmissionSlip ? 0 : (Number(options.fee.monthlyAmount) || 0);
+      const slabs = isAdmissionSlip ? [] : getSchoolFeeDiscountSlabs(options.schoolDetails?.schoolId);
       const slabOfferLines = slabs
         .map((s) => {
           const dAmt = computeSlabDiscountAmount(s, curMonthRate);

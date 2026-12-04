@@ -23,7 +23,7 @@ import {
   resolveRadiusPx,
   resolveWebsiteTheme,
 } from "../../utils/schoolThemeEngine";
-import AndroidBatteryIndicator from "../AndroidBatteryIndicator";
+import { resolveTelegramUrl } from "../../services/telegramStorageService";
 import { LanguageToggleButton } from "./LanguageToggleButton";
 
 export type WebsiteTopNavSection =
@@ -81,13 +81,22 @@ export const PublicWebsiteTopBar: React.FC<Props> = ({
   const [barHeight, setBarHeight] = useState<number>(126);
   const [isSchoolPickerOpen, setIsSchoolPickerOpen] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
+  const [logoLoaded, setLogoLoaded] = useState(false);
 
   const savedLogo = school?.id ? getSavedSchoolLogo(school.logoUrl, school.id) : school?.logoUrl || "";
-  const hasValidLogo = Boolean(savedLogo && !isAppLogo(savedLogo) && !logoFailed);
+  const resolvedLogoUrl = savedLogo ? resolveTelegramUrl(savedLogo) : "";
+  const isRenderableLogo = Boolean(
+    resolvedLogoUrl &&
+      !isAppLogo(resolvedLogoUrl) &&
+      !resolvedLogoUrl.startsWith("fbmedia://") &&
+      !resolvedLogoUrl.startsWith("rtdbmedia://")
+  );
+  const hasValidLogo = Boolean(isRenderableLogo && !logoFailed);
 
   useEffect(() => {
     setLogoFailed(false);
-  }, [savedLogo, school?.id]);
+    setLogoLoaded(false);
+  }, [resolvedLogoUrl, school?.id]);
   const primaryPhone = String(school?.phone || "").trim();
   const admissionsOpen = school?.websiteConfig?.admissionsOpen !== false;
   const topTickerEnabled = school?.websiteConfig?.topTickerEnabled !== false;
@@ -265,7 +274,7 @@ export const PublicWebsiteTopBar: React.FC<Props> = ({
 
         {/* Primary White/Dark Navigation Header */}
         <header className="bg-white/95 dark:bg-[#0B1324]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/90">
-          <div className="max-w-6xl mx-auto px-3 sm:px-4 h-14 sm:h-16 flex items-center justify-between gap-3 sm:gap-6">
+          <div className="max-w-6xl mx-auto px-3 sm:px-4 h-13 sm:h-15 flex items-center justify-between gap-3 sm:gap-6">
             {/* Brand Logo + School Name */}
             <div className="flex items-center gap-2.5 min-w-0 flex-1 lg:flex-initial">
               <button
@@ -273,28 +282,35 @@ export const PublicWebsiteTopBar: React.FC<Props> = ({
                 onClick={() => onSelectSection("home")}
                 className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
               >
-                {hasValidLogo ? (
-                  <img
-                    src={savedLogo}
-                    alt={school?.name || "School"}
-                    referrerPolicy="no-referrer"
-                    onError={() => setLogoFailed(true)}
-                    className="w-8 h-8 sm:w-9 sm:h-9 object-contain rounded-lg bg-white p-0.5 border border-slate-200 shrink-0"
-                  />
-                ) : (
-                  <div
-                    className="w-8 h-8 sm:w-9 sm:h-9 font-bold text-xs flex items-center justify-center shrink-0"
-                    style={{
-                      backgroundColor: webTheme.primaryColor,
-                      color: primaryInk,
-                      borderRadius: webRadius,
-                    }}
-                  >
+                <div
+                  className="relative w-8 h-8 sm:w-9 sm:h-9 font-bold text-xs flex items-center justify-center shrink-0 overflow-hidden border border-slate-200/80 dark:border-slate-700/80"
+                  style={{
+                    backgroundColor: webTheme.primaryColor,
+                    color: primaryInk,
+                    borderRadius: webRadius,
+                  }}
+                >
+                  <span aria-hidden={hasValidLogo && logoLoaded}>
                     {(school?.name || "SC").slice(0, 2).toUpperCase()}
-                  </div>
-                )}
+                  </span>
+                  {hasValidLogo && (
+                    <img
+                      src={resolvedLogoUrl}
+                      alt={school?.name || "School"}
+                      referrerPolicy="no-referrer"
+                      onLoad={(e) => {
+                        if (e.currentTarget.naturalWidth > 0) setLogoLoaded(true);
+                        else setLogoFailed(true);
+                      }}
+                      onError={() => setLogoFailed(true)}
+                      className={`absolute inset-0 w-full h-full object-contain bg-white p-0.5 transition-opacity duration-200 ${
+                        logoLoaded ? "opacity-100" : "opacity-0"
+                      }`}
+                    />
+                  )}
+                </div>
 
-                <span className="text-xs sm:text-[15px] font-bold tracking-tight text-slate-950 dark:text-white truncate max-w-[165px] sm:max-w-[240px]">
+                <span className="text-[13px] sm:text-[15px] font-bold tracking-tight text-slate-950 dark:text-white truncate max-w-[200px] sm:max-w-[260px]">
                   {school?.name || "School Campus"}
                 </span>
               </button>
@@ -337,7 +353,6 @@ export const PublicWebsiteTopBar: React.FC<Props> = ({
             {/* Right Controls: Account/Portal + Apply */}
             <div className="flex items-center gap-2 shrink-0">
               <LanguageToggleButton tone="auto" compact />
-              <AndroidBatteryIndicator tone="auto" />
               {isAuthenticated && onSwitchToPortal ? (
                 <button
                   type="button"

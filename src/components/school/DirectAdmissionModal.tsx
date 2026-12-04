@@ -84,7 +84,6 @@ import {
   getSilentMaxDiscountAmount,
   buildSplitPayModeInfo,
   recordDiscountEntry,
-  DISPLAY_DISCOUNT_LABEL,
 } from "../../utils/schoolDiscountAndPayment";
 import { AdmissionReferralAndSiblingPanel } from "./AdmissionReferralAndSiblingPanel";
 import {
@@ -180,6 +179,8 @@ export const DirectAdmissionModal: React.FC<Props> = ({
   const [category, setCategory] = useState<string>("General");
   const [apaarId, setApaarId] = useState<string>("");
   const [aadhaarNo, setAadhaarNo] = useState<string>("");
+  const [birthCertificateNo, setBirthCertificateNo] = useState<string>("");
+  const [studentIdProofMode, setStudentIdProofMode] = useState<"aadhaar" | "birth_certificate">("aadhaar");
   const [photoUrl, setPhotoUrl] = useState<string>("");
 
   // Parents & Contact
@@ -443,6 +444,10 @@ export const DirectAdmissionModal: React.FC<Props> = ({
     if (src.nationality) setNationality(src.nationality);
     if (src.apaarId) setApaarId(src.apaarId);
     if (src.aadhaarNo) setAadhaarNo(src.aadhaarNo);
+    if (src.birthCertificateNo) {
+      setBirthCertificateNo(src.birthCertificateNo);
+      if (!src.aadhaarNo) setStudentIdProofMode("birth_certificate");
+    }
     if (src.photoUrl) setPhotoUrl(src.photoUrl);
     if (src.fatherName) setFatherName(src.fatherName);
     if (src.fatherOccupation) setFatherOccupation(src.fatherOccupation);
@@ -1005,13 +1010,10 @@ export const DirectAdmissionModal: React.FC<Props> = ({
     if (!canGiveDiscount) return;
     const safePct = Math.min(10, Math.max(0, pct));
     setSiblingDiscountPct(safePct);
-    const admDisc = safePct > 0 ? clampDiscountAmount(grossTotal, Math.round((eligibleGrossExclBus * safePct) / 100)) : 0;
-    setConcession(Math.max(0, admDisc - headWaiverSum));
-    setPaidManuallyEdited(false);
-    if (applyMonthlySiblingDiscount) {
-      const mDisc = safePct > 0 ? Math.round((baseMonthlyFee * safePct) / 100) : 0;
-      setMonthlyFee(Math.max(0, baseMonthlyFee - mDisc));
-    }
+    // 5% Sibling discount applies strictly to Monthly Tuition Fee, NEVER to Admission Fee
+    setApplyMonthlySiblingDiscount(safePct > 0);
+    const mDisc = safePct > 0 ? Math.round((baseMonthlyFee * safePct) / 100) : 0;
+    setMonthlyFee(Math.max(0, baseMonthlyFee - mDisc));
   };
 
   const handleToggleMonthlySiblingDiscount = (enabled: boolean) => {
@@ -1321,6 +1323,7 @@ export const DirectAdmissionModal: React.FC<Props> = ({
           category: draft.isPrimaryForm ? (category || "General") : "General",
           apaarId: draft.isPrimaryForm ? (toUpperFormText(apaarId.trim()) || undefined) : undefined,
           aadhaarNo: draft.isPrimaryForm ? (aadhaarNo.trim() || undefined) : undefined,
+          birthCertificateNo: draft.isPrimaryForm ? (toUpperFormText(birthCertificateNo.trim()) || undefined) : undefined,
           fatherName: toUpperFormText(draft.fatherName) || undefined,
           fatherOccupation: draft.isPrimaryForm ? (toUpperFormText(fatherOccupation.trim()) || undefined) : undefined,
           fatherAadhaar: draft.isPrimaryForm ? (fatherAadhaar.trim() || undefined) : undefined,
@@ -2356,17 +2359,39 @@ export const DirectAdmissionModal: React.FC<Props> = ({
             {/* Online Admission Matching Structure: Aadhaar & Address (Powers Auto Sibling Detection) */}
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2.5 border-t border-slate-200 dark:border-slate-700">
               <div>
-                <label className="text-[11px] font-bold text-blue-600 dark:text-blue-400 block mb-1">
-                  💳 Student Aadhaar (छात्र आधार)
-                </label>
-                <input
-                  type="text"
-                  maxLength={14}
-                  value={aadhaarNo}
-                  onChange={(e) => setAadhaarNo(e.target.value.replace(/[^\d\s]/g, ""))}
-                  placeholder="12-digit UIDAI"
-                  className="w-full px-3 py-2 rounded-xl border border-blue-200 dark:border-blue-900 bg-white dark:bg-slate-900 text-xs font-mono font-bold text-slate-800 dark:text-white"
-                />
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label className="text-[11px] font-bold text-blue-600 dark:text-blue-400 truncate">
+                    {studentIdProofMode === "aadhaar" ? "💳 Student Aadhaar" : "📜 Birth Cert. No."}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setStudentIdProofMode((m) => (m === "aadhaar" ? "birth_certificate" : "aadhaar"))
+                    }
+                    className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    {studentIdProofMode === "aadhaar" ? "आधार नहीं? Birth Cert." : "Aadhaar डालें"}
+                  </button>
+                </div>
+                {studentIdProofMode === "aadhaar" ? (
+                  <input
+                    type="text"
+                    maxLength={14}
+                    value={aadhaarNo}
+                    onChange={(e) => setAadhaarNo(e.target.value.replace(/[^\d\s]/g, ""))}
+                    placeholder="12-digit UIDAI"
+                    className="w-full px-3 py-2 rounded-xl border border-blue-200 dark:border-blue-900 bg-white dark:bg-slate-900 text-xs font-mono font-bold text-slate-800 dark:text-white"
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    maxLength={32}
+                    value={birthCertificateNo}
+                    onChange={(e) => setBirthCertificateNo(toUpperFormText(e.target.value))}
+                    placeholder="Birth Cert. Reg. No."
+                    className="w-full px-3 py-2 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 text-xs font-mono font-bold uppercase text-slate-800 dark:text-white"
+                  />
+                )}
               </div>
 
               <div>
@@ -2502,7 +2527,7 @@ export const DirectAdmissionModal: React.FC<Props> = ({
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="text-[11px] font-bold text-slate-500 block mb-1">Category (वर्ग)</label>
                     <select
@@ -2527,6 +2552,20 @@ export const DirectAdmissionModal: React.FC<Props> = ({
                       onChange={(e) => setAadhaarNo(e.target.value.replace(/[^\d\s]/g, ""))}
                       placeholder="XXXX XXXX XXXX"
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono text-slate-800 dark:text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 block mb-1">
+                      Birth Certificate No. (आधार न होने पर)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={32}
+                      value={birthCertificateNo}
+                      onChange={(e) => setBirthCertificateNo(toUpperFormText(e.target.value))}
+                      placeholder="जन्म प्रमाण पत्र सं."
+                      className="w-full px-3 py-2 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs font-mono uppercase text-slate-800 dark:text-white"
                     />
                   </div>
                 </div>
@@ -3488,22 +3527,6 @@ export const DirectAdmissionModal: React.FC<Props> = ({
                             ? "Total Disc/Maaf (₹)"
                             : "Discount (₹)"}
                         </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const targetGross = batchQueue.length > 0 && batchDiscountMode === "one_time_total" ? batchGrossSum : grossTotal;
-                            const fivePct = Math.round((targetGross * 5) / 100);
-                            if (batchQueue.length > 0 && batchDiscountMode === "one_time_total") {
-                              setBatchTotalDiscount(fivePct);
-                            } else {
-                              setConcession(Math.max(0, fivePct - headWaiverSum));
-                            }
-                            setPaidManuallyEdited(false);
-                          }}
-                          className="px-1.5 py-0.5 rounded bg-emerald-100 hover:bg-emerald-200 text-emerald-800 text-[9px] font-black cursor-pointer"
-                        >
-                          {DISPLAY_DISCOUNT_LABEL}
-                        </button>
                       </div>
                       <input
                         type="number"

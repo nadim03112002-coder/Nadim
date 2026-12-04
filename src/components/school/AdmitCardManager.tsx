@@ -2143,6 +2143,7 @@ export const AdmitCardManager: React.FC<Props> = ({
           schoolId={school.id}
           classes={classes}
           defaultClassId={selectedClassId}
+          activeSession={activeSession}
           onClose={() => setShowAddStudentModal(false)}
           onStudentAdded={(newStu) => {
             setStudentList(prev => [newStu, ...prev]);

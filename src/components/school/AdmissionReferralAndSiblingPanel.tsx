@@ -191,9 +191,9 @@ export const AdmissionReferralAndSiblingPanel: React.FC<Props> = ({
           <div className="space-y-2.5 pt-1 border-t border-amber-200/70 dark:border-amber-800/50">
             <div>
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                <span>Select Family / Sibling Discount:</span>
+                <span>Family / Sibling Discount (केवल Monthly Fee पर):</span>
                 <span className="tabular-nums text-slate-500">
-                  Eligible Fee: ₹{eligibleAdmissionGrossExclBus.toLocaleString("en-IN")}
+                  Monthly Base: ₹{baseMonthlyTuition.toLocaleString("en-IN")}/माह
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -210,7 +210,7 @@ export const AdmissionReferralAndSiblingPanel: React.FC<Props> = ({
                           : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-amber-400"
                       }`}
                     >
-                      {pct}% OFF
+                      {pct}% OFF (Monthly)
                     </button>
                   );
                 })}
@@ -222,6 +222,9 @@ export const AdmissionReferralAndSiblingPanel: React.FC<Props> = ({
                   Clear
                 </button>
               </div>
+              <p className="text-[10px] text-amber-800/80 dark:text-amber-300/80 mt-1">
+                नोट: 5% छूट केवल मासिक फीस (Monthly Fee) पर लागू होगी, Admission Fee पर नहीं।
+              </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">

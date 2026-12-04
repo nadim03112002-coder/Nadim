@@ -118,6 +118,7 @@ export async function renderHtmlToCanvasSafe(
         width: ${widthPx}px !important;
         min-width: ${widthPx}px !important;
         max-width: ${widthPx}px !important;
+        overflow-x: hidden !important;
         background-color: ${bgColor};
         color: #0f172a;
         font-family: Arial, Helvetica, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans Devanagari", sans-serif;
@@ -127,30 +128,33 @@ export async function renderHtmlToCanvasSafe(
       }
     </style>
   </head>
-  <body style="background-color: ${bgColor}; margin: 0; padding: 0; width: ${widthPx}px;">
+  <body style="background-color: ${bgColor}; margin: 0; padding: 0; width: ${widthPx}px; overflow-x: hidden;">
     ${htmlContent}
   </body>
 </html>`);
     iframeDoc.close();
 
-    // Ensure all images in iframe have CORS anonymous flag and wait for load (with timeout)
+    // Ensure all images in iframe have CORS anonymous flag and wait for load (with compact timeout)
     const images = Array.from(iframeDoc.querySelectorAll("img"));
-    const imgPromises = images.map((img) => {
-      img.setAttribute("crossorigin", "anonymous");
-      if (img.complete) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        const done = () => resolve();
-        img.addEventListener("load", done, { once: true });
-        img.addEventListener("error", done, { once: true });
-        setTimeout(done, 1500);
+    const allImgsReady = images.every((img) => img.complete);
+    if (!allImgsReady) {
+      const imgPromises = images.map((img) => {
+        img.setAttribute("crossorigin", "anonymous");
+        if (img.complete) return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          const done = () => resolve();
+          img.addEventListener("load", done, { once: true });
+          img.addEventListener("error", done, { once: true });
+          setTimeout(done, 800);
+        });
       });
-    });
-
-    await Promise.all([
-      Promise.all(imgPromises),
-      (iframeDoc as any).fonts?.ready?.catch?.(() => {}) || Promise.resolve(),
-      new Promise<void>((resolve) => setTimeout(resolve, 140)),
-    ]);
+      await Promise.all([
+        Promise.all(imgPromises),
+        (iframeDoc as any).fonts?.ready?.catch?.(() => {}) || Promise.resolve(),
+      ]);
+    } else {
+      await ((iframeDoc as any).fonts?.ready?.catch?.(() => {}) || Promise.resolve());
+    }
 
     const targetNode = options.selector
       ? ((iframeDoc.querySelector(options.selector) as HTMLElement) || iframeDoc.body)
@@ -179,6 +183,8 @@ export async function renderHtmlToCanvasSafe(
       y: 0,
       scrollX: 0,
       scrollY: 0,
+      width: widthPx,
+      height: measuredHeight,
       windowWidth: widthPx,
       windowHeight: measuredHeight + 16,
       onclone: (clonedDoc) => {

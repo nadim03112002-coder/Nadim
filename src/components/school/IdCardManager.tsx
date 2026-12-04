@@ -1,7 +1,7 @@
 // @ts-nocheck
 import React, { useState, useRef, useEffect } from "react";
 import QRCode from "react-qr-code";
-import type { School, SchoolClass, SchoolStudent, StaffEmployee, SchoolTeacher } from "../../school-types";
+import type { School, SchoolClass, SchoolSession, SchoolStudent, StaffEmployee, SchoolTeacher } from "../../school-types";
 import { schoolPrintFieldEnabled, resolveSchoolSignatory } from "../../school-types";
 import {
   CreditCard, Printer, Download, Eye, ChevronLeft, User, Phone, MapPin,
@@ -29,6 +29,7 @@ interface Props {
   students: SchoolStudent[];
   staff: StaffEmployee[];
   teachers?: SchoolTeacher[];
+  activeSession?: SchoolSession | null;
   initialTab?: "students" | "staff";
   onBack: () => void;
 }
@@ -41,6 +42,7 @@ export const IdCardManager: React.FC<Props> = ({
   students: initialStudents = [],
   staff = [],
   teachers = [],
+  activeSession,
   initialTab = "students",
   onBack,
 }) => {
@@ -2230,6 +2232,7 @@ export const IdCardManager: React.FC<Props> = ({
           schoolId={school.id}
           classes={classes}
           defaultClassId={selectedClassId === "all" ? classes[0]?.id : selectedClassId}
+          activeSession={activeSession}
           onClose={() => setShowAddStudentModal(false)}
           onStudentAdded={(newStu) => {
             setStudents(prev => [newStu, ...prev]);

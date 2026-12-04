@@ -274,6 +274,19 @@ export async function fetchAllSchoolsFromSupabase(): Promise<any[] | null> {
   return rows.map((r) => ({ ...(r?.data || {}), id: r?.data?.id || r?.id }));
 }
 
+export async function getSchoolFromSupabase(schoolId: string): Promise<any | null> {
+  if (!schoolId) return null;
+  const cleanId = String(schoolId).trim();
+  const res = await sbRestFetch(
+    `schools?id=eq.${encodeURIComponent(cleanId)}&select=id,code,name,data&limit=1`,
+    { method: "GET" }
+  );
+  if (!res?.ok) return null;
+  const rows = (await res.json().catch(() => null)) as any[];
+  if (!Array.isArray(rows) || !rows[0]) return null;
+  return { ...(rows[0].data || {}), id: rows[0]?.data?.id || rows[0].id || cleanId };
+}
+
 export async function upsertSchoolInSupabase(schoolId: string, data: Record<string, any>): Promise<boolean> {
   if (!schoolId) return false;
   const cleanId = String(schoolId).trim();
@@ -292,6 +305,13 @@ export async function upsertSchoolInSupabase(schoolId: string, data: Record<stri
     }),
   });
   return Boolean(res?.ok);
+}
+
+export async function patchSchoolInSupabase(schoolId: string, patch: Record<string, any>): Promise<boolean> {
+  if (!schoolId) return false;
+  const cleanId = String(schoolId).trim();
+  const existing = (await getSchoolFromSupabase(cleanId)) || {};
+  return upsertSchoolInSupabase(cleanId, { ...existing, ...patch, id: cleanId });
 }
 
 // ── WEBPUSH SUBSCRIPTIONS & DUES ─────────────────────────────────────────────
@@ -432,6 +452,47 @@ export async function patchKvDocInSupabase(
 ): Promise<boolean> {
   const existing = (await getKvDocFromSupabase<Record<string, any>>(docPath)) || {};
   return upsertKvDocInSupabase(docPath, { ...existing, ...patch }, explicitSchoolId);
+}
+
+export async function queryKvCollectionFromSupabase<T = Record<string, any>>(
+  collectionPath: string,
+  options?: { schoolId?: string; limit?: number },
+  timeoutMs = 5000
+): Promise<Array<{ id: string; data: T }> | null> {
+  const cleanCol = String(collectionPath || "")
+    .split("/")
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .join("/");
+  if (!cleanCol) return [];
+  const lim = options?.limit && options.limit > 0 ? Math.min(options.limit, 5000) : 2000;
+  const schoolFilter = options?.schoolId ? `&school_id=eq.${encodeURIComponent(String(options.schoolId).trim())}` : "";
+  const res = await sbRestFetch(
+    `kv_documents?collection_path=eq.${encodeURIComponent(cleanCol)}${schoolFilter}&select=doc_id,data&order=updated_at.desc&limit=${lim}`,
+    { method: "GET" },
+    timeoutMs
+  );
+  if (!res?.ok) return null;
+  const rows = (await res.json().catch(() => null)) as any[];
+  if (!Array.isArray(rows)) return null;
+  return rows.map((row) => ({
+    id: String(row?.doc_id || row?.data?.id || "").trim(),
+    data: (row?.data || {}) as T,
+  }));
+}
+
+export async function deleteKvDocFromSupabase(
+  docPath: string,
+  timeoutMs = 4500
+): Promise<boolean> {
+  const { path } = normalizeServerDocPath(docPath);
+  if (!path) return false;
+  const res = await sbRestFetch(
+    `kv_documents?path=eq.${encodeURIComponent(path)}`,
+    { method: "DELETE" },
+    timeoutMs
+  );
+  return Boolean(res?.ok);
 }
 
 export async function deleteKvCollectionFromSupabase(

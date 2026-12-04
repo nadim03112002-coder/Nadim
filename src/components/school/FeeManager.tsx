@@ -1027,18 +1027,27 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     );
     setCustomMonthlyAmount(String(baseMonthly));
 
+    const isAdmRecord =
+      fee.feeType === "admission" ||
+      fee.receiptCategory === "admission" ||
+      String(fee.receiptNo || "").toUpperCase().startsWith("ADM-");
     const todayDateStr = fee.paidDate ? fee.paidDate.slice(0, 10) : new Date().toISOString().slice(0, 10);
     setCustomPaymentDate(todayDateStr);
 
     // Parse day cleanly without timezone shifts (e.g. 2026-11-09 -> 9)
+    // Early-payment 5% slab applies STRICTLY to monthly tuition fee, NEVER to Admission Fee!
     const dayParts = todayDateStr.split("-");
     const paymentDay = dayParts.length >= 3 ? parseInt(dayParts[2], 10) : new Date().getDate();
-    const slabMatch = resolveSlabForDay(feeDiscountSlabs, paymentDay, baseMonthly);
-    const earlyDisc = fee.paid ? Number(fee.earlyDiscount || 0) : slabMatch.discountAmount;
-    const pctDisc = Number(student?.siblingDiscountPct || 0) > 0
+    const slabMatch = isAdmRecord
+      ? { matchedSlab: null, discountAmount: 0, label: "" }
+      : resolveSlabForDay(feeDiscountSlabs, paymentDay, baseMonthly);
+    const earlyDisc = isAdmRecord ? 0 : (fee.paid ? Number(fee.earlyDiscount || 0) : slabMatch.discountAmount);
+    const pctDisc = !isAdmRecord && Number(student?.siblingDiscountPct || 0) > 0
       ? Math.round((baseMonthly * Number(student?.siblingDiscountPct)) / 100)
       : 0;
-    const permanentDisc = student?.isFreeEducation
+    const permanentDisc = isAdmRecord
+      ? 0
+      : student?.isFreeEducation
       ? baseMonthly
       : Math.max(Number(student?.siblingDiscountAmount || 0), pctDisc);
     const baseConcession = Number(fee.concession ?? permanentDisc);
@@ -1383,7 +1392,13 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     const struct = targetClass?.feeStructure;
     const student = students.find(s => s.id === fee.studentId);
 
-    const monthlyAmount = Number(customMonthlyAmount) || Number(struct?.tuitionFee || 2000);
+    const isAdmRecord =
+      fee.feeType === "admission" ||
+      fee.receiptCategory === "admission" ||
+      String(fee.receiptNo || "").toUpperCase().startsWith("ADM-");
+    const monthlyAmount = customMonthlyAmount.trim() !== ""
+      ? Math.max(0, Number(customMonthlyAmount) || 0)
+      : Number(struct?.tuitionFee || 2000);
     const admAmount = customIncludeAdmissionFee ? Number(struct?.admissionFee ?? 65000) : 0;
     const cauAmount = customIncludeCautionMoney ? Number(struct?.cautionMoney ?? 60000) : 0;
     const annAmount = customIncludeAnnualCharges ? Number(struct?.annualCharges ?? 23320) : 0;
@@ -1391,12 +1406,14 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     const busAmount = customIncludeBusFee ? busRate : 0;
     const arrearsAmount = Number(fee.arrearsAmount || 0);
 
-    // Calculate date-limited discount based on configured discount slabs & selected payment date
+    // Calculate date-limited discount strictly on monthly tuition fee — NEVER on Admission Fee
     const dateStr = customPaymentDate || new Date().toISOString().slice(0, 10);
     const dayParts = dateStr.split("-");
     const paymentDay = dayParts.length >= 3 ? parseInt(dayParts[2], 10) : new Date().getDate();
-    const slabResolution = resolveSlabForDay(feeDiscountSlabs, paymentDay, monthlyAmount);
-    const earlyDiscount = canGiveDiscount ? slabResolution.discountAmount : 0;
+    const slabResolution = isAdmRecord
+      ? { matchedSlab: null, discountAmount: 0, label: "" }
+      : resolveSlabForDay(feeDiscountSlabs, paymentDay, monthlyAmount);
+    const earlyDiscount = canGiveDiscount && !isAdmRecord ? slabResolution.discountAmount : 0;
 
     const termExtraItems = Array.isArray(fee.appliedTermFees) ? fee.appliedTermFees : [];
     const termExtraAmount =
@@ -2873,7 +2890,15 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
   const modalStudent = collectingFee ? students.find(s => s.id === collectingFee.studentId) : null;
   const modalTargetClass = collectingFee ? rawClasses.find(c => c.id === collectingFee.classId) : null;
   const modalStruct = modalTargetClass?.feeStructure;
-  const modalMonthly = Number(customMonthlyAmount) || Number(modalStruct?.tuitionFee || 2000);
+  const isCollectingAdmissionFee = Boolean(
+    collectingFee &&
+      (collectingFee.feeType === "admission" ||
+        collectingFee.receiptCategory === "admission" ||
+        String(collectingFee.receiptNo || "").toUpperCase().startsWith("ADM-"))
+  );
+  const modalMonthly = customMonthlyAmount.trim() !== ""
+    ? Math.max(0, Number(customMonthlyAmount) || 0)
+    : Number(modalStruct?.tuitionFee || 2000);
   const modalAdm = customIncludeAdmissionFee ? Number(modalStruct?.admissionFee ?? 65000) : 0;
   const modalCau = customIncludeCautionMoney ? Number(modalStruct?.cautionMoney ?? 60000) : 0;
   const modalAnn = customIncludeAnnualCharges ? Number(modalStruct?.annualCharges ?? 23320) : 0;
@@ -2881,16 +2906,20 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
   const modalBus = customIncludeBusFee ? studentBusFee : 0;
   const modalArrears = Number(collectingFee?.arrearsAmount || 0);
 
-  // Dynamic date-limited discount calculation based on selected payment date & school slabs:
+  // Dynamic date-limited discount applies STRICTLY to monthly tuition fee — NEVER to Admission Fee:
   const dayParts = (customPaymentDate || "").split("-");
   const modalPaymentDay = dayParts.length >= 3 ? parseInt(dayParts[2], 10) : new Date().getDate();
-  const modalSlabMatch = resolveSlabForDay(feeDiscountSlabs, modalPaymentDay, modalMonthly);
-  const isEarlyBirdEligible = Boolean(modalSlabMatch.matchedSlab && modalSlabMatch.discountAmount > 0);
-  const modalEarlyDiscount = modalSlabMatch.discountAmount;
+  const modalSlabMatch = isCollectingAdmissionFee
+    ? { matchedSlab: null, discountAmount: 0, label: "" }
+    : resolveSlabForDay(feeDiscountSlabs, modalPaymentDay, modalMonthly);
+  const isEarlyBirdEligible = !isCollectingAdmissionFee && Boolean(modalSlabMatch.matchedSlab && modalSlabMatch.discountAmount > 0);
+  const modalEarlyDiscount = isCollectingAdmissionFee ? 0 : modalSlabMatch.discountAmount;
 
   const modalConcession = Number(customConcession) || 0;
-  // For unpaid fees, evaluate dynamically by payment date; retain stored discount only if already paid
-  const effectiveEarlyDiscount = collectingFee?.paid
+  // For unpaid fees, evaluate dynamically by payment date; retain stored discount only if already paid (never on admission fee)
+  const effectiveEarlyDiscount = isCollectingAdmissionFee
+    ? 0
+    : collectingFee?.paid
     ? Number(collectingFee.earlyDiscount || 0)
     : modalEarlyDiscount;
   const modalSlabValueText = modalSlabMatch.matchedSlab
@@ -4944,7 +4973,14 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
               </div>
 
               {/* Date-Limited Offer Rule Callout Card */}
-              {effectiveEarlyDiscount > 0 ? (
+              {isCollectingAdmissionFee ? (
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold">
+                    ℹ️ Admission Fee पर मासिक 5% अर्ली-पेमेंट छूट लागू नहीं होती — पूरा प्रवेश शुल्क देय है।
+                  </span>
+                  <span className="text-xs font-black shrink-0">कुल देय: ₹{modalTotalBill}</span>
+                </div>
+              ) : effectiveEarlyDiscount > 0 ? (
                 <div className="p-3 rounded-xl bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-100/70 dark:from-emerald-950/40 dark:to-teal-950/30 border border-emerald-300 dark:border-emerald-700/60 text-xs shadow-sm space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 font-black text-emerald-900 dark:text-emerald-200">
@@ -4972,7 +5008,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                     </div>
                   </div>
                   <p className="text-[10px] text-emerald-800 dark:text-emerald-300 font-medium">
-                    ⚡ <strong>नियम:</strong> समय-सीमा छूट केवल चालू माह की फीस (₹{modalMonthly} - ₹{effectiveEarlyDiscount} = ₹{currentMonthTuitionAfterDiscount}) पर लागू है (तय तिथि के बाद पूरा शुल्क देय होगा)। पुराना बकाया (₹{modalArrears}) पूरा देय है।
+                    ⚡ <strong>नियम:</strong> समय-सीमा छूट केवल चालू माह की मासिक ट्यूशन फीस (₹{modalMonthly} - ₹{effectiveEarlyDiscount} = ₹{currentMonthTuitionAfterDiscount}) पर लागू है (Admission Fee या पुराने बकाये ₹{modalArrears} पर लागू नहीं)।
                   </p>
                   {modalSlabsSummary && (
                     <p className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold">
@@ -5505,16 +5541,18 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                     <div>
                       <div className="flex items-center justify-between gap-1 mb-1">
                         <label className="block font-bold text-slate-700 dark:text-slate-300">Concession / Discount (₹):</label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const fivePct = Math.round(((Number(customMonthlyAmount) || 0) * 5) / 100);
-                            setCustomConcession(String(fivePct));
-                          }}
-                          className="px-1.5 py-0.5 rounded bg-emerald-100 hover:bg-emerald-200 text-emerald-800 text-[9px] font-black cursor-pointer"
-                        >
-                          {DISPLAY_DISCOUNT_LABEL}
-                        </button>
+                        {!isCollectingAdmissionFee && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const fivePct = Math.round(((Number(customMonthlyAmount) || 0) * 5) / 100);
+                              setCustomConcession(String(fivePct));
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-emerald-100 hover:bg-emerald-200 text-emerald-800 text-[9px] font-black cursor-pointer"
+                          >
+                            {DISPLAY_DISCOUNT_LABEL}
+                          </button>
+                        )}
                       </div>
                       <input
                         type="number"
@@ -5565,7 +5603,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                   <div>
                     <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
                       Payment Date{" "}
-                      {feeDiscountSlabs.length > 0 && (
+                      {!isCollectingAdmissionFee && feeDiscountSlabs.length > 0 && (
                         isEarlyBirdEligible ? (
                           <span className="text-emerald-600 font-bold">({modalSlabMatch.label} लागू)</span>
                         ) : (
@@ -5580,6 +5618,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                       onChange={e => {
                         const newDt = e.target.value;
                         setCustomPaymentDate(newDt);
+                        if (isCollectingAdmissionFee) return;
                         const parts = newDt.split("-");
                         const d = parts.length >= 3 ? parseInt(parts[2], 10) : new Date(newDt).getDate();
                         const matched = resolveSlabForDay(feeDiscountSlabs, d, modalMonthly);
@@ -5886,13 +5925,6 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                     <div>
                       <div className="flex items-center justify-between gap-1 mb-1">
                         <label className="block text-[10px] font-bold text-slate-500">Discount (छूट ₹)</label>
-                        <button
-                          type="button"
-                          onClick={() => setAdmConcession(Math.round((admGross * 5) / 100))}
-                          className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black cursor-pointer"
-                        >
-                          {DISPLAY_DISCOUNT_LABEL}
-                        </button>
                       </div>
                       <input
                         type="number"

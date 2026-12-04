@@ -273,9 +273,6 @@ export function buildCleanStandalonePrintDocument(input: PrintDocumentPayload): 
     <meta name="viewport" content="width=${isLandscape ? "1160" : "830"}, initial-scale=1.0" />
     <meta name="robots" content="noindex, nofollow" />
     <title>${escapeHtmlAttr(safeTitle)}</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;600;700;800&display=swap" rel="stylesheet" />
     <style>
       ${safeCss}
       * {
@@ -415,20 +412,24 @@ export function buildCleanStandalonePrintDocument(input: PrintDocumentPayload): 
         function runAutoPrint() {
           if (printedOnce) return;
           printedOnce = true;
-          setTimeout(function() {
-            try { window.focus(); window.print(); } catch (e) {}
-          }, 260);
+          try { window.focus(); window.print(); } catch (e) {}
         }
-        if (document.readyState === "complete") {
-          Promise.all([
-            document.fonts && document.fonts.ready ? document.fonts.ready.catch(function(){}) : Promise.resolve(),
-          ]).then(runAutoPrint);
-          setTimeout(runAutoPrint, 650);
+        var pendingImgs = Array.prototype.slice.call(document.images || []).filter(function(img) {
+          return !img.complete;
+        });
+        if (pendingImgs.length === 0) {
+          setTimeout(runAutoPrint, 60);
         } else {
-          window.addEventListener("load", function() {
-            setTimeout(runAutoPrint, 280);
+          var remaining = pendingImgs.length;
+          var doneImg = function() {
+            remaining--;
+            if (remaining <= 0) runAutoPrint();
+          };
+          pendingImgs.forEach(function(img) {
+            img.addEventListener("load", doneImg, { once: true });
+            img.addEventListener("error", doneImg, { once: true });
           });
-          setTimeout(runAutoPrint, 1200);
+          setTimeout(runAutoPrint, 380);
         }
         `
             : ""
@@ -500,9 +501,17 @@ export async function storePrintDocument(payload: PrintDocumentPayload): Promise
 
   memoryPrintDocs.set(id, doc);
   if (doc.html.length <= 1_800_000) {
-    await upsertKvDocInSupabase(`print_docs/${id}`, doc as unknown as Record<string, any>, undefined, 3500).catch(
-      () => false
-    );
+    const syncSave = upsertKvDocInSupabase(
+      `print_docs/${id}`,
+      doc as unknown as Record<string, any>,
+      undefined,
+      1500
+    ).catch(() => false);
+    if (process.env.VERCEL || process.env.VERCEL_ENV) {
+      await Promise.race([syncSave, new Promise((r) => setTimeout(r, 900))]);
+    } else {
+      void syncSave;
+    }
   }
   return { id, doc };
 }

@@ -1,3 +1,4 @@
+import localforage from 'localforage';
 import {
   collection as fsCollection,
   doc as fsDoc,
@@ -13,6 +14,14 @@ import {
   writeBatch as fsWriteBatch,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { authFetch, getFirebaseIdToken } from '../utils/authFetch';
+import {
+  applyPendingBridgeCollectionOverlay,
+  classifySchoolPath,
+  enqueueOfflineSyncItem,
+  getPendingBridgeDocOverlay,
+  isNetworkOfflineImmediate,
+} from './offlineSyncService';
 import {
   isSupabaseSchemaReady,
   sbBatchDeleteDocuments,
@@ -89,11 +98,291 @@ const cleanPath = (raw: string): string =>
     .filter(Boolean)
     .join('/');
 
-const EMPTY_CHECK_TTL_MS = 8 * 60 * 1000;
+const EMPTY_CHECK_TTL_MS = 2 * 60 * 1000;
 const checkedEmptyCollections = new Map<string, number>();
 const checkedEmptyDocs = new Map<string, number>();
 const migratedCollectionsMem = new Set<string>();
 const inflightColMigrations = new Map<string, Promise<void>>();
+const recentlyDeletedPaths = new Map<string, number>();
+const RECENT_DELETE_TTL_MS = 30 * 60 * 1000;
+
+// ── PERSISTENT OFFLINE-FIRST LOCAL MIRROR FOR ALL SCHOOL ERP DOCS & COLLECTIONS ──
+const bridgeOfflineDb = localforage.createInstance({
+  name: 'nst_bridge_offline_v1',
+  storeName: 'documents',
+  description: 'Offline-first local mirror for all School ERP collections and documents',
+});
+const bridgeDocMem = new Map<string, any>();
+const bridgeColMem = new Map<string, Array<{ id: string; data: any }>>();
+const localBridgeListeners = new Map<string, Set<() => void>>();
+
+const notifyLocalBridgeListeners = (rawPath: string) => {
+  const clean = cleanPath(rawPath);
+  if (!clean) return;
+  const parts = clean.split('/');
+  const parentCol = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+  const targets = [clean, parentCol].filter(Boolean);
+  for (const key of targets) {
+    const set = localBridgeListeners.get(key);
+    if (set) {
+      set.forEach((cb) => {
+        try { cb(); } catch {}
+      });
+    }
+  }
+};
+
+const saveBridgeDocLocal = (rawPath: string, data: Record<string, any>, merge = true) => {
+  const clean = cleanPath(rawPath);
+  if (!clean || !data || typeof data !== 'object') return;
+  const parts = clean.split('/');
+  const docId = parts[parts.length - 1] || '';
+  const parentCol = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+
+  const prev = bridgeDocMem.get(clean);
+  const next = merge && prev && typeof prev === 'object' ? { ...prev, ...data } : { ...data };
+  bridgeDocMem.set(clean, next);
+  void bridgeOfflineDb.setItem(`doc:${clean}`, next).catch(() => {});
+
+  if (parentCol && docId) {
+    const existingList = bridgeColMem.get(parentCol);
+    if (Array.isArray(existingList)) {
+      const idx = existingList.findIndex((r) => r.id === docId);
+      const nextList =
+        idx >= 0
+          ? existingList.map((r, i) => (i === idx ? { id: docId, data: merge ? { ...r.data, ...data } : next } : r))
+          : [{ id: docId, data: next }, ...existingList];
+      bridgeColMem.set(parentCol, nextList);
+      void bridgeOfflineDb.setItem(`col:${parentCol}`, nextList).catch(() => {});
+    } else {
+      void bridgeOfflineDb
+        .getItem<Array<{ id: string; data: any }>>(`col:${parentCol}`)
+        .then((stored) => {
+          const list = Array.isArray(stored) ? stored : [];
+          const idx = list.findIndex((r) => r.id === docId);
+          const nextList =
+            idx >= 0
+              ? list.map((r, i) => (i === idx ? { id: docId, data: merge ? { ...r.data, ...data } : next } : r))
+              : [{ id: docId, data: next }, ...list];
+          bridgeColMem.set(parentCol, nextList);
+          void bridgeOfflineDb.setItem(`col:${parentCol}`, nextList).catch(() => {});
+        })
+        .catch(() => {});
+    }
+  }
+};
+
+const deleteBridgeDocLocal = (rawPath: string) => {
+  const clean = cleanPath(rawPath);
+  if (!clean) return;
+  const parts = clean.split('/');
+  const docId = parts[parts.length - 1] || '';
+  const parentCol = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+
+  bridgeDocMem.delete(clean);
+  void bridgeOfflineDb.removeItem(`doc:${clean}`).catch(() => {});
+
+  if (parentCol && docId) {
+    const existingList = bridgeColMem.get(parentCol);
+    if (Array.isArray(existingList)) {
+      const nextList = existingList.filter((r) => r.id !== docId);
+      bridgeColMem.set(parentCol, nextList);
+      void bridgeOfflineDb.setItem(`col:${parentCol}`, nextList).catch(() => {});
+    } else {
+      void bridgeOfflineDb
+        .getItem<Array<{ id: string; data: any }>>(`col:${parentCol}`)
+        .then((stored) => {
+          if (!Array.isArray(stored)) return;
+          const nextList = stored.filter((r) => r.id !== docId);
+          bridgeColMem.set(parentCol, nextList);
+          void bridgeOfflineDb.setItem(`col:${parentCol}`, nextList).catch(() => {});
+        })
+        .catch(() => {});
+    }
+  }
+};
+
+const saveBridgeColLocal = (rawColPath: string, rows: Array<{ id: string; data: any }>) => {
+  const clean = cleanPath(rawColPath);
+  if (!clean || !Array.isArray(rows)) return;
+  bridgeColMem.set(clean, rows);
+  for (const r of rows) {
+    if (r?.id && r.data && typeof r.data === 'object') {
+      bridgeDocMem.set(`${clean}/${r.id}`, r.data);
+    }
+  }
+  void bridgeOfflineDb.setItem(`col:${clean}`, rows).catch(() => {});
+};
+
+const loadBridgeDocLocal = async (rawPath: string): Promise<any | null> => {
+  const clean = cleanPath(rawPath);
+  if (!clean) return null;
+  if (bridgeDocMem.has(clean)) return bridgeDocMem.get(clean);
+  try {
+    const stored = await bridgeOfflineDb.getItem<any>(`doc:${clean}`);
+    if (stored && typeof stored === 'object') {
+      bridgeDocMem.set(clean, stored);
+      return stored;
+    }
+  } catch {}
+  // Fallback: check parent collection cache
+  const parts = clean.split('/');
+  if (parts.length > 1) {
+    const docId = parts[parts.length - 1];
+    const parentCol = parts.slice(0, -1).join('/');
+    const colRows = await loadBridgeColLocal(parentCol);
+    const match = colRows.find((r) => r.id === docId);
+    if (match?.data) {
+      bridgeDocMem.set(clean, match.data);
+      return match.data;
+    }
+  }
+  return null;
+};
+
+const loadBridgeColLocal = async (rawColPath: string): Promise<Array<{ id: string; data: any }>> => {
+  const clean = cleanPath(rawColPath);
+  if (!clean) return [];
+  if (bridgeColMem.has(clean)) return bridgeColMem.get(clean) || [];
+  try {
+    const stored = await bridgeOfflineDb.getItem<Array<{ id: string; data: any }>>(`col:${clean}`);
+    if (Array.isArray(stored)) {
+      bridgeColMem.set(clean, stored);
+      return stored;
+    }
+  } catch {}
+  return [];
+};
+
+const isPermanentCloudError = (err: any): boolean => {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || err || '').toLowerCase();
+  return (
+    code.includes('permission-denied') ||
+    code.includes('invalid-argument') ||
+    msg.includes('permission_denied') ||
+    msg.includes('missing or insufficient permissions')
+  );
+};
+
+const recordDeletedPath = (rawPath: string) => {
+  const p = cleanPath(rawPath);
+  if (p) recentlyDeletedPaths.set(p, Date.now());
+};
+
+const clearDeletedPath = (rawPath: string) => {
+  const p = cleanPath(rawPath);
+  if (p) recentlyDeletedPaths.delete(p);
+};
+
+const isRecentlyDeletedPath = (rawPath: string): boolean => {
+  const p = cleanPath(rawPath);
+  if (!p) return false;
+  const ts = recentlyDeletedPaths.get(p);
+  if (!ts) return false;
+  if (Date.now() - ts > RECENT_DELETE_TTL_MS) {
+    recentlyDeletedPaths.delete(p);
+    return false;
+  }
+  return true;
+};
+
+const getRowTimestampMs = (row: any): number => {
+  if (!row || typeof row !== 'object') return 0;
+  const raw = row.updatedAt || row.updated_at || row.createdAt || row.created_at || '';
+  const parsed = raw ? Date.parse(String(raw)) : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const pickNewerRecord = (a: any, b: any): any => {
+  if (!a || typeof a !== 'object') return b;
+  if (!b || typeof b !== 'object') return a;
+  const tsA = getRowTimestampMs(a);
+  const tsB = getRowTimestampMs(b);
+  if (tsA > tsB) return { ...b, ...a };
+  if (tsB > tsA) return { ...a, ...b };
+  // Equal or missing timestamps: merge preferring non-empty fields in b
+  return { ...a, ...b };
+};
+
+const withBridgeTimeout = <T>(p: Promise<T>, ms = 2800): Promise<T> =>
+  Promise.race([
+    p,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('bridge timeout')), ms)),
+  ]);
+
+const isSchoolSyncEligiblePath = (p: string): boolean => {
+  const clean = cleanPath(p);
+  if (!clean.startsWith('schools/')) return false;
+  const parts = clean.split('/');
+  return parts.length === 2 || parts.length === 4;
+};
+
+const isSchoolCollectionPath = (p: string): boolean => {
+  const clean = cleanPath(p);
+  if (!clean.startsWith('schools/')) return false;
+  return clean.split('/').length === 3;
+};
+
+export async function serverSchoolKvSync(payload: {
+  op: 'set' | 'merge' | 'delete' | 'batch_set' | 'batch_delete';
+  path?: string;
+  schoolId?: string;
+  data?: Record<string, any>;
+  items?: Array<{ path: string; data?: Record<string, any> } | string>;
+}): Promise<boolean> {
+  try {
+    const token = await getFirebaseIdToken({ allowAnonymous: false });
+    if (!token) return false;
+    const res = await withBridgeTimeout(
+      authFetch(
+        '/api/school/kv-sync',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        { allowAnonymous: false }
+      ),
+      6500
+    );
+    if (!res.ok) return false;
+    const json = await res.json().catch(() => null);
+    return Boolean(json?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function serverSchoolKvQuery(payload: {
+  kind: 'doc' | 'collection';
+  path: string;
+  schoolId?: string;
+  limit?: number;
+}): Promise<{ ok: true; data?: any; rows?: Array<{ id: string; data: any }> } | null> {
+  try {
+    const token = await getFirebaseIdToken({ allowAnonymous: false });
+    if (!token) return null;
+    const res = await withBridgeTimeout(
+      authFetch(
+        '/api/school/kv-query',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        { allowAnonymous: false }
+      ),
+      6500
+    );
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    if (!json?.ok) return null;
+    return json;
+  } catch {
+    return null;
+  }
+}
 
 const getMigrationMetaPath = (colPath: string) =>
   `_migration_meta/${cleanPath(colPath).replace(/\//g, '__')}`;
@@ -138,6 +427,7 @@ function markCollectionBackfilled(colPath: string, count: number) {
 const markPathNonEmpty = (path: string) => {
   const parts = cleanPath(path).split('/');
   checkedEmptyDocs.delete(cleanPath(path));
+  clearDeletedPath(path);
   if (parts.length > 1) {
     checkedEmptyCollections.delete(parts.slice(0, -1).join('/'));
   }
@@ -263,151 +553,331 @@ const makeQuerySnap = <T = any>(rows: Array<{ id: string; data: T }>): SbQuerySn
 
 export async function sbBridgeGetDoc(docRef: SbDocRef): Promise<SbDocSnap> {
   const p = docRef.path;
+  const pendingOverlay = getPendingBridgeDocOverlay(p);
+  if (pendingOverlay.status === 'deleted' || isRecentlyDeletedPath(p)) {
+    return makeDocSnap(docRef.id, null);
+  }
+
+  const applyDocOverlay = (base: any): any => {
+    if (pendingOverlay.status === 'written' && pendingOverlay.data) {
+      return pendingOverlay.merge && base && typeof base === 'object'
+        ? { ...base, ...pendingOverlay.data }
+        : pendingOverlay.data;
+    }
+    return base;
+  };
+
+  // Instant offline read from local mirror + Firestore persistent cache + pending offline writes
+  if (isNetworkOfflineImmediate()) {
+    let localVal = await loadBridgeDocLocal(p);
+    if (!localVal && db) {
+      try {
+        const snap = await withBridgeTimeout(fsGetDoc(fsDoc(db, p)), 600);
+        if (snap.exists()) localVal = snap.data() as Record<string, any>;
+      } catch {}
+    }
+    const finalLocal = applyDocOverlay(localVal);
+    return makeDocSnap(docRef.id, finalLocal ?? null);
+  }
+
   const parts = p.split('/');
   const ready = await isSupabaseSchemaReady();
+  const isSchoolScopedDoc = isSchoolSyncEligiblePath(p);
+
+  const readSupabase = async () => {
+    if (!ready) return null;
+    if (parts.length === 2 && parts[0] === 'schools') return sbGetSchool(parts[1]);
+    if (parts.length === 2 && parts[0] === 'users') return sbGetUser(parts[1]);
+    return sbGetDocument(p);
+  };
+
+  const readFirestore = async () => {
+    if (!db) return null;
+    try {
+      const snap = await withBridgeTimeout(fsGetDoc(fsDoc(db, p)), 2500);
+      return snap.exists() ? (snap.data() as Record<string, any>) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // For school docs, read Supabase + Firestore concurrently (plus authenticated server fallback if both miss)
+  // so stale >2-week-old Supabase docs never shadow newer Firestore updates (e.g. activeSessionId).
+  if (isSchoolScopedDoc) {
+    const [sbVal, fsVal] = await Promise.all([readSupabase(), readFirestore()]);
+    let merged = sbVal && fsVal ? pickNewerRecord(sbVal, fsVal) : sbVal || fsVal || null;
+
+    if (!merged) {
+      const srv = await serverSchoolKvQuery({ kind: 'doc', path: p, schoolId: parts[1] });
+      if (srv?.data) merged = srv.data;
+    }
+
+    if (merged) {
+      saveBridgeDocLocal(p, merged, false);
+      if (ready && fsVal && (!sbVal || getRowTimestampMs(fsVal) > getRowTimestampMs(sbVal))) {
+        if (parts.length === 2 && parts[0] === 'schools') {
+          void sbSaveSchool(parts[1], fsVal, true).then((ok) => {
+            if (!ok) void serverSchoolKvSync({ op: 'merge', path: p, schoolId: parts[1], data: fsVal });
+          });
+        } else {
+          void sbSetDocument(p, fsVal, true).then((ok) => {
+            if (!ok) void serverSchoolKvSync({ op: 'merge', path: p, schoolId: parts[1], data: fsVal });
+          });
+        }
+      }
+      return makeDocSnap(docRef.id, applyDocOverlay(merged));
+    }
+
+    const fallbackLocal = applyDocOverlay(await loadBridgeDocLocal(p));
+    if (fallbackLocal) return makeDocSnap(docRef.id, fallbackLocal);
+    checkedEmptyDocs.set(p, Date.now());
+    return makeDocSnap(docRef.id, null);
+  }
 
   if (ready) {
-    let sbVal: any = null;
-    if (parts.length === 2 && parts[0] === 'schools') {
-      sbVal = await sbGetSchool(parts[1]);
-    } else if (parts.length === 2 && parts[0] === 'users') {
-      sbVal = await sbGetUser(parts[1]);
-    } else {
-      sbVal = await sbGetDocument(p);
-    }
+    const sbVal = await readSupabase();
     if (sbVal !== null) {
-      return makeDocSnap(docRef.id, sbVal);
+      saveBridgeDocLocal(p, sbVal, false);
+      return makeDocSnap(docRef.id, applyDocOverlay(sbVal));
     }
   }
 
   const lastEmpty = checkedEmptyDocs.get(p);
   if (lastEmpty && Date.now() - lastEmpty < EMPTY_CHECK_TTL_MS) {
-    return makeDocSnap(docRef.id, null);
+    const overlayOnly = applyDocOverlay(null);
+    return makeDocSnap(docRef.id, overlayOnly ?? null);
   }
 
-  if (db) {
-    try {
-      const snap = await fsGetDoc(fsDoc(db, p));
-      if (snap.exists()) {
-        const fsData = snap.data() as Record<string, any>;
-        if (ready) {
-          if (parts.length === 2 && parts[0] === 'schools') {
-            void sbSaveSchool(parts[1], fsData, true);
-          } else if (parts.length === 2 && parts[0] === 'users') {
-            void sbSaveUser({ ...fsData, id: parts[1] }, true);
-          } else {
-            void sbSetDocument(p, fsData, true);
-          }
-        }
-        return makeDocSnap(docRef.id, fsData);
+  const fsData = await readFirestore();
+  if (fsData) {
+    saveBridgeDocLocal(p, fsData, false);
+    if (ready) {
+      if (parts.length === 2 && parts[0] === 'users') {
+        void sbSaveUser({ ...fsData, id: parts[1] }, true);
+      } else {
+        void sbSetDocument(p, fsData, true);
       }
-      checkedEmptyDocs.set(p, Date.now());
-    } catch {}
+    }
+    return makeDocSnap(docRef.id, applyDocOverlay(fsData));
   }
 
+  const fallbackLocal = applyDocOverlay(await loadBridgeDocLocal(p));
+  if (fallbackLocal) return makeDocSnap(docRef.id, fallbackLocal);
+
+  checkedEmptyDocs.set(p, Date.now());
   return makeDocSnap(docRef.id, null);
 }
 
 export async function sbBridgeGetDocs(colRef: SbColRef): Promise<SbQuerySnap> {
-  const ready = await isSupabaseSchemaReady();
-
-  if (ready) {
-    let allRows: Array<{ id: string; data: any }> | null = null;
-    if (colRef.path === 'schools') {
-      const list = await sbGetAllSchools();
-      if (Array.isArray(list)) {
-        allRows = list.map((s: any) => ({ id: String(s.id || ''), data: s }));
-      }
-    } else if (colRef.path === 'users') {
-      const list = await sbGetAllUsers(1000);
-      if (Array.isArray(list)) {
-        allRows = list.map((u: any) => ({ id: String(u.id || u.uid || ''), data: u }));
-      }
-    } else {
-      allRows = await sbQueryCollectionWithIds(colRef.path);
-    }
-
-    if (Array.isArray(allRows) && allRows.length > 0) {
-      if (db && !inflightColMigrations.has(colRef.path)) {
-        const snapshotRows = allRows;
-        void hasCollectionBackfilledFromFirestore(colRef.path)
-          .then((alreadyDone) => {
-            if (alreadyDone || inflightColMigrations.has(colRef.path)) return;
-            const migrationTask = (async () => {
-              try {
-                const snap = await fsGetDocs(fsCollection(db, colRef.path));
-                const existingIds = new Set(snapshotRows.map((r) => r.id));
-                const missingRows = snap.docs
-                  .map((docItem) => ({ id: docItem.id, data: docItem.data() as Record<string, any> }))
-                  .filter((r) => r.id && !existingIds.has(r.id));
-                if (missingRows.length > 0) {
-                  if (colRef.path === 'schools') {
-                    missingRows.forEach((r) => void sbSaveSchool(r.id, r.data, true));
-                  } else if (colRef.path === 'users') {
-                    missingRows.forEach((r) => void sbSaveUser({ ...r.data, id: r.id }, true));
-                  } else {
-                    await sbBatchSetDocuments(
-                      missingRows.map((r) => ({ path: `${colRef.path}/${r.id}`, data: r.data }))
-                    );
-                  }
-                }
-                markCollectionBackfilled(colRef.path, snapshotRows.length + missingRows.length);
-              } catch {} finally {
-                inflightColMigrations.delete(colRef.path);
-              }
-            })();
-            inflightColMigrations.set(colRef.path, migrationTask);
-          })
-          .catch(() => {});
-      }
-      return makeQuerySnap(matchesConstraints(allRows, colRef));
-    }
-  }
-
-  // Avoid repeated Firestore queries for collections we already verified are empty
-  const emptyKey = colRef.path;
-  const lastEmpty = checkedEmptyCollections.get(emptyKey);
-  if (lastEmpty && Date.now() - lastEmpty < EMPTY_CHECK_TTL_MS) {
-    return makeQuerySnap([]);
-  }
-
-  if (db) {
-    try {
-      // Read full collection once during legacy migration so Supabase receives all items cleanly
-      const snap = await fsGetDocs(fsCollection(db, colRef.path));
-      const fsRows = snap.docs.map((docItem) => ({ id: docItem.id, data: docItem.data() as Record<string, any> }));
-      if (fsRows.length > 0) {
-        if (ready) {
-          if (colRef.path === 'schools') {
-            fsRows.forEach((r) => void sbSaveSchool(r.id, r.data, true));
-          } else if (colRef.path === 'users') {
-            fsRows.forEach((r) => void sbSaveUser({ ...r.data, id: r.id }, true));
-          } else {
-            void sbBatchSetDocuments(
-              fsRows.map((r) => ({ path: `${colRef.path}/${r.id}`, data: r.data }))
-            );
-          }
-          markCollectionBackfilled(colRef.path, fsRows.length);
-        }
-        return makeQuerySnap(matchesConstraints(fsRows, colRef));
-      }
-      checkedEmptyCollections.set(emptyKey, Date.now());
-    } catch {
-      // Fallback to constrained Firestore query if unfiltered read fails security rules
+  // Instant offline read from local mirror + Firestore offline cache + pending offline writes
+  if (isNetworkOfflineImmediate()) {
+    let localRows = await loadBridgeColLocal(colRef.path);
+    if (localRows.length === 0 && db) {
       try {
-        const snap = await fsGetDocs(toFsColOrQuery(colRef));
-        const fsRows = snap.docs.map((docItem) => ({ id: docItem.id, data: docItem.data() as Record<string, any> }));
-        if (ready && fsRows.length > 0) {
-          void sbBatchSetDocuments(
-            fsRows.map((r) => ({ path: `${colRef.path}/${r.id}`, data: r.data }))
-          );
-        }
-        return makeQuerySnap(fsRows);
+        const snap = await withBridgeTimeout(fsGetDocs(fsCollection(db, colRef.path)), 700);
+        localRows = snap.docs.map((docItem) => ({
+          id: docItem.id,
+          data: docItem.data() as Record<string, any>,
+        }));
       } catch {}
     }
+    const filteredLocal = localRows.filter((r) => !isRecentlyDeletedPath(`${colRef.path}/${r.id}`));
+    const overlaid = applyPendingBridgeCollectionOverlay(colRef.path, filteredLocal);
+    return makeQuerySnap(matchesConstraints(overlaid, colRef));
   }
 
+  const ready = await isSupabaseSchemaReady();
+  const isSchoolCol = isSchoolCollectionPath(colRef.path);
+  const schoolId = isSchoolCol ? colRef.path.split('/')[1] : '';
+
+  const readSupabaseRows = async (): Promise<Array<{ id: string; data: any }> | null> => {
+    if (!ready) return null;
+    if (colRef.path === 'schools') {
+      const list = await sbGetAllSchools();
+      return Array.isArray(list) ? list.map((s: any) => ({ id: String(s.id || ''), data: s })) : null;
+    }
+    if (colRef.path === 'users') {
+      const list = await sbGetAllUsers(1000);
+      return Array.isArray(list)
+        ? list.map((u: any) => ({ id: String(u.id || u.uid || ''), data: u }))
+        : null;
+    }
+    return sbQueryCollectionWithIds(colRef.path);
+  };
+
+  const readFirestoreRows = async (): Promise<Array<{ id: string; data: any }> | null> => {
+    if (!db) return null;
+    try {
+      const snap = await withBridgeTimeout(fsGetDocs(fsCollection(db, colRef.path)), 2800);
+      return snap.docs.map((docItem) => ({
+        id: docItem.id,
+        data: docItem.data() as Record<string, any>,
+      }));
+    } catch {
+      try {
+        const snap = await withBridgeTimeout(fsGetDocs(toFsColOrQuery(colRef)), 2500);
+        return snap.docs.map((docItem) => ({
+          id: docItem.id,
+          data: docItem.data() as Record<string, any>,
+        }));
+      } catch {
+        return null;
+      }
+    }
+  };
+
+  const mergedMap = new Map<string, any>();
+  const mergeRowList = (rows: Array<{ id: string; data: any }> | null) => {
+    if (!Array.isArray(rows)) return;
+    for (const r of rows) {
+      const id = String(r?.id || r?.data?.id || '').trim();
+      if (!id || !r?.data || typeof r.data !== 'object') continue;
+      if (isRecentlyDeletedPath(`${colRef.path}/${id}`)) continue;
+      const existing = mergedMap.get(id);
+      mergedMap.set(id, existing ? pickNewerRecord(existing, r.data) : r.data);
+    }
+  };
+
+  const [sbRows, fsRows] = await Promise.all([readSupabaseRows(), readFirestoreRows()]);
+  mergeRowList(sbRows);
+  mergeRowList(fsRows);
+
+  // For authenticated school collections, if Supabase anon read failed or returned empty (RLS), also query server service-role store
+  if (isSchoolCol && ((sbRows === null && (!fsRows || fsRows.length === 0)) || colRef.path.endsWith('/classes') || colRef.path.endsWith('/sessions'))) {
+    const srv = await serverSchoolKvQuery({
+      kind: 'collection',
+      path: colRef.path,
+      schoolId,
+      limit: colRef.limitCount || 2000,
+    });
+    if (Array.isArray(srv?.rows)) {
+      mergeRowList(srv.rows);
+    }
+  }
+
+  // Heal missing or stale Supabase rows from newer Firestore docs (only mark backfilled if write truly succeeded)
+  if (ready && Array.isArray(fsRows) && fsRows.length > 0) {
+    const sbById = new Map<string, any>((sbRows || []).map((r) => [r.id, r.data]));
+    const toSync = fsRows.filter((r) => {
+      if (!r.id || isRecentlyDeletedPath(`${colRef.path}/${r.id}`)) return false;
+      const existingSb = sbById.get(r.id);
+      if (!existingSb) return true;
+      return getRowTimestampMs(r.data) > getRowTimestampMs(existingSb);
+    });
+
+    if (toSync.length > 0 && !inflightColMigrations.has(colRef.path)) {
+      const task = (async () => {
+        try {
+          let syncedOk = false;
+          if (colRef.path === 'schools') {
+            const results = await Promise.all(toSync.map((r) => sbSaveSchool(r.id, r.data, true)));
+            syncedOk = results.every(Boolean);
+          } else if (colRef.path === 'users') {
+            const results = await Promise.all(toSync.map((r) => sbSaveUser({ ...r.data, id: r.id }, true)));
+            syncedOk = results.every(Boolean);
+          } else {
+            syncedOk = await sbBatchSetDocuments(
+              toSync.map((r) => ({ path: `${colRef.path}/${r.id}`, data: r.data }))
+            );
+            if (!syncedOk && isSchoolCol) {
+              syncedOk = await serverSchoolKvSync({
+                op: 'batch_set',
+                schoolId,
+                items: toSync.map((r) => ({ path: `${colRef.path}/${r.id}`, data: r.data })),
+              });
+            }
+          }
+          if (syncedOk) {
+            markCollectionBackfilled(colRef.path, mergedMap.size);
+          }
+        } catch {} finally {
+          inflightColMigrations.delete(colRef.path);
+        }
+      })();
+      inflightColMigrations.set(colRef.path, task);
+    } else if (toSync.length === 0 && mergedMap.size > 0 && !(await hasCollectionBackfilledFromFirestore(colRef.path))) {
+      // Only mark backfilled when we actually verified against Supabase without failures
+      if (sbRows !== null) {
+        markCollectionBackfilled(colRef.path, mergedMap.size);
+      }
+    }
+  }
+
+  if (mergedMap.size > 0) {
+    const mergedRows = Array.from(mergedMap.entries()).map(([id, data]) => ({ id, data }));
+    saveBridgeColLocal(colRef.path, mergedRows);
+    const overlaid = applyPendingBridgeCollectionOverlay(colRef.path, mergedRows);
+    return makeQuerySnap(matchesConstraints(overlaid, colRef));
+  }
+
+  // If cloud read returned empty because network was flaky, fall back to local mirror + pending offline writes
+  const localFallback = (await loadBridgeColLocal(colRef.path)).filter(
+    (r) => !isRecentlyDeletedPath(`${colRef.path}/${r.id}`)
+  );
+  const overlaidEmpty = applyPendingBridgeCollectionOverlay(colRef.path, localFallback);
+  if (overlaidEmpty.length > 0) {
+    return makeQuerySnap(matchesConstraints(overlaidEmpty, colRef));
+  }
+
+  checkedEmptyCollections.set(colRef.path, Date.now());
   return makeQuerySnap([]);
+}
+
+/**
+ * Direct cloud write used both by sbBridgeSetDoc (when online) and offlineSyncService replay queue.
+ * Throws if ALL cloud targets fail so offlineSyncService keeps the item queued.
+ */
+export async function sbBridgeSetDocDirect(
+  rawPath: string,
+  data: Record<string, any>,
+  opts?: { merge?: boolean }
+): Promise<void> {
+  const p = cleanPath(rawPath);
+  const parts = p.split('/');
+  const merge = opts?.merge !== false;
+  markPathNonEmpty(p);
+
+  const payload =
+    data && typeof data === 'object' && !data.updatedAt
+      ? { ...data, updatedAt: new Date().toISOString() }
+      : data;
+
+  let sbOk = false;
+  if (await isSupabaseSchemaReady()) {
+    if (parts.length === 2 && parts[0] === 'schools') {
+      sbOk = await sbSaveSchool(parts[1], payload, merge);
+    } else if (parts.length === 2 && parts[0] === 'users') {
+      sbOk = await sbSaveUser({ ...payload, id: parts[1] }, merge);
+    } else {
+      sbOk = await sbSetDocument(p, payload, merge);
+    }
+  }
+
+  // If browser anon RLS blocked Supabase write, persist via authenticated server route (writes Supabase service-role + RTDB)
+  let serverOk = false;
+  if (!sbOk && isSchoolSyncEligiblePath(p)) {
+    serverOk = await serverSchoolKvSync({
+      op: merge ? 'merge' : 'set',
+      path: p,
+      schoolId: parts[1],
+      data: payload,
+    });
+  }
+
+  let fsOk = false;
+  let fsErr: any = null;
+  if (db) {
+    try {
+      await withBridgeTimeout(fsSetDoc(fsDoc(db, p), payload, opts ? opts : {}), 3000);
+      fsOk = true;
+    } catch (err) {
+      fsErr = err;
+    }
+  }
+
+  if (!sbOk && !serverOk && !fsOk) {
+    throw fsErr || new Error('Cloud write unavailable while offline');
+  }
 }
 
 export async function sbBridgeSetDoc(
@@ -416,24 +886,48 @@ export async function sbBridgeSetDoc(
   opts?: { merge?: boolean }
 ): Promise<void> {
   const p = docRef.path;
-  const parts = p.split('/');
   const merge = opts?.merge !== false;
   markPathNonEmpty(p);
 
-  if (await isSupabaseSchemaReady()) {
-    let ok = false;
-    if (parts.length === 2 && parts[0] === 'schools') {
-      ok = await sbSaveSchool(parts[1], data, merge);
-    } else if (parts.length === 2 && parts[0] === 'users') {
-      ok = await sbSaveUser({ ...data, id: parts[1] }, merge);
-    } else {
-      ok = await sbSetDocument(p, data, merge);
-    }
-    if (ok) return;
+  const payload =
+    data && typeof data === 'object' && !data.updatedAt
+      ? { ...data, updatedAt: new Date().toISOString() }
+      : data;
+
+  // Always update local offline mirror & notify local subscribers immediately (0ms UI responsiveness)
+  saveBridgeDocLocal(p, payload, merge);
+  notifyLocalBridgeListeners(p);
+
+  const queueOfflineWrite = () => {
+    const meta = classifySchoolPath(p, payload, false);
+    enqueueOfflineSyncItem({
+      coalesceKey: `bridge:${p}`,
+      kind: 'CUSTOM_ACTION',
+      category: meta.category,
+      label: meta.label,
+      schoolId: meta.schoolId,
+      entityCollection: meta.entityCollection,
+      entityId: meta.entityId,
+      customAction: {
+        type: 'BRIDGE_SET_DOC',
+        payload: { path: p, data: payload, merge },
+      },
+    });
+  };
+
+  if (isNetworkOfflineImmediate()) {
+    queueOfflineWrite();
+    return;
   }
 
-  if (db) {
-    await fsSetDoc(fsDoc(db, p), data, opts ? opts : {});
+  try {
+    await sbBridgeSetDocDirect(p, payload, opts);
+  } catch (err) {
+    if (isPermanentCloudError(err)) {
+      throw err;
+    }
+    // Transient network drop or timeout: keep work safely queued for automatic sync
+    queueOfflineWrite();
   }
 }
 
@@ -441,62 +935,208 @@ export async function sbBridgeUpdateDoc(docRef: SbDocRef, patch: Record<string, 
   await sbBridgeSetDoc(docRef, patch, { merge: true });
 }
 
-export async function sbBridgeDeleteDoc(docRef: SbDocRef): Promise<void> {
-  const p = docRef.path;
+export async function sbBridgeDeleteDocDirect(rawPath: string): Promise<void> {
+  const p = cleanPath(rawPath);
   const parts = p.split('/');
+  recordDeletedPath(p);
 
+  let sbOk = false;
   if (await isSupabaseSchemaReady()) {
-    let ok = false;
     if (parts.length === 2 && parts[0] === 'schools') {
-      ok = await sbDeleteSchool(parts[1]);
+      sbOk = await sbDeleteSchool(parts[1]);
     } else if (parts.length === 2 && parts[0] === 'users') {
-      ok = await sbDeleteUser(parts[1]);
+      sbOk = await sbDeleteUser(parts[1]);
     } else {
-      ok = await sbDeleteDocument(p);
+      sbOk = await sbDeleteDocument(p);
     }
-    if (ok) return;
   }
 
+  let serverOk = false;
+  if (!sbOk && isSchoolSyncEligiblePath(p) && parts.length === 4) {
+    serverOk = await serverSchoolKvSync({
+      op: 'delete',
+      path: p,
+      schoolId: parts[1],
+    });
+  }
+
+  let fsOk = false;
+  let fsErr: any = null;
   if (db) {
-    await fsDeleteDoc(fsDoc(db, p));
+    try {
+      await withBridgeTimeout(fsDeleteDoc(fsDoc(db, p)), 3000);
+      fsOk = true;
+    } catch (err) {
+      fsErr = err;
+    }
+  }
+
+  if (!sbOk && !serverOk && !fsOk) {
+    throw fsErr || new Error('Cloud delete unavailable while offline');
+  }
+}
+
+export async function sbBridgeDeleteDoc(docRef: SbDocRef): Promise<void> {
+  const p = docRef.path;
+  recordDeletedPath(p);
+  deleteBridgeDocLocal(p);
+  notifyLocalBridgeListeners(p);
+
+  const queueOfflineDelete = () => {
+    const meta = classifySchoolPath(p, null, true);
+    enqueueOfflineSyncItem({
+      coalesceKey: `bridge:${p}`,
+      kind: 'CUSTOM_ACTION',
+      category: meta.category,
+      label: meta.label,
+      schoolId: meta.schoolId,
+      entityCollection: meta.entityCollection,
+      entityId: meta.entityId,
+      customAction: {
+        type: 'BRIDGE_DELETE_DOC',
+        payload: { path: p },
+      },
+    });
+  };
+
+  if (isNetworkOfflineImmediate()) {
+    queueOfflineDelete();
+    return;
+  }
+
+  try {
+    await sbBridgeDeleteDocDirect(p);
+  } catch (err) {
+    if (isPermanentCloudError(err)) {
+      throw err;
+    }
+    queueOfflineDelete();
+  }
+}
+
+export async function sbBridgeCommitBatchDirect(
+  rawOps: Array<{ type: 'set' | 'delete'; path: string; data?: any; merge?: boolean; opts?: any }>
+): Promise<void> {
+  if (!Array.isArray(rawOps) || rawOps.length === 0) return;
+  const sets = rawOps.filter((o) => o.type === 'set').map((o) => ({ path: cleanPath(o.path), data: o.data || {} }));
+  const deletes = rawOps.filter((o) => o.type === 'delete').map((o) => cleanPath(o.path));
+
+  let sbAllOk = false;
+  if (await isSupabaseSchemaReady()) {
+    const [setOk, delOk] = await Promise.all([
+      sets.length > 0 ? sbBatchSetDocuments(sets) : Promise.resolve(true),
+      deletes.length > 0 ? sbBatchDeleteDocuments(deletes) : Promise.resolve(true),
+    ]);
+    sbAllOk = setOk && delOk;
+  }
+
+  let serverAllOk = false;
+  if (!sbAllOk) {
+    const schoolSets = sets.filter((s) => isSchoolSyncEligiblePath(s.path));
+    const schoolDeletes = deletes.filter((d) => isSchoolSyncEligiblePath(d));
+    const [srvSetOk, srvDelOk] = await Promise.all([
+      schoolSets.length > 0
+        ? serverSchoolKvSync({ op: 'batch_set', items: schoolSets })
+        : Promise.resolve(true),
+      schoolDeletes.length > 0
+        ? serverSchoolKvSync({ op: 'batch_delete', items: schoolDeletes })
+        : Promise.resolve(true),
+    ]);
+    serverAllOk =
+      (schoolSets.length === sets.length && srvSetOk) &&
+      (schoolDeletes.length === deletes.length && srvDelOk);
+  }
+
+  let fsOk = false;
+  let fsErr: any = null;
+  if (db) {
+    try {
+      const fbBatch = fsWriteBatch(db);
+      for (const op of rawOps) {
+        if (op.type === 'set') {
+          fbBatch.set(fsDoc(db, cleanPath(op.path)), op.data || {}, op.opts || { merge: op.merge !== false });
+        } else {
+          fbBatch.delete(fsDoc(db, cleanPath(op.path)));
+        }
+      }
+      await withBridgeTimeout(fbBatch.commit(), 3500);
+      fsOk = true;
+    } catch (err) {
+      fsErr = err;
+    }
+  }
+
+  if (!sbAllOk && !serverAllOk && !fsOk) {
+    throw fsErr || new Error('Cloud batch commit unavailable while offline');
   }
 }
 
 export function sbBridgeWriteBatch(_dbInstance?: any) {
-  const sets: Array<{ path: string; data: Record<string, any> }> = [];
-  const deletes: string[] = [];
-  const rawOps: Array<{ type: 'set' | 'delete'; path: string; data?: any; opts?: any }> = [];
+  const rawOps: Array<{ type: 'set' | 'delete'; path: string; data?: any; merge?: boolean; opts?: any }> = [];
 
   return {
     set(docRef: SbDocRef, data: Record<string, any>, opts?: { merge?: boolean }) {
       markPathNonEmpty(docRef.path);
-      sets.push({ path: docRef.path, data });
-      rawOps.push({ type: 'set', path: docRef.path, data, opts });
+      const payload =
+        data && typeof data === 'object' && !data.updatedAt
+          ? { ...data, updatedAt: new Date().toISOString() }
+          : data;
+      rawOps.push({ type: 'set', path: docRef.path, data: payload, merge: opts?.merge !== false, opts });
     },
     update(docRef: SbDocRef, data: Record<string, any>) {
       markPathNonEmpty(docRef.path);
-      sets.push({ path: docRef.path, data });
-      rawOps.push({ type: 'set', path: docRef.path, data, opts: { merge: true } });
+      const payload =
+        data && typeof data === 'object' && !data.updatedAt
+          ? { ...data, updatedAt: new Date().toISOString() }
+          : data;
+      rawOps.push({ type: 'set', path: docRef.path, data: payload, merge: true, opts: { merge: true } });
     },
     delete(docRef: SbDocRef) {
-      deletes.push(docRef.path);
+      recordDeletedPath(docRef.path);
       rawOps.push({ type: 'delete', path: docRef.path });
     },
     async commit() {
-      if (await isSupabaseSchemaReady()) {
-        const [setOk, delOk] = await Promise.all([
-          sets.length > 0 ? sbBatchSetDocuments(sets) : Promise.resolve(true),
-          deletes.length > 0 ? sbBatchDeleteDocuments(deletes) : Promise.resolve(true),
-        ]);
-        if (setOk && delOk) return;
-      }
-      if (db) {
-        const fbBatch = fsWriteBatch(db);
-        for (const op of rawOps) {
-          if (op.type === 'set') fbBatch.set(fsDoc(db, op.path), op.data, op.opts || { merge: true });
-          else fbBatch.delete(fsDoc(db, op.path));
+      if (rawOps.length === 0) return;
+
+      // Apply all operations to local offline mirror & notify live listeners immediately
+      for (const op of rawOps) {
+        if (op.type === 'set') {
+          saveBridgeDocLocal(op.path, op.data || {}, op.merge !== false);
+        } else {
+          deleteBridgeDocLocal(op.path);
         }
-        await fbBatch.commit();
+        notifyLocalBridgeListeners(op.path);
+      }
+
+      const queueOfflineBatch = () => {
+        const firstOp = rawOps[0];
+        const meta = classifySchoolPath(firstOp.path, firstOp.data, firstOp.type === 'delete');
+        enqueueOfflineSyncItem({
+          coalesceKey: `bridge_batch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'CUSTOM_ACTION',
+          category: meta.category,
+          label: `${meta.label}${rawOps.length > 1 ? ` (+${rawOps.length - 1} more)` : ''}`,
+          schoolId: meta.schoolId,
+          entityCollection: meta.entityCollection,
+          customAction: {
+            type: 'BRIDGE_BATCH',
+            payload: { ops: rawOps },
+          },
+        });
+      };
+
+      if (isNetworkOfflineImmediate()) {
+        queueOfflineBatch();
+        return;
+      }
+
+      try {
+        await sbBridgeCommitBatchDirect(rawOps);
+      } catch (err) {
+        if (isPermanentCloudError(err)) {
+          throw err;
+        }
+        queueOfflineBatch();
       }
     },
   };
@@ -510,6 +1150,7 @@ export function sbBridgeOnSnapshot(
   let disposed = false;
   let unsubRt = () => {};
   let unsubFs = () => {};
+  const watchPath = cleanPath(target.path);
 
   const emitOnce = async () => {
     if (disposed) return;
@@ -524,10 +1165,30 @@ export function sbBridgeOnSnapshot(
     }
   };
 
+  // Subscribe to instant local offline writes/deletes on this path
+  if (watchPath) {
+    let set = localBridgeListeners.get(watchPath);
+    if (!set) {
+      set = new Set();
+      localBridgeListeners.set(watchPath, set);
+    }
+    set.add(emitOnce);
+  }
+
+  const onSyncRefresh = () => {
+    void emitOnce();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('nst-offline-sync-completed', onSyncRefresh);
+    window.addEventListener('online', onSyncRefresh);
+  }
+
+  // Always emit immediately (serves offline local mirror in 0ms when offline!)
+  void emitOnce();
+
   void isSupabaseSchemaReady().then((ready) => {
     if (disposed) return;
     if (ready) {
-      void emitOnce();
       if (target.__sbType === 'doc') {
         const parts = target.path.split('/');
         if (parts.length === 2 && parts[0] === 'schools') {
@@ -540,7 +1201,7 @@ export function sbBridgeOnSnapshot(
       } else {
         unsubRt = sbSubscribeCollection(target.path, () => void emitOnce());
       }
-    } else if (db) {
+    } else if (db && !isNetworkOfflineImmediate()) {
       try {
         const fbTarget =
           target.__sbType === 'doc' ? fsDoc(db, target.path) : toFsColOrQuery(target);
@@ -553,7 +1214,19 @@ export function sbBridgeOnSnapshot(
 
   return () => {
     disposed = true;
+    if (watchPath) {
+      const set = localBridgeListeners.get(watchPath);
+      if (set) {
+        set.delete(emitOnce);
+        if (set.size === 0) localBridgeListeners.delete(watchPath);
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('nst-offline-sync-completed', onSyncRefresh);
+      window.removeEventListener('online', onSyncRefresh);
+    }
     try { unsubRt(); } catch {}
     try { unsubFs(); } catch {}
   };
 }
+

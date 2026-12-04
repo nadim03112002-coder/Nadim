@@ -2,7 +2,7 @@
 
 import { clientsClaim } from 'workbox-core';
 import { ExpirationPlugin } from 'workbox-expiration';
-import { precacheAndRoute } from 'workbox-precaching';
+import { cleanupOutdatedCaches, matchPrecache, precacheAndRoute } from 'workbox-precaching';
 import { registerRoute } from 'workbox-routing';
 import { CacheFirst, NetworkFirst, StaleWhileRevalidate } from 'workbox-strategies';
 
@@ -11,24 +11,137 @@ declare const self: ServiceWorkerGlobalScope & {
 };
 
 /*
- * This is the single production service worker for the NSTA PWA.
- * Keeping Firebase Messaging here is important: PWA scanners and installed
- * browsers inspect /sw.js, not a second worker registered on another scope.
+ * Single production service worker for the SCHOOL+ / NSTA PWA.
+ * Combines full offline app-shell launch, runtime caching, and background push.
  */
 precacheAndRoute(self.__WB_MANIFEST, {
-  ignoreURLParametersMatching: [/^v$/],
+  ignoreURLParametersMatching: [/^v$/, /^utm_/, /^fbclid$/],
 });
+cleanupOutdatedCaches();
 self.skipWaiting();
 clientsClaim();
 
-// On-demand runtime caching for lazy-loaded JS/CSS chunks (prevents corrupted HTML cache & 16MB boot blast)
+self.addEventListener('message', (event) => {
+  if (!event.data) return;
+  if (event.data === 'SKIP_WAITING' || event.data?.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+    return;
+  }
+  if (event.data?.type === 'WARM_OFFLINE_URLS' && Array.isArray(event.data.urls)) {
+    const urls = (event.data.urls as string[])
+      .filter((u) => typeof u === 'string' && u.length > 0 && u.length < 512)
+      .slice(0, 24);
+    event.waitUntil(
+      caches.open('nsta-images-v1').then((cache) =>
+        Promise.allSettled(
+          urls.map((u) =>
+            fetch(u, { credentials: 'same-origin' })
+              .then((resp) => {
+                if (resp && resp.ok) return cache.put(u, resp.clone());
+              })
+              .catch(() => {})
+          )
+        )
+      )
+    );
+  }
+});
+
+// 1. Offline-capable SPA Navigation Handler (NetworkFirst with 3.5s timeout -> cached page -> precached index.html)
+const PAGE_CACHE_NAME = 'nsta-pages-v2';
+
+const fetchWithTimeout = async (request: Request, timeoutMs: number): Promise<Response> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(request, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+registerRoute(
+  ({ request, url }) =>
+    request.mode === 'navigate' &&
+    url.origin === self.location.origin &&
+    !url.pathname.startsWith('/api/') &&
+    !url.pathname.startsWith('/.well-known/'),
+  async ({ request, url }) => {
+    const pageCache = await caches.open(PAGE_CACHE_NAME);
+    try {
+      const networkResp = await fetchWithTimeout(request, 3500);
+      if (networkResp && networkResp.status === 200) {
+        const ct = (networkResp.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('text/html')) {
+          const cloneA = networkResp.clone();
+          const cloneB = networkResp.clone();
+          void pageCache.put(request, cloneA).catch(() => {});
+          if (url.pathname === '/' || url.pathname === '/index.html') {
+            void pageCache.put('/', cloneB).catch(() => {});
+          }
+          return networkResp;
+        }
+      }
+      if (networkResp) return networkResp;
+    } catch {
+      // Offline or timed out — serve cached app shell immediately
+    }
+
+    const exactCached = await pageCache.match(request);
+    if (exactCached) return exactCached;
+
+    const pathCached = await pageCache.match(url.pathname);
+    if (pathCached) return pathCached;
+
+    const rootCached = await pageCache.match('/');
+    if (rootCached) return rootCached;
+
+    const precachedIndex =
+      (await matchPrecache('/index.html')) ||
+      (await matchPrecache('index.html')) ||
+      (await caches.match('/index.html')) ||
+      (await caches.match('/'));
+    if (precachedIndex) return precachedIndex;
+
+    return new Response(
+      '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>SCHOOL+ Offline</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1120;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center}.card{max-width:340px;background:#111827;border:1px solid #1f2937;border-radius:20px;padding:24px}button{margin-top:16px;padding:10px 20px;border:0;border-radius:12px;background:#4f46e5;color:#fff;font-weight:700;cursor:pointer}</style></head><body><div class="card"><h2>SCHOOL+ Offline</h2><p>App shell cache तैयार नहीं है। कृपया एक बार इंटरनेट से ऐप खोलें, उसके बाद ऑफ़लाइन भी खुलेगा।</p><button onclick="location.reload()">Retry</button></div></body></html>',
+      { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+    );
+  }
+);
+
+// 2. Dynamic PWA Manifest caching so installed web apps resolve manifest offline
+registerRoute(
+  ({ url }) =>
+    url.origin === self.location.origin &&
+    (url.pathname === '/api/manifest' || url.pathname === '/manifest.webmanifest'),
+  new NetworkFirst({
+    cacheName: 'nsta-manifest-v1',
+    networkTimeoutSeconds: 3,
+    plugins: [
+      {
+        cacheWillUpdate: async ({ response }) =>
+          response && response.status === 200 ? response : null,
+      },
+      new ExpirationPlugin({
+        maxEntries: 12,
+        maxAgeSeconds: 30 * 24 * 60 * 60,
+      }),
+    ],
+  })
+);
+
+// 3. CacheFirst for immutable hashed Vite JS/CSS/font bundles (instant offline & repeat loads)
 registerRoute(
   ({ request, url }) =>
     url.origin === self.location.origin &&
-    (request.destination === 'script' || request.destination === 'style') &&
+    (request.destination === 'script' ||
+      request.destination === 'style' ||
+      request.destination === 'font' ||
+      request.destination === 'worker') &&
     url.pathname.startsWith('/assets/'),
-  new StaleWhileRevalidate({
-    cacheName: 'nsta-lazy-assets-v2',
+  new CacheFirst({
+    cacheName: 'nsta-lazy-assets-v3',
     plugins: [
       {
         cacheWillUpdate: async ({ response }) => {
@@ -39,14 +152,45 @@ registerRoute(
         },
       },
       new ExpirationPlugin({
-        maxEntries: 100,
-        maxAgeSeconds: 14 * 24 * 60 * 60,
+        maxEntries: 180,
+        maxAgeSeconds: 30 * 24 * 60 * 60,
       }),
     ],
   })
 );
 
-// Runtime caching for Telegram / Media Vault images: only cache verified 200 image/* responses
+// 4. Google Fonts stylesheets & font files for crisp offline typography
+registerRoute(
+  ({ url }) => url.origin === 'https://fonts.googleapis.com',
+  new StaleWhileRevalidate({
+    cacheName: 'nsta-google-fonts-css-v1',
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 10,
+        maxAgeSeconds: 30 * 24 * 60 * 60,
+      }),
+    ],
+  })
+);
+
+registerRoute(
+  ({ url }) => url.origin === 'https://fonts.gstatic.com',
+  new CacheFirst({
+    cacheName: 'nsta-google-fonts-webfonts-v1',
+    plugins: [
+      {
+        cacheWillUpdate: async ({ response }) =>
+          response && (response.status === 200 || response.type === 'opaque') ? response : null,
+      },
+      new ExpirationPlugin({
+        maxEntries: 40,
+        maxAgeSeconds: 365 * 24 * 60 * 60,
+      }),
+    ],
+  })
+);
+
+// 5. Runtime caching for Telegram / Media Vault images: only cache verified 200 image/* responses
 registerRoute(
   ({ request, url }) =>
     url.origin === self.location.origin &&
@@ -54,7 +198,7 @@ registerRoute(
     request.destination === 'image',
   new NetworkFirst({
     cacheName: 'nsta-tg-images-v1',
-    networkTimeoutSeconds: 8,
+    networkTimeoutSeconds: 6,
     plugins: [
       {
         cacheWillUpdate: async ({ response }) => {
@@ -64,14 +208,14 @@ registerRoute(
         },
       },
       new ExpirationPlugin({
-        maxEntries: 120,
-        maxAgeSeconds: 14 * 24 * 60 * 60,
+        maxEntries: 150,
+        maxAgeSeconds: 30 * 24 * 60 * 60,
       }),
     ],
   })
 );
 
-// Runtime caching for static app images & icons (never intercept /api/ endpoints)
+// 6. Runtime caching for static app images, branding & icons (never intercept /api/ endpoints)
 registerRoute(
   ({ request, url }) =>
     url.origin === self.location.origin &&
@@ -85,12 +229,13 @@ registerRoute(
           response && response.status === 200 ? response : null,
       },
       new ExpirationPlugin({
-        maxEntries: 60,
-        maxAgeSeconds: 14 * 24 * 60 * 60,
+        maxEntries: 100,
+        maxAgeSeconds: 30 * 24 * 60 * 60,
       }),
     ],
   })
 );
+
 
 type NstaPushPayload = {
   data?: Record<string, string>;

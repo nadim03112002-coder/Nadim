@@ -760,6 +760,9 @@ export interface School {
   publishedExamCycles?: Record<string, { examName: string; publishedAt: string; classId?: string; publishedBy?: string }>;
   brandTheme?: SchoolBrandThemeConfig;
   annualActivityPlan?: AnnualActivityPlanConfig;
+  activeSessionId?: string;
+  activeSessionName?: string;
+  updatedAt?: string;
 }
 
 export interface SettledFeeHeadRecord {
@@ -903,6 +906,14 @@ export interface AdmissionOfferConfig {
   images?: AdmissionOfferImage[];
 }
 
+export interface SchoolWebsiteFacilityItem {
+  id: string;
+  title: string;
+  description?: string;
+  imageUrl?: string;
+  defaultSlot?: "academic" | "stem" | "sports";
+}
+
 export interface SchoolWebsiteConfig {
   admissionsOpen?: boolean;
   admissionSessionLabel?: string;
@@ -926,6 +937,7 @@ export interface SchoolWebsiteConfig {
   googleMapsUrl?: string;
   officeHours?: string;
   highlights?: SchoolWebsiteHighlight[];
+  campusFacilities?: SchoolWebsiteFacilityItem[];
   hiddenTeacherIds?: string[];
   topTickerEnabled?: boolean;
   topTickerText?: string;
@@ -1019,6 +1031,7 @@ export interface SchoolSession {
   active: boolean;
   isDemo?: boolean;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export type FeeSectionBucket =
@@ -1110,6 +1123,7 @@ export interface SchoolClass {
   defaultFee?: number;
   feeStructure?: ClassFeeStructure;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface SchoolSubject {
@@ -1256,6 +1270,7 @@ export interface SchoolStudent {
   motherPhone?: string; // Mother's Calling Mobile
   motherWhatsapp?: string; // Mother's WhatsApp Number
   aadhaarNo?: string; // 12-digit student UIDAI Aadhaar Number
+  birthCertificateNo?: string; // Birth Certificate Registration Number (alternative if Aadhaar unavailable)
   fatherAadhaar?: string; // 12-digit Father's Aadhaar
   motherAadhaar?: string; // 12-digit Mother's Aadhaar
   dateOfBirth?: string;
@@ -1272,6 +1287,7 @@ export interface SchoolStudent {
   joinDate: string;
   active: boolean;
   createdAt: string;
+  updatedAt?: string;
   photoUrl?: string; // Cloud CDN URL of student photo
   iicUid?: string; // linked IIC account UID
   linkedHolders?: StudentIdCardLinkSlot[]; // Ordered active ID card holders (Lite=1, Elite=2, Ultra=4)
@@ -2157,6 +2173,7 @@ export interface AdmissionApplication {
   whatsappNo?: string;
   email?: string;
   aadhaarNo?: string; // 12-digit student Aadhaar number
+  birthCertificateNo?: string; // Birth Certificate Registration Number (alternative if Aadhaar unavailable)
   fatherAadhaar?: string; // 12-digit Father's Aadhaar
   motherAadhaar?: string; // 12-digit Mother's Aadhaar
   address: string;

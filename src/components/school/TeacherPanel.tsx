@@ -5,6 +5,7 @@ import { setErrorLoggerModule, setErrorLoggerContext } from "../../utils/errorLo
 import {
   subscribeToClasses, subscribeToSubjects, subscribeToStudents,
   subscribeToAllStudents, subscribeToLessons, getSchool, getSessions,
+  subscribeToSchool, subscribeToSessions, isDemoSessionId,
   getSubjects, getStudents, shouldUseDemoForSchool, isDemoRecord,
   saveSubject, saveMultipleSubjects, generateId, deleteSubject,
   getSchoolFeeHistory, getReferralPayouts, getSchoolReferralSettings,
@@ -505,7 +506,7 @@ export const TeacherPanel: React.FC<Props> = ({
   const latestSchoolRef = useRef<School | null>(null);
   const latestTeachersRef = useRef<SchoolTeacher[]>([]);
   useEffect(() => {
-    getSchool(schoolId).then((s) => {
+    const unsubSchool = subscribeToSchool(schoolId, (s) => {
       setSchool(s);
       latestSchoolRef.current = s;
       syncSchoolDirectoryToAndroid({
@@ -515,10 +516,9 @@ export const TeacherPanel: React.FC<Props> = ({
       });
     });
 
-    getSessions(schoolId).then((sess) => {
-      setSessions(sess);
-      const active = sess.find((s) => s.active) || sess[0] || null;
-      setActiveSession(active);
+    const unsubSessions = subscribeToSessions(schoolId, (sess) => {
+      const cleanSess = (sess || []).filter((s) => s && s.id && s.name && !isDemoSessionId(s.id));
+      setSessions(cleanSess);
     });
 
     const useDemo = shouldUseDemoForSchool(schoolId);
@@ -583,12 +583,45 @@ export const TeacherPanel: React.FC<Props> = ({
     window.addEventListener("attendance-updated", handleAttendanceUpdate);
 
     return () => {
+      if (typeof unsubSchool === "function") unsubSchool();
+      if (typeof unsubSessions === "function") unsubSessions();
       if (typeof unsubStudents === "function") unsubStudents();
       if (typeof unsubTeachers === "function") unsubTeachers();
       if (typeof unsubFollowUps === "function") unsubFollowUps();
       window.removeEventListener("attendance-updated", handleAttendanceUpdate);
     };
   }, [schoolId, teacherId, teacherName]);
+
+  useEffect(() => {
+    const savedSessionId = typeof localStorage !== "undefined" ? localStorage.getItem(`nst_active_session_${schoolId}`) : null;
+    if (savedSessionId && isDemoSessionId(savedSessionId)) {
+      setActiveSession({
+        id: savedSessionId,
+        schoolId,
+        name: "🧪 Demo Session (केवल डमी डेटा)",
+        startDate: "2026-04-01",
+        endDate: "2027-03-31",
+        active: true,
+        isDemo: true,
+        createdAt: "2026-04-01T00:00:00Z",
+      } as SchoolSession);
+      return;
+    }
+    const resolved =
+      (school?.activeSessionId && sessions.find((s) => s.id === school.activeSessionId)) ||
+      (savedSessionId && sessions.find((s) => s.id === savedSessionId)) ||
+      sessions.find((s) => s.active) ||
+      sessions[0] ||
+      null;
+    if (resolved) {
+      if (typeof localStorage !== "undefined" && school?.activeSessionId === resolved.id) {
+        try {
+          localStorage.setItem(`nst_active_session_${schoolId}`, resolved.id);
+        } catch {}
+      }
+      setActiveSession(resolved);
+    }
+  }, [school?.activeSessionId, sessions, schoolId]);
 
   const todayAbsentStudentIds = useMemo(() => {
     if (!schoolId) return [];
@@ -1039,18 +1072,22 @@ export const TeacherPanel: React.FC<Props> = ({
   }, [scopedClasses, scopedClassIds, selectedClass]);
 
   const scopedStudents = useMemo(() => {
+    const useDemo = shouldUseDemoForSchool(schoolId, activeSession?.id);
+    const sessionStudents = !useDemo && activeSession?.id
+      ? allStudents.filter((s) => !s.sessionId || s.sessionId === activeSession.id)
+      : allStudents;
     if (teacherPerms.canViewAllStudents || teacherAccess.accessScope === "full_school") {
-      return allStudents;
+      return sessionStudents;
     }
     if (scopedClasses.length === 0 && currentTeacher?.permissions) {
       return [];
     }
-    return allStudents.filter(
+    return sessionStudents.filter(
       (s) =>
         scopedClassIds.has(s.classId) ||
         scopedClassNames.has(String(s.className || "").trim().toLowerCase())
     );
-  }, [allStudents, teacherPerms.canViewAllStudents, teacherAccess.accessScope, scopedClasses.length, currentTeacher?.permissions, scopedClassIds, scopedClassNames]);
+  }, [allStudents, schoolId, activeSession?.id, teacherPerms.canViewAllStudents, teacherAccess.accessScope, scopedClasses.length, currentTeacher?.permissions, scopedClassIds, scopedClassNames]);
 
   const filteredStudents = useMemo(() => {
     return scopedStudents.filter((s) => {
@@ -1455,7 +1492,7 @@ export const TeacherPanel: React.FC<Props> = ({
                   {teacherName.split(" ")[0]} (Faculty)
                 </span>
                 <span className="text-[10px] text-slate-400 truncate tabular-nums">
-                  {activeSession?.name || "2026-27"}
+                  {activeSession?.name || school?.activeSessionName || "Session"}
                 </span>
               </div>
             </div>
@@ -1904,7 +1941,11 @@ export const TeacherPanel: React.FC<Props> = ({
             <span className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60 text-[11px] font-semibold shrink-0 whitespace-nowrap">
               <Calendar className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
               <span className="tabular-nums font-mono">
-                सत्र: {activeSession?.name ? activeSession.name.replace(/Academic Session |Session /i, "") : "2026-27"}
+                सत्र: {activeSession?.name
+                  ? activeSession.name.replace(/Academic Session |Session /i, "")
+                  : school?.activeSessionName
+                  ? school.activeSessionName.replace(/Academic Session |Session /i, "")
+                  : "Session"}
               </span>
             </span>
             <h1 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white capitalize truncate">

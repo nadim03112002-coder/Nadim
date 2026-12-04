@@ -5790,6 +5790,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
         schoolId={school.id}
         classes={classes}
         defaultClassId={selectedClassId}
+        activeSession={activeSession}
         onStudentAdded={newStudent => {
           setStudentList(prev => [...prev, newStudent]);
           setSelectedClassId(newStudent.classId);

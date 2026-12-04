@@ -2,9 +2,9 @@
 import React, { useState } from "react";
 import { UserPlus, X, Save, User, Phone, Calendar, Image as ImageIcon, CheckCircle2 } from "lucide-react";
 import { DirectUploadButton } from "../DirectUploadButton";
-import { saveStudent, generateId, generateNextAdmissionNo, saveSchoolUserProfile, getLocalStudents, setLocalStudents } from "../../school-firebase";
+import { saveStudent, generateId, generateNextAdmissionNo, saveSchoolUserProfile, getLocalStudents, setLocalStudents, getLocalSchools, getLocalSessions, isDemoSessionId } from "../../school-firebase";
 import { saveUserToLive } from "../../firebase";
-import type { School, SchoolClass, SchoolStudent, SeniorStream } from "../../school-types";
+import type { School, SchoolClass, SchoolSession, SchoolStudent, SeniorStream } from "../../school-types";
 import {
   BLOOD_GROUPS,
   SENIOR_STREAMS,
@@ -20,6 +20,8 @@ interface Props {
   schoolId: string;
   classes: SchoolClass[];
   defaultClassId?: string;
+  sessionId?: string;
+  activeSession?: SchoolSession | null;
   onStudentAdded: (student: SchoolStudent) => void;
 }
 
@@ -29,6 +31,8 @@ export const QuickAddStudentModal: React.FC<Props> = ({
   schoolId,
   classes,
   defaultClassId,
+  sessionId: sessionIdProp,
+  activeSession,
   onStudentAdded,
 }) => {
   const sortedClasses = React.useMemo(() => sortSchoolClasses(classes), [classes]);
@@ -62,6 +66,23 @@ export const QuickAddStudentModal: React.FC<Props> = ({
 
   if (!isOpen) return null;
 
+  const resolveActiveSessionId = (): string => {
+    const candidates = [
+      sessionIdProp,
+      activeSession?.id,
+      selectedCls?.sessionId,
+    ].filter((v): v is string => Boolean(v && String(v).trim() && !isDemoSessionId(String(v))));
+    if (candidates.length > 0) return String(candidates[0]).trim();
+    try {
+      const saved = typeof localStorage !== "undefined" ? localStorage.getItem(`nst_active_session_${schoolId}`) : "";
+      if (saved && !isDemoSessionId(saved)) return saved.trim();
+    } catch {}
+    const sc = getLocalSchools().find(s => s.id === schoolId);
+    if (sc?.activeSessionId && !isDemoSessionId(sc.activeSessionId)) return sc.activeSessionId;
+    const locSess = getLocalSessions(schoolId).filter(s => s && !isDemoSessionId(s.id));
+    return (locSess.find(s => s.active) || locSess[0])?.id || "";
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
@@ -79,11 +100,12 @@ export const QuickAddStudentModal: React.FC<Props> = ({
       const studentId = generateId();
       const isSenior = isSeniorClass(selectedCls?.name);
       const chosenStream = isSenior ? (selectedCls?.stream || stream) : undefined;
+      const resolvedSessionId = resolveActiveSessionId();
 
       const newStudent: SchoolStudent = {
         id: studentId,
         schoolId,
-        sessionId: "",
+        sessionId: resolvedSessionId,
         classId,
         className: selectedCls ? `${selectedCls.name}${selectedCls.section ? ` (${selectedCls.section})` : ""}` : "",
         stream: chosenStream,
@@ -100,6 +122,7 @@ export const QuickAddStudentModal: React.FC<Props> = ({
         active: true,
         joinDate: new Date().toISOString().split("T")[0],
         createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
       };
 
       const savedStudent = await saveStudent(newStudent);
@@ -147,7 +170,7 @@ export const QuickAddStudentModal: React.FC<Props> = ({
           email: studentEmail,
           studentRef: savedStudent.id,
           classId,
-          sessionId: '2026-27'
+          sessionId: savedStudent.sessionId || resolvedSessionId
         }).catch(() => {});
 
         saveUserToLive(studentUserPayload, { immediate: true }).catch(() => {});

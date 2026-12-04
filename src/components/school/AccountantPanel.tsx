@@ -509,8 +509,16 @@ export const AccountantPanel: React.FC<Props> = ({
         setDemoDataEnabled(isSavedDemo);
         const currentSess = isSavedDemo
           ? { id: DEMO_SESSION_ID, schoolId, name: "🧪 Demo Session (केवल डमी डेटा)", startDate: "2026-04-01", endDate: "2027-03-31", active: true, isDemo: true }
-          : ((savedSessionId && cleanSess.find((s: any) => s.id === savedSessionId)) || cleanSess.find((s: any) => s.active) || cleanSess[0]);
+          : ((schData?.activeSessionId && cleanSess.find((s: any) => s.id === schData.activeSessionId)) ||
+             (savedSessionId && cleanSess.find((s: any) => s.id === savedSessionId)) ||
+             cleanSess.find((s: any) => s.active) ||
+             cleanSess[0]);
         const targetSessionId = currentSess?.id;
+        if (!isSavedDemo && targetSessionId && typeof localStorage !== "undefined") {
+          try {
+            localStorage.setItem(`nst_active_session_${schoolId}`, targetSessionId);
+          } catch {}
+        }
 
         const feeData = await getMonthlyFees(schoolId, currentMonthStr(), undefined, targetSessionId).catch(() => []);
         const clsData = targetSessionId && !isDemoSessionId(targetSessionId)
@@ -526,7 +534,7 @@ export const AccountantPanel: React.FC<Props> = ({
         setClasses(targetSessionId && !isDemoSessionId(targetSessionId) ? (clsData || []).filter(c => c.sessionId === targetSessionId) : (clsData || []));
         setSessions(cleanSess);
         setAllStudents(stdDataAll || []);
-        setStudents(isDemoSessionId(targetSessionId) ? (stdData || []) : (stdData || []).filter(s => !isDemoRecord(s) && (!targetSessionId || s.sessionId === targetSessionId)));
+        setStudents(isDemoSessionId(targetSessionId) ? (stdData || []) : (stdData || []).filter(s => !isDemoRecord(s) && (!targetSessionId || !s.sessionId || s.sessionId === targetSessionId)));
         setFees(isDemoSessionId(targetSessionId) ? (feeData || []) : (feeData || []).filter(f => !isDemoRecord(f)));
         setExpenses(expData || []);
         setAccountants(accData || []);
@@ -692,14 +700,20 @@ export const AccountantPanel: React.FC<Props> = ({
 
   const permissions: AccountantPermissions = resolveAccountantPermissions(activeAccountant);
 
-  // Active Session (respecting localStorage active session, including Demo Session)
+  // Active Session (respecting authoritative school activeSessionId, localStorage, including Demo Session)
   const activeSession = useMemo(() => {
     const savedSessionId = typeof localStorage !== "undefined" ? localStorage.getItem(`nst_active_session_${schoolId}`) : null;
     if (savedSessionId && isDemoSessionId(savedSessionId)) {
       return { id: DEMO_SESSION_ID, schoolId, name: "🧪 Demo Session (केवल डमी डेटा)", active: true, isDemo: true } as SchoolSession;
     }
-    return (savedSessionId && sessions.find(s => s.id === savedSessionId)) || sessions.find(s => s.active) || sessions[0] || { id: "2026-27", name: "2026-27", active: true };
-  }, [sessions, schoolId, refreshTrigger]);
+    return (
+      (school?.activeSessionId && sessions.find(s => s.id === school.activeSessionId)) ||
+      (savedSessionId && sessions.find(s => s.id === savedSessionId)) ||
+      sessions.find(s => s.active) ||
+      sessions[0] ||
+      { id: school?.activeSessionId || "", name: school?.activeSessionName || "Session", active: true }
+    );
+  }, [sessions, school?.activeSessionId, school?.activeSessionName, schoolId, refreshTrigger]);
 
   // Today's Date String YYYY-MM-DD
   const todayStr = useMemo(() => {

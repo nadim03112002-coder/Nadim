@@ -1511,19 +1511,31 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                   </div>
 
                   <div>
-                    <span className="text-slate-400 font-bold block text-[10px] uppercase">Student Masked Aadhaar</span>
+                    <span className="text-slate-400 font-bold block text-[10px] uppercase">
+                      {!cur.aadhaarNo && cur.birthCertificateNo ? "Birth Certificate No." : "Student Masked Aadhaar"}
+                    </span>
                     <div className="flex items-center gap-1 font-mono font-bold text-slate-800 dark:text-white">
-                      <span>{maskAadhaar(cur.aadhaarNo)}</span>
-                      {cur.aadhaarNo && (
+                      <span>{cur.aadhaarNo ? maskAadhaar(cur.aadhaarNo) : (cur.birthCertificateNo || "—")}</span>
+                      {(cur.aadhaarNo || cur.birthCertificateNo) && (
                         <button
                           type="button"
-                          onClick={() => handleCopy(cur.aadhaarNo, "Aadhaar")}
+                          onClick={() =>
+                            handleCopy(
+                              cur.aadhaarNo || cur.birthCertificateNo || "",
+                              cur.aadhaarNo ? "Aadhaar" : "Birth Cert. No."
+                            )
+                          }
                           className="text-slate-400 hover:text-blue-500 cursor-pointer"
                         >
                           <Copy className="w-3 h-3" />
                         </button>
                       )}
                     </div>
+                    {cur.aadhaarNo && cur.birthCertificateNo && (
+                      <span className="block text-[10px] font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">
+                        BC: {cur.birthCertificateNo}
+                      </span>
+                    )}
                   </div>
 
                   <div className="sm:col-span-2">

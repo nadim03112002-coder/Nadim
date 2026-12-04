@@ -4,6 +4,7 @@ import App from './App';
 import './index.css';
 import './app.css';
 import { Toaster } from 'sonner';
+import { GlobalOfflineSyncBar } from './components/GlobalOfflineSyncBar';
 import { logErrorToFirebase, extractFunctionName, deriveErrorReason, getErrorLoggerContextSnapshot } from './utils/errorLogger';
 import { copyTextSafely } from './components/ErrorBoundary';
 
@@ -79,8 +80,9 @@ class RootErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState
       functionName: extractFunctionName(error?.stack, errorInfo?.componentStack ?? undefined),
     }).catch(() => {});
 
-    // Auto-recover from stale chunks / dual React instance when dev server was restarted
-    if (isChunkOrHookError) {
+    // Auto-recover from stale chunks / dual React instance when dev server was restarted (never loop while offline)
+    const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (isChunkOrHookError && isOnlineNow) {
       const reloadKey = '__nsta_stale_chunk_reload';
       const lastReload = Number(sessionStorage.getItem(reloadKey) || 0);
       if (Date.now() - lastReload > 8000) {
@@ -172,22 +174,38 @@ if (rootElement) {
     <React.StrictMode>
       <RootErrorBoundary>
         <App />
+        <GlobalOfflineSyncBar />
         <Toaster richColors position="top-center" />
       </RootErrorBoundary>
     </React.StrictMode>
   );
 
-  // Pre-register root PWA & Web Push Service Worker so Android WebAPK binds to NSTA immediately
+  // Register unified root PWA & Web Push Service Worker so offline app launch & WebAPK binding work immediately
   if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
+    const registerOfflineSw = () => {
       navigator.serviceWorker
         .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+        .then((registration) => {
+          // If an updated worker is waiting, activate it smoothly
+          if (registration.waiting) {
+            registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+          window.addEventListener('online', () => {
+            registration.update().catch(() => {});
+          });
+        })
         .catch(() => {
           navigator.serviceWorker
             .register('/firebase-messaging-sw.js', { scope: '/', updateViaCache: 'none' })
             .catch(() => {});
         });
-    });
+    };
+
+    if (document.readyState === 'complete') {
+      registerOfflineSw();
+    } else {
+      window.addEventListener('load', registerOfflineSw, { once: true });
+    }
   }
 }
 

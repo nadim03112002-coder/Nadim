@@ -1,7 +1,7 @@
 // @ts-nocheck
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import QRCode from "react-qr-code";
-import type { School, SchoolClass, SchoolStudent } from "../../school-types";
+import type { School, SchoolClass, SchoolSession, SchoolStudent } from "../../school-types";
 import { schoolPrintFieldEnabled, resolveSchoolSignatory } from "../../school-types";
 import { getExams } from "../../school-firebase";
 import {
@@ -41,6 +41,7 @@ interface Props {
   school: School;
   classes: SchoolClass[];
   students: SchoolStudent[];
+  activeSession?: SchoolSession | null;
   onBack: () => void;
 }
 
@@ -51,6 +52,7 @@ export const CertificateManager: React.FC<Props> = ({
   school,
   classes,
   students: initialStudents,
+  activeSession,
   onBack,
 }) => {
   const [studentList, setStudentList] = useState<SchoolStudent[]>(initialStudents);
@@ -1676,6 +1678,7 @@ export const CertificateManager: React.FC<Props> = ({
         schoolId={school.id}
         classes={classes}
         defaultClassId={selectedClassId}
+        activeSession={activeSession}
         onStudentAdded={(newStudent) => {
           setStudentList((prev) => [...prev, newStudent]);
           setSelectedClassId(newStudent.classId);

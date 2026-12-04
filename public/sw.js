@@ -1,8 +1,245 @@
 /* NSTA unified root PWA & Web Push Service Worker.
- * Handles offline caching delegation, background Web Push & Firebase Messaging.
- * Guarantees Android WebAPK app attribution (NSTA app name and logo).
+ * Handles offline app-shell caching, runtime asset caching, background Web Push & Firebase Messaging.
+ * Guarantees offline app opening and Android WebAPK app attribution (SCHOOL+ name and logo).
  */
-self.skipWaiting();
+const SHELL_CACHE = 'nsta-shell-v2';
+const PAGE_CACHE = 'nsta-pages-v2';
+const ASSET_CACHE = 'nsta-assets-v2';
+const CORE_SHELL_URLS = [
+  '/',
+  '/manifest.webmanifest',
+  '/favicon.svg',
+  '/icons/icon-192.png?v=4',
+  '/icons/icon-512.png?v=4',
+  '/icons/apple-touch-icon.png?v=4',
+  '/branding/nsta-logo.png',
+  '/branding/schoolplus-splash-logo.png',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(SHELL_CACHE).then((cache) =>
+      Promise.allSettled(
+        CORE_SHELL_URLS.map((url) =>
+          fetch(url, { credentials: 'same-origin' })
+            .then((res) => {
+              if (res && res.ok) return cache.put(url, res.clone());
+            })
+            .catch(() => {})
+        )
+      )
+    )
+  );
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  const keepCaches = new Set([SHELL_CACHE, PAGE_CACHE, ASSET_CACHE, 'nsta-prefs-v1']);
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key.startsWith('nsta-') && !keepCaches.has(key))
+            .map((key) => caches.delete(key))
+        )
+      )
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('message', (event) => {
+  if (!event.data) return;
+  if (event.data === 'SKIP_WAITING' || event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+    return;
+  }
+  if (event.data.type === 'WARM_OFFLINE_URLS' && Array.isArray(event.data.urls)) {
+    const urls = event.data.urls
+      .filter((u) => typeof u === 'string' && u.length > 0 && u.length < 512)
+      .slice(0, 24);
+    event.waitUntil(
+      caches.open(ASSET_CACHE).then((cache) =>
+        Promise.allSettled(
+          urls.map((u) =>
+            fetch(u, { credentials: 'same-origin' })
+              .then((res) => {
+                if (res && res.ok) return cache.put(u, res.clone());
+              })
+              .catch(() => {})
+          )
+        )
+      )
+    );
+  }
+});
+
+function fetchWithTimeout(request, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(request, { signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+
+self.addEventListener('fetch', (event) => {
+  const request = event.request;
+  if (!request || request.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch (_) {
+    return;
+  }
+
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+
+  const isSameOrigin = url.origin === self.location.origin;
+
+  // 1. SPA Navigation requests: NetworkFirst (3.5s timeout) -> cached page -> cached root shell
+  if (
+    isSameOrigin &&
+    request.mode === 'navigate' &&
+    !url.pathname.startsWith('/api/') &&
+    !url.pathname.startsWith('/.well-known/')
+  ) {
+    event.respondWith(
+      (async () => {
+        const pageCache = await caches.open(PAGE_CACHE);
+        try {
+          const networkResp = await fetchWithTimeout(request, 3500);
+          if (networkResp && networkResp.status === 200) {
+            const ct = (networkResp.headers.get('content-type') || '').toLowerCase();
+            if (ct.includes('text/html')) {
+              void pageCache.put(request, networkResp.clone()).catch(() => {});
+              if (url.pathname === '/' || url.pathname === '/index.html') {
+                void pageCache.put('/', networkResp.clone()).catch(() => {});
+              }
+              return networkResp;
+            }
+          }
+          if (networkResp) return networkResp;
+        } catch (_) {}
+
+        return (
+          (await pageCache.match(request)) ||
+          (await pageCache.match(url.pathname)) ||
+          (await pageCache.match('/')) ||
+          (await caches.match('/')) ||
+          (await caches.match('/index.html')) ||
+          new Response(
+            '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>SCHOOL+ Offline</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1120;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center}.card{max-width:340px;background:#111827;border:1px solid #1f2937;border-radius:20px;padding:24px}button{margin-top:16px;padding:10px 20px;border:0;border-radius:12px;background:#4f46e5;color:#fff;font-weight:700;cursor:pointer}</style></head><body><div class="card"><h2>SCHOOL+ Offline</h2><p>कृपया एक बार इंटरनेट से ऐप खोलें ताकि ऑफ़लाइन कैश सेव हो सके।</p><button onclick="location.reload()">Retry</button></div></body></html>',
+            { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+          )
+        );
+      })()
+    );
+    return;
+  }
+
+  // 2. PWA Manifest: NetworkFirst with cache fallback
+  if (isSameOrigin && (url.pathname === '/api/manifest' || url.pathname === '/manifest.webmanifest')) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(SHELL_CACHE);
+        try {
+          const resp = await fetchWithTimeout(request, 3000);
+          if (resp && resp.status === 200) {
+            void cache.put(request, resp.clone()).catch(() => {});
+            return resp;
+          }
+        } catch (_) {}
+        return (await cache.match(request)) || (await cache.match('/manifest.webmanifest')) || Response.error();
+      })()
+    );
+    return;
+  }
+
+  // 3. Google Fonts: CacheFirst
+  if (url.origin === 'https://fonts.googleapis.com' || url.origin === 'https://fonts.gstatic.com') {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(ASSET_CACHE);
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        try {
+          const resp = await fetch(request);
+          if (resp && (resp.status === 200 || resp.type === 'opaque')) {
+            void cache.put(request, resp.clone()).catch(() => {});
+          }
+          return resp;
+        } catch (_) {
+          return cached || Response.error();
+        }
+      })()
+    );
+    return;
+  }
+
+  // 4. Same-origin static assets, Vite dev/prod modules, branding & images
+  const isCacheableAsset =
+    isSameOrigin &&
+    !url.pathname.startsWith('/api/') &&
+    (url.pathname.startsWith('/assets/') ||
+      url.pathname.startsWith('/icons/') ||
+      url.pathname.startsWith('/branding/') ||
+      url.pathname.startsWith('/src/') ||
+      url.pathname.startsWith('/@') ||
+      url.pathname.startsWith('/node_modules/.vite/') ||
+      /\.(js|mjs|css|png|jpe?g|webp|svg|woff2?|ico)$/i.test(url.pathname));
+
+  if (isCacheableAsset) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(ASSET_CACHE);
+        const cached = await cache.match(request);
+        const networkPromise = fetch(request)
+          .then((resp) => {
+            if (resp && resp.status === 200) {
+              const ct = (resp.headers.get('content-type') || '').toLowerCase();
+              const isCodeReq = request.destination === 'script' || request.destination === 'style';
+              if (!isCodeReq || !ct.includes('text/html')) {
+                void cache.put(request, resp.clone()).catch(() => {});
+              }
+            }
+            return resp;
+          })
+          .catch(() => null);
+
+        // For hashed /assets/ files, return cache immediately if available
+        if (cached && url.pathname.startsWith('/assets/')) {
+          return cached;
+        }
+        // Otherwise StaleWhileRevalidate: return cached immediately while updating in background
+        if (cached) {
+          event.waitUntil(networkPromise);
+          return cached;
+        }
+        const netResp = await networkPromise;
+        return netResp || Response.error();
+      })()
+    );
+    return;
+  }
+
+  // 5. Verified Telegram media images (NetworkFirst with cache fallback)
+  if (isSameOrigin && url.pathname === '/api/telegram/file' && request.destination === 'image') {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(ASSET_CACHE);
+        try {
+          const resp = await fetchWithTimeout(request, 6000);
+          if (resp && resp.status === 200 && (resp.headers.get('content-type') || '').toLowerCase().startsWith('image/')) {
+            void cache.put(request, resp.clone()).catch(() => {});
+          }
+          return resp;
+        } catch (_) {
+          return (await cache.match(request)) || Response.error();
+        }
+      })()
+    );
+  }
+});
 
 // In-memory cache to prevent duplicate notification banners within 3 seconds
 const seenPushMap = new Map();

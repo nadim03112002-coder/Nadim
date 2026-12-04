@@ -18,7 +18,40 @@ let activeCleanupTimer: ReturnType<typeof setTimeout> | null = null;
 let activeAfterPrintHandler: (() => void) | null = null;
 let activeFocusHandler: (() => void) | null = null;
 
+const scopedCssCache = new Map<string, string>();
+const sanitizedHtmlCache = new Map<string, string>();
+
+function fastStringHash(str: string): string {
+  let h = 2166136261;
+  const len = str.length;
+  const step = len > 4000 ? Math.floor(len / 2000) : 1;
+  for (let i = 0; i < len; i += step) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${len}_${(h >>> 0).toString(36)}`;
+}
+
+function sanitizePrintPagesCached(pagesHtml: string[]): string {
+  const joined = pagesHtml.join("\n");
+  const key = fastStringHash(joined);
+  const cached = sanitizedHtmlCache.get(key);
+  if (cached !== undefined) return cached;
+  const clean = DOMPurify.sanitize(joined, {
+    USE_PROFILES: { html: true, svg: true },
+    ADD_ATTR: ["style", "class"],
+    FORBID_TAGS: ["script", "iframe", "object", "embed"],
+  });
+  if (sanitizedHtmlCache.size > 16) sanitizedHtmlCache.clear();
+  sanitizedHtmlCache.set(key, clean);
+  return clean;
+}
+
 export function scopeCssToContainer(rawCss: string, containerSelector: string): string {
+  const cacheKey = `${containerSelector}::${fastStringHash(rawCss || "")}`;
+  const cached = scopedCssCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   const withoutComments = rawCss.replace(/\/\*[\s\S]*?\*\//g, "");
   const rules: string[] = [];
   let cursor = 0;
@@ -57,7 +90,10 @@ export function scopeCssToContainer(rawCss: string, containerSelector: string): 
     }
   }
 
-  return rules.join("\n");
+  const out = rules.join("\n");
+  if (scopedCssCache.size > 24) scopedCssCache.clear();
+  scopedCssCache.set(cacheKey, out);
+  return out;
 }
 
 function clearPendingCleanupListeners() {
@@ -262,7 +298,7 @@ export function mountA4PrintPortal(
       ? existingPortal.dataset.prevTitle
       : document.title;
 
-  const signature = `${orientation}:${documentTitle || ""}:${pagesHtml.length}:${pagesHtml[0]?.length || 0}`;
+  const signature = `${orientation}:${documentTitle || ""}:${pagesHtml.length}:${fastStringHash(pagesHtml[0] || "")}:${fastStringHash(rawCss || "")}`;
   if (existingPortal && existingStyle && existingPortal.dataset.signature === signature) {
     clearPendingCleanupListeners();
     if (options?.managedByOverlay) {
@@ -343,11 +379,7 @@ export function mountA4PrintPortal(
   portalEl.dataset.prevTitle = previousTitle;
   portalEl.dataset.managedByOverlay = options?.managedByOverlay ? "1" : "0";
   portalEl.dataset.signature = signature;
-  portalEl.innerHTML = DOMPurify.sanitize(pagesHtml.join("\n"), {
-    USE_PROFILES: { html: true, svg: true },
-    ADD_ATTR: ["style", "class"],
-    FORBID_TAGS: ["script", "iframe", "object", "embed"],
-  });
+  portalEl.innerHTML = sanitizePrintPagesCached(pagesHtml);
 
   document.head.appendChild(styleEl);
   document.body.appendChild(portalEl);
@@ -375,11 +407,7 @@ function buildIsolatedIframeHtml(
   const orientationRules = getOrientationPrintRules(orientation, "");
 
   const safeCss = String(rawCss || "").replace(/<\/style/gi, "/* style-end */");
-  const safeBodyHtml = DOMPurify.sanitize(pagesHtml.join("\n"), {
-    USE_PROFILES: { html: true, svg: true },
-    ADD_ATTR: ["style", "class"],
-    FORBID_TAGS: ["script", "iframe", "object", "embed"],
-  });
+  const safeBodyHtml = sanitizePrintPagesCached(pagesHtml);
 
   return `<!DOCTYPE html>
 <html lang="en">

@@ -2139,7 +2139,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
           email: effectiveEmail || user?.email || "",
           studentRef: primaryStudent?.id,
           classId: primaryStudent?.classId || "cls_nursery",
-          sessionId: "2026-27",
+          sessionId: primaryStudent?.sessionId || getLocalSchools().find((s) => s.id === resolvedSchoolId)?.activeSessionId || profile?.sessionId || "",
         });
         try {
           const curRaw = localStorage.getItem("nst_current_user");
@@ -2368,7 +2368,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
           email: effectiveEmail || curObj?.email || "",
           studentRef: nextPrimary.id,
           classId: nextPrimary.classId || "cls_nursery",
-          sessionId: profile?.sessionId || "2026-27",
+          sessionId: nextPrimary.sessionId || getLocalSchools().find((s) => s.id === (nextPrimary.schoolId || defaultSchoolId))?.activeSessionId || profile?.sessionId || "",
         });
       } else {
         localStorage.removeItem("nst_active_student");
@@ -2397,7 +2397,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
             email: effectiveEmail || curObj?.email || "",
             studentRef: "",
             classId: "",
-            sessionId: profile?.sessionId || "2026-27",
+            sessionId: profile?.sessionId || getLocalSchools().find((s) => s.id === (profile?.schoolId || defaultSchoolId))?.activeSessionId || "",
           });
         }
       }
@@ -2521,7 +2521,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
                 studentId={profile?.studentRef || user?.studentId || uid}
                 studentName={profile?.name || user?.name || displayName}
                 classId={profile?.classId || user?.classLevel || "cls_10"}
-                sessionId={profile?.sessionId || "2026-27"}
+                sessionId={profile?.sessionId || getLocalSchools().find((s) => s.id === effectiveSchoolId)?.activeSessionId || ""}
                 onOpenPlatformContent={onOpenPlatformContent}
                 onVisitWebsite={onVisitWebsite ? () => onVisitWebsite(effectiveSchoolId) : undefined}
                 onBack={() => setAdminPreviewRole("ADMIN")}
@@ -2765,7 +2765,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
                 email: effectiveEmail || user?.email || "",
                 studentRef: finalRecord.id,
                 classId: finalRecord.classId,
-                sessionId: "2026-27",
+                sessionId: student?.sessionId || currentSchool?.activeSessionId || profile?.sessionId || "",
               });
 
               if (finalRecord.schoolName) {
@@ -3216,7 +3216,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
             studentId={linkedEntity?.id || user?.studentId || user?.id || uid}
             studentName={linkedEntity?.name || user?.name || displayName}
             classId={linkedEntity?.classId || user?.classId || user?.classLevel || "cls_nursery"}
-            sessionId={profile?.sessionId || "2026-27"}
+            sessionId={linkedEntity?.sessionId || getLocalSchools().find((s) => s.id === (linkedEntity?.schoolId || effectiveSchoolId))?.activeSessionId || profile?.sessionId || ""}
             linkedStudent={linkedEntity}
             allLinkedStudents={linkedStudents}
             initialTab={requestedTab as any}

@@ -941,22 +941,36 @@ export function generateDpsReceiptHtml(
 
     <!-- Date-Limited Early Bird Offer Notice / Applied Concession Ribbon -->
     ${(() => {
-      const configuredSlabs = getSchoolFeeDiscountSlabs(data.schoolId);
+      const isAdmSlip =
+        String(data.receiptNo || "").toUpperCase().startsWith("ADM-") ||
+        /admission|प्रवेश/i.test(String(data.receiptTitle || bannerTitle || ""));
+      const configuredSlabs = isAdmSlip ? [] : getSchoolFeeDiscountSlabs(data.schoolId);
       const slabHeadline = formatSlabsHeadline(configuredSlabs);
       if (isDemandNote) {
-        if (!slabHeadline) return "";
+        if (isAdmSlip || !slabHeadline) return "";
         return `
     <div class="dps-early-bird-strip" style="background:#ecfdf5;border:1px solid #10b981;border-radius:4px;padding:4px 8px;margin:2px 0 3px 0;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:9px;line-height:1.38;color:#065f46;font-weight:700;">
       <span style="line-height:1.38;">⚡ <strong>${escapeHtml(slabHeadline)}</strong> (तय तिथि के बाद पूरा भुगतान देय)</span>
       <span style="display:inline-block;background:#059669;color:#ffffff;padding:2px 6px;border-radius:3px;font-size:8px;line-height:1.25;font-weight:800;white-space:nowrap;flex-shrink:0;vertical-align:middle;">LIMITED DATE OFFER</span>
     </div>`;
       }
-      if ((data.earlyDiscount && data.earlyDiscount > 0) || totalConcession > 0) {
+      if ((data.earlyDiscount && data.earlyDiscount > 0 && !isAdmSlip) || totalConcession > 0) {
         const isSibling = data.items.some(it => /sibling|भाई-बहन|नि:शुल्क|free/i.test(it.description));
+        const discAmt = isAdmSlip ? totalConcession : (data.earlyDiscount || totalConcession);
+        const discTitle = isSibling
+          ? "भाई-बहन रियायत / नि:शुल्क शिक्षा स्वीकृत"
+          : isAdmSlip || !(data.earlyDiscount && data.earlyDiscount > 0)
+          ? "विशेष छूट / Concession स्वीकृत"
+          : "अर्ली पेमेंट छूट स्वीकृत";
+        const discBadge = isSibling
+          ? "SIBLING CONCESSION"
+          : isAdmSlip || !(data.earlyDiscount && data.earlyDiscount > 0)
+          ? "CONCESSION APPLIED"
+          : "OFFER APPLIED";
         return `
     <div class="dps-early-bird-strip" style="background:#ecfdf5;border:1px solid #10b981;border-radius:4px;padding:4px 8px;margin:2px 0 3px 0;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:9.2px;line-height:1.38;color:#065f46;font-weight:700;">
-      <span style="line-height:1.38;">✓ <strong>${isSibling ? "भाई-बहन रियायत / नि:शुल्क शिक्षा स्वीकृत" : "अर्ली पेमेंट छूट स्वीकृत"} (बचत: ₹${(data.earlyDiscount || totalConcession).toLocaleString("en-IN")})</strong> • विशेष छूट</span>
-      <span style="display:inline-block;background:#059669;color:#ffffff;padding:2px 6px;border-radius:3px;font-size:8.5px;line-height:1.25;font-weight:800;white-space:nowrap;flex-shrink:0;vertical-align:middle;">${isSibling ? "SIBLING CONCESSION" : "OFFER APPLIED"}</span>
+      <span style="line-height:1.38;">✓ <strong>${discTitle} (बचत: ₹${discAmt.toLocaleString("en-IN")})</strong> • विशेष छूट</span>
+      <span style="display:inline-block;background:#059669;color:#ffffff;padding:2px 6px;border-radius:3px;font-size:8.5px;line-height:1.25;font-weight:800;white-space:nowrap;flex-shrink:0;vertical-align:middle;">${discBadge}</span>
     </div>`;
       }
       return "";
@@ -4190,20 +4204,29 @@ export function generatePosSlipHtml(
       </div>
 
       ${(() => {
-        const posSlabs = getSchoolFeeDiscountSlabs(data.schoolId);
+        const isPosAdm =
+          String(data.receiptNo || "").toUpperCase().startsWith("ADM-") ||
+          /admission|प्रवेश/i.test(String(data.receiptTitle || ""));
+        const posSlabs = isPosAdm ? [] : getSchoolFeeDiscountSlabs(data.schoolId);
         const posHeadline = formatSlabsHeadline(posSlabs);
         if (totalPaid === 0) {
-          if (!posHeadline) return "";
+          if (isPosAdm || !posHeadline) return "";
           return `
       <div style="text-align:center;font-size:8.5px;font-weight:900;border:1px dashed #000;padding:1mm;margin:1mm 0;background:#f4fdf8;">
         ⚡ ${escapeHtml(posHeadline)} (बाद में पूरा देय)
       </div>`;
         }
-        if ((data.earlyDiscount && data.earlyDiscount > 0) || totalConcession > 0) {
+        if ((data.earlyDiscount && data.earlyDiscount > 0 && !isPosAdm) || totalConcession > 0) {
           const isSibling = data.items.some(it => /sibling|भाई-बहन|नि:शुल्क|free/i.test(it.description));
+          const posDiscAmt = isPosAdm ? totalConcession : (data.earlyDiscount || totalConcession);
+          const posDiscLabel = isSibling
+            ? "भाई-बहन रियायत / नि:शुल्क शिक्षा"
+            : isPosAdm || !(data.earlyDiscount && data.earlyDiscount > 0)
+            ? "विशेष छूट / Concession"
+            : "अर्ली पेमेंट छूट";
           return `
       <div style="text-align:center;font-size:8.5px;font-weight:900;border:1px solid #10b981;padding:1mm;margin:1mm 0;background:#ecfdf5;color:#065f46;">
-        ✓ ${isSibling ? "भाई-बहन रियायत / नि:शुल्क शिक्षा" : "अर्ली पेमेंट छूट"} स्वीकृत (-₹${(data.earlyDiscount || totalConcession).toLocaleString("en-IN")})
+        ✓ ${posDiscLabel} स्वीकृत (-₹${posDiscAmt.toLocaleString("en-IN")})
       </div>`;
         }
         return "";
@@ -4383,12 +4406,21 @@ export function generatePosSlipHtml(
         </tbody>
       </table>
 
-      ${(totalConcession > 0 || (data.earlyDiscount && data.earlyDiscount > 0)) ? `
+      ${(() => {
+        const isPosAdmRow =
+          String(data.receiptNo || "").toUpperCase().startsWith("ADM-") ||
+          /admission|प्रवेश/i.test(String(data.receiptTitle || ""));
+        const rowDiscAmt = isPosAdmRow ? totalConcession : (data.earlyDiscount || totalConcession);
+        if (rowDiscAmt <= 0) return "";
+        const rowDiscTitle = !isPosAdmRow && data.earlyDiscount && data.earlyDiscount > 0
+          ? "5% Early Bird Discount:"
+          : "Concession / Discount:";
+        return `
       <div style="display:flex;justify-content:space-between;align-items:center;padding:1mm 0;font-size:9.5px;font-weight:800;border-top:1px dashed #444;color:#047857;">
-        <span>5% Early Bird Discount:</span>
-        <span>-₹${(data.earlyDiscount || totalConcession).toLocaleString("en-IN")}</span>
-      </div>
-      ` : ""}
+        <span>${rowDiscTitle}</span>
+        <span>-₹${rowDiscAmt.toLocaleString("en-IN")}</span>
+      </div>`;
+      })()}
 
       <!-- Grand Total Bar -->
       <div class="pos-grand-paid">

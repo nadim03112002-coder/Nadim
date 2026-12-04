@@ -83,11 +83,18 @@ class UninstallPinPromptActivity : Activity() {
             setStroke(dp(1), Color.parseColor(if (isPinModeEnabled) "#4F46E5" else "#EF4444"))
         }
 
+        val protectedAppLabel = try {
+            applicationInfo.loadLabel(packageManager)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        } ?: BuildConfig.SCHOOL_NAME.takeIf { it.isNotBlank() } ?: "SCHOOL+"
+        val protectedAppUpper = protectedAppLabel.uppercase()
+
         val badgeText = TextView(this).apply {
             text = if (isPinModeEnabled) {
-                "SCHOOL+ UNINSTALL GUARD"
+                "$protectedAppUpper UNINSTALL GUARD"
             } else {
-                "SCHOOL+ DATA SECURITY GUARD"
+                "$protectedAppUpper DATA SECURITY GUARD"
             }
             setTextColor(Color.parseColor(if (isPinModeEnabled) "#A5B4FC" else "#FCA5A5"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -112,11 +119,11 @@ class UninstallPinPromptActivity : Activity() {
         val subtitleView = TextView(this).apply {
             text = when {
                 !isPinModeEnabled ->
-                    "School ke zaroori data, attendance records aur suraksha (data safety) ki wajah se aap is device se SCHOOL+ app ko uninstall, force-stop ya band nahi kar sakte.\n\nYeh device School Security Policy ke tahat surakshit hai. Kisi bhi badlav ya sahayta ke liye apne School Admin se sampark karein."
+                    "School ke zaroori data, attendance records aur suraksha (data safety) ki wajah se aap is device se $protectedAppLabel app ko uninstall, force-stop ya band nahi kar sakte.\n\nYeh device School Security Policy ke tahat surakshit hai. Kisi bhi badlav ya sahayta ke liye apne School Admin se sampark karein."
                 hasPinConfigured ->
                     "$reason ko aage badhane ke liye School Admin Security PIN daalein. Sahi PIN par 2 minute ke liye unlock milega."
                 else ->
-                    "$reason surakshit hai. Kripya SCHOOL+ App kholkar apna School account refresh karein — School Admin ka PIN sync hote hi yahan PIN daalne ka box dikhega."
+                    "$reason surakshit hai. Kripya $protectedAppLabel App kholkar apna School account refresh karein — School Admin ka PIN sync hote hi yahan PIN daalne ka box dikhega."
             }
             setTextColor(Color.parseColor("#CBD5E1"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
@@ -174,7 +181,7 @@ class UninstallPinPromptActivity : Activity() {
         }
 
         val unlockBtn = Button(this).apply {
-            text = if (hasPinConfigured) "Verify PIN & Unlock (2 Min)" else "SCHOOL+ App Kholein"
+            text = if (hasPinConfigured) "Verify PIN & Unlock (2 Min)" else "$protectedAppLabel App Kholein"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
             typeface = Typeface.DEFAULT_BOLD

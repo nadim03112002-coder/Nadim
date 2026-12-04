@@ -125,6 +125,7 @@ import {
   type SchoolNotificationRuleKey,
   type ServerPushDispatcher,
 } from "./_schoolAutomation.js";
+import { handleSchoolKvSync, handleSchoolKvQuery } from "./_schoolSync.js";
 
 function sanitizePushUrl(raw?: unknown): string {
   const s = String(raw || "/").trim();
@@ -2314,6 +2315,22 @@ export default async function handler(req: any, res: any) {
       const body = await readJsonObjectFromRequest(req);
       const schoolId = String(body?.schoolId || req.query?.schoolId || "").trim();
       const result = await clearSchoolDeviceAlertsHandler(schoolId, caller);
+      return res.status(result.status).json(result.body);
+    }
+
+    if (method === "POST" && rawPath === "school/kv-sync") {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const body = await readJsonObjectFromRequest(req).catch(() => ({}));
+      const result = await handleSchoolKvSync(body, caller);
+      return res.status(result.status).json(result.body);
+    }
+
+    if (method === "POST" && rawPath === "school/kv-query") {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      const body = await readJsonObjectFromRequest(req).catch(() => ({}));
+      const result = await handleSchoolKvQuery(body, caller);
       return res.status(result.status).json(result.body);
     }
 

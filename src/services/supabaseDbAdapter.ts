@@ -4,8 +4,17 @@ let schemaReadyCache: { ready: boolean; checkedAt: number } | null = null;
 let schemaProbePromise: Promise<boolean> | null = null;
 const SCHEMA_CACHE_TTL_MS = 60_000;
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    schemaReadyCache = null;
+  });
+}
+
 export async function isSupabaseSchemaReady(forceRecheck = false): Promise<boolean> {
   if (!supabase) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   const now = Date.now();
   if (!forceRecheck && schemaReadyCache && now - schemaReadyCache.checkedAt < SCHEMA_CACHE_TTL_MS) {
     return schemaReadyCache.ready;

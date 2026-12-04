@@ -36,11 +36,7 @@ import {
   loadCachedSchoolTheme,
   persistSchoolThemeCache,
 } from './utils/schoolThemeEngine';
-import {
-  applySchoolBrandThemeToDocument,
-  loadCachedSchoolTheme,
-  persistSchoolThemeCache,
-} from './utils/schoolThemeEngine';
+import { scheduleIdlePreload } from './utils/lazyWithRetry';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { setErrorLoggerUser, setErrorLoggerContext, setErrorLoggerModule, logErrorToFirebase, extractFunctionName } from './utils/errorLogger';
 import {
@@ -72,63 +68,78 @@ import {
   purgeCorruptedDriverEntriesFromLocalCache,
 } from './utils/driverIdentity';
 
-// Resilient dynamic import helper that retries transient network or dev-server warm-up blips
+// Resilient dynamic import helper that retries transient network blips without looping offline
 function lazyWithRetry<T extends React.ComponentType<any>>(
   importer: () => Promise<{ default: T }>,
   moduleName: string = 'Module'
 ) {
   return lazy(async () => {
+    const offlineAtStart = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const maxAttempts = offlineAtStart ? 1 : 5;
     let lastError: unknown;
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         return await importer();
       } catch (err) {
         lastError = err;
-        console.warn(`[lazyWithRetry] Attempt ${attempt + 1}/5 for ${moduleName} failed:`, err);
+        console.warn(`[lazyWithRetry] Attempt ${attempt + 1}/${maxAttempts} for ${moduleName} failed:`, err);
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          break;
+        }
         await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
       }
     }
     console.error(`[lazyWithRetry] All attempts failed for ${moduleName}:`, lastError);
-    try {
-      const reloadKey = '__nsta_lazy_chunk_reload';
-      const lastReload = Number(sessionStorage.getItem(reloadKey) || 0);
-      if (Date.now() - lastReload > 8000) {
-        sessionStorage.setItem(reloadKey, String(Date.now()));
-        window.location.reload();
-      }
-    } catch {}
-    // Log non-fatal chunk load failure and return a self-contained fallback screen instead of throwing
-    void logErrorToFirebase(
-      lastError instanceof Error ? lastError : new Error(`Failed to dynamically load ${moduleName}`),
-      { type: 'network', severity: 'high', moduleName, functionName: 'lazyWithRetry' }
-    );
-    const FailureFallback: React.FC<any> = (props) => (
-      <div className="flex-1 min-h-screen min-h-[100dvh] w-full bg-slate-950 flex flex-col items-center justify-center p-6 text-center text-slate-100">
-        <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-2xl mb-4 text-amber-400">
-          ⚠️
-        </div>
-        <h3 className="text-lg font-bold mb-2">Notice: {moduleName} Load Delay</h3>
-        <p className="text-sm text-slate-400 max-w-sm mb-6">
-          The connection was momentarily interrupted while fetching this section. Please retry or refresh.
-        </p>
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => window.location.reload()}
-            className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl text-sm transition-colors shadow-lg shadow-indigo-600/25 cursor-pointer"
-          >
-            Reload Page
-          </button>
-          {props?.onBack && (
+    const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (isOnlineNow) {
+      try {
+        const reloadKey = '__nsta_lazy_chunk_reload';
+        const lastReload = Number(sessionStorage.getItem(reloadKey) || 0);
+        if (Date.now() - lastReload > 8000) {
+          sessionStorage.setItem(reloadKey, String(Date.now()));
+          window.location.reload();
+        }
+      } catch {}
+      // Log non-fatal chunk load failure when online
+      void logErrorToFirebase(
+        lastError instanceof Error ? lastError : new Error(`Failed to dynamically load ${moduleName}`),
+        { type: 'network', severity: 'high', moduleName, functionName: 'lazyWithRetry' }
+      );
+    }
+    const FailureFallback: React.FC<any> = (props) => {
+      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      return (
+        <div className="flex-1 min-h-screen min-h-[100dvh] w-full bg-slate-950 flex flex-col items-center justify-center p-6 text-center text-slate-100">
+          <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-2xl mb-4 text-amber-400">
+            {offline ? '📡' : '⚠️'}
+          </div>
+          <h3 className="text-lg font-bold mb-2">
+            {offline ? `${moduleName} — ऑफ़लाइन मोड` : `Notice: ${moduleName} Load Delay`}
+          </h3>
+          <p className="text-sm text-slate-400 max-w-sm mb-6">
+            {offline
+              ? 'आप अभी ऑफ़लाइन हैं। इस सेक्शन को पहली बार खोलने के लिए इंटरनेट ज़रूरी है, एक बार खुलने के बाद यह भी ऑफ़लाइन काम करेगा।'
+              : 'The connection was momentarily interrupted while fetching this section. Please retry or refresh.'}
+          </p>
+          <div className="flex items-center gap-3">
             <button
-              onClick={props.onBack}
-              className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium rounded-xl text-sm transition-colors border border-slate-700 cursor-pointer"
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl text-sm transition-colors shadow-lg shadow-indigo-600/25 cursor-pointer"
             >
-              Back to Home
+              {offline ? 'Retry' : 'Reload Page'}
             </button>
-          )}
+            {props?.onBack && (
+              <button
+                onClick={props.onBack}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium rounded-xl text-sm transition-colors border border-slate-700 cursor-pointer"
+              >
+                Back to Home
+              </button>
+            )}
+          </div>
         </div>
-      </div>
-    );
+      );
+    };
     return { default: FailureFallback as unknown as T };
   });
 }
@@ -139,20 +150,25 @@ function lazyOptionalOverlay<T extends React.ComponentType<any>>(
   widgetName: string
 ) {
   return lazy(async () => {
+    const offlineAtStart = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const maxAttempts = offlineAtStart ? 1 : 4;
     let lastError: unknown;
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         return await importer();
       } catch (err) {
         lastError = err;
-        console.warn(`[lazyOptionalOverlay] Attempt ${attempt + 1}/4 for ${widgetName} failed:`, err);
+        console.warn(`[lazyOptionalOverlay] Attempt ${attempt + 1}/${maxAttempts} for ${widgetName} failed:`, err);
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
         await new Promise((resolve) => setTimeout(resolve, 350 * (attempt + 1)));
       }
     }
-    void logErrorToFirebase(
-      lastError instanceof Error ? lastError : new Error(`Failed to fetch optional widget: ${widgetName}`),
-      { type: 'network', severity: 'low', moduleName: `Overlay → ${widgetName}`, functionName: 'lazyOptionalOverlay' }
-    );
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      void logErrorToFirebase(
+        lastError instanceof Error ? lastError : new Error(`Failed to fetch optional widget: ${widgetName}`),
+        { type: 'network', severity: 'low', moduleName: `Overlay → ${widgetName}`, functionName: 'lazyOptionalOverlay' }
+      );
+    }
     const EmptyWidget: React.FC<any> = () => null;
     return { default: EmptyWidget as unknown as T };
   });
@@ -512,13 +528,18 @@ export function App() {
       }
     } catch {}
     const b = resolveActiveSchoolBrand();
-    const hasInitialBoot = Boolean(
-      selectLaunchBootVideo({
-        schoolId: b.schoolId,
-        firstVideoUrl: b.loadingVideoUrl,
-        repeatVideoUrl: b.loadingRepeatVideoUrl,
-      }).url
-    );
+    const chosenUrl = selectLaunchBootVideo({
+      schoolId: b.schoolId,
+      firstVideoUrl: b.loadingVideoUrl,
+      repeatVideoUrl: b.loadingRepeatVideoUrl,
+    }).url;
+    // When launching offline without a preloaded local video blob, open straight into the app
+    const isOfflineBoot = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const hasPreloadedBlob = Boolean(chosenUrl && (window as any)?.__spPreloadedVideoCache?.[chosenUrl]);
+    if (isOfflineBoot && !hasPreloadedBlob) {
+      return false;
+    }
+    const hasInitialBoot = Boolean(chosenUrl);
     if (hasInitialBoot) {
       try { sessionStorage.setItem(COLD_BOOT_VIDEO_SESSION_KEY, '1'); } catch {}
     }
@@ -693,6 +714,22 @@ export function App() {
     };
   }, []);
 
+  // Warm key offline route chunks & school branding assets during idle time while online
+  useEffect(() => {
+    if (typeof window === 'undefined' || navigator.onLine === false) return;
+    const cancelPreload = scheduleIdlePreload(
+      [
+        () => import('./components/school/PublicSchoolWebsite'),
+        () => import('./components/school/BoardPracticeModal'),
+        () => import('./components/Auth'),
+        () => import('./components/school/OnlineAdmissionManager'),
+        ...(user ? [() => import('./components/school/SchoolEcosystem')] : []),
+      ],
+      2800
+    );
+    return cancelPreload;
+  }, [Boolean(user)]);
+
   const visiblePublicSchools = useMemo(() => {
     const activeList = (publicSchools || []).filter(
       (s: any) =>
@@ -760,6 +797,23 @@ export function App() {
 
     return visiblePublicSchools[0];
   }, [domainMatchedSchool, visiblePublicSchools, urlSchoolParam, selectedPublicSchoolId]);
+
+  // Warm active school logo & hero image into Service Worker cache so offline home looks crisp
+  useEffect(() => {
+    if (typeof window === 'undefined' || navigator.onLine === false) return;
+    const swCtrl = navigator.serviceWorker?.controller;
+    if (!swCtrl || !activePublicSchool) return;
+    const urlsToWarm = [
+      activePublicSchool.logoUrl,
+      activePublicSchool.websiteConfig?.heroBannerUrl,
+      activePublicSchool.websiteConfig?.principalPhotoUrl,
+    ].filter((u): u is string => Boolean(u && (u.startsWith('/') || u.startsWith(window.location.origin))));
+    if (urlsToWarm.length > 0) {
+      try {
+        swCtrl.postMessage({ type: 'WARM_OFFLINE_URLS', urls: urlsToWarm });
+      } catch {}
+    }
+  }, [activePublicSchool?.id, activePublicSchool?.logoUrl, activePublicSchool?.websiteConfig?.heroBannerUrl]);
 
   useEffect(() => {
     const resolvedUid = user?.uid || user?.id || null;

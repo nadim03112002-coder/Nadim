@@ -123,12 +123,20 @@ const escapeHtml = (val?: string | number | null): string => {
  * Extracts all active stylesheets from the current document as synchronous inline <style> blocks
  * (falling back to <link> tags only for cross-origin stylesheets), preventing unstyled prints.
  */
+let cachedDocStylesSig = "";
+let cachedDocStylesHtml = "";
+
 export function extractDocumentStylesHtml(): string {
   if (typeof document === "undefined") return "";
+  const sheets = Array.from(document.styleSheets || []);
+  const sig = `${sheets.length}:${sheets.map((s) => s.href || s.ownerNode?.textContent?.length || 0).join(",")}`;
+  if (sig === cachedDocStylesSig && cachedDocStylesHtml) {
+    return cachedDocStylesHtml;
+  }
+
   const chunks: string[] = [];
 
   try {
-    const sheets = Array.from(document.styleSheets || []);
     for (const sheet of sheets) {
       try {
         const rules = sheet.cssRules || sheet.rules;
@@ -146,6 +154,12 @@ export function extractDocumentStylesHtml(): string {
       }
       const owner = sheet.ownerNode as HTMLElement | null;
       if (owner?.outerHTML) {
+        // Skip blocking remote font <link> tags in hidden print iframe — styles are already inline
+        const tag = owner.tagName?.toUpperCase();
+        const href = (owner as HTMLLinkElement).href || "";
+        if (tag === "LINK" && /fonts\.googleapis\.com/i.test(href)) {
+          continue;
+        }
         chunks.push(owner.outerHTML);
       }
     }
@@ -153,12 +167,15 @@ export function extractDocumentStylesHtml(): string {
     // Ignore stylesheet inspection errors
   }
 
-  if (chunks.length === 0) {
-    return Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))
-      .map((node) => node.outerHTML)
-      .join("\n");
-  }
-  return chunks.join("\n");
+  const out =
+    chunks.length > 0
+      ? chunks.join("\n")
+      : Array.from(document.querySelectorAll("style"))
+          .map((node) => node.outerHTML)
+          .join("\n");
+  cachedDocStylesSig = sig;
+  cachedDocStylesHtml = out;
+  return out;
 }
 
 /**
@@ -233,48 +250,27 @@ export function printHtmlInIframe(
     }
   };
 
-  // Wait for stylesheets, fonts, and images (logo, student photo, QR, signature) to finish loading
-  const waitForResources = async () => {
-    const links = Array.from(doc.querySelectorAll('link[rel="stylesheet"]')) as HTMLLinkElement[];
-    const imgs = Array.from(doc.images || []);
+  // Trigger synchronously when images are ready so mobile/tablet Chrome preserves the user click gesture
+  const imgs = Array.from(doc.images || []);
+  const pendingImgs = imgs.filter((img) => !img.complete);
 
-    const linkPromises = links.map(
-      (link) =>
-        new Promise<void>((resolve) => {
-          if (link.sheet) {
-            resolve();
-            return;
-          }
-          link.addEventListener("load", () => resolve(), { once: true });
-          link.addEventListener("error", () => resolve(), { once: true });
-        })
-    );
+  if (pendingImgs.length === 0) {
+    triggerPrint();
+    return;
+  }
 
-    const imgPromises = imgs.map(
-      (img) =>
-        new Promise<void>((resolve) => {
-          if (img.complete) {
-            resolve();
-            return;
-          }
-          img.addEventListener("load", () => resolve(), { once: true });
-          img.addEventListener("error", () => resolve(), { once: true });
-        })
-    );
+  const imgPromises = pendingImgs.map(
+    (img) =>
+      new Promise<void>((resolve) => {
+        img.addEventListener("load", () => resolve(), { once: true });
+        img.addEventListener("error", () => resolve(), { once: true });
+      })
+  );
 
-    const fontPromise = (doc as any).fonts?.ready
-      ? Promise.race([(doc as any).fonts.ready, new Promise((r) => setTimeout(r, 800))])
-      : Promise.resolve();
-
-    await Promise.race([
-      Promise.all([...linkPromises, ...imgPromises, fontPromise]),
-      new Promise<void>((resolve) => setTimeout(resolve, 2200)),
-    ]);
-
-    setTimeout(triggerPrint, 180);
-  };
-
-  void waitForResources();
+  void Promise.race([
+    Promise.all(imgPromises),
+    new Promise<void>((resolve) => setTimeout(resolve, 450)),
+  ]).then(triggerPrint);
 }
 
 /**
@@ -988,6 +984,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
     nationality: (student as any)?.nationality || (application as any)?.nationality || "Indian",
     bloodGroup: student?.bloodGroup || application?.bloodGroup || "",
     aadhaarNo: student?.aadhaarNo || application?.aadhaarNo || "",
+    birthCertificateNo: student?.birthCertificateNo || application?.birthCertificateNo || "",
     apaarId: student?.apaarId || application?.apaarId || "",
     phone: student?.phone || application?.phone || student?.fatherPhone || application?.fatherPhone || "",
     whatsappNo: student?.whatsappNo || application?.whatsappNo || student?.fatherWhatsapp || application?.fatherWhatsapp || "",
@@ -1047,6 +1044,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
           nationality: editDraft.nationality,
           bloodGroup: editDraft.bloodGroup,
           aadhaarNo: editDraft.aadhaarNo,
+          birthCertificateNo: editDraft.birthCertificateNo.trim().toUpperCase() || undefined,
           apaarId: editDraft.apaarId,
           phone: editDraft.phone,
           whatsappNo: editDraft.whatsappNo,
@@ -1077,6 +1075,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
           nationality: editDraft.nationality,
           bloodGroup: editDraft.bloodGroup,
           aadhaarNo: editDraft.aadhaarNo,
+          birthCertificateNo: editDraft.birthCertificateNo.trim().toUpperCase() || undefined,
           apaarId: editDraft.apaarId,
           phone: editDraft.phone,
           whatsappNo: editDraft.whatsappNo,
@@ -1133,6 +1132,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
   const category = activeData.category || student?.category || application?.category || "General";
   const apaarId = activeData.apaarId || student?.apaarId || application?.apaarId || "—";
   const studentAadhaar = activeData.aadhaarNo || student?.aadhaarNo || application?.aadhaarNo || "—";
+  const studentBirthCertNo = activeData.birthCertificateNo || student?.birthCertificateNo || application?.birthCertificateNo || "—";
   const fatherName = activeData.fatherName || student?.fatherName || application?.fatherName || "—";
   const fatherOcc = activeData.fatherOccupation || student?.fatherOccupation || application?.fatherOccupation || "";
   const fatherAadhaar = student?.fatherAadhaar || application?.fatherAadhaar || "—";
@@ -2435,7 +2435,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                   </tr>
                   <tr>
                     <td class="lbl">Academic Session</td>
-                    <td class="val">${escapeHtml(sessLabel)}${dispStudentAadhaar !== "—" ? ` • Aadhaar: <span style="font-family:monospace;font-weight:700;">${escapeHtml(dispStudentAadhaar)}</span>` : ""}</td>
+                    <td class="val">${escapeHtml(sessLabel)}${dispStudentAadhaar !== "—" ? ` • Aadhaar: <span style="font-family:monospace;font-weight:700;">${escapeHtml(dispStudentAadhaar)}</span>` : studentBirthCertNo !== "—" ? ` • Birth Cert. No.: <span style="font-family:monospace;font-weight:700;">${escapeHtml(studentBirthCertNo)}</span>` : ""}</td>
                     <td class="lbl">Transport Facility</td>
                     <td class="val">${usesBus ? `🚌 Bus Active (${escapeHtml(busRoute || "Route")} • ₹${busFee}/mo)` : "No Bus Service"}</td>
                   </tr>
@@ -2650,8 +2650,8 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                     <td class="val" style="font-family:monospace;font-weight:bold;color:#1e3a8a;">${!isBlankForm ? escapeHtml(apaarId) : "&nbsp;"}</td>
                   </tr>
                   <tr>
-                    <td class="lbl">Student Aadhaar (UIDAI)</td>
-                    <td class="val" style="font-family:monospace;">${!isBlankForm ? escapeHtml(dispStudentAadhaar) : "&nbsp;"}</td>
+                    <td class="lbl">${dispStudentAadhaar === "—" && studentBirthCertNo !== "—" ? "Birth Certificate No." : "Student Aadhaar (UIDAI)"}</td>
+                    <td class="val" style="font-family:monospace;">${!isBlankForm ? (dispStudentAadhaar !== "—" ? `${escapeHtml(dispStudentAadhaar)}${studentBirthCertNo !== "—" ? ` / BC: ${escapeHtml(studentBirthCertNo)}` : ""}` : escapeHtml(studentBirthCertNo)) : "&nbsp;"}</td>
                     <td class="lbl">Primary Mobile (कॉलिंग)</td>
                     <td class="val" style="font-weight:900;color:#1e3a8a;font-size:8.2pt;">${!isBlankForm && dispPhone !== "—" ? `📞 ${escapeHtml(dispPhone)}` : "&nbsp;"}</td>
                   </tr>
@@ -3705,6 +3705,17 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                   value={editDraft.aadhaarNo}
                   onChange={(e) => setEditDraft((p) => ({ ...p, aadhaarNo: e.target.value }))}
                   className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 block mb-1">Birth Certificate No.</label>
+                <input
+                  type="text"
+                  value={editDraft.birthCertificateNo}
+                  onChange={(e) => setEditDraft((p) => ({ ...p, birthCertificateNo: e.target.value.toUpperCase() }))}
+                  placeholder="If no Aadhaar"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-mono uppercase"
                 />
               </div>
 

@@ -1,6 +1,7 @@
 import jsPDF from "jspdf";
 import { renderHtmlToCanvasSafe } from "./safePdfCapture";
 import { mountAndPrintA4Sync } from "./a4PrintHelper";
+import { saveJsPdfDocument } from "./universalPdfExport";
 import { FORMAT_DISPLAY_LABEL } from "./entranceTestEngine";
 import {
   renderPrePrimaryIconSvg,
@@ -724,7 +725,7 @@ export async function downloadEntrancePaperPdf(
     pdf.addImage(imgData, "JPEG", offsetX, offsetY, drawW, drawH);
   }
 
-  pdf.save(`${docTitle}.pdf`);
+  saveJsPdfDocument(pdf, docTitle);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -2282,29 +2283,71 @@ function buildCustomAnswerKeyPagesHtml(params: {
     : objectiveQuestions.map((q, idx) => ({ q, qNo: idx + 1 }));
   const objOffset = indexedObj.length;
 
-  // Paginate subjective model answers cleanly so Key Page 1 never overflows when MCQs are numerous
-  const MAX_SUBJ_PER_FIRST_KEY_PAGE =
-    indexedObj.length >= 16
-      ? 0
-      : indexedObj.length > 0
-      ? Math.max(4, 14 - Math.ceil(indexedObj.length * 0.6))
-      : 14;
-  const MAX_SUBJ_PER_CONT_KEY_PAGE = 14;
+  // Estimate height of Objective table and Subjective rows so Key Pages never overflow or clip
+  let objSectionPx = 0;
+  if (indexedObj.length > 0) {
+    objSectionPx = 56; // block heading + table thead
+    for (const { q } of indexedObj) {
+      const optLen = sanitizePaperText(q.options[q.correctIndex] || "").length;
+      const expLen = sanitizePaperText(q.explanation || "").length;
+      const lines = Math.max(1, Math.ceil(optLen / 28), Math.ceil(expLen / 46));
+      objSectionPx += 12 + lines * 12;
+    }
+  }
+
+  const estimateSubjKeyRowPx = (q: EntranceTestQuestion): number => {
+    const qLen = sanitizePaperText(q.question).length;
+    const ansLen = sanitizePaperText(
+      q.modelAnswer || q.explanation || "Evaluate on key concept & clarity."
+    ).length;
+    let lines = Math.max(1, Math.ceil(qLen / 35), Math.ceil(ansLen / 56));
+    if (q.orQuestion) {
+      const orQLen = sanitizePaperText(q.orQuestion).length;
+      const orAnsLen = sanitizePaperText(
+        q.orModelAnswer || "Evaluate alternative option on key concept accuracy."
+      ).length;
+      lines += 1 + Math.max(1, Math.ceil(orQLen / 33), Math.ceil(orAnsLen / 52));
+    }
+    return 14 + lines * 12;
+  };
 
   const subjChunks: Array<Array<{ q: EntranceTestQuestion; qNo: number }>> = [];
   const indexedSubj = orderedSubjectiveItems
     ? orderedSubjectiveItems.map((it) => ({ q: it.q, qNo: it.displayNo }))
     : subjectiveQuestions.map((q, idx) => ({ q, qNo: objOffset + idx + 1 }));
+
   if (indexedSubj.length > 0) {
-    if (MAX_SUBJ_PER_FIRST_KEY_PAGE > 0) {
-      subjChunks.push(indexedSubj.slice(0, MAX_SUBJ_PER_FIRST_KEY_PAGE));
-    } else if (indexedObj.length > 0) {
+    const firstKeyRemainingPx = indexedObj.length > 0 ? Math.max(0, 860 - objSectionPx - 56) : 870;
+    let cursor = 0;
+
+    if (indexedObj.length > 0 && firstKeyRemainingPx < 70) {
+      // Reserve Key Page 1 cleanly for the large Objective key table
       subjChunks.push([]);
+    } else {
+      const firstSlice: Array<{ q: EntranceTestQuestion; qNo: number }> = [];
+      let usedPx = 0;
+      while (cursor < indexedSubj.length) {
+        const rowH = estimateSubjKeyRowPx(indexedSubj[cursor].q);
+        if (firstSlice.length > 0 && usedPx + rowH > firstKeyRemainingPx) break;
+        firstSlice.push(indexedSubj[cursor]);
+        usedPx += rowH;
+        cursor++;
+      }
+      subjChunks.push(firstSlice);
     }
-    let cursor = MAX_SUBJ_PER_FIRST_KEY_PAGE;
+
+    const CONT_KEY_BUDGET_PX = 880;
     while (cursor < indexedSubj.length) {
-      subjChunks.push(indexedSubj.slice(cursor, cursor + MAX_SUBJ_PER_CONT_KEY_PAGE));
-      cursor += MAX_SUBJ_PER_CONT_KEY_PAGE;
+      const slice: Array<{ q: EntranceTestQuestion; qNo: number }> = [];
+      let usedPx = 0;
+      while (cursor < indexedSubj.length) {
+        const rowH = estimateSubjKeyRowPx(indexedSubj[cursor].q);
+        if (slice.length > 0 && usedPx + rowH > CONT_KEY_BUDGET_PX) break;
+        slice.push(indexedSubj[cursor]);
+        usedPx += rowH;
+        cursor++;
+      }
+      subjChunks.push(slice);
     }
   } else {
     subjChunks.push([]);
@@ -2462,17 +2505,24 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-sheet {
     width: 794px;
-    height: 1122px;
     min-height: 1122px;
+    height: auto;
     padding: 16px 22px 16px 22px;
     background: #ffffff;
     color: #0f172a;
     font-family: Georgia, 'Times New Roman', 'Noto Sans Devanagari', serif;
   }
+  .booklet-sheet .qp-sheet {
+    height: 1122px;
+  }
   .qp-page-frame-tbl {
     width: 100%;
     height: 1088px;
     border: 1.5px solid #1e293b;
+  }
+  .ak-sheet .qp-page-frame-tbl {
+    height: auto;
+    min-height: 1088px;
   }
   .qp-frame-top-cell {
     vertical-align: top;
@@ -2995,9 +3045,15 @@ const CUSTOM_PDF_EXTRA_CSS = `
 
 function buildCustomPaperPagesHtml(input: CustomPaperBuildInput): {
   pagesHtml: string[];
+  logicalQuestionPagesHtml: string[];
+  logicalKeyPagesHtml: string[];
   fullCss: string;
   docTitle: string;
   orientation: "portrait" | "landscape";
+  schoolName: string;
+  examTitle: string;
+  sessionLabel: string;
+  classLabel: string;
 } {
   const {
     school,
@@ -3187,6 +3243,8 @@ function buildCustomPaperPagesHtml(input: CustomPaperBuildInput): {
     schoolContactOverride,
     schoolSubHeaderOverride,
   });
+  const classLabel = formatEntranceClassLabel(classLevel);
+  const resolvedExamName = examName || paperTitle || "School Examination";
 
   // In Landscape mode, ALWAYS impose student question pages separately from Examiner Answer Key
   // so 2-page papers get clean [P1|P1] + [P2|P2] sheets without Answer Key bleeding onto student copies!
@@ -3195,17 +3253,17 @@ function buildCustomPaperPagesHtml(input: CustomPaperBuildInput): {
         ...imposeLandscapeBookletSheets({
           logicalPagesHtml: pagesHtml,
           schoolName: resolvedMasthead.schoolName,
-          examName: examName || paperTitle || "School Examination",
+          examName: resolvedExamName,
           sessionLabel,
-          classLabel: formatEntranceClassLabel(classLevel),
+          classLabel,
         }),
         ...(keyPagesHtml.length > 0
           ? imposeLandscapeBookletSheets({
               logicalPagesHtml: keyPagesHtml,
               schoolName: resolvedMasthead.schoolName,
-              examName: `${examName || paperTitle || "School Examination"} (Answer Key)`,
+              examName: `${resolvedExamName} (Answer Key)`,
               sessionLabel,
-              classLabel: formatEntranceClassLabel(classLevel),
+              classLabel,
             })
           : []),
       ]
@@ -3225,13 +3283,19 @@ function buildCustomPaperPagesHtml(input: CustomPaperBuildInput): {
     mode === "full"
       ? `${safeExam}${bookletTag}_With_Key`
       : `${safeExam}${bookletTag}_QuestionPaper`;
-  const clsSlug = formatEntranceClassLabel(classLevel).replace(/\s+/g, "");
+  const clsSlug = classLabel.replace(/\s+/g, "");
 
   return {
     pagesHtml: finalOutputPagesHtml,
+    logicalQuestionPagesHtml: pagesHtml,
+    logicalKeyPagesHtml: keyPagesHtml,
     fullCss,
     docTitle: `${safeCode}_${clsSlug}_${suffix}`,
     orientation: isLandscapeBooklet ? "landscape" : "portrait",
+    schoolName: resolvedMasthead.schoolName,
+    examTitle: resolvedExamName,
+    sessionLabel,
+    classLabel,
   };
 }
 
@@ -3241,7 +3305,8 @@ export function buildCustomPaperHtmlBundle(input: CustomPaperBuildInput): {
   docTitle: string;
   orientation: "portrait" | "landscape";
 } {
-  return buildCustomPaperPagesHtml(input);
+  const { pagesHtml, fullCss, docTitle, orientation } = buildCustomPaperPagesHtml(input);
+  return { pagesHtml, fullCss, docTitle, orientation };
 }
 
 export function printCustomEntrancePaperA4(
@@ -3252,7 +3317,18 @@ export function printCustomEntrancePaperA4(
 }
 
 export async function downloadCustomEntrancePaperPdf(input: CustomPaperBuildInput): Promise<void> {
-  const { pagesHtml, fullCss, docTitle, orientation } = buildCustomPaperPagesHtml(input);
+  const {
+    pagesHtml,
+    logicalQuestionPagesHtml,
+    logicalKeyPagesHtml,
+    fullCss,
+    docTitle,
+    orientation,
+    schoolName,
+    examTitle,
+    sessionLabel,
+    classLabel,
+  } = buildCustomPaperPagesHtml(input);
   const isLandscape = orientation === "landscape";
   const pdf = new jsPDF({
     orientation: isLandscape ? "landscape" : "portrait",
@@ -3260,20 +3336,111 @@ export async function downloadCustomEntrancePaperPdf(input: CustomPaperBuildInpu
     format: "a4",
     compress: true,
   });
-  const a4W = isLandscape ? 297 : 210;
-  const a4H = isLandscape ? 210 : 297;
-  const captureWidthPx = isLandscape ? 1122 : 794;
-  const captureHeightPx = isLandscape ? 794 : 1122;
 
+  if (isLandscape) {
+    // Render each unique logical portrait page ONCE at clean 794x1122 (no CSS transform scaling!),
+    // then composite 2-up booklet spreads directly in jsPDF with crisp vector fold/cut line.
+    const a4W = 297;
+    const a4H = 210;
+    const slotW = 142.5;
+    const slotH = 202;
+    const topPad = 4;
+    const leftSlotX = 3.5;
+    const rightSlotX = 151.0;
+
+    let addedFirstPdfPage = false;
+
+    const appendSpreadGroup = async (logicalPages: string[], groupExamLabel: string) => {
+      if (logicalPages.length === 0) return;
+      const plan = computeBookletSpreadPlan(logicalPages.length);
+      const renderedByPageNo = new Map<number, { dataUrl: string; w: number; h: number }>();
+
+      const getRenderedPage = async (pageNo: number) => {
+        const cached = renderedByPageNo.get(pageNo);
+        if (cached) return cached;
+        const idx = pageNo - 1;
+        const html =
+          idx >= 0 && idx < logicalPages.length
+            ? logicalPages[idx]
+            : buildRoughWorkBookletPageHtml({
+                schoolName,
+                examName: groupExamLabel,
+                sessionLabel,
+                classLabel,
+                pageNo,
+                totalBookletPages: plan.paddedPageCount,
+              });
+        const canvas = await renderHtmlToCanvasSafe(html, fullCss, {
+          widthPx: 794,
+          heightPx: 1122,
+          scale: 2,
+          backgroundColor: "#ffffff",
+        });
+        const entry = {
+          dataUrl: canvas.toDataURL("image/jpeg", 0.95),
+          w: Math.max(1, canvas.width),
+          h: Math.max(1, canvas.height),
+        };
+        renderedByPageNo.set(pageNo, entry);
+        return entry;
+      };
+
+      const drawHalf = (
+        entry: { dataUrl: string; w: number; h: number },
+        boxX: number
+      ) => {
+        const ratio = Math.min(slotW / entry.w, slotH / entry.h);
+        const drawW = entry.w * ratio;
+        const drawH = entry.h * ratio;
+        const x = boxX + (slotW - drawW) / 2;
+        const y = topPad + (slotH - drawH) / 2;
+        pdf.addImage(entry.dataUrl, "JPEG", x, y, drawW, drawH, undefined, "FAST");
+      };
+
+      for (const spread of plan.sides) {
+        if (addedFirstPdfPage) {
+          pdf.addPage("a4", "landscape");
+        }
+        addedFirstPdfPage = true;
+
+        const leftEntry = await getRenderedPage(spread.leftPageNo);
+        const rightEntry =
+          spread.rightPageNo === spread.leftPageNo
+            ? leftEntry
+            : await getRenderedPage(spread.rightPageNo);
+
+        drawHalf(leftEntry, leftSlotX);
+        drawHalf(rightEntry, rightSlotX);
+
+        // Crisp center fold / cut guide at x = 148.5mm
+        pdf.setDrawColor(148, 163, 184);
+        pdf.setLineWidth(plan.mode === "two_up_copy" ? 0.35 : 0.25);
+        pdf.setLineDashPattern([2.2, 1.6], 0);
+        pdf.line(a4W / 2, 4, a4W / 2, a4H - 4);
+        pdf.setLineDashPattern([], 0);
+      }
+    };
+
+    await appendSpreadGroup(logicalQuestionPagesHtml, examTitle);
+    if (logicalKeyPagesHtml.length > 0) {
+      await appendSpreadGroup(logicalKeyPagesHtml, `${examTitle} (Answer Key)`);
+    }
+
+    saveJsPdfDocument(pdf, docTitle);
+    return;
+  }
+
+  const a4W = 210;
+  const a4H = 297;
   for (let i = 0; i < pagesHtml.length; i++) {
-    if (i > 0) pdf.addPage("a4", isLandscape ? "landscape" : "portrait");
+    if (i > 0) pdf.addPage("a4", "portrait");
     const canvas = await renderHtmlToCanvasSafe(pagesHtml[i], fullCss, {
-      widthPx: captureWidthPx,
-      heightPx: captureHeightPx,
-      scale: 2.5,
+      widthPx: 794,
+      heightPx: 1122,
+      scale: 2,
       backgroundColor: "#ffffff",
     });
-    const imgData = canvas.toDataURL("image/png");
+    const imgData = canvas.toDataURL("image/jpeg", 0.95);
     const ratio = canvas.height / Math.max(1, canvas.width);
     const rawHeightMm = a4W * ratio;
     const fitScale = rawHeightMm > a4H ? a4H / rawHeightMm : 1;
@@ -3281,10 +3448,10 @@ export async function downloadCustomEntrancePaperPdf(input: CustomPaperBuildInpu
     const drawH = rawHeightMm * fitScale;
     const offsetX = (a4W - drawW) / 2;
     const offsetY = (a4H - drawH) / 2;
-    pdf.addImage(imgData, "PNG", offsetX, offsetY, drawW, drawH, undefined, "FAST");
+    pdf.addImage(imgData, "JPEG", offsetX, offsetY, drawW, drawH, undefined, "FAST");
   }
 
-  pdf.save(`${docTitle}.pdf`);
+  saveJsPdfDocument(pdf, docTitle);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -3917,7 +4084,7 @@ export async function downloadPrePrimaryScreeningPdf(
     pdf.addImage(imgData, "JPEG", offsetX, offsetY, drawW, drawH);
   }
 
-  pdf.save(`${docTitle}.pdf`);
+  saveJsPdfDocument(pdf, docTitle);
 }
 
 
