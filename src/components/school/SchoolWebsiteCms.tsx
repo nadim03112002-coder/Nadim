@@ -43,6 +43,7 @@ import { toast } from "sonner";
 import { authFetch } from "../../utils/authFetch";
 import { LoadingVideoPreview } from "./LoadingVideoPreview";
 import { SchoolThemeStudioModal } from "./SchoolThemeStudioModal";
+import { TeacherParticleRevealModal } from "./ParticleRevealStage";
 import { resolveWebsiteTheme } from "../../utils/schoolThemeEngine";
 import campusHeroImg from "../../assets/images/school_campus_hero_1794756374517.jpg";
 import smartLabImg from "../../assets/images/smart_classroom_lab_1794756374079.jpg";
@@ -355,10 +356,14 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
   const [campusNewUrlDraft, setCampusNewUrlDraft] = useState("");
   const [campusImgErrorMap, setCampusImgErrorMap] = useState<Record<string, boolean>>({});
 
-  // Hidden Teacher IDs
+  // Hidden Teacher IDs & Elite 3D Particle Reveal Toggle
   const [hiddenTeacherIds, setHiddenTeacherIds] = useState<string[]>(
     Array.isArray(existingCfg.hiddenTeacherIds) ? existingCfg.hiddenTeacherIds : []
   );
+  const [enable3dTeacherReveal, setEnable3dTeacherReveal] = useState<boolean>(
+    existingCfg.enable3dTeacherReveal !== false
+  );
+  const [preview3dTeachersOpen, setPreview3dTeachersOpen] = useState<boolean>(false);
 
   // Contact, Maps & Social Links
   const [phone, setPhone] = useState<string>(school.phone || "");
@@ -1152,6 +1157,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
           ...(f.defaultSlot ? { defaultSlot: f.defaultSlot } : {}),
         })),
         hiddenTeacherIds,
+        enable3dTeacherReveal,
         topTickerEnabled,
         topTickerSpeed,
         topTickerText: stripEmailFromTickerText(topTickerText),
@@ -3099,14 +3105,95 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
       {/* TAB 3: TEACHERS PHOTOS & VISIBILITY */}
       {activeTab === "teachers" && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 space-y-4 min-w-0">
-          <div className="min-w-0">
-            <h3 className="text-sm font-black text-slate-900 dark:text-white break-words">
-              Teachers Website Showcase &amp; Photos (शिक्षक फोटो अपलोड)
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5 break-words">
-              किसी भी शिक्षक की फोटो अपलोड करें (ऑटो कम्प्रेशन WebP/JPEG) या वेबसाइट पर दिखाना/छुपाना चुनें।
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-3 min-w-0">
+            <div className="min-w-0">
+              <h3 className="text-sm font-black text-slate-900 dark:text-white break-words">
+                Teachers Website Showcase &amp; Photos (शिक्षक फोटो अपलोड)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5 break-words">
+                किसी भी शिक्षक की फोटो अपलोड करें (ऑटो कम्प्रेशन WebP/JPEG) या वेबसाइट पर दिखाना/छुपाना चुनें।
+              </p>
+            </div>
+            {hasCustomWebsite && teachers.some((t) => !hiddenTeacherIds.includes(t.id)) && (
+              <button
+                type="button"
+                onClick={() => setPreview3dTeachersOpen(true)}
+                className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-500 hover:to-purple-500 text-white text-xs font-black inline-flex items-center gap-1.5 shadow cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                <span>Preview 3D Particle Showcase</span>
+              </button>
+            )}
           </div>
+
+          {/* Elite 3D Particle Teacher Reveal Card */}
+          {hasCustomWebsite ? (
+            <div className="p-3.5 rounded-xl bg-gradient-to-r from-purple-50 via-indigo-50 to-amber-50 dark:from-purple-950/40 dark:via-indigo-950/35 dark:to-amber-950/20 border border-purple-200 dark:border-purple-800/60 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Wand2 className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0" />
+                  <span className="text-xs font-black text-slate-900 dark:text-white">
+                    3D Particle Teacher Reveal (Website Showcase)
+                  </span>
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-400/40">
+                    👑 ELITE
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                  पब्लिक वेबसाइट के Faculty सेक्शन में सभी Visible शिक्षकों की फोटो + नाम 3D Sphere → Swirl → Morph एनीमेशन में दिखेंगी।
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={enable3dTeacherReveal}
+                  onChange={(e) => setEnable3dTeacherReveal(e.target.checked)}
+                  className="w-4 h-4 accent-purple-600 rounded cursor-pointer"
+                />
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  {enable3dTeacherReveal ? "ON (Save karein)" : "OFF"}
+                </span>
+              </label>
+            </div>
+          ) : (
+            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-black text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Teacher Photos &amp; 3D Particle Showcase (Elite Exclusive)</span>
+                </p>
+                <p className="text-[11px] text-amber-700 dark:text-amber-300/90 mt-0.5">
+                  पब्लिक वेबसाइट पर शिक्षकों की फोटो व 3D Particle Reveal अनलॉक करने के लिए Elite / Ultra प्लान अपग्रेड करें।
+                </p>
+              </div>
+              {onUpgradePlan && (
+                <button
+                  type="button"
+                  onClick={onUpgradePlan}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black cursor-pointer"
+                >
+                  Upgrade to Elite
+                </button>
+              )}
+            </div>
+          )}
+
+          <TeacherParticleRevealModal
+            isOpen={preview3dTeachersOpen}
+            onClose={() => setPreview3dTeachersOpen(false)}
+            schoolName={schoolName || school.name}
+            teachers={teachers
+              .filter((t) => !hiddenTeacherIds.includes(t.id))
+              .map((t) => ({
+                id: t.id,
+                name: t.name,
+                subtitle: t.designation || t.qualification || "Faculty",
+                experience: t.experience,
+                photoUrl: t.photoUrl,
+              }))}
+            autoPlayAll={true}
+          />
+
           {teachers.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800">
               पहले Staff / Teachers डायरेक्टरी में शिक्षक जोड़ें, वे यहाँ अपने-आप दिखेंगे।

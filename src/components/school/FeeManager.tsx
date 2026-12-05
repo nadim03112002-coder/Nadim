@@ -1,7 +1,7 @@
 // @ts-nocheck
-import React, { useState, useEffect } from "react";
+import React, { Suspense, useState, useEffect } from "react";
 import {
-  getStudents, getMonthlyFees, getClasses, saveFee, markFeePaid, currentMonthStr, getSchoolFeeHistory, isStudentInClass, updateStudent, getLocalFees, isDemoRecord, getAccountants, autoSendFeeSlipToSchoolDesk, getSchool, subscribeToFeeCallFollowUps, autoSettleFeeCallFollowUp, subscribeSchoolUpiProofs
+  getStudents, getMonthlyFees, getClasses, saveFee, markFeePaid, currentMonthStr, getSchoolFeeHistory, isStudentInClass, updateStudent, getLocalFees, getLocalStudents, getLocalClasses, getLocalAccountants, isDemoRecord, getAccountants, autoSendFeeSlipToSchoolDesk, getSchool, subscribeToFeeCallFollowUps, autoSettleFeeCallFollowUp, subscribeSchoolUpiProofs
 } from "../../school-firebase";
 import { toast } from "sonner";
 import type { SchoolStudent, SchoolClass, MonthlyFee, School, SchoolDocumentPrintFields, SchoolAccountant, FeeTermCampaign, AppliedTermFeeItem, FeeCallFollowUpRecord, UpiPaymentProofRecord } from "../../school-types";
@@ -12,16 +12,13 @@ import {
   mapFeeReceiptRoutingToSignatoryMode,
 } from "../../school-types";
 import { CheckCircle, Clock, Download, ChevronLeft, ChevronRight, ChevronDown, IndianRupee, Users, TrendingUp, AlertCircle, Printer, MessageCircle, MessageSquare, ReceiptText, Building2, Sparkles, X, Check, RotateCcw, CheckCircle2, ShieldCheck, ToggleLeft, ToggleRight, Bus, QrCode, Search, Filter, Loader2, Bell, FileSpreadsheet, FileText, Plus, Trash2, CreditCard, Palette, CalendarClock, PhoneCall, Lock, Package } from "lucide-react";
-import { FeeTagadaCallerPage, buildFamilyTagadaGroups, getLocalTodayYmd, getPendingActiveTagadaCall, type TagadaStudentFeeRow } from "./FeeTagadaCallerPage";
+import { buildFamilyTagadaGroups, getLocalTodayYmd, getPendingActiveTagadaCall, type TagadaStudentFeeRow } from "../../utils/feeTagadaHelpers";
+import { lazyWithRetry, LazyPanelBoundary } from "../../utils/lazyWithRetry";
 import { PremiumLoadingState } from "./PremiumLoadingState";
 import { EliteFeatureLockCard } from "./EliteFeatureLockCard";
-import { FeeTermSchedulerModal } from "./FeeTermSchedulerModal";
-import { AdmissionKitManager } from "./AdmissionKitManager";
 import { resolveScheduledFeesForStudentMonth, mergeSettlementAfterPayment } from "../../utils/feeTermScheduler";
-import { DocumentTemplateStudioModal } from "./DocumentTemplateStudioModal";
 import { DOCUMENT_TEMPLATE_EVENT } from "../../utils/schoolDocumentTemplates";
 import { downloadFeeDocument, shareFeeReceiptOnWhatsApp, generateFeeDocumentPdfBlob, buildWhatsAppReceiptMessage } from "./feeDocument";
-import { WhatsAppShareModal } from "./WhatsAppShareModal";
 import {
   getMonthlyFeeFromStructure,
   matchesStudentSection,
@@ -29,17 +26,25 @@ import {
 } from "../../utils/feeStructureUtils";
 
 import { sendSchoolPushNotification, triggerMonthlySchoolFeePush } from "../../utils/schoolPushClient";
-import { SchoolHeaderEditorModal, type SchoolHeaderDetails } from "./SchoolHeaderEditorModal";
-import { StudentQuickActionModal } from "./StudentQuickActionModal";
-import { OfficialFeeReceiptModal } from "./OfficialFeeReceiptModal";
-import { ClassFeeStructureModal } from "./ClassFeeStructureModal";
-import { QrFeeScannerModal } from "./QrFeeScannerModal";
-import { BusTransportModal } from "./BusTransportModal";
-import { AdmissionFormPrintModal, type AdmissionPrintMode } from "./AdmissionFormPrintModal";
-import { ClassFeeAlertBroadcastModal } from "./ClassFeeAlertBroadcastModal";
-import { ReceiptCancellationModal } from "./ReceiptCancellationModal";
-import { RazorpaySettingsModal } from "./RazorpaySettingsModal";
-import { PendingUpiApprovalsPanel } from "./PendingUpiApprovalsPanel";
+import type { SchoolHeaderDetails } from "./SchoolHeaderEditorModal";
+import type { AdmissionPrintMode } from "./AdmissionFormPrintModal";
+
+const FeeTagadaCallerPage = lazyWithRetry(() => import("./FeeTagadaCallerPage").then(m => ({ default: m.FeeTagadaCallerPage })), "Fee Tagada Caller");
+const FeeTermSchedulerModal = lazyWithRetry(() => import("./FeeTermSchedulerModal").then(m => ({ default: m.FeeTermSchedulerModal })), "Fee Term Scheduler");
+const AdmissionKitManager = lazyWithRetry(() => import("./AdmissionKitManager").then(m => ({ default: m.AdmissionKitManager })), "Admission Kit");
+const DocumentTemplateStudioModal = lazyWithRetry(() => import("./DocumentTemplateStudioModal").then(m => ({ default: m.DocumentTemplateStudioModal })), "Template Studio");
+const WhatsAppShareModal = lazyWithRetry(() => import("./WhatsAppShareModal").then(m => ({ default: m.WhatsAppShareModal })), "WhatsApp Share");
+const SchoolHeaderEditorModal = lazyWithRetry(() => import("./SchoolHeaderEditorModal").then(m => ({ default: m.SchoolHeaderEditorModal })), "Header Editor");
+const StudentQuickActionModal = lazyWithRetry(() => import("./StudentQuickActionModal").then(m => ({ default: m.StudentQuickActionModal })), "Student Quick Action");
+const OfficialFeeReceiptModal = lazyWithRetry(() => import("./OfficialFeeReceiptModal").then(m => ({ default: m.OfficialFeeReceiptModal })), "Fee Receipt");
+const ClassFeeStructureModal = lazyWithRetry(() => import("./ClassFeeStructureModal").then(m => ({ default: m.ClassFeeStructureModal })), "Class Fee Rates");
+const QrFeeScannerModal = lazyWithRetry(() => import("./QrFeeScannerModal").then(m => ({ default: m.QrFeeScannerModal })), "QR Fee Scanner");
+const BusTransportModal = lazyWithRetry(() => import("./BusTransportModal").then(m => ({ default: m.BusTransportModal })), "Bus Transport");
+const AdmissionFormPrintModal = lazyWithRetry(() => import("./AdmissionFormPrintModal").then(m => ({ default: m.AdmissionFormPrintModal })), "Admission Print");
+const ClassFeeAlertBroadcastModal = lazyWithRetry(() => import("./ClassFeeAlertBroadcastModal").then(m => ({ default: m.ClassFeeAlertBroadcastModal })), "Class Fee Alerts");
+const ReceiptCancellationModal = lazyWithRetry(() => import("./ReceiptCancellationModal").then(m => ({ default: m.ReceiptCancellationModal })), "Receipt Cancellation");
+const RazorpaySettingsModal = lazyWithRetry(() => import("./RazorpaySettingsModal").then(m => ({ default: m.RazorpaySettingsModal })), "Razorpay Settings");
+const PendingUpiApprovalsPanel = lazyWithRetry(() => import("./PendingUpiApprovalsPanel").then(m => ({ default: m.PendingUpiApprovalsPanel })), "UPI Approvals");
 import {
   generateDpsReceiptHtml,
   generateSingleA6SlipHtml,
@@ -81,8 +86,6 @@ import {
   formatSlabsHeadline,
 } from "../../utils/feeDiscountSlabs";
 import type { FeeDiscountSlab } from "../../school-types";
-import { jsPDF } from "jspdf";
-import { renderHtmlToCanvasSafe } from "../../utils/safePdfCapture";
 import { groupAllSchoolSiblings } from "../../utils/schoolReferralSiblingEngine";
 import {
   computePermanentSiblingDiscount,
@@ -132,14 +135,67 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     }
     return clampDiscountAmount(gross, requested);
   };
+  const cachedFeeBootstrap = React.useMemo(() => {
+    try {
+      const isDemoSess = Boolean(
+        sessionId &&
+          (sessionId === "demo_session_2026_27" ||
+            sessionId.startsWith("demo_") ||
+            sessionId.includes("demo"))
+      );
+      const matchesSess = (entitySessionId?: string) =>
+        !sessionId || isDemoSess || entitySessionId === sessionId;
+      const clsAll = getLocalClasses(schoolId) || [];
+      const stsAll = (getLocalStudents(schoolId) || []).filter(
+        (s) => isDemoSess || !isDemoRecord(s)
+      );
+      const stsFiltered = stsAll.filter((s) => {
+        if (!matchesSess(s.sessionId)) return false;
+        if (classId && !isStudentInClass(s, classId, className)) return false;
+        return true;
+      });
+      const feeHist = (getLocalFees(schoolId) || []).filter(
+        (f) => isDemoSess || !isDemoRecord(f)
+      );
+      const curMonthFees = feeHist.filter(
+        (f) =>
+          f.month === currentMonthStr() &&
+          (!f.sessionId || matchesSess(f.sessionId)) &&
+          (!classId || isStudentInClass(f, classId, className))
+      );
+      const accs = getLocalAccountants(schoolId) || [];
+      return {
+        hasCache: stsFiltered.length > 0 || curMonthFees.length > 0 || clsAll.length > 0,
+        clsAll,
+        classMap: Object.fromEntries(
+          clsAll.map((c: SchoolClass) => [c.id, c.name])
+        ),
+        stsFiltered,
+        feeHist,
+        curMonthFees,
+        accs,
+      };
+    } catch {
+      return {
+        hasCache: false,
+        clsAll: [] as SchoolClass[],
+        classMap: {} as Record<string, string>,
+        stsFiltered: [] as SchoolStudent[],
+        feeHist: [] as MonthlyFee[],
+        curMonthFees: [] as MonthlyFee[],
+        accs: [] as SchoolAccountant[],
+      };
+    }
+  }, [schoolId, classId, className, sessionId]);
+
   const qrSwappedToStudentModalRef = React.useRef(false);
-  const [students, setStudents] = useState<SchoolStudent[]>([]);
-  const [fees, setFees] = useState<MonthlyFee[]>([]);
-  const [feeHistory, setFeeHistory] = useState<MonthlyFee[]>([]);
-  const [classNames, setClassNames] = useState<Record<string, string>>({});
-  const [rawClasses, setRawClasses] = useState<SchoolClass[]>([]);
+  const [students, setStudents] = useState<SchoolStudent[]>(() => cachedFeeBootstrap.stsFiltered);
+  const [fees, setFees] = useState<MonthlyFee[]>(() => cachedFeeBootstrap.curMonthFees);
+  const [feeHistory, setFeeHistory] = useState<MonthlyFee[]>(() => cachedFeeBootstrap.feeHist);
+  const [classNames, setClassNames] = useState<Record<string, string>>(() => cachedFeeBootstrap.classMap);
+  const [rawClasses, setRawClasses] = useState<SchoolClass[]>(() => cachedFeeBootstrap.clsAll);
   const [month, setMonth] = useState(currentMonthStr());
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !cachedFeeBootstrap.hasCache);
   const [feeError, setFeeError] = useState<string | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [selectedReceiptIds, setSelectedReceiptIds] = useState<string[]>([]);
@@ -264,7 +320,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
   const [admPayRef, setAdmPayRef] = useState<string>("");
   const [admPaymentDate, setAdmPaymentDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [admSaving, setAdmSaving] = useState<boolean>(false);
-  const [accountants, setAccountants] = useState<SchoolAccountant[]>([]);
+  const [accountants, setAccountants] = useState<SchoolAccountant[]>(() => cachedFeeBootstrap.accs);
   const [collectorRole, setCollectorRole] = useState<"accountant" | "manager">("accountant");
   const [selectedAccountantId, setSelectedAccountantId] = useState<string>("");
   const [collectorCustomName, setCollectorCustomName] = useState<string>("");
@@ -451,7 +507,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
   }, [school]);
 
   const loadData = async (isSilent = false, campaignsOverride?: FeeTermCampaign[]) => {
-    if (!isSilent) setLoading(true);
+    if (!isSilent && students.length === 0 && fees.length === 0) setLoading(true);
     setFeeError(null);
     const [fetchedStudents, allFeeData, schoolClasses, feeHistory, fetchedAccountants, fetchedSchool] = await Promise.all([
       getStudents(schoolId, classId, className, sessionId),
@@ -830,6 +886,12 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
         deferredAdmissionHeadsAmount,
       } as MonthlyFee;
     });
+    setFees(allFees);
+    setLoading(false);
+    if (!isSilent) {
+      setSelectedReceiptIds([]);
+      setSelectedDueSlipIds([]);
+    }
     const currentMonth = currentMonthStr();
     if (month <= currentMonth) {
       const newBills = allFees.filter(fee => {
@@ -851,18 +913,12 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
           JSON.stringify(storedMonths) !== JSON.stringify(calculatedMonths)
         );
       });
-      try {
-        await Promise.all(newBills.map(fee => saveFee(fee)));
-      } catch (error) {
-        console.error("Could not persist monthly fee dues:", error);
-        setFeeError("Monthly dues were calculated, but could not be saved. Please retry before moving to another month.");
+      if (newBills.length > 0) {
+        Promise.all(newBills.map(fee => saveFee(fee))).catch((error) => {
+          console.error("Could not persist monthly fee dues:", error);
+          setFeeError("Monthly dues were calculated, but could not be saved. Please retry before moving to another month.");
+        });
       }
-    }
-    setFees(allFees);
-    if (!isSilent) {
-      setSelectedReceiptIds([]);
-      setSelectedDueSlipIds([]);
-      setLoading(false);
     }
   };
 
@@ -2612,6 +2668,10 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     setDownloadingBulkPdf(true);
     try {
       const dpsList = buildMergedBatchDpsList(receiptFees);
+      const [{ jsPDF }, { renderHtmlToCanvasSafe }] = await Promise.all([
+        import("jspdf"),
+        import("../../utils/safePdfCapture"),
+      ]);
       const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
       let addedPage = false;
       for (let i = 0; i < dpsList.length; i += 4) {
@@ -3205,56 +3265,60 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
   if (showClassFeeAlertModal) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-        <ClassFeeAlertBroadcastModal
-          asPage={true}
-          isOpen={true}
-          onClose={() => {
-            setShowClassFeeAlertModal(false);
-            if ((exitOnToolClose || initialTool === "fee_alert") && onBack) {
-              onBack();
-            }
-          }}
-          school={school || { id: schoolId, name: schoolName || "School" }}
-          students={students}
-          fees={fees}
-          classes={rawClasses}
-          currentMonth={month}
-          onSuccess={(msg) => setPushBannerMsg(msg)}
-          onViewStudentFeeSlip={(f, st) => {
-            setDpsReceiptFee(f);
-            setSelectedStudentForModal(st);
-          }}
-        />
-        {dpsReceiptFee && (
-          <OfficialFeeReceiptModal
-            isOpen={Boolean(dpsReceiptFee)}
-            onClose={() => setDpsReceiptFee(null)}
-            school={{
-              ...(school || {}),
-              id: schoolId,
-              name: schoolDetails.schoolName || school?.name || "School",
-              address: schoolDetails.address || school?.address || "Institutional Academic Campus, Educational Zone",
-              logoUrl: getSavedSchoolLogo(schoolDetails.logoUrl || school?.logoUrl),
-              phone: schoolDetails.phone || school?.phone || school?.mobile,
-              email: schoolDetails.email || school?.email,
-              principalName: schoolDetails.principalName || school?.principalName,
-              principalSignatureUrl: schoolDetails.principalSignatureUrl || school?.principalSignatureUrl,
-              directorName: schoolDetails.directorName || school?.directorName,
-              directorSignatureUrl: schoolDetails.directorSignatureUrl || school?.directorSignatureUrl,
-              managerName: schoolDetails.managerName || school?.managerName,
-              managerPhone: schoolDetails.managerPhone || school?.managerPhone,
-              managerSignatureUrl: schoolDetails.managerSignatureUrl || school?.managerSignatureUrl,
-              accountantName: schoolDetails.accountantName || school?.accountantName,
-              accountantSignatureUrl: schoolDetails.accountantSignatureUrl || school?.accountantSignatureUrl,
-              signatureRouting: schoolDetails.signatureRouting ?? liveSchool?.signatureRouting ?? school?.signatureRouting,
-            } as any}
-            fee={dpsReceiptFee}
-            student={students.find((s) => s.id === dpsReceiptFee.studentId)}
-            className={className && className !== "All Classes" ? className : (classNames[dpsReceiptFee.classId] || "Class 6-B")}
-            sessionName={formatAcademicSession(sessionId || "2026-27")}
-            feeHistory={feeHistory}
-            initialFormat={dpsModalFormat}
+        <LazyPanelBoundary title="Class Fee Alerts">
+          <ClassFeeAlertBroadcastModal
+            asPage={true}
+            isOpen={true}
+            onClose={() => {
+              setShowClassFeeAlertModal(false);
+              if ((exitOnToolClose || initialTool === "fee_alert") && onBack) {
+                onBack();
+              }
+            }}
+            school={school || { id: schoolId, name: schoolName || "School" }}
+            students={students}
+            fees={fees}
+            classes={rawClasses}
+            currentMonth={month}
+            onSuccess={(msg) => setPushBannerMsg(msg)}
+            onViewStudentFeeSlip={(f, st) => {
+              setDpsReceiptFee(f);
+              setSelectedStudentForModal(st);
+            }}
           />
+        </LazyPanelBoundary>
+        {dpsReceiptFee && (
+          <Suspense fallback={null}>
+            <OfficialFeeReceiptModal
+              isOpen={Boolean(dpsReceiptFee)}
+              onClose={() => setDpsReceiptFee(null)}
+              school={{
+                ...(school || {}),
+                id: schoolId,
+                name: schoolDetails.schoolName || school?.name || "School",
+                address: schoolDetails.address || school?.address || "Institutional Academic Campus, Educational Zone",
+                logoUrl: getSavedSchoolLogo(schoolDetails.logoUrl || school?.logoUrl),
+                phone: schoolDetails.phone || school?.phone || school?.mobile,
+                email: schoolDetails.email || school?.email,
+                principalName: schoolDetails.principalName || school?.principalName,
+                principalSignatureUrl: schoolDetails.principalSignatureUrl || school?.principalSignatureUrl,
+                directorName: schoolDetails.directorName || school?.directorName,
+                directorSignatureUrl: schoolDetails.directorSignatureUrl || school?.directorSignatureUrl,
+                managerName: schoolDetails.managerName || school?.managerName,
+                managerPhone: schoolDetails.managerPhone || school?.managerPhone,
+                managerSignatureUrl: schoolDetails.managerSignatureUrl || school?.managerSignatureUrl,
+                accountantName: schoolDetails.accountantName || school?.accountantName,
+                accountantSignatureUrl: schoolDetails.accountantSignatureUrl || school?.accountantSignatureUrl,
+                signatureRouting: schoolDetails.signatureRouting ?? liveSchool?.signatureRouting ?? school?.signatureRouting,
+              } as any}
+              fee={dpsReceiptFee}
+              student={students.find((s) => s.id === dpsReceiptFee.studentId)}
+              className={className && className !== "All Classes" ? className : (classNames[dpsReceiptFee.classId] || "Class 6-B")}
+              sessionName={formatAcademicSession(sessionId || "2026-27")}
+              feeHistory={feeHistory}
+              initialFormat={dpsModalFormat}
+            />
+          </Suspense>
         )}
       </div>
     );
@@ -3262,91 +3326,95 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
 
   if (showTermSchedulerModal) {
     return (
-      <FeeTermSchedulerModal
-        asPage={true}
-        isOpen={true}
-        onClose={() => {
-          setShowTermSchedulerModal(false);
-          if (exitOnToolClose && initialTool === "term_scheduler" && onBack) onBack();
-        }}
-        schoolId={schoolId}
-        school={liveSchool || school}
-        classes={rawClasses}
-        students={students}
-        feeHistory={feeHistory}
-        currentMonth={month}
-        sessionId={sessionId}
-        actorName={actorName}
-        initialClassId={classId}
-        onCampaignsUpdated={(nextCampaigns) => {
-          setTermCampaigns(nextCampaigns);
-          setLiveSchool((prev) => (prev ? { ...prev, feeTermCampaigns: nextCampaigns } : prev));
-          void loadData(true, nextCampaigns);
-        }}
-        onPlansUpdated={(nextPlans, nextCampaigns) => {
-          setTermCampaigns(nextCampaigns);
-          setLiveSchool((prev) =>
-            prev
-              ? { ...prev, feeTypeSchedulePlans: nextPlans, feeTermCampaigns: nextCampaigns }
-              : ({
-                  id: schoolId,
-                  name: schoolName || "School",
-                  feeTypeSchedulePlans: nextPlans,
-                  feeTermCampaigns: nextCampaigns,
-                } as School)
-          );
-          void loadData(true, nextCampaigns);
-        }}
-        onStudentDeferredUpdated={(stuId, patch) => {
-          setStudents((prev) => prev.map((st) => (st.id === stuId ? { ...st, ...patch } : st)));
-          void loadData(true);
-        }}
-      />
+      <LazyPanelBoundary title="Fee Term Scheduler">
+        <FeeTermSchedulerModal
+          asPage={true}
+          isOpen={true}
+          onClose={() => {
+            setShowTermSchedulerModal(false);
+            if (exitOnToolClose && initialTool === "term_scheduler" && onBack) onBack();
+          }}
+          schoolId={schoolId}
+          school={liveSchool || school}
+          classes={rawClasses}
+          students={students}
+          feeHistory={feeHistory}
+          currentMonth={month}
+          sessionId={sessionId}
+          actorName={actorName}
+          initialClassId={classId}
+          onCampaignsUpdated={(nextCampaigns) => {
+            setTermCampaigns(nextCampaigns);
+            setLiveSchool((prev) => (prev ? { ...prev, feeTermCampaigns: nextCampaigns } : prev));
+            void loadData(true, nextCampaigns);
+          }}
+          onPlansUpdated={(nextPlans, nextCampaigns) => {
+            setTermCampaigns(nextCampaigns);
+            setLiveSchool((prev) =>
+              prev
+                ? { ...prev, feeTypeSchedulePlans: nextPlans, feeTermCampaigns: nextCampaigns }
+                : ({
+                    id: schoolId,
+                    name: schoolName || "School",
+                    feeTypeSchedulePlans: nextPlans,
+                    feeTermCampaigns: nextCampaigns,
+                  } as School)
+            );
+            void loadData(true, nextCampaigns);
+          }}
+          onStudentDeferredUpdated={(stuId, patch) => {
+            setStudents((prev) => prev.map((st) => (st.id === stuId ? { ...st, ...patch } : st)));
+            void loadData(true);
+          }}
+        />
+      </LazyPanelBoundary>
     );
   }
 
   if (showAdmissionKitModal) {
     return (
-      <AdmissionKitManager
-        school={(liveSchool || school || { id: schoolId, name: schoolName || "School" }) as School}
-        students={students}
-        classes={rawClasses}
-        sessionId={sessionId}
-        actorName={actorName}
-        isAdmin={true}
-        initialTab="one_time"
-        initialStudentId={admissionKitInitialStudentId}
-        onBack={() => {
-          setShowAdmissionKitModal(false);
-          setAdmissionKitInitialStudentId("");
-        }}
-        onOpenTermPlanner={() => {
-          setShowAdmissionKitModal(false);
-          setShowTermSchedulerModal(true);
-        }}
-        onSchoolUpdated={(patch) => {
-          if (patch.feeTermCampaigns) setTermCampaigns(patch.feeTermCampaigns);
-          setLiveSchool((prev) =>
-            prev
-              ? { ...prev, ...patch }
-              : ({ id: schoolId, name: schoolName || "School", ...patch } as School)
-          );
-          void loadData(true, patch.feeTermCampaigns);
-        }}
-        onClassUpdated={(cid, fs) => {
-          setRawClasses((prev) =>
-            prev.map((c) => (c.id === cid ? { ...c, feeStructure: fs, defaultFee: fs.tuitionFee || c.defaultFee } : c))
-          );
-        }}
-        onStudentUpdated={(updated) => {
-          setStudents((prev) =>
-            prev.some((s) => s.id === updated.id)
-              ? prev.map((s) => (s.id === updated.id ? updated : s))
-              : [updated, ...prev]
-          );
-          void loadData(true);
-        }}
-      />
+      <LazyPanelBoundary title="Admission Kit">
+        <AdmissionKitManager
+          school={(liveSchool || school || { id: schoolId, name: schoolName || "School" }) as School}
+          students={students}
+          classes={rawClasses}
+          sessionId={sessionId}
+          actorName={actorName}
+          isAdmin={true}
+          initialTab="one_time"
+          initialStudentId={admissionKitInitialStudentId}
+          onBack={() => {
+            setShowAdmissionKitModal(false);
+            setAdmissionKitInitialStudentId("");
+          }}
+          onOpenTermPlanner={() => {
+            setShowAdmissionKitModal(false);
+            setShowTermSchedulerModal(true);
+          }}
+          onSchoolUpdated={(patch) => {
+            if (patch.feeTermCampaigns) setTermCampaigns(patch.feeTermCampaigns);
+            setLiveSchool((prev) =>
+              prev
+                ? { ...prev, ...patch }
+                : ({ id: schoolId, name: schoolName || "School", ...patch } as School)
+            );
+            void loadData(true, patch.feeTermCampaigns);
+          }}
+          onClassUpdated={(cid, fs) => {
+            setRawClasses((prev) =>
+              prev.map((c) => (c.id === cid ? { ...c, feeStructure: fs, defaultFee: fs.tuitionFee || c.defaultFee } : c))
+            );
+          }}
+          onStudentUpdated={(updated) => {
+            setStudents((prev) =>
+              prev.some((s) => s.id === updated.id)
+                ? prev.map((s) => (s.id === updated.id ? updated : s))
+                : [updated, ...prev]
+            );
+            void loadData(true);
+          }}
+        />
+      </LazyPanelBoundary>
     );
   }
 
@@ -3374,67 +3442,71 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
     }
     return (
       <>
-        <FeeTagadaCallerPage
-          asPage={true}
-          schoolId={schoolId}
-          schoolName={schoolDetails.schoolName || schoolName || school?.name || "School"}
-          schoolUpiId={schoolDetails.upiId || school?.upiId || ""}
-          actorName={actorName}
-          actorId={adminId}
-          actorRole={userRole}
-          classes={rawClasses}
-          rows={tagadaRows}
-          onBack={() => {
-            setShowFeeTagadaModal(false);
-            if (exitOnToolClose && initialTool === "fee_tagada" && onBack) onBack();
-          }}
-          onCollectFee={(row) => {
-            setShowFeeTagadaModal(false);
-            if (row.fee) {
-              handleOpenPaymentModal(row.fee);
-            } else {
-              toast.info("Iss student ka current month fee card open karein.");
-            }
-          }}
-          onCollectFamily={(selectedRows) => {
-            const firstWithFee = selectedRows.find((r) => r.fee) || selectedRows[0];
-            if (!firstWithFee) return;
-            const targetFee = firstWithFee.fee || fees.find((f) => f.studentId === firstWithFee.student.id);
-            if (!targetFee) {
-              toast.info("Pehle fee list load hone dein.");
-              return;
-            }
-            setShowFeeTagadaModal(false);
-            handleOpenPaymentModal(targetFee, {
-              startFamilyMode: true,
-              selectedSiblingIds: selectedRows.map((r) => r.student.id),
-            });
-          }}
-          onOpenWhatsApp={(row) => {
-            if (row.fee) {
-              sendDueSlipOnWhatsApp(row.fee);
-            }
-          }}
-        />
-        {whatsappModalTarget && whatsappTargetOptions && whatsappTargetMeta && (
-          <WhatsAppShareModal
-            isOpen={Boolean(whatsappModalTarget)}
-            onClose={() => setWhatsappModalTarget(null)}
-            studentName={whatsappModalTarget.student?.name || whatsappModalTarget.fee.studentName || "Student"}
-            parentPhone={whatsappTargetMeta.rawPhone || whatsappModalTarget.student?.phone || ""}
-            className={whatsappTargetOptions.className}
-            rollNo={whatsappModalTarget.student?.rollNo || whatsappModalTarget.fee.rollNo}
-            admissionNo={whatsappModalTarget.student?.admissionNo}
-            fatherName={whatsappModalTarget.student?.fatherName}
-            receiptNo={whatsappModalTarget.fee.receiptNo || whatsappTargetMeta.receiptData.receiptNo}
-            title={whatsappModalTarget.isDueDemand ? "Fee Due Demand Slip (बकाया पर्ची)" : "Official Fee Payment Receipt (रसीद)"}
-            formattedMessage={whatsappTargetMeta.message}
-            isDueDemand={whatsappModalTarget.isDueDemand}
-            totalAmount={whatsappTargetMeta.totalBill}
-            paidAmount={whatsappTargetMeta.paidAmount}
-            balanceDue={whatsappTargetMeta.balanceDue}
-            generatePdfBlob={() => generateFeeDocumentPdfBlob(whatsappTargetOptions)}
+        <LazyPanelBoundary title="Fee Tagada Caller">
+          <FeeTagadaCallerPage
+            asPage={true}
+            schoolId={schoolId}
+            schoolName={schoolDetails.schoolName || schoolName || school?.name || "School"}
+            schoolUpiId={schoolDetails.upiId || school?.upiId || ""}
+            actorName={actorName}
+            actorId={adminId}
+            actorRole={userRole}
+            classes={rawClasses}
+            rows={tagadaRows}
+            onBack={() => {
+              setShowFeeTagadaModal(false);
+              if (exitOnToolClose && initialTool === "fee_tagada" && onBack) onBack();
+            }}
+            onCollectFee={(row) => {
+              setShowFeeTagadaModal(false);
+              if (row.fee) {
+                handleOpenPaymentModal(row.fee);
+              } else {
+                toast.info("Iss student ka current month fee card open karein.");
+              }
+            }}
+            onCollectFamily={(selectedRows) => {
+              const firstWithFee = selectedRows.find((r) => r.fee) || selectedRows[0];
+              if (!firstWithFee) return;
+              const targetFee = firstWithFee.fee || fees.find((f) => f.studentId === firstWithFee.student.id);
+              if (!targetFee) {
+                toast.info("Pehle fee list load hone dein.");
+                return;
+              }
+              setShowFeeTagadaModal(false);
+              handleOpenPaymentModal(targetFee, {
+                startFamilyMode: true,
+                selectedSiblingIds: selectedRows.map((r) => r.student.id),
+              });
+            }}
+            onOpenWhatsApp={(row) => {
+              if (row.fee) {
+                sendDueSlipOnWhatsApp(row.fee);
+              }
+            }}
           />
+        </LazyPanelBoundary>
+        {whatsappModalTarget && whatsappTargetOptions && whatsappTargetMeta && (
+          <Suspense fallback={null}>
+            <WhatsAppShareModal
+              isOpen={Boolean(whatsappModalTarget)}
+              onClose={() => setWhatsappModalTarget(null)}
+              studentName={whatsappModalTarget.student?.name || whatsappModalTarget.fee.studentName || "Student"}
+              parentPhone={whatsappTargetMeta.rawPhone || whatsappModalTarget.student?.phone || ""}
+              className={whatsappTargetOptions.className}
+              rollNo={whatsappModalTarget.student?.rollNo || whatsappModalTarget.fee.rollNo}
+              admissionNo={whatsappModalTarget.student?.admissionNo}
+              fatherName={whatsappModalTarget.student?.fatherName}
+              receiptNo={whatsappModalTarget.fee.receiptNo || whatsappTargetMeta.receiptData.receiptNo}
+              title={whatsappModalTarget.isDueDemand ? "Fee Due Demand Slip (बकाया पर्ची)" : "Official Fee Payment Receipt (रसीद)"}
+              formattedMessage={whatsappTargetMeta.message}
+              isDueDemand={whatsappModalTarget.isDueDemand}
+              totalAmount={whatsappTargetMeta.totalBill}
+              paidAmount={whatsappTargetMeta.paidAmount}
+              balanceDue={whatsappTargetMeta.balanceDue}
+              generatePdfBlob={() => generateFeeDocumentPdfBlob(whatsappTargetOptions)}
+            />
+          </Suspense>
         )}
       </>
     );
@@ -3610,27 +3682,29 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
         )}
 
         {showUpiApprovals && (
-          <PendingUpiApprovalsPanel
-            schoolId={schoolId}
-            proofs={upiProofs}
-            approverName={resolveActiveCollector().collectedByName}
-            approverRole={resolveActiveCollector().collectedByRole}
-            approverId={adminId}
-            isAdmin={userRole === "SCHOOL_ADMIN" || resolveActiveCollector().collectedByRole === "manager"}
-            school={liveSchool || school || null}
-            onSchoolUpdated={(updated) => setLiveSchool(updated)}
-            onClose={() => setShowUpiApprovals(false)}
-            onApprovedReceipt={(approvedFee) => {
-              setFees((prev) => {
-                const next = prev.filter(
-                  (f) => !(f.studentId === approvedFee.studentId && f.month === approvedFee.month)
-                );
-                return [approvedFee, ...next];
-              });
-              setDpsModalFormat("pos");
-              setDpsReceiptFee(approvedFee);
-            }}
-          />
+          <Suspense fallback={null}>
+            <PendingUpiApprovalsPanel
+              schoolId={schoolId}
+              proofs={upiProofs}
+              approverName={resolveActiveCollector().collectedByName}
+              approverRole={resolveActiveCollector().collectedByRole}
+              approverId={adminId}
+              isAdmin={userRole === "SCHOOL_ADMIN" || resolveActiveCollector().collectedByRole === "manager"}
+              school={liveSchool || school || null}
+              onSchoolUpdated={(updated) => setLiveSchool(updated)}
+              onClose={() => setShowUpiApprovals(false)}
+              onApprovedReceipt={(approvedFee) => {
+                setFees((prev) => {
+                  const next = prev.filter(
+                    (f) => !(f.studentId === approvedFee.studentId && f.month === approvedFee.month)
+                  );
+                  return [approvedFee, ...next];
+                });
+                setDpsModalFormat("pos");
+                setDpsReceiptFee(approvedFee);
+              }}
+            />
+          </Suspense>
         )}
 
         {/* Month Selector */}
@@ -4623,128 +4697,140 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
         </div>
 
       </div>
-      <SchoolHeaderEditorModal
-        isOpen={showSchoolHeaderModal}
-        onClose={() => {
-          setShowSchoolHeaderModal(false);
-          if (exitOnToolClose && onBack) onBack();
-        }}
-        school={school}
-        schoolId={schoolId}
-        currentDetails={schoolDetails}
-        onApply={setSchoolDetails}
-        title="School Details for Fee Receipt"
-        subtitle="School ke contacts aur receipt par dikhne wali details set karein"
-      />
-      <StudentQuickActionModal
-        isOpen={Boolean(selectedStudentForModal)}
-        onClose={() => setSelectedStudentForModal(null)}
-        student={selectedStudentForModal}
-        school={school}
-        classes={[]}
-        currentMonth={month}
-        adminUid={adminId}
-        initialTab={modalInitialTab}
-        onFeeUpdated={() => loadData(true)}
-      />
-      {dpsReceiptFee && (
-        <OfficialFeeReceiptModal
-          isOpen={Boolean(dpsReceiptFee)}
-          onClose={() => {
-            setDpsReceiptFee(null);
-            if (exitOnToolClose && initialTool === "qr_scanner" && onBack) onBack();
-          }}
-          school={{
-            ...(school || {}),
-            id: schoolId,
-            name: schoolDetails.schoolName || school?.name || "School",
-            address: schoolDetails.address || school?.address || "Institutional Academic Campus, Educational Zone",
-            logoUrl: getSavedSchoolLogo(schoolDetails.logoUrl || school?.logoUrl),
-            phone: schoolDetails.phone || school?.phone || school?.mobile,
-            email: schoolDetails.email || school?.email,
-            principalName: schoolDetails.principalName || school?.principalName,
-            principalSignatureUrl: schoolDetails.principalSignatureUrl || school?.principalSignatureUrl,
-            directorName: schoolDetails.directorName || school?.directorName,
-            directorSignatureUrl: schoolDetails.directorSignatureUrl || school?.directorSignatureUrl,
-            managerName: schoolDetails.managerName || school?.managerName,
-            managerPhone: schoolDetails.managerPhone || school?.managerPhone,
-            managerSignatureUrl: schoolDetails.managerSignatureUrl || school?.managerSignatureUrl,
-            accountantName: schoolDetails.accountantName || school?.accountantName,
-            accountantSignatureUrl: schoolDetails.accountantSignatureUrl || school?.accountantSignatureUrl,
-            signatureRouting: schoolDetails.signatureRouting ?? liveSchool?.signatureRouting ?? school?.signatureRouting,
-          } as any}
-          fee={dpsReceiptFee}
-          student={students.find(s => s.id === dpsReceiptFee.studentId)}
-          className={className && className !== "All Classes" ? className : (classNames[dpsReceiptFee.classId] || "Class 6-B")}
-          sessionName={formatAcademicSession(sessionId || "2026-27")}
-          feeHistory={feeHistory}
-          initialFormat={dpsModalFormat}
-        />
-      )}
-      <ClassFeeStructureModal
-        isOpen={showClassFeeModal}
-        onClose={() => {
-          setShowClassFeeModal(false);
-          if (exitOnToolClose && onBack) onBack();
-        }}
-        classes={rawClasses}
-        schoolId={schoolId}
-        onUpdated={() => loadData(true)}
-      />
-      <QrFeeScannerModal
-        isOpen={showQrScannerModal}
-        onClose={() => {
-          setShowQrScannerModal(false);
-          if (qrSwappedToStudentModalRef.current) {
-            qrSwappedToStudentModalRef.current = false;
-            return;
-          }
-          if (exitOnToolClose && onBack) onBack();
-        }}
-        schoolId={schoolId}
-        students={students}
-        fees={fees}
-        classes={rawClasses}
-        onSelectStudentForPayment={(student, fee) => {
-          qrSwappedToStudentModalRef.current = true;
-          const targetFee = fee || fees.find(f => f.studentId === student.id);
-          if (targetFee) {
-            handleOpenPaymentModal(targetFee);
-          } else {
-            const minimalFee = {
-              schoolId,
-              sessionId,
-              studentId: student.id,
-              studentName: student.name,
-              rollNo: student.rollNo,
-              classId: student.classId,
-              month,
-              monthlyAmount: student.monthlyFee || 2000,
-              amount: student.monthlyFee || 2000,
-              paid: false,
-              paidAmount: 0,
-              balanceDue: student.monthlyFee || 2000,
-            } as MonthlyFee;
-            handleOpenPaymentModal(minimalFee);
-          }
-        }}
-        onSelectStudentForReceipt={(fee) => {
-          qrSwappedToStudentModalRef.current = true;
-          setDpsReceiptFee(fee);
-        }}
-      />
-      <BusTransportModal
-        isOpen={showBusModal}
-        onClose={() => {
-          setShowBusModal(false);
-          if (exitOnToolClose && onBack) onBack();
-        }}
-        schoolId={schoolId}
-        classes={rawClasses}
-        students={students}
-        initialClassId={classId}
-        onUpdated={() => loadData(true)}
-      />
+      <Suspense fallback={null}>
+        {showSchoolHeaderModal && (
+          <SchoolHeaderEditorModal
+            isOpen={showSchoolHeaderModal}
+            onClose={() => {
+              setShowSchoolHeaderModal(false);
+              if (exitOnToolClose && onBack) onBack();
+            }}
+            school={school}
+            schoolId={schoolId}
+            currentDetails={schoolDetails}
+            onApply={setSchoolDetails}
+            title="School Details for Fee Receipt"
+            subtitle="School ke contacts aur receipt par dikhne wali details set karein"
+          />
+        )}
+        {selectedStudentForModal && (
+          <StudentQuickActionModal
+            isOpen={Boolean(selectedStudentForModal)}
+            onClose={() => setSelectedStudentForModal(null)}
+            student={selectedStudentForModal}
+            school={school}
+            classes={[]}
+            currentMonth={month}
+            adminUid={adminId}
+            initialTab={modalInitialTab}
+            onFeeUpdated={() => loadData(true)}
+          />
+        )}
+        {dpsReceiptFee && (
+          <OfficialFeeReceiptModal
+            isOpen={Boolean(dpsReceiptFee)}
+            onClose={() => {
+              setDpsReceiptFee(null);
+              if (exitOnToolClose && initialTool === "qr_scanner" && onBack) onBack();
+            }}
+            school={{
+              ...(school || {}),
+              id: schoolId,
+              name: schoolDetails.schoolName || school?.name || "School",
+              address: schoolDetails.address || school?.address || "Institutional Academic Campus, Educational Zone",
+              logoUrl: getSavedSchoolLogo(schoolDetails.logoUrl || school?.logoUrl),
+              phone: schoolDetails.phone || school?.phone || school?.mobile,
+              email: schoolDetails.email || school?.email,
+              principalName: schoolDetails.principalName || school?.principalName,
+              principalSignatureUrl: schoolDetails.principalSignatureUrl || school?.principalSignatureUrl,
+              directorName: schoolDetails.directorName || school?.directorName,
+              directorSignatureUrl: schoolDetails.directorSignatureUrl || school?.directorSignatureUrl,
+              managerName: schoolDetails.managerName || school?.managerName,
+              managerPhone: schoolDetails.managerPhone || school?.managerPhone,
+              managerSignatureUrl: schoolDetails.managerSignatureUrl || school?.managerSignatureUrl,
+              accountantName: schoolDetails.accountantName || school?.accountantName,
+              accountantSignatureUrl: schoolDetails.accountantSignatureUrl || school?.accountantSignatureUrl,
+              signatureRouting: schoolDetails.signatureRouting ?? liveSchool?.signatureRouting ?? school?.signatureRouting,
+            } as any}
+            fee={dpsReceiptFee}
+            student={students.find(s => s.id === dpsReceiptFee.studentId)}
+            className={className && className !== "All Classes" ? className : (classNames[dpsReceiptFee.classId] || "Class 6-B")}
+            sessionName={formatAcademicSession(sessionId || "2026-27")}
+            feeHistory={feeHistory}
+            initialFormat={dpsModalFormat}
+          />
+        )}
+        {showClassFeeModal && (
+          <ClassFeeStructureModal
+            isOpen={showClassFeeModal}
+            onClose={() => {
+              setShowClassFeeModal(false);
+              if (exitOnToolClose && onBack) onBack();
+            }}
+            classes={rawClasses}
+            schoolId={schoolId}
+            onUpdated={() => loadData(true)}
+          />
+        )}
+        {showQrScannerModal && (
+          <QrFeeScannerModal
+            isOpen={showQrScannerModal}
+            onClose={() => {
+              setShowQrScannerModal(false);
+              if (qrSwappedToStudentModalRef.current) {
+                qrSwappedToStudentModalRef.current = false;
+                return;
+              }
+              if (exitOnToolClose && onBack) onBack();
+            }}
+            schoolId={schoolId}
+            students={students}
+            fees={fees}
+            classes={rawClasses}
+            onSelectStudentForPayment={(student, fee) => {
+              qrSwappedToStudentModalRef.current = true;
+              const targetFee = fee || fees.find(f => f.studentId === student.id);
+              if (targetFee) {
+                handleOpenPaymentModal(targetFee);
+              } else {
+                const minimalFee = {
+                  schoolId,
+                  sessionId,
+                  studentId: student.id,
+                  studentName: student.name,
+                  rollNo: student.rollNo,
+                  classId: student.classId,
+                  month,
+                  monthlyAmount: student.monthlyFee || 2000,
+                  amount: student.monthlyFee || 2000,
+                  paid: false,
+                  paidAmount: 0,
+                  balanceDue: student.monthlyFee || 2000,
+                } as MonthlyFee;
+                handleOpenPaymentModal(minimalFee);
+              }
+            }}
+            onSelectStudentForReceipt={(fee) => {
+              qrSwappedToStudentModalRef.current = true;
+              setDpsReceiptFee(fee);
+            }}
+          />
+        )}
+        {showBusModal && (
+          <BusTransportModal
+            isOpen={showBusModal}
+            onClose={() => {
+              setShowBusModal(false);
+              if (exitOnToolClose && onBack) onBack();
+            }}
+            schoolId={schoolId}
+            classes={rawClasses}
+            students={students}
+            initialClassId={classId}
+            onUpdated={() => loadData(true)}
+          />
+        )}
+      </Suspense>
 
       {/* ── CUSTOM PAYMENT ENTRY MODAL (Admission Fee Opt-In, Partial Payment & Individual Student Saving) ── */}
       {collectingFee && (
@@ -6079,90 +6165,91 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
           </div>
         )}
 
-        {/* ── COMBINED ADMISSION FORM & RECEIPT PRINT STUDIO ── */}
-        {admPrintStudio.open && (
-          <AdmissionFormPrintModal
-            isOpen={admPrintStudio.open}
-            onClose={() => setAdmPrintStudio({ open: false, student: null, fee: null, mode: "receipt_only" })}
-            school={school || { id: schoolId, name: schoolName || "School" } as any}
-            student={admPrintStudio.student}
-            className={
-              rawClasses.find((c) => c.id === admPrintStudio.student?.classId)?.name ||
-              admPrintStudio.student?.className ||
-              className ||
-              "Class"
-            }
-            sessionName={formatAcademicSession(sessionId || "2026-27")}
-            feeRecord={admPrintStudio.fee}
-            initialMode={admPrintStudio.mode}
-          />
-        )}
+        <Suspense fallback={null}>
+          {/* ── COMBINED ADMISSION FORM & RECEIPT PRINT STUDIO ── */}
+          {admPrintStudio.open && (
+            <AdmissionFormPrintModal
+              isOpen={admPrintStudio.open}
+              onClose={() => setAdmPrintStudio({ open: false, student: null, fee: null, mode: "receipt_only" })}
+              school={school || { id: schoolId, name: schoolName || "School" } as any}
+              student={admPrintStudio.student}
+              className={
+                rawClasses.find((c) => c.id === admPrintStudio.student?.classId)?.name ||
+                admPrintStudio.student?.className ||
+                className ||
+                "Class"
+              }
+              sessionName={formatAcademicSession(sessionId || "2026-27")}
+              feeRecord={admPrintStudio.fee}
+              initialMode={admPrintStudio.mode}
+            />
+          )}
 
-        {/* ── DEDICATED WHATSAPP SHARE & SEND MODAL (1-Click Number Copy + Direct Document Share) ── */}
-        {whatsappModalTarget && whatsappTargetOptions && whatsappTargetMeta && (
-          <WhatsAppShareModal
+          {/* ── DEDICATED WHATSAPP SHARE & SEND MODAL (1-Click Number Copy + Direct Document Share) ── */}
+          {whatsappModalTarget && whatsappTargetOptions && whatsappTargetMeta && (
+            <WhatsAppShareModal
+              isOpen={Boolean(whatsappModalTarget)}
+              onClose={() => setWhatsappModalTarget(null)}
+              studentName={whatsappModalTarget.student?.name || whatsappModalTarget.fee.studentName || "Student"}
+              parentPhone={whatsappTargetMeta.rawPhone || whatsappModalTarget.student?.phone || ""}
+              className={whatsappTargetOptions.className}
+              rollNo={whatsappModalTarget.student?.rollNo || whatsappModalTarget.fee.rollNo}
+              admissionNo={whatsappModalTarget.student?.admissionNo}
+              fatherName={whatsappModalTarget.student?.fatherName}
+              receiptNo={whatsappModalTarget.fee.receiptNo || whatsappTargetMeta.receiptData.receiptNo}
+              title={whatsappModalTarget.isDueDemand ? "Fee Due Demand Slip (बकाया पर्ची)" : "Official Fee Payment Receipt (रसीद)"}
+              formattedMessage={whatsappTargetMeta.message}
+              isDueDemand={whatsappModalTarget.isDueDemand}
+              totalAmount={whatsappTargetMeta.totalBill}
+              paidAmount={whatsappTargetMeta.paidAmount}
+              balanceDue={whatsappTargetMeta.balanceDue}
+              generatePdfBlob={() => generateFeeDocumentPdfBlob(whatsappTargetOptions)}
+            />
+          )}
 
-            isOpen={Boolean(whatsappModalTarget)}
-            onClose={() => setWhatsappModalTarget(null)}
-            studentName={whatsappModalTarget.student?.name || whatsappModalTarget.fee.studentName || "Student"}
-            parentPhone={whatsappTargetMeta.rawPhone || whatsappModalTarget.student?.phone || ""}
-            className={whatsappTargetOptions.className}
-            rollNo={whatsappModalTarget.student?.rollNo || whatsappModalTarget.fee.rollNo}
-            admissionNo={whatsappModalTarget.student?.admissionNo}
-            fatherName={whatsappModalTarget.student?.fatherName}
-            receiptNo={whatsappModalTarget.fee.receiptNo || whatsappTargetMeta.receiptData.receiptNo}
-            title={whatsappModalTarget.isDueDemand ? "Fee Due Demand Slip (बकाया पर्ची)" : "Official Fee Payment Receipt (रसीद)"}
-            formattedMessage={whatsappTargetMeta.message}
-            isDueDemand={whatsappModalTarget.isDueDemand}
-            totalAmount={whatsappTargetMeta.totalBill}
-            paidAmount={whatsappTargetMeta.paidAmount}
-            balanceDue={whatsappTargetMeta.balanceDue}
-            generatePdfBlob={() => generateFeeDocumentPdfBlob(whatsappTargetOptions)}
-          />
-        )}
+          {/* ── RECEIPT CANCELLATION & REFUND VOUCHER MODAL ── */}
+          {showReceiptCancellationModal && (
+            <ReceiptCancellationModal
+              school={school || { id: schoolId, name: schoolName || "School" }}
+              activeSession={null}
+              isOpen={showReceiptCancellationModal}
+              onClose={() => {
+                setShowReceiptCancellationModal(false);
+                if (exitOnToolClose && onBack) onBack();
+              }}
+              onReceiptCancelled={() => {
+                loadData(true);
+              }}
+            />
+          )}
 
-        {/* ── RECEIPT CANCELLATION & REFUND VOUCHER MODAL ── */}
-        {showReceiptCancellationModal && (
-          <ReceiptCancellationModal
-            school={school || { id: schoolId, name: schoolName || "School" }}
-            activeSession={null}
-            isOpen={showReceiptCancellationModal}
-            onClose={() => {
-              setShowReceiptCancellationModal(false);
-              if (exitOnToolClose && onBack) onBack();
-            }}
-            onReceiptCancelled={() => {
-              loadFees();
-            }}
-          />
-        )}
+          {/* ── PER-SCHOOL RAZORPAY ONLINE FEE & AUTO-WEBHOOK SETTINGS ── */}
+          {showRazorpaySettingsModal && (
+            <RazorpaySettingsModal
+              isOpen={showRazorpaySettingsModal}
+              onClose={() => {
+                setShowRazorpaySettingsModal(false);
+                if (exitOnToolClose && onBack) onBack();
+              }}
+              schoolId={schoolId}
+              schoolName={schoolName || school?.name}
+              adminUid={adminId}
+              onSaved={() => {
+                setPushBannerMsg("✅ Razorpay Online Fee & Auto-Webhook settings update ho gayi!");
+              }}
+            />
+          )}
 
-        {/* ── PER-SCHOOL RAZORPAY ONLINE FEE & AUTO-WEBHOOK SETTINGS ── */}
-        {showRazorpaySettingsModal && (
-          <RazorpaySettingsModal
-            isOpen={showRazorpaySettingsModal}
-            onClose={() => {
-              setShowRazorpaySettingsModal(false);
-              if (exitOnToolClose && onBack) onBack();
-            }}
-            schoolId={schoolId}
-            schoolName={schoolName || school?.name}
-            adminUid={adminId}
-            onSaved={() => {
-              setPushBannerMsg("✅ Razorpay Online Fee & Auto-Webhook settings update ho gayi!");
-            }}
-          />
-        )}
-
-        {/* ── DOCUMENT TEMPLATE STUDIO (FEE SLIPS: 10+ DESIGNS + COLOR CUSTOMIZER) ── */}
-        {showTemplateStudio && (
-          <DocumentTemplateStudioModal
-            school={school || ({ id: schoolId, name: schoolName || "School" } as any)}
-            initialDocType="fee_slip"
-            onClose={() => setShowTemplateStudio(false)}
-            onTemplateApplied={() => setTemplateTick((t) => t + 1)}
-          />
-        )}
+          {/* ── DOCUMENT TEMPLATE STUDIO (FEE SLIPS: 10+ DESIGNS + COLOR CUSTOMIZER) ── */}
+          {showTemplateStudio && (
+            <DocumentTemplateStudioModal
+              school={school || ({ id: schoolId, name: schoolName || "School" } as any)}
+              initialDocType="fee_slip"
+              onClose={() => setShowTemplateStudio(false)}
+              onTemplateApplied={() => setTemplateTick((t) => t + 1)}
+            />
+          )}
+        </Suspense>
       </div>
   );
 };

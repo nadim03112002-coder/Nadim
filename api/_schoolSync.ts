@@ -1,6 +1,7 @@
 import {
   AuthenticatedCaller,
   isAuthorizedSchoolAdmin,
+  isAuthorizedSchoolMember,
   isAuthorizedSchoolStaff,
   rtdbAdminDelete,
   rtdbAdminFetch,
@@ -19,7 +20,7 @@ import {
   upsertSchoolInSupabase,
 } from "./_supabaseServer.js";
 
-const SAFE_SEGMENT_RE = /^[A-Za-z0-9_.-]{1,160}$/;
+const SAFE_SEGMENT_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 
 const ALLOWED_SCHOOL_COLLECTIONS = new Set([
   "sessions",
@@ -31,13 +32,18 @@ const ALLOWED_SCHOOL_COLLECTIONS = new Set([
   "accountants",
   "staff",
   "fees",
+  "fee_receipts",
   "exams",
   "attendance",
+  "staff_attendance",
+  "admin_attendance",
   "homework",
   "notices",
   "holidays",
   "events",
   "leaves",
+  "staff_leaves",
+  "student_leaves",
   "admissions",
   "inquiries",
   "gallery",
@@ -45,10 +51,16 @@ const ALLOWED_SCHOOL_COLLECTIONS = new Set([
   "certificates",
   "admit_cards",
   "admit_schedules",
+  "admitSchedules",
   "class_seat_configs",
   "bus_routes",
+  "bus_fleet",
+  "bus_live_locations",
+  "bus_live_share",
   "expenses",
   "fee_call_followups",
+  "sim_call_logs",
+  "absentee_call_logs",
   "qr_verifications",
   "qr_tokens",
   "deleted_teachers",
@@ -59,10 +71,81 @@ const ALLOWED_SCHOOL_COLLECTIONS = new Set([
   "recycle_bin_teachers",
   "recycle_bin_students",
   "meta",
+  "config",
+  "info",
+  "settings",
+  "erp_settings",
+  "maps_config",
+  "media_vault",
+  "subscription",
   "payroll",
+  "payroll_policy_adj",
   "referral_payouts",
   "referral_settings",
   "upi_proofs",
+  "upi_payment_proofs",
+  "messages",
+  "nsta_messages",
+  "nsta_statuses",
+  "community_posts",
+  "parent_queries",
+  "timetables",
+  "annual_activity_plan",
+  "curriculum_notes",
+  "lectures",
+  "daily_lectures",
+  "entrance_custom_questions",
+  "entrance_test_attempts",
+  "public_test_attempts",
+  "saved_question_papers",
+  "face_descriptors",
+  "face_descriptors_v2",
+  "student_home_pins",
+  "student_link_slots",
+  "student_activation_events",
+  "id_card_links",
+  "teacher_rules_config",
+  "teacher_rules_acceptances",
+  "store_items",
+  "store_sales",
+  "inventory",
+  "library",
+  "device_alerts",
+  "error_logs",
+]);
+
+const STUDENT_WRITABLE_COLLECTIONS = new Set([
+  "nsta_messages",
+  "nsta_statuses",
+  "parent_queries",
+  "mcq_results",
+  "public_test_attempts",
+  "student_leaves",
+  "upi_proofs",
+  "upi_payment_proofs",
+  "entrance_test_attempts",
+  "qr_verifications",
+]);
+
+const MEMBER_READABLE_COLLECTIONS = new Set([
+  "classes",
+  "sessions",
+  "notices",
+  "holidays",
+  "events",
+  "teachers",
+  "nsta_messages",
+  "nsta_statuses",
+  "homework",
+  "timetables",
+  "annual_activity_plan",
+  "curriculum_notes",
+  "daily_lectures",
+  "store_items",
+  "bus_routes",
+  "bus_fleet",
+  "bus_live_locations",
+  "bus_live_share",
 ]);
 
 function normalizeParts(rawPath: string): string[] {
@@ -189,9 +272,15 @@ export async function handleSchoolKvSync(
 
     const distinctSchools = Array.from(new Set(validated.map((x) => x.schoolId)));
     for (const sid of distinctSchools) {
-      const allowed = await isAuthorizedSchoolStaff(caller, sid);
-      if (!allowed) {
-        return { status: 403, body: { ok: false, error: "Not authorized for target school" } };
+      const isStaff = await isAuthorizedSchoolStaff(caller, sid);
+      if (!isStaff) {
+        const allStudentWritable =
+          op === "batch_set" &&
+          validated.every((x) => x.schoolId !== sid || STUDENT_WRITABLE_COLLECTIONS.has(x.collectionName));
+        const isMember = allStudentWritable ? await isAuthorizedSchoolMember(caller, sid) : false;
+        if (!isMember) {
+          return { status: 403, body: { ok: false, error: "Not authorized for target school" } };
+        }
       }
     }
 
@@ -264,7 +353,13 @@ export async function handleSchoolKvSync(
 
   const isStaff = await isAuthorizedSchoolStaff(caller, parsed.schoolId);
   if (!isStaff) {
-    return { status: 403, body: { ok: false, error: "School staff authorization required" } };
+    const canMemberWrite =
+      op !== "delete" &&
+      STUDENT_WRITABLE_COLLECTIONS.has(parsed.collectionName) &&
+      (await isAuthorizedSchoolMember(caller, parsed.schoolId));
+    if (!canMemberWrite) {
+      return { status: 403, body: { ok: false, error: "School staff authorization required" } };
+    }
   }
 
   if (op === "delete") {
@@ -319,7 +414,13 @@ export async function handleSchoolKvQuery(
     if (!parsed.ok) return { status: 400, body: { ok: false, error: parsed.error } };
     const isStaff = await isAuthorizedSchoolStaff(caller, parsed.schoolId);
     if (!isStaff) {
-      return { status: 403, body: { ok: false, error: "School staff authorization required" } };
+      const canMemberRead =
+        !parsed.isSchoolRoot &&
+        MEMBER_READABLE_COLLECTIONS.has(parsed.collectionName) &&
+        (await isAuthorizedSchoolMember(caller, parsed.schoolId));
+      if (!canMemberRead) {
+        return { status: 403, body: { ok: false, error: "School staff authorization required" } };
+      }
     }
 
     if (parsed.isSchoolRoot) {
@@ -349,7 +450,12 @@ export async function handleSchoolKvQuery(
 
   const isStaff = await isAuthorizedSchoolStaff(caller, colParsed.schoolId);
   if (!isStaff) {
-    return { status: 403, body: { ok: false, error: "School staff authorization required" } };
+    const canMemberRead =
+      MEMBER_READABLE_COLLECTIONS.has(colParsed.collectionName) &&
+      (await isAuthorizedSchoolMember(caller, colParsed.schoolId));
+    if (!canMemberRead) {
+      return { status: 403, body: { ok: false, error: "School staff authorization required" } };
+    }
   }
 
   const [sbRows, rtdbVal] = await Promise.all([

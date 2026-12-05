@@ -1,5 +1,6 @@
 // @ts-nocheck
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { Suspense, useState, useEffect, useMemo, useRef } from "react";
+import { lazyWithRetry, LazyPanelBoundary } from "../../utils/lazyWithRetry";
 import {
   ChevronLeft,
   ChevronDown,
@@ -71,7 +72,7 @@ import {
   parseSessionStartYear,
   resolveWebsiteAdmissionSessionLabel,
 } from "../../utils/safeBrowserActions";
-import { AdmissionEnquiryCrm } from "./AdmissionEnquiryCrm";
+const AdmissionEnquiryCrm = lazyWithRetry(() => import("./AdmissionEnquiryCrm").then(m => ({ default: m.AdmissionEnquiryCrm })), "Admission Enquiry CRM");
 import type {
   School,
   SchoolClass,
@@ -146,10 +147,46 @@ import {
 import { computeCompleteBackLedger, type BackLedgerSummary } from "../../utils/reAdmissionUtils";
 import { saveUserToLive } from "../../firebase";
 import { DirectUploadButton } from "../DirectUploadButton";
-import { ProfileCameraModal } from "../ProfileCameraModal";
-import { OfficialFeeReceiptModal } from "./OfficialFeeReceiptModal";
-import { AdmissionFormPrintModal, type AdmissionPrintMode, calculateAgeOnAprilFirst } from "./AdmissionFormPrintModal";
-import { StudentIdCardModal } from "./StudentIdCardModal";
+const ProfileCameraModal = lazyWithRetry(() => import("../ProfileCameraModal").then(m => ({ default: m.ProfileCameraModal })), "Camera Studio");
+const OfficialFeeReceiptModal = lazyWithRetry(() => import("./OfficialFeeReceiptModal").then(m => ({ default: m.OfficialFeeReceiptModal })), "Official Receipt");
+const AdmissionFormPrintModal = lazyWithRetry(() => import("./AdmissionFormPrintModal").then(m => ({ default: m.AdmissionFormPrintModal })), "Admission Form Print");
+import type { AdmissionPrintMode } from "./AdmissionFormPrintModal";
+const StudentIdCardModal = lazyWithRetry(() => import("./StudentIdCardModal").then(m => ({ default: m.StudentIdCardModal })), "Student ID Card");
+
+function calculateAgeOnAprilFirst(
+  dobStr?: string,
+  sessionYear?: number
+): { years: number; months: number; days: number } | null {
+  if (!dobStr || dobStr === "—" || dobStr === "-") return null;
+  let birthDate: Date | null = null;
+  if (/^\d{4}-\d{2}-\d{2}/.test(dobStr)) {
+    const [y, m, d] = dobStr.split("-").map(Number);
+    birthDate = new Date(y, m - 1, d);
+  } else if (/^\d{2}[/-]\d{2}[/-]\d{4}/.test(dobStr)) {
+    const parts = dobStr.split(/[/-]/).map(Number);
+    birthDate = new Date(parts[2], parts[1] - 1, parts[0]);
+  } else {
+    const d = new Date(dobStr);
+    if (!isNaN(d.getTime())) birthDate = d;
+  }
+  if (!birthDate || isNaN(birthDate.getTime())) return null;
+  const refYear = sessionYear || new Date().getFullYear();
+  const targetDate = new Date(refYear, 3, 1);
+  if (birthDate > targetDate) return { years: 0, months: 0, days: 0 };
+  let years = targetDate.getFullYear() - birthDate.getFullYear();
+  let months = targetDate.getMonth() - birthDate.getMonth();
+  let days = targetDate.getDate() - birthDate.getDate();
+  if (days < 0) {
+    months--;
+    const prevMonthDays = new Date(targetDate.getFullYear(), targetDate.getMonth(), 0).getDate();
+    days += prevMonthDays;
+  }
+  if (months < 0) {
+    years--;
+    months += 12;
+  }
+  return { years: Math.max(0, years), months: Math.max(0, months), days: Math.max(0, days) };
+}
 import { maskSensitive2Chars } from "./feeReceiptUtils";
 import {
   detectFamilySiblings,
@@ -158,7 +195,7 @@ import {
   sanitizeIndianPhoneInput,
   type ReferrerOption,
 } from "../../utils/schoolReferralSiblingEngine";
-import { AdmissionReferralAndSiblingPanel } from "./AdmissionReferralAndSiblingPanel";
+const AdmissionReferralAndSiblingPanel = lazyWithRetry(() => import("./AdmissionReferralAndSiblingPanel").then(m => ({ default: m.AdmissionReferralAndSiblingPanel })), "Referral & Sibling Panel");
 import { getGroupNetItems, isItemShownInAdmission } from "../../utils/feeStructureUtils";
 import {
   calculateEntranceScoreDiscount,
@@ -6463,24 +6500,26 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
 
         {/* 0.4 ADMIN ENQUIRY CRM & SEAT MATRIX */}
         {activeTab === "enquiry_crm" && isAdmin && (
-          <AdmissionEnquiryCrm
-            school={school}
-            classes={classes}
-            students={getLocalStudents(school.id)}
-            onConvertToAdmission={(prefill) => {
-              setSubmittedApp(null);
-              setForm((prev) => ({
-                ...prev,
-                name: prefill.studentName || prev.name,
-                fatherName: prefill.parentName || prev.fatherName,
-                phone: prefill.phone || prev.phone,
-                whatsappNo: prefill.phone || prev.whatsappNo,
-                classId: prefill.classId || prev.classId,
-              }));
-              setActiveTab("new_form");
-              toast.success("Enquiry pre-filled into Admission Form!");
-            }}
-          />
+          <LazyPanelBoundary title="Enquiry CRM">
+            <AdmissionEnquiryCrm
+              school={school}
+              classes={classes}
+              students={getLocalStudents(school.id)}
+              onConvertToAdmission={(prefill) => {
+                setSubmittedApp(null);
+                setForm((prev) => ({
+                  ...prev,
+                  name: prefill.studentName || prev.name,
+                  fatherName: prefill.parentName || prev.fatherName,
+                  phone: prefill.phone || prev.phone,
+                  whatsappNo: prefill.phone || prev.whatsappNo,
+                  classId: prefill.classId || prev.classId,
+                }));
+                setActiveTab("new_form");
+                toast.success("Enquiry pre-filled into Admission Form!");
+              }}
+            />
+          </LazyPanelBoundary>
         )}
 
         {/* 0.5 ADMIN ADMISSION FORM FIELDS MANAGER (SCHOOL ADMIN CUSTOMIZATION) */}
@@ -12192,39 +12231,41 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
             </div>
 
             {/* Same-Family Sibling Auto-Discount & Teacher 10% Referral Panel */}
-            <AdmissionReferralAndSiblingPanel
-              siblingDetection={enrollSiblingDetection}
-              manualSiblingMarked={enrollManualSibling}
-              onManualSiblingChange={setEnrollManualSibling}
-              siblingDiscountPct={enrollSiblingDiscountPct}
-              siblingAdmissionDiscountAmt={enrollConcession}
-              applyMonthlySiblingDiscount={enrollApplyMonthlySibling}
-              baseMonthlyTuition={enrollBaseMonthlyFee}
-              eligibleAdmissionGrossExclBus={enrollEligibleGrossExclBus}
-              onApplySiblingPresetPct={handleEnrollSiblingPresetPct}
-              onCustomAdmissionDiscountChange={(amt) => {
-                setEnrollSiblingDiscountPct(0);
-                setEnrollConcession(amt);
-                setEnrollPaidManual(false);
-              }}
-              onToggleMonthlySiblingDiscount={handleEnrollToggleMonthlySibling}
-              referrers={referrers}
-              referredByTeacherId={enrollReferredById}
-              customTeacherName={enrollCustomTeacherName}
-              commissionPct={enrollCommissionPct}
-              commissionScope={enrollCommissionScope}
-              commissionDuration={enrollCommissionDuration}
-              eligiblePaidNowExclBus={enrollEligiblePaidExclBus}
-              eligibleDueExclBus={enrollEligibleDueExclBus}
-              onSelectReferrer={setEnrollReferredById}
-              onCustomTeacherNameChange={setEnrollCustomTeacherName}
-              onCommissionPctChange={setEnrollCommissionPct}
-              onCommissionScopeChange={setEnrollCommissionScope}
-              onCommissionDurationChange={(dur) => {
-                setEnrollCommissionDuration(dur);
-                void saveSchoolReferralSettings(school.id, { commissionDuration: dur });
-              }}
-            />
+            <Suspense fallback={null}>
+              <AdmissionReferralAndSiblingPanel
+                siblingDetection={enrollSiblingDetection}
+                manualSiblingMarked={enrollManualSibling}
+                onManualSiblingChange={setEnrollManualSibling}
+                siblingDiscountPct={enrollSiblingDiscountPct}
+                siblingAdmissionDiscountAmt={enrollConcession}
+                applyMonthlySiblingDiscount={enrollApplyMonthlySibling}
+                baseMonthlyTuition={enrollBaseMonthlyFee}
+                eligibleAdmissionGrossExclBus={enrollEligibleGrossExclBus}
+                onApplySiblingPresetPct={handleEnrollSiblingPresetPct}
+                onCustomAdmissionDiscountChange={(amt) => {
+                  setEnrollSiblingDiscountPct(0);
+                  setEnrollConcession(amt);
+                  setEnrollPaidManual(false);
+                }}
+                onToggleMonthlySiblingDiscount={handleEnrollToggleMonthlySibling}
+                referrers={referrers}
+                referredByTeacherId={enrollReferredById}
+                customTeacherName={enrollCustomTeacherName}
+                commissionPct={enrollCommissionPct}
+                commissionScope={enrollCommissionScope}
+                commissionDuration={enrollCommissionDuration}
+                eligiblePaidNowExclBus={enrollEligiblePaidExclBus}
+                eligibleDueExclBus={enrollEligibleDueExclBus}
+                onSelectReferrer={setEnrollReferredById}
+                onCustomTeacherNameChange={setEnrollCustomTeacherName}
+                onCommissionPctChange={setEnrollCommissionPct}
+                onCommissionScopeChange={setEnrollCommissionScope}
+                onCommissionDurationChange={(dur) => {
+                  setEnrollCommissionDuration(dur);
+                  void saveSchoolReferralSettings(school.id, { commissionDuration: dur });
+                }}
+              />
+            </Suspense>
 
             {/* Dynamic Admission Fee Items */}
             <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/60 space-y-3">
@@ -12607,84 +12648,86 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         </div>
       )}
 
-      {/* COMBINED A4 ADMISSION FORM + RECEIPT PRINT STUDIO */}
-      {printStudioState.open && (
-        <AdmissionFormPrintModal
-          isOpen={printStudioState.open}
-          onClose={() => setPrintStudioState({ open: false })}
-          school={school}
-          student={printStudioState.student}
-          application={printStudioState.application}
-          className={printStudioState.className}
-          sessionName={activeSession?.name || "2026-27"}
-          feeRecord={printStudioState.feeRecord || null}
-          initialMode={printStudioState.mode}
-          isStudentView={!isAdmin}
-          defaultMasked={maskSensitiveData}
-          onOpenStudentIdCard={
-            printStudioState.student
-              ? () => {
-                  const cur = printStudioState;
-                  setPrintStudioState({ open: false });
-                  if (cur.student) {
-                    setSelectedStudentForIdCard({
-                      student: cur.student as SchoolStudent,
-                      admissionFee: cur.feeRecord || null,
-                      application: (cur.application as AdmissionApplication) || null,
-                    });
+      <Suspense fallback={null}>
+        {/* COMBINED A4 ADMISSION FORM + RECEIPT PRINT STUDIO */}
+        {printStudioState.open && (
+          <AdmissionFormPrintModal
+            isOpen={printStudioState.open}
+            onClose={() => setPrintStudioState({ open: false })}
+            school={school}
+            student={printStudioState.student}
+            application={printStudioState.application}
+            className={printStudioState.className}
+            sessionName={activeSession?.name || "2026-27"}
+            feeRecord={printStudioState.feeRecord || null}
+            initialMode={printStudioState.mode}
+            isStudentView={!isAdmin}
+            defaultMasked={maskSensitiveData}
+            onOpenStudentIdCard={
+              printStudioState.student
+                ? () => {
+                    const cur = printStudioState;
+                    setPrintStudioState({ open: false });
+                    if (cur.student) {
+                      setSelectedStudentForIdCard({
+                        student: cur.student as SchoolStudent,
+                        admissionFee: cur.feeRecord || null,
+                        application: (cur.application as AdmissionApplication) || null,
+                      });
+                    }
                   }
-                }
-              : undefined
-          }
-        />
-      )}
-
-      {selectedStudentForIdCard && (
-        <StudentIdCardModal
-          isOpen={true}
-          student={selectedStudentForIdCard.student}
-          school={school}
-          classes={classes}
-          admissionFee={selectedStudentForIdCard.admissionFee || null}
-          onClose={() => setSelectedStudentForIdCard(null)}
-          onOpenAdmissionForm={() => {
-            const curCard = selectedStudentForIdCard;
-            setSelectedStudentForIdCard(null);
-            if (curCard?.student) {
-              setPrintStudioState({
-                open: true,
-                student: curCard.student,
-                application: curCard.application || undefined,
-                className:
-                  formatClassLabel(classes.find((c) => c.id === curCard.student.classId)) ||
-                  curCard.student.className ||
-                  "Class",
-                feeRecord: curCard.admissionFee || null,
-                mode: curCard.admissionFee ? "combined" : "form_only",
-              });
+                : undefined
             }
-          }}
-        />
-      )}
+          />
+        )}
 
-      {/* STANDALONE POS / WHATSAPP RECEIPT MODAL */}
-      {posReceiptState.open && posReceiptState.fee && posReceiptState.student && (
-        <OfficialFeeReceiptModal
-          isOpen={posReceiptState.open}
-          onClose={() => setPosReceiptState({ open: false, student: null, fee: null })}
-          school={school}
-          fee={posReceiptState.fee}
-          student={posReceiptState.student}
-          className={
-            formatClassLabel(classes.find((c) => c.id === posReceiptState.student?.classId)) ||
-            posReceiptState.student?.className ||
-            "Class"
-          }
-          sessionName={activeSession?.name || "2026-27"}
-          isStudentView={!isAdmin}
-          defaultMasked={maskSensitiveData}
-        />
-      )}
+        {selectedStudentForIdCard && (
+          <StudentIdCardModal
+            isOpen={true}
+            student={selectedStudentForIdCard.student}
+            school={school}
+            classes={classes}
+            admissionFee={selectedStudentForIdCard.admissionFee || null}
+            onClose={() => setSelectedStudentForIdCard(null)}
+            onOpenAdmissionForm={() => {
+              const curCard = selectedStudentForIdCard;
+              setSelectedStudentForIdCard(null);
+              if (curCard?.student) {
+                setPrintStudioState({
+                  open: true,
+                  student: curCard.student,
+                  application: curCard.application || undefined,
+                  className:
+                    formatClassLabel(classes.find((c) => c.id === curCard.student.classId)) ||
+                    curCard.student.className ||
+                    "Class",
+                  feeRecord: curCard.admissionFee || null,
+                  mode: curCard.admissionFee ? "combined" : "form_only",
+                });
+              }
+            }}
+          />
+        )}
+
+        {/* STANDALONE POS / WHATSAPP RECEIPT MODAL */}
+        {posReceiptState.open && posReceiptState.fee && posReceiptState.student && (
+          <OfficialFeeReceiptModal
+            isOpen={posReceiptState.open}
+            onClose={() => setPosReceiptState({ open: false, student: null, fee: null })}
+            school={school}
+            fee={posReceiptState.fee}
+            student={posReceiptState.student}
+            className={
+              formatClassLabel(classes.find((c) => c.id === posReceiptState.student?.classId)) ||
+              posReceiptState.student?.className ||
+              "Class"
+            }
+            sessionName={activeSession?.name || "2026-27"}
+            isStudentView={!isAdmin}
+            defaultMasked={maskSensitiveData}
+          />
+        )}
+      </Suspense>
 
       {/* SCREENSHOT FULL PREVIEW MODAL */}
       {viewScreenshotUrl && (
@@ -13572,50 +13615,52 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
 
       {/* Live Camera Studio Modal for Admission Photo */}
       {showLiveCameraModal && (
-        <ProfileCameraModal
-          isOpen={showLiveCameraModal}
-          onClose={() => setShowLiveCameraModal(false)}
-          userName={
-            cameraTarget === "form"
-              ? (form.studentName || "Applicant")
-              : cameraTarget === "post_pay_photo"
-              ? (confirmedAdmission?.student?.name || submittedApp?.studentName || "Student")
-              : cameraTarget === "edit_app"
-              ? (editAppDraft?.studentName || editingApp?.studentName || "Student")
-              : (enrollingApp?.studentName || "Student")
-          }
-          currentPhotoURL={
-            cameraTarget === "form"
-              ? form.photoUrl
-              : cameraTarget === "post_pay_photo"
-              ? (confirmedAdmission?.student?.photoUrl || "")
-              : cameraTarget === "edit_app"
-              ? (editAppDraft?.photoUrl || "")
-              : enrollPhotoUrl
-          }
-          onSavePhoto={(photoDataUrl) => {
-            if (cameraTarget === "form") {
-              setForm((p) => ({ ...p, photoUrl: photoDataUrl }));
-            } else if (cameraTarget === "post_pay_photo") {
-              void handlePostPayFaceIdPhotoSave(photoDataUrl, true);
-            } else if (cameraTarget === "edit_app") {
-              setEditAppDraft((p: any) => (p ? { ...p, photoUrl: photoDataUrl } : p));
-            } else {
-              setEnrollPhotoUrl(photoDataUrl);
+        <Suspense fallback={null}>
+          <ProfileCameraModal
+            isOpen={showLiveCameraModal}
+            onClose={() => setShowLiveCameraModal(false)}
+            userName={
+              cameraTarget === "form"
+                ? (form.studentName || "Applicant")
+                : cameraTarget === "post_pay_photo"
+                ? (confirmedAdmission?.student?.name || submittedApp?.studentName || "Student")
+                : cameraTarget === "edit_app"
+                ? (editAppDraft?.studentName || editingApp?.studentName || "Student")
+                : (enrollingApp?.studentName || "Student")
             }
-            setShowLiveCameraModal(false);
-          }}
-          onRemovePhoto={() => {
-            if (cameraTarget === "form") {
-              setForm((p) => ({ ...p, photoUrl: "" }));
-            } else if (cameraTarget === "edit_app") {
-              setEditAppDraft((p: any) => (p ? { ...p, photoUrl: "" } : p));
-            } else if (cameraTarget === "enroll") {
-              setEnrollPhotoUrl("");
+            currentPhotoURL={
+              cameraTarget === "form"
+                ? form.photoUrl
+                : cameraTarget === "post_pay_photo"
+                ? (confirmedAdmission?.student?.photoUrl || "")
+                : cameraTarget === "edit_app"
+                ? (editAppDraft?.photoUrl || "")
+                : enrollPhotoUrl
             }
-            setShowLiveCameraModal(false);
-          }}
-        />
+            onSavePhoto={(photoDataUrl) => {
+              if (cameraTarget === "form") {
+                setForm((p) => ({ ...p, photoUrl: photoDataUrl }));
+              } else if (cameraTarget === "post_pay_photo") {
+                void handlePostPayFaceIdPhotoSave(photoDataUrl, true);
+              } else if (cameraTarget === "edit_app") {
+                setEditAppDraft((p: any) => (p ? { ...p, photoUrl: photoDataUrl } : p));
+              } else {
+                setEnrollPhotoUrl(photoDataUrl);
+              }
+              setShowLiveCameraModal(false);
+            }}
+            onRemovePhoto={() => {
+              if (cameraTarget === "form") {
+                setForm((p) => ({ ...p, photoUrl: "" }));
+              } else if (cameraTarget === "edit_app") {
+                setEditAppDraft((p: any) => (p ? { ...p, photoUrl: "" } : p));
+              } else if (cameraTarget === "enroll") {
+                setEnrollPhotoUrl("");
+              }
+              setShowLiveCameraModal(false);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

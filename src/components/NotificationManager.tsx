@@ -242,7 +242,8 @@ export const subscribeUserToPush = async (userId?: string): Promise<string | nul
 export const saveFcmToken = async (
   userId: string,
   token: string,
-  platform: 'pwa' | 'android_native' = 'pwa'
+  platform: 'pwa' | 'android_native' = 'pwa',
+  extraStudentIds?: string[]
 ) => {
   if (!userId || !token) return;
   try {
@@ -260,29 +261,63 @@ export const saveFcmToken = async (
     let schoolId = "";
     let classId = "";
     let className = "";
+    const pickRealSchool = (val?: string | null) => {
+      const s = String(val || '').trim();
+      return s && s !== 'default' ? s : '';
+    };
+    const studentIdsToAlias = new Set<string>(
+      Array.isArray(extraStudentIds) ? extraStudentIds.map((x) => String(x || '').trim()).filter(Boolean) : []
+    );
+
     try {
       const stRaw = localStorage.getItem('nst_active_student') || localStorage.getItem('nst_cached_student');
       if (stRaw) {
         const parsed = JSON.parse(stRaw);
-        if (parsed?.id) studentId = String(parsed.id);
-        if (parsed?.schoolId) schoolId = String(parsed.schoolId);
+        if (parsed?.id) {
+          studentId = String(parsed.id);
+          studentIdsToAlias.add(studentId);
+        }
+        if (pickRealSchool(parsed?.schoolId)) schoolId = pickRealSchool(parsed?.schoolId);
         if (parsed?.classId) classId = String(parsed.classId);
         if (parsed?.className) className = String(parsed.className);
       }
-      if (!studentId || !schoolId) {
-        const linkedRaw = localStorage.getItem('nst_linked_students');
-        if (linkedRaw) {
-          const linked = JSON.parse(linkedRaw);
-          if (Array.isArray(linked) && linked[0]) {
-            if (!studentId && linked[0].id) studentId = String(linked[0].id);
-            if (!schoolId && linked[0].schoolId) schoolId = String(linked[0].schoolId);
-            if (!classId && linked[0].classId) classId = String(linked[0].classId);
-            if (!className && linked[0].className) className = String(linked[0].className);
+
+      const linkedRaw = localStorage.getItem('nst_linked_students');
+      if (linkedRaw) {
+        const linked = JSON.parse(linkedRaw);
+        if (Array.isArray(linked)) {
+          for (const ls of linked) {
+            if (ls?.id) studentIdsToAlias.add(String(ls.id));
+            if (!schoolId && pickRealSchool(ls?.schoolId)) schoolId = pickRealSchool(ls?.schoolId);
+            if (!classId && ls?.classId) classId = String(ls.classId);
+            if (!className && ls?.className) className = String(ls.className);
           }
+          if (!studentId && linked[0]?.id) studentId = String(linked[0].id);
         }
       }
+
+      const activeTeacherId = (localStorage.getItem('nst_active_teacher_id') || '').trim();
+      if (activeTeacherId) studentIdsToAlias.add(activeTeacherId);
+
+      const cuRaw = localStorage.getItem('nst_current_user');
+      if (cuRaw) {
+        const cu = JSON.parse(cuRaw);
+        if (!schoolId && pickRealSchool(cu?.schoolId)) schoolId = pickRealSchool(cu?.schoolId);
+        if (!studentId && cu?.studentId) {
+          studentId = String(cu.studentId);
+          studentIdsToAlias.add(studentId);
+        }
+        const cuRole = String(cu?.role || cu?.schoolRole || '').toUpperCase();
+        if (['ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'SUPERADMIN'].includes(cuRole)) {
+          studentIdsToAlias.add('STAFF_ADMIN');
+          studentIdsToAlias.add('school_admin');
+        } else if (cuRole === 'ACCOUNTANT') {
+          studentIdsToAlias.add('accountant_admin');
+        }
+      }
+
       if (!schoolId) {
-        schoolId = localStorage.getItem('nst_active_school_id') || "";
+        schoolId = pickRealSchool(localStorage.getItem('nst_active_school_id'));
       }
       if (!classId) {
         classId = localStorage.getItem('nst_user_class') || "";
@@ -292,9 +327,10 @@ export const saveFcmToken = async (
       }
     } catch (_) {}
 
-    // Save in user's token list for broadcast pushes (native APK stored under __android suffix so it never overwrites Chrome PWA token)
-    const broadcastRef = ref(rtdb, `fcm_tokens/${safeUserId}${keySuffix}`);
+    const allStudentIds = Array.from(studentIdsToAlias).filter(Boolean);
     const deviceId = getOrCreatePushDeviceId();
+    const safeDev = deviceId ? deviceId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48) : '';
+
     const tokenRecord = {
       token,
       updatedAt: new Date().toISOString(),
@@ -302,13 +338,21 @@ export const saveFcmToken = async (
       userId,
       ...(deviceId ? { deviceId } : {}),
       ...(studentId ? { studentId } : {}),
+      ...(allStudentIds.length > 0 ? { studentIds: allStudentIds } : {}),
       ...(schoolId ? { schoolId } : {}),
       ...(classId ? { classId } : {}),
       ...(className ? { className } : {}),
     };
-    await set(broadcastRef, tokenRecord).catch(() => {});
+
+    // Save in caller's own primary + device-scoped token keys in RTDB (server endpoint handles verified child/staff alias keys atomically)
+    const primaryKey = `${safeUserId}${keySuffix}`;
+    await set(ref(rtdb, `fcm_tokens/${primaryKey}`), tokenRecord).catch(() => {});
+    if (safeDev) {
+      await set(ref(rtdb, `fcm_tokens/${safeUserId}__dev_${safeDev}${keySuffix}`), tokenRecord).catch(() => {});
+    }
+
     void sbUpsertFcmToken({
-      tokenKey: `${safeUserId}${keySuffix}`,
+      tokenKey: primaryKey,
       userId,
       studentId,
       schoolId,
@@ -319,58 +363,7 @@ export const saveFcmToken = async (
       deviceId,
     }).catch(() => {});
 
-    // If student/teacher/staff alias IDs are available and different from userId, also register aliases so lookup matches every linked role
-    const studentIdsToAlias = new Set<string>();
-    if (studentId) studentIdsToAlias.add(studentId);
-    try {
-      const activeTeacherId = (localStorage.getItem('nst_active_teacher_id') || '').trim();
-      if (activeTeacherId) studentIdsToAlias.add(activeTeacherId);
-
-      const cuRaw = localStorage.getItem('nst_current_user');
-      if (cuRaw) {
-        const cu = JSON.parse(cuRaw);
-        const cuRole = String(cu?.role || cu?.schoolRole || '').toUpperCase();
-        if (['ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'SUPERADMIN'].includes(cuRole)) {
-          studentIdsToAlias.add('STAFF_ADMIN');
-          studentIdsToAlias.add('school_admin');
-        } else if (cuRole === 'ACCOUNTANT') {
-          studentIdsToAlias.add('accountant_admin');
-        }
-      }
-
-      const linkedRaw = localStorage.getItem('nst_linked_students');
-      if (linkedRaw) {
-        const linked = JSON.parse(linkedRaw);
-        if (Array.isArray(linked)) {
-          for (const ls of linked) {
-            if (ls?.id) studentIdsToAlias.add(String(ls.id));
-          }
-        }
-      }
-    } catch (_) {}
-
-    for (const sid of studentIdsToAlias) {
-      if (sid && sid !== userId) {
-        const safeStudentId = String(sid).replace(/[.#$[\]/]/g, '_');
-        await set(ref(rtdb, `fcm_tokens/${safeStudentId}${keySuffix}`), {
-          ...tokenRecord,
-          studentId: sid,
-        }).catch(() => {});
-        void sbUpsertFcmToken({
-          tokenKey: `${safeStudentId}${keySuffix}`,
-          userId,
-          studentId: sid,
-          schoolId,
-          classId,
-          className,
-          platform,
-          token,
-          deviceId,
-        }).catch(() => {});
-      }
-    }
-
-    // Also mirror directly through backend API so Supabase/RTDB stays synced even if RTDB rules or cache lag
+    // Mirror directly through backend API so verified alias keys & device-scoped keys stay synced in RTDB + Supabase
     if (typeof fetch === 'function') {
       void authFetch(
         '/api/fcm/register-token',
@@ -379,8 +372,8 @@ export const saveFcmToken = async (
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             userId,
-            studentId: studentId || Array.from(studentIdsToAlias)[0] || '',
-            studentIds: Array.from(studentIdsToAlias),
+            studentId: studentId || allStudentIds[0] || '',
+            studentIds: allStudentIds,
             schoolId,
             classId,
             className,
@@ -517,9 +510,8 @@ export const syncNativeAndroidIdentity = async (
 
     if (bridge && typeof bridge.getNativeFcmToken === 'function') {
       const nativeToken = String(bridge.getNativeFcmToken() || '').trim();
-      if (nativeToken) {
-        const syncTargets = Array.from(new Set([userId, ...extraList].filter(Boolean)));
-        await Promise.allSettled(syncTargets.map((tid) => saveFcmToken(tid, nativeToken, 'android_native')));
+      if (nativeToken && userId) {
+        await saveFcmToken(userId, nativeToken, 'android_native', extraList);
       }
     }
 
@@ -631,17 +623,18 @@ export const sendPushNotification = async (request: PushNotificationRequest) => 
 
   // 2. Also try native server push via /api/notifications/push (non-blocking)
   try {
-    const idToken = await auth?.currentUser?.getIdToken().catch(() => null);
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (idToken) headers.Authorization = `Bearer ${idToken}`;
-    void fetch('/api/notifications/push', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        ...request,
-        url: request.url || '/',
-      }),
-    }).catch(() => {});
+    void authFetch(
+      '/api/notifications/push',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...request,
+          url: request.url || '/',
+        }),
+      },
+      { allowAnonymous: true }
+    ).catch(() => {});
   } catch (_) {}
 
   return true;
@@ -881,7 +874,7 @@ export const listenToForegroundMessages = async (onMessageReceived?: (payload: a
           title,
           body,
           payload,
-          alreadySpoken: isIncomingCall ? false : true,
+          alreadySpoken: isIncomingCall ? false : spoke,
           suppressVoice,
         }
       }));
@@ -1652,7 +1645,7 @@ export const subscribeToUserNotifications = (
             title: resolvedTitle,
             body: resolvedBody,
             payload: item,
-            alreadySpoken: isIncomingCall ? false : true,
+            alreadySpoken: isIncomingCall ? false : voiceTriggered,
             suppressVoice,
           },
         })
@@ -1744,11 +1737,12 @@ export const subscribeToUserNotifications = (
     }
   };
 
-  // Build unique personal inbox keys (userId + linked studentIds + teacherId + role staff aliases)
+  // Build unique personal inbox keys (userId + auth.currentUser.uid + linked studentIds + teacherId + role staff aliases)
   const initCtx = getIdentityContext();
   const inboxKeys = Array.from(
     new Set<string>([
       safeUserId,
+      ...(auth?.currentUser?.uid ? [sanitizeKey(auth.currentUser.uid)] : []),
       ...Array.from(initCtx.studentIds).map(sanitizeKey),
       ...Array.from(initCtx.inboxAliases).map(sanitizeKey),
     ])

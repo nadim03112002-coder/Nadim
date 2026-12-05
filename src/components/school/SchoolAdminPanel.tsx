@@ -5,7 +5,7 @@ import {
   subscribeToAllStudents, saveSession, saveClass, saveSubject, saveMultipleSubjects, saveTeacher, saveStudent,
   deleteClass, deleteSubject, deleteTeacher, deleteStudent, updateStudent, deleteSession,
   updateSchool, updateSession, updateClass, updateTeacher,
-  generateId, getSchool, getLocalSchools, getSessions, getClasses, moveStudentToSession, setSchoolLockCode,
+  generateId, getSchool, getLocalSchools, getLocalSessions, getLocalClasses, getLocalTeachers, getLocalStudents, getLocalAccountants, getSessions, getClasses, moveStudentToSession, setSchoolLockCode,
   assignSchoolSubAdminByEmail, getSchoolAdmins, removeSchoolUserByUid,
   getAllMonthlyFees, getSchoolFeeHistory, currentMonthStr, saveFee, markFeePaid, isStudentInClass, isDemoRecord, isDemoSessionId,
   shouldUseDemoForSchool, getLocalAttendance, getLocalFees,
@@ -122,7 +122,7 @@ const StudentIdCardModal = lazyWithRetry(() => import("./StudentIdCardModal").th
 const SchoolCommunityFeed = lazyWithRetry(() => import("./SchoolCommunityFeed").then(m => ({ default: m.SchoolCommunityFeed })), "Community Feed");
 const NstaMessengerSuite = lazyWithRetry(loadNstaMessengerSuite, "NSTA Messenger");
 const AbsenteeActionPage = lazyWithRetry(() => import("./AbsenteeActionPage").then(m => ({ default: m.AbsenteeActionPage })), "Absentee Page");
-import { getPendingActiveTagadaCall } from "./FeeTagadaCallerPage";
+import { getPendingActiveTagadaCall } from "../../utils/feeTagadaHelpers";
 const GroupStudyModal = lazyWithRetry(() => import("../GroupStudyModal").then(m => ({ default: m.GroupStudyModal })), "Study Room");
 const TeacherRulesRegulationsView = lazyWithRetry(() => import("./TeacherRulesRegulationsView").then(m => ({ default: m.TeacherRulesRegulationsView })), "Staff Rules");
 const TeacherSignatureModal = lazyWithRetry(() => import("./TeacherSignatureModal").then(m => ({ default: m.TeacherSignatureModal })), "Teacher Signature");
@@ -329,17 +329,60 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   const [schoolLoading, setSchoolLoading] = useState<boolean>(() => !initialCachedSchool);
 
   useEffect(() => {
-    return scheduleIdlePreload([loadNstaMessengerSuite], 4500);
+    return scheduleIdlePreload([loadNstaMessengerSuite], 1800);
   }, []);
-  const [sessions, setSessions] = useState<SchoolSession[]>([]);
-  const [classes, setClasses] = useState<SchoolClass[]>([]);
+  const initialLocalEntities = useMemo(() => {
+    try {
+      const localSess = (getLocalSessions(schoolId) || []).filter((s) => s && s.id && s.name && !isDemoSessionId(s.id));
+      const savedSessionId = typeof localStorage !== "undefined" ? localStorage.getItem(`nst_active_session_${schoolId}`) : null;
+      const isSavedDemo = Boolean(savedSessionId && isDemoSessionId(savedSessionId));
+      const activeSess = isSavedDemo
+        ? ({
+            id: DEMO_SESSION_ID,
+            schoolId,
+            name: "🧪 Demo Session (केवल डमी डेटा)",
+            startDate: "2026-04-01",
+            endDate: "2027-03-31",
+            active: true,
+            isDemo: true,
+            createdAt: "2026-04-01T00:00:00Z",
+          } as SchoolSession)
+        : ((initialCachedSchool?.activeSessionId && localSess.find((s) => s.id === initialCachedSchool.activeSessionId)) ||
+           (savedSessionId && localSess.find((s) => s.id === savedSessionId)) ||
+           localSess.find((s) => s.active) ||
+           localSess[0] ||
+           null);
+      return {
+        sessions: localSess,
+        activeSession: activeSess,
+        classes: getLocalClasses(schoolId) || [],
+        teachers: (getLocalTeachers(schoolId) || []).filter((t) => isActiveSchoolTeacherRecord(t)),
+        students: (getLocalStudents(schoolId) || []).filter((s) => isSavedDemo || !isDemoRecord(s)),
+        accountants: getLocalAccountants(schoolId) || [],
+        fees: (getLocalFees(schoolId) || []).filter((f) => isSavedDemo || !isDemoRecord(f)),
+      };
+    } catch {
+      return {
+        sessions: [] as SchoolSession[],
+        activeSession: null as SchoolSession | null,
+        classes: [] as SchoolClass[],
+        teachers: [] as SchoolTeacher[],
+        students: [] as SchoolStudent[],
+        accountants: [] as SchoolAccountant[],
+        fees: [] as MonthlyFee[],
+      };
+    }
+  }, [schoolId, initialCachedSchool]);
+
+  const [sessions, setSessions] = useState<SchoolSession[]>(() => initialLocalEntities.sessions);
+  const [classes, setClasses] = useState<SchoolClass[]>(() => initialLocalEntities.classes);
   const [subjects, setSubjects] = useState<SchoolSubject[]>([]);
-  const [teachers, setTeachers] = useState<SchoolTeacher[]>([]);
+  const [teachers, setTeachers] = useState<SchoolTeacher[]>(() => initialLocalEntities.teachers);
   const [selectedTeacherIds, setSelectedTeacherIds] = useState<string[]>([]);
-  const [students, setStudents] = useState<SchoolStudent[]>([]);
+  const [students, setStudents] = useState<SchoolStudent[]>(() => initialLocalEntities.students);
   const [staffList, setStaffList] = useState<StaffEmployee[]>([]);
-  const [accountants, setAccountants] = useState<SchoolAccountant[]>([]);
-  const [activeSession, setActiveSession] = useState<SchoolSession | null>(null);
+  const [accountants, setAccountants] = useState<SchoolAccountant[]>(() => initialLocalEntities.accountants);
+  const [activeSession, setActiveSession] = useState<SchoolSession | null>(() => initialLocalEntities.activeSession);
   const [selectedClass, setSelectedClass] = useState<SchoolClass | null>(null);
   const [selectedSubject, setSelectedSubject] = useState<SchoolSubject | null>(null);
   const [view, setView] = useState<AdminView>(() =>
@@ -1472,8 +1515,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   // Fee summary state
   const [feeMonth, setFeeMonth] = useState(currentMonthStr());
-  const [allFees, setAllFees] = useState<MonthlyFee[]>([]);
-  const [dashboardFeeHistory, setDashboardFeeHistory] = useState<MonthlyFee[]>([]);
+  const [allFees, setAllFees] = useState<MonthlyFee[]>(() => initialLocalEntities.fees.filter((f) => f.month === currentMonthStr()));
+  const [dashboardFeeHistory, setDashboardFeeHistory] = useState<MonthlyFee[]>(() => initialLocalEntities.fees);
   const [dashboardStoreSales, setDashboardStoreSales] = useState<StoreSaleRecord[]>([]);
   const [feeCallFollowUps, setFeeCallFollowUps] = useState<FeeCallFollowUpRecord[]>([]);
   const [inquiries, setInquiries] = useState<SchoolPublicInquiry[]>([]);
@@ -1852,7 +1895,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   useEffect(() => {
     loadSubAdmins();
-    getStaffEmployees(schoolId).then(setStaffList).catch(() => {});
+    let backgroundAutomationRan = false;
+    let backgroundTimer: number | undefined;
+    const staffTimer = window.setTimeout(() => {
+      getStaffEmployees(schoolId).then(setStaffList).catch(() => {});
+    }, 350);
     const unsubSessions = subscribeToSessions(schoolId, (sess) => {
       const cleanSess = (sess || []).filter(s => s && s.id && s.name && !isDemoSessionId(s.id));
       setSessions(prev => {
@@ -1901,13 +1948,18 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     const unsubAccountants = subscribeToAccountants(schoolId, setAccountants);
     const unsubStudents = subscribeToAllStudents(schoolId, (stList) => {
       setStudents(stList);
-      if (stList && stList.length > 0) {
-        checkAndDispatchTodaysBirthdays(schoolId).catch(() => {});
-        checkAndRunDueSchoolAutomations(schoolId).catch(() => {});
+      if (stList && stList.length > 0 && !backgroundAutomationRan) {
+        backgroundAutomationRan = true;
+        backgroundTimer = window.setTimeout(() => {
+          checkAndDispatchTodaysBirthdays(schoolId).catch(() => {});
+          checkAndRunDueSchoolAutomations(schoolId).catch(() => {});
+        }, 900);
       }
     });
     const unsubFollowUps = subscribeToFeeCallFollowUps(schoolId, setFeeCallFollowUps);
     return () => {
+      window.clearTimeout(staffTimer);
+      if (backgroundTimer) window.clearTimeout(backgroundTimer);
       unsubSessions();
       unsubTeachers();
       unsubAccountants();
@@ -1918,11 +1970,14 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   useEffect(() => {
     if (!schoolId) return;
-    getSchoolPublicInquiries(schoolId)
-      .then((list) => {
-        if (Array.isArray(list)) setInquiries(list);
-      })
-      .catch(() => {});
+    const inqTimer = window.setTimeout(() => {
+      getSchoolPublicInquiries(schoolId)
+        .then((list) => {
+          if (Array.isArray(list)) setInquiries(list);
+        })
+        .catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(inqTimer);
   }, [schoolId]);
 
   useEffect(() => {
@@ -2024,7 +2079,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         absentStudentIds: allowParentCaller ? todayAbsentStudentIds : [],
         inquiries: allowParentCaller ? inquiries : [],
       });
-    }, 900);
+    }, 2000);
     return () => window.clearTimeout(timer);
   }, [
     schoolId,

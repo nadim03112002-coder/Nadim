@@ -120,22 +120,21 @@ import { DEMO_SESSION_ID, setDemoDataEnabled } from "./demoDataStore";
 import { loadMergedStoreSales } from "../../utils/schoolCloudSync";
 import { computePaymentBreakdown } from "../../utils/paymentBreakdown";
 import { toast } from "sonner";
-import { FeeManager } from "./FeeManager";
-import { getPendingActiveTagadaCall } from "./FeeTagadaCallerPage";
+import { getPendingActiveTagadaCall } from "../../utils/feeTagadaHelpers";
 import { lazyWithRetry, LazyPanelBoundary, scheduleIdlePreload } from "../../utils/lazyWithRetry";
 const loadOnlineAdmissionManager = () => import("./OnlineAdmissionManager").then(m => ({ default: m.OnlineAdmissionManager }));
 const loadNstaMessengerSuite = () => import("./NstaMessengerSuite").then(m => ({ default: m.NstaMessengerSuite }));
+const loadFeeManager = () => import("./FeeManager").then(m => ({ default: m.FeeManager }));
+const FeeManager = lazyWithRetry(loadFeeManager, "Fee Manager");
 const OnlineAdmissionManager = lazyWithRetry(loadOnlineAdmissionManager, "Online Admission Manager");
-import { AbsenteeActionPage } from "./AbsenteeActionPage";
-import { SiblingProfileManager } from "./SiblingProfileManager";
+const AbsenteeActionPage = lazyWithRetry(() => import("./AbsenteeActionPage").then(m => ({ default: m.AbsenteeActionPage })), "Absentee Desk");
+const SiblingProfileManager = lazyWithRetry(() => import("./SiblingProfileManager").then(m => ({ default: m.SiblingProfileManager })), "Sibling Profiles");
 const NstaMessengerSuite = lazyWithRetry(loadNstaMessengerSuite, "NSTA Messenger");
-import { ReceiptCancellationModal } from "./ReceiptCancellationModal";
-import { RazorpaySettingsModal } from "./RazorpaySettingsModal";
-import { StudentReAdmissionManager } from "./StudentReAdmissionManager";
-import { AdmissionKitManager } from "./AdmissionKitManager";
-import { printElementInIframe, printHtmlInIframe } from "./AdmissionFormPrintModal";
-import { exportElementToPdf } from "../../utils/universalPdfExport";
-import { TeacherRulesRegulationsView } from "./TeacherRulesRegulationsView";
+const ReceiptCancellationModal = lazyWithRetry(() => import("./ReceiptCancellationModal").then(m => ({ default: m.ReceiptCancellationModal })), "Receipt Cancellation");
+const RazorpaySettingsModal = lazyWithRetry(() => import("./RazorpaySettingsModal").then(m => ({ default: m.RazorpaySettingsModal })), "Razorpay Settings");
+const StudentReAdmissionManager = lazyWithRetry(() => import("./StudentReAdmissionManager").then(m => ({ default: m.StudentReAdmissionManager })), "Re-Admission");
+const AdmissionKitManager = lazyWithRetry(() => import("./AdmissionKitManager").then(m => ({ default: m.AdmissionKitManager })), "Admission Kit");
+const TeacherRulesRegulationsView = lazyWithRetry(() => import("./TeacherRulesRegulationsView").then(m => ({ default: m.TeacherRulesRegulationsView })), "Staff Rules");
 import { resolveAccountantPermissions } from "../../utils/schoolRolePermissions";
 import { ScreenInfoGuideButton } from "./ScreenInfoGuideButton";
 import {
@@ -224,7 +223,7 @@ export const AccountantPanel: React.FC<Props> = ({
   onOpenPlatformContent
 }) => {
   useEffect(() => {
-    return scheduleIdlePreload([loadNstaMessengerSuite], 1800);
+    return scheduleIdlePreload([loadFeeManager, loadOnlineAdmissionManager, loadNstaMessengerSuite], 700);
   }, []);
 
   const handleExploreFullApp = () => {
@@ -930,7 +929,9 @@ export const AccountantPanel: React.FC<Props> = ({
       </body>
       </html>
     `;
-    printHtmlInIframe(htmlDoc, `Expense_Voucher_${voucher.voucherNo}`);
+    void import("./AdmissionFormPrintModal").then(({ printHtmlInIframe }) => {
+      printHtmlInIframe(htmlDoc, `Expense_Voucher_${voucher.voucherNo}`);
+    });
   };
 
   const isWhite = appTheme === "white";
@@ -2878,15 +2879,17 @@ export const AccountantPanel: React.FC<Props> = ({
           {activeTab === "absentee" && (
             permissions.canManageAbsentee !== false ? (
               <div className="max-w-6xl mx-auto space-y-4">
-                <AbsenteeActionPage
-                  schoolId={schoolId}
-                  schoolName={school?.name}
-                  classes={classes}
-                  currentRole="ACCOUNTANT"
-                  currentUserId={activeAccountant?.id || accountantId}
-                  currentUserName={activeAccountant?.name || "Accountant"}
-                  onBack={() => setActiveTab("home")}
-                />
+                <LazyPanelBoundary title="Absentee Desk">
+                  <AbsenteeActionPage
+                    schoolId={schoolId}
+                    schoolName={school?.name}
+                    classes={classes}
+                    currentRole="ACCOUNTANT"
+                    currentUserId={activeAccountant?.id || accountantId}
+                    currentUserName={activeAccountant?.name || "Accountant"}
+                    onBack={() => setActiveTab("home")}
+                  />
+                </LazyPanelBoundary>
               </div>
             ) : (
               <div className="max-w-lg mx-auto my-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-3">
@@ -3163,20 +3166,22 @@ export const AccountantPanel: React.FC<Props> = ({
           {activeTab === "fee_collection" && (
             permissions.canCollectFee ? (
               <div className="h-full">
-                <FeeManager
-                  schoolId={schoolId}
-                  school={school || undefined}
-                  sessionId={activeSession.id}
-                  adminId={activeAccountant?.id || "accountant"}
-                  userRole="ACCOUNTANT"
-                  actorName={activeAccountant?.name || "Accountant"}
-                  allowDiscountOverride={Boolean(permissions.canGrantDiscount)}
-                  maxDiscountLimitPct={permissions.maxDiscountLimitPct}
-                  initialStudentId={feePreselectTarget?.studentId}
-                  initialStudentAction={feePreselectTarget?.action}
-                  onInitialStudentActionHandled={() => setFeePreselectTarget(null)}
-                  onBack={() => setActiveTab("counter")}
-                />
+                <LazyPanelBoundary title="Fee Collection">
+                  <FeeManager
+                    schoolId={schoolId}
+                    school={school || undefined}
+                    sessionId={activeSession.id}
+                    adminId={activeAccountant?.id || "accountant"}
+                    userRole="ACCOUNTANT"
+                    actorName={activeAccountant?.name || "Accountant"}
+                    allowDiscountOverride={Boolean(permissions.canGrantDiscount)}
+                    maxDiscountLimitPct={permissions.maxDiscountLimitPct}
+                    initialStudentId={feePreselectTarget?.studentId}
+                    initialStudentAction={feePreselectTarget?.action}
+                    onInitialStudentActionHandled={() => setFeePreselectTarget(null)}
+                    onBack={() => setActiveTab("counter")}
+                  />
+                </LazyPanelBoundary>
               </div>
             ) : (
               <div className="max-w-lg mx-auto my-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-3">
@@ -3199,21 +3204,23 @@ export const AccountantPanel: React.FC<Props> = ({
           {/* SESSION RE-ADMISSION TAB */}
           {activeTab === "readmission" && school && (
             <div className="h-full p-2 sm:p-4">
-              <StudentReAdmissionManager
-                school={school}
-                sessions={sessions}
-                allClasses={allClasses}
-                allStudents={allStudents}
-                activeSession={activeSession}
-                onBack={() => setActiveTab("counter")}
-                onReAdmitted={(newSt) => {
-                  setAllStudents(prev => [newSt, ...prev.filter(s => s.id !== newSt.id)]);
-                  if (newSt.sessionId === activeSession?.id) {
-                    setStudents(prev => [newSt, ...prev.filter(s => s.id !== newSt.id)]);
-                  }
-                  setRefreshTrigger(t => t + 1);
-                }}
-              />
+              <LazyPanelBoundary title="Re-Admission">
+                <StudentReAdmissionManager
+                  school={school}
+                  sessions={sessions}
+                  allClasses={allClasses}
+                  allStudents={allStudents}
+                  activeSession={activeSession}
+                  onBack={() => setActiveTab("counter")}
+                  onReAdmitted={(newSt) => {
+                    setAllStudents(prev => [newSt, ...prev.filter(s => s.id !== newSt.id)]);
+                    if (newSt.sessionId === activeSession?.id) {
+                      setStudents(prev => [newSt, ...prev.filter(s => s.id !== newSt.id)]);
+                    }
+                    setRefreshTrigger(t => t + 1);
+                  }}
+                />
+              </LazyPanelBoundary>
             </div>
           )}
 
@@ -3254,45 +3261,49 @@ export const AccountantPanel: React.FC<Props> = ({
               </div>
             ) : (
               <div className="h-full">
-                <FeeManager
-                  key={activeTab}
-                  schoolId={schoolId}
-                  school={school || undefined}
-                  sessionId={activeSession.id}
-                  adminId={activeAccountant?.id || "accountant"}
-                  userRole="ACCOUNTANT"
-                  actorName={activeAccountant?.name || "Accountant"}
-                  allowDiscountOverride={Boolean(permissions.canGrantDiscount)}
-                  maxDiscountLimitPct={permissions.maxDiscountLimitPct}
-                  initialTool={
-                    activeTab === "qr_pay"
-                      ? "qr_scanner"
-                      : activeTab === "fee_alerts"
-                        ? "fee_alert"
-                        : activeTab === "class_rates"
-                          ? "class_rates"
-                          : activeTab === "term_scheduler"
-                            ? "term_scheduler"
-                            : activeTab === "fee_tagada"
-                              ? "fee_tagada"
-                              : "header"
-                  }
-                  onBack={() => setActiveTab("fee_collection")}
-                />
+                <LazyPanelBoundary title="Fee Tools">
+                  <FeeManager
+                    key={activeTab}
+                    schoolId={schoolId}
+                    school={school || undefined}
+                    sessionId={activeSession.id}
+                    adminId={activeAccountant?.id || "accountant"}
+                    userRole="ACCOUNTANT"
+                    actorName={activeAccountant?.name || "Accountant"}
+                    allowDiscountOverride={Boolean(permissions.canGrantDiscount)}
+                    maxDiscountLimitPct={permissions.maxDiscountLimitPct}
+                    initialTool={
+                      activeTab === "qr_pay"
+                        ? "qr_scanner"
+                        : activeTab === "fee_alerts"
+                          ? "fee_alert"
+                          : activeTab === "class_rates"
+                            ? "class_rates"
+                            : activeTab === "term_scheduler"
+                              ? "term_scheduler"
+                              : activeTab === "fee_tagada"
+                                ? "fee_tagada"
+                                : "header"
+                    }
+                    onBack={() => setActiveTab("fee_collection")}
+                  />
+                </LazyPanelBoundary>
               </div>
             )
           )}
 
           {activeTab === "receipt_cancellation" && (
             permissions.canCancelReceipts ? (
-              <ReceiptCancellationModal
-                asPage={true}
-                isOpen={true}
-                onClose={() => setActiveTab("fee_collection")}
-                school={school || { id: schoolId, name: "School" } as any}
-                activeSession={activeSession}
-                onReceiptCancelled={() => setRefreshTrigger((t) => t + 1)}
-              />
+              <LazyPanelBoundary title="Receipt Cancellation">
+                <ReceiptCancellationModal
+                  asPage={true}
+                  isOpen={true}
+                  onClose={() => setActiveTab("fee_collection")}
+                  school={school || { id: schoolId, name: "School" } as any}
+                  activeSession={activeSession}
+                  onReceiptCancelled={() => setRefreshTrigger((t) => t + 1)}
+                />
+              </LazyPanelBoundary>
             ) : (
               <div className="max-w-lg mx-auto my-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-3">
                 <Lock className="w-8 h-8 text-rose-500 mx-auto" />
@@ -3312,44 +3323,48 @@ export const AccountantPanel: React.FC<Props> = ({
           )}
 
           {activeTab === "admission_kit" && school && (
-            <AdmissionKitManager
-              school={school}
-              students={students}
-              classes={classes}
-              sessionId={activeSession?.id || ""}
-              actorName={activeAccountant?.name || "Accountant"}
-              isAdmin={Boolean(permissions.canEditFeeStructure)}
-              onBack={() => setActiveTab("fee_collection")}
-              onOpenTermPlanner={() => {
-                if (permissions.canEditFeeStructure) setActiveTab("term_scheduler");
-              }}
-              onSchoolUpdated={(patch) =>
-                setSchool((prev) => (prev ? { ...prev, ...patch } : prev))
-              }
-              onClassUpdated={(cid, fs) =>
-                setClasses((prev) =>
-                  prev.map((c) => (c.id === cid ? { ...c, feeStructure: fs, defaultFee: fs.tuitionFee || c.defaultFee } : c))
-                )
-              }
-              onStudentUpdated={(updated) =>
-                setStudents((prev) =>
-                  prev.some((s) => s.id === updated.id)
-                    ? prev.map((s) => (s.id === updated.id ? updated : s))
-                    : [updated, ...prev]
-                )
-              }
-            />
+            <LazyPanelBoundary title="Admission Kit">
+              <AdmissionKitManager
+                school={school}
+                students={students}
+                classes={classes}
+                sessionId={activeSession?.id || ""}
+                actorName={activeAccountant?.name || "Accountant"}
+                isAdmin={Boolean(permissions.canEditFeeStructure)}
+                onBack={() => setActiveTab("fee_collection")}
+                onOpenTermPlanner={() => {
+                  if (permissions.canEditFeeStructure) setActiveTab("term_scheduler");
+                }}
+                onSchoolUpdated={(patch) =>
+                  setSchool((prev) => (prev ? { ...prev, ...patch } : prev))
+                }
+                onClassUpdated={(cid, fs) =>
+                  setClasses((prev) =>
+                    prev.map((c) => (c.id === cid ? { ...c, feeStructure: fs, defaultFee: fs.tuitionFee || c.defaultFee } : c))
+                  )
+                }
+                onStudentUpdated={(updated) =>
+                  setStudents((prev) =>
+                    prev.some((s) => s.id === updated.id)
+                      ? prev.map((s) => (s.id === updated.id ? updated : s))
+                      : [updated, ...prev]
+                  )
+                }
+              />
+            </LazyPanelBoundary>
           )}
 
           {activeTab === "razorpay_setup" && (
-            <RazorpaySettingsModal
-              isOpen={true}
-              onClose={() => setActiveTab("fee_collection")}
-              schoolId={schoolId}
-              schoolName={school?.name}
-              adminUid={activeAccountant?.id || "accountant"}
-              onSaved={() => toast.success("Razorpay Online Fee & Auto-Webhook settings saved!")}
-            />
+            <Suspense fallback={null}>
+              <RazorpaySettingsModal
+                isOpen={true}
+                onClose={() => setActiveTab("fee_collection")}
+                schoolId={schoolId}
+                schoolName={school?.name}
+                adminUid={activeAccountant?.id || "accountant"}
+                onSaved={() => toast.success("Razorpay Online Fee & Auto-Webhook settings saved!")}
+              />
+            </Suspense>
           )}
 
           {/* TAB 3: ONLINE & DIRECT ADMISSION */}
@@ -3391,16 +3406,18 @@ export const AccountantPanel: React.FC<Props> = ({
           {/* SIBLING PROFILES TAB */}
           {activeTab === "sibling_profiles" && school && (
             <div className="max-w-6xl mx-auto space-y-4">
-              <SiblingProfileManager
-                school={school}
-                students={students}
-                classes={classes}
-                activeSession={activeSession}
-                onUpdateStudent={(updated) => {
-                  setStudents((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
-                }}
-                onBack={() => setActiveTab("counter")}
-              />
+              <LazyPanelBoundary title="Sibling Profiles">
+                <SiblingProfileManager
+                  school={school}
+                  students={students}
+                  classes={classes}
+                  activeSession={activeSession}
+                  onUpdateStudent={(updated) => {
+                    setStudents((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+                  }}
+                  onBack={() => setActiveTab("counter")}
+                />
+              </LazyPanelBoundary>
             </div>
           )}
 
@@ -3584,6 +3601,7 @@ export const AccountantPanel: React.FC<Props> = ({
                       if (!el) return;
                       const tid = toast.loading("Daybook PDF तैयार हो रहा है...");
                       try {
+                        const { exportElementToPdf } = await import("../../utils/universalPdfExport");
                         await exportElementToPdf(el, {
                           filename: `Daily_Cashbook_${getTodayDateStr()}`,
                           format: "a4",
@@ -3595,6 +3613,7 @@ export const AccountantPanel: React.FC<Props> = ({
                         toast.success("Daybook PDF डाउनलोड हो गया!", { id: tid });
                       } catch {
                         toast.dismiss(tid);
+                        const { printElementInIframe } = await import("./AdmissionFormPrintModal");
                         printElementInIframe(el, `Daily_Cashbook_${getTodayDateStr()}`, "", "portrait");
                       }
                     }}
@@ -3606,7 +3625,9 @@ export const AccountantPanel: React.FC<Props> = ({
                   <button
                     onClick={() => {
                       const el = document.getElementById("accountant-daybook-sheet") as HTMLElement | null;
-                      printElementInIframe(el, `Daily_Cashbook_${getTodayDateStr()}`, "", "portrait");
+                      void import("./AdmissionFormPrintModal").then(({ printElementInIframe }) => {
+                        printElementInIframe(el, `Daily_Cashbook_${getTodayDateStr()}`, "", "portrait");
+                      });
                     }}
                     className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-white font-semibold text-xs flex items-center gap-2 transition cursor-pointer whitespace-nowrap"
                   >
@@ -3854,14 +3875,16 @@ export const AccountantPanel: React.FC<Props> = ({
 
           {/* TAB 9: SCHOOL & TEACHER RULES */}
           {activeTab === "rules_regulations" && (
-            <TeacherRulesRegulationsView
-              school={school}
-              canEdit={false}
-              currentTeacherId={accountantId || "accountant_staff"}
-              currentTeacherName={activeAccountant?.name || "School Accountant"}
-              currentTeacherRole={activeAccountant?.designation || "Accountant"}
-              onBack={() => setActiveTab("home")}
-            />
+            <LazyPanelBoundary title="Staff Rules">
+              <TeacherRulesRegulationsView
+                school={school}
+                canEdit={false}
+                currentTeacherId={accountantId || "accountant_staff"}
+                currentTeacherName={activeAccountant?.name || "School Accountant"}
+                currentTeacherRole={activeAccountant?.designation || "Accountant"}
+                onBack={() => setActiveTab("home")}
+              />
+            </LazyPanelBoundary>
           )}
         </main>
       </div>

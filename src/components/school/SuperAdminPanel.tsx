@@ -1,8 +1,10 @@
 // @ts-nocheck
-import React, { useState, useEffect } from "react";
+import React, { Suspense, useState, useEffect } from "react";
+import { lazyWithRetry, LazyPanelBoundary } from "../../utils/lazyWithRetry";
 import {
   subscribeToAllSchools, saveSchool, updateSchool, generateId, setSchoolLockCode,
-  assignSchoolAdminByEmail, checkEmailSchoolAllotment, lockSchool, deleteSchool
+  assignSchoolAdminByEmail, checkEmailSchoolAllotment, lockSchool, deleteSchool,
+  getLocalTeachers
 } from "../../school-firebase";
 import {
   isSchoolEliteCurriculum,
@@ -17,8 +19,8 @@ import {
   type School,
   type SchoolSubscription,
 } from "../../school-types";
-import { SchoolAdminPanel } from "./SchoolAdminPanel";
-import { AdminAccountsDirectory } from "./AdminAccountsDirectory";
+const SchoolAdminPanel = lazyWithRetry(() => import("./SchoolAdminPanel").then(m => ({ default: m.SchoolAdminPanel })), "School Admin Panel");
+const AdminAccountsDirectory = lazyWithRetry(() => import("./AdminAccountsDirectory").then(m => ({ default: m.AdminAccountsDirectory })), "Accounts Directory");
 import { db, rtdb } from "../../firebase";
 import { ref, set } from "firebase/database";
 import { doc, setDoc } from "firebase/firestore";
@@ -27,7 +29,7 @@ import {
   Users, IndianRupee, Settings, X, Zap, Tag, Lock, Eye, EyeOff, Shield, Trash2, Unlock, ArrowLeft,
   CreditCard, CheckCircle, AlertCircle, Clock, ChevronRight, FileText, StickyNote, Calendar, Crown,
   Bell, Sliders, Smartphone, Check, Sparkles, Camera, Upload, Code2, Globe, Loader2, LogOut, ClipboardCheck, Bug,
-  RefreshCw, Mail, Download, ExternalLink, Video, Image as ImageIcon
+  RefreshCw, Mail, Download, ExternalLink, Video, Image as ImageIcon, Wand2
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -41,9 +43,9 @@ import {
   probeVideoPlayability,
   syncNativeBootBrandingPayload,
 } from "../../utils/loadingVideoCache";
-import { LoadingVideoPreview } from "./LoadingVideoPreview";
+const LoadingVideoPreview = lazyWithRetry(() => import("./LoadingVideoPreview").then(m => ({ default: m.LoadingVideoPreview })), "Video Preview");
 import { persistActiveSchoolBrand } from "../../utils/activeSchoolBrand";
-import { ErrorNoticeBoard } from "../admin/ErrorNoticeBoard";
+const ErrorNoticeBoard = lazyWithRetry(() => import("../admin/ErrorNoticeBoard").then(m => ({ default: m.ErrorNoticeBoard })), "Error Notice Board");
 import { setErrorLoggerModule } from "../../utils/errorLogger";
 import { compressImageFileToDataUrl } from "../../utils/imageCompression";
 import {
@@ -55,9 +57,24 @@ import {
 import { useBackHandler } from "../../utils/backNavigation";
 import { ScreenInfoGuideButton } from "./ScreenInfoGuideButton";
 import { LanguageToggleButton } from "./LanguageToggleButton";
-import { QualityTestingChecklistModal, getQaChecklistCompletedCount } from "./QualityTestingChecklistModal";
+const QualityTestingChecklistModal = lazyWithRetry(() => import("./QualityTestingChecklistModal").then(m => ({ default: m.QualityTestingChecklistModal })), "QA Checklist");
+
+function getQaChecklistCompletedCount(schoolId?: string): number {
+  if (typeof window === "undefined") return 0;
+  try {
+    const raw = localStorage.getItem(`nst_phase3_qa_checklist_v1_${schoolId || "global"}`);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return 0;
+    return Object.values(parsed).filter((item: any) => Boolean(item?.checked)).length;
+  } catch {
+    return 0;
+  }
+}
+
 import { authFetch } from "../../utils/authFetch";
 import { buildAndroidPackageId, normalizeSchoolDomain } from "../../utils/schoolDomainUtils";
+const SuperAdminParticleStudio = lazyWithRetry(() => import("./ParticleRevealStage").then(m => ({ default: m.SuperAdminParticleStudio })), "3D Particle Studio");
 import {
   prepareSchoolLogoPayloadForApk,
   processSchoolApkLogoUpload,
@@ -1183,7 +1200,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
   const [selectedSchool, setSelectedSchool] = useState<School | null>(null);
   const [directManageSchool, setDirectManageSchool] = useState<School | null>(null);
   const [saving, setSaving]             = useState(false);
-  const [dashTab, setDashTab]           = useState<"schools" | "subscriptions" | "accounts" | "policies" | "developer" | "crashes">("schools");
+  const [dashTab, setDashTab]           = useState<"schools" | "subscriptions" | "accounts" | "policies" | "developer" | "studio3d" | "crashes">("schools");
 
   useEffect(() => {
     setErrorLoggerModule(`Super Admin → ${dashTab}`);
@@ -2179,13 +2196,15 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
   // ── DIRECT SCHOOL ADMIN ACCESS ──
   if (directManageSchool) {
     return (
-      <SchoolAdminPanel
-        schoolId={directManageSchool.id}
-        adminUid={adminUid}
-        isSuperAdmin={true}
-        onBack={() => setDirectManageSchool(null)}
-        onLeaveSchool={() => setDirectManageSchool(null)}
-      />
+      <LazyPanelBoundary title="School Admin Panel">
+        <SchoolAdminPanel
+          schoolId={directManageSchool.id}
+          adminUid={adminUid}
+          isSuperAdmin={true}
+          onBack={() => setDirectManageSchool(null)}
+          onLeaveSchool={() => setDirectManageSchool(null)}
+        />
+      </LazyPanelBoundary>
     );
   }
 
@@ -2939,11 +2958,13 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                 </div>
                 {s.websiteConfig?.loadingScreenVideoUrl && (
                   <div className="space-y-2">
-                    <LoadingVideoPreview
-                      videoUrl={s.websiteConfig.loadingScreenVideoUrl}
-                      schoolId={s.id}
-                      className="w-full max-h-40 rounded-lg bg-black object-contain"
-                    />
+                    <Suspense fallback={null}>
+                      <LoadingVideoPreview
+                        videoUrl={s.websiteConfig.loadingScreenVideoUrl}
+                        schoolId={s.id}
+                        className="w-full max-h-40 rounded-lg bg-black object-contain"
+                      />
+                    </Suspense>
                     <button
                       type="button"
                       onClick={() => void handleRemoveSchoolLoadingVideo(s, "first")}
@@ -2988,11 +3009,13 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                 </div>
                 {s.websiteConfig?.loadingScreenRepeatVideoUrl && (
                   <div className="space-y-2">
-                    <LoadingVideoPreview
-                      videoUrl={s.websiteConfig.loadingScreenRepeatVideoUrl}
-                      schoolId={s.id}
-                      className="w-full max-h-40 rounded-lg bg-black object-contain"
-                    />
+                    <Suspense fallback={null}>
+                      <LoadingVideoPreview
+                        videoUrl={s.websiteConfig.loadingScreenRepeatVideoUrl}
+                        schoolId={s.id}
+                        className="w-full max-h-40 rounded-lg bg-black object-contain"
+                      />
+                    </Suspense>
                     <button
                       type="button"
                       onClick={() => void handleRemoveSchoolLoadingVideo(s, "repeat")}
@@ -3315,6 +3338,14 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
             <Code2 className="w-4 h-4" /> Developer
           </button>
           <button
+            onClick={() => setDashTab("studio3d")}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
+              dashTab === "studio3d" ? "bg-purple-600 text-white shadow" : "text-slate-500 dark:text-slate-400 hover:text-purple-600"
+            }`}
+          >
+            <Wand2 className="w-4 h-4" /> 3D Studio
+          </button>
+          <button
             onClick={() => setDashTab("crashes")}
             className={`flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs sm:text-sm font-bold transition-all cursor-pointer ${
               dashTab === "crashes" ? "bg-rose-600 text-white shadow" : "text-slate-500 dark:text-slate-400 hover:text-rose-600"
@@ -3324,18 +3355,42 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
           </button>
         </div>
 
+        {/* 3D Particle Reveal Studio Tab (Exclusive to Life Maker Super Admin) */}
+        {dashTab === "studio3d" && (
+          <LazyPanelBoundary title="3D Particle Studio">
+            <SuperAdminParticleStudio
+              defaultName="NADIM"
+              defaultPhotoUrl={devForm.photoUrl || ""}
+              schoolTeachers={schools.map((sc) => ({
+                schoolName: sc.name,
+                teachers: getLocalTeachers(sc.id).map((t) => ({
+                  id: t.id,
+                  name: t.name,
+                  subtitle: t.designation || t.qualification || "Faculty",
+                  experience: t.experience,
+                  photoUrl: t.photoUrl,
+                })),
+              })).filter((entry) => entry.teachers.length > 0)}
+            />
+          </LazyPanelBoundary>
+        )}
+
         {/* Crash Logs Tab */}
         {dashTab === "crashes" && (
-          <ErrorNoticeBoard onBack={() => setDashTab("schools")} />
+          <LazyPanelBoundary title="Crash Logs">
+            <ErrorNoticeBoard onBack={() => setDashTab("schools")} />
+          </LazyPanelBoundary>
         )}
 
         {/* All Accounts Directory Tab */}
         {dashTab === "accounts" && (
-          <AdminAccountsDirectory
-            isSuperAdminMode={true}
-            schools={schools}
-            theme="current"
-          />
+          <LazyPanelBoundary title="Accounts Directory">
+            <AdminAccountsDirectory
+              isSuperAdminMode={true}
+              schools={schools}
+              theme="current"
+            />
+          </LazyPanelBoundary>
         )}
 
         {/* Policies & Notification Bypass Tab */}
@@ -3767,15 +3822,19 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         </>}
       </div>
 
-      <QualityTestingChecklistModal
-        isOpen={showQaChecklist}
-        onClose={() => {
-          setShowQaChecklist(false);
-          setQaCompletedCount(getQaChecklistCompletedCount("global"));
-        }}
-        schoolId="global"
-        schoolName="SCHOOL+ Platform QA"
-      />
+      {showQaChecklist && (
+        <Suspense fallback={null}>
+          <QualityTestingChecklistModal
+            isOpen={showQaChecklist}
+            onClose={() => {
+              setShowQaChecklist(false);
+              setQaCompletedCount(getQaChecklistCompletedCount("global"));
+            }}
+            schoolId="global"
+            schoolName="SCHOOL+ Platform QA"
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

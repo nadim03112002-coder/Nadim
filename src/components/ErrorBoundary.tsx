@@ -85,12 +85,29 @@ export class ErrorBoundary extends Component<Props, State> {
     const compStack = errorInfo?.componentStack ?? undefined;
     this.setState({ componentStack: compStack });
 
+    const isViteHookMismatch =
+      msg.includes("Cannot read properties of null (reading 'useState')") ||
+      msg.includes("Cannot read properties of null (reading 'useEffect')") ||
+      msg.includes("Cannot read properties of null (reading 'useRef')") ||
+      msg.includes("Invalid hook call");
+
     const isChunkError =
       msg.includes('ChunkLoadError') ||
       msg.includes('Loading chunk') ||
       msg.includes('Failed to fetch dynamically') ||
       msg.includes('dynamically imported module') ||
       msg.includes('Importing a module script failed');
+
+    if (isViteHookMismatch) {
+      try {
+        const lastReload = Number(sessionStorage.getItem('nst_vite_hook_reload_ts') || '0');
+        if (Date.now() - lastReload > 15000) {
+          sessionStorage.setItem('nst_vite_hook_reload_ts', String(Date.now()));
+          window.location.reload();
+          return;
+        }
+      } catch {}
+    }
 
     // Only log real app errors to Firebase, skip transient network / dev-server chunk load blips
     if (!isChunkError) {

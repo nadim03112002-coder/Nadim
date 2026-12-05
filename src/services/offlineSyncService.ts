@@ -406,6 +406,30 @@ export async function hydrateOfflineSyncQueue(): Promise<void> {
         );
       }
       absorbLegacyAttendanceQueues();
+      // One-time recovery for previously-failed school kv-sync items (e.g. sim_call_logs / newly allowed subcollections)
+      try {
+        const REVIVE_FLAG = "nst_offline_sync_revive_kv_v2";
+        if (typeof localStorage !== "undefined" && localStorage.getItem(REVIVE_FLAG) !== "1") {
+          let revivedCount = 0;
+          memQueue = memQueue.map((it) => {
+            if (
+              it.status === "failed" &&
+              (it.entityCollection === "sim_call_logs" ||
+                it.customAction?.type === "BRIDGE_SET_DOC" ||
+                it.customAction?.type === "BRIDGE_DELETE_DOC" ||
+                it.customAction?.type === "BRIDGE_BATCH")
+            ) {
+              revivedCount++;
+              return { ...it, status: "pending", retryCount: 0, lastError: undefined };
+            }
+            return it;
+          });
+          localStorage.setItem(REVIVE_FLAG, "1");
+          if (revivedCount > 0) {
+            // Will persistQueue below
+          }
+        }
+      } catch {}
       hydrated = true;
       persistQueue();
       emitSnapshot();
@@ -463,8 +487,9 @@ export function ensureOfflineSyncInitialized() {
     }
   });
 
-  // Also trigger immediately when Firebase RTDB `.info/connected` reports live connection
+  // Also trigger immediately when Firebase RTDB `.info/connected` or auth session reports ready
   window.addEventListener("nst-firebase-connected", triggerSync);
+  window.addEventListener("nst-auth-session-ready", triggerSync);
 
   autoSyncIntervalId = setInterval(() => {
     if (getIsOnline() && !isSyncingNow && memQueue.some((i) => i.status === "pending")) {

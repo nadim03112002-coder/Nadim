@@ -10,6 +10,7 @@ import {
   rtdbAdminFetch,
   rtdbAdminPatch,
   rtdbAdminPut,
+  syncSchoolUserRecordServer,
 } from "./_firebaseAdminAuth.js";
 import {
   deleteKvCollectionFromSupabase,
@@ -205,7 +206,8 @@ export async function bindDeviceSessionHandler(
       sanitizedUser.uid === caller.uid ||
       sanitizedUser.id === caller.uid ||
       sanitizedUser.linkedGoogleUid === caller.uid ||
-      (caller.studentId && sanitizedUser.studentId === caller.studentId);
+      (caller.studentId && sanitizedUser.studentId === caller.studentId) ||
+      (Array.isArray(caller.studentIds) && sanitizedUser.studentId && caller.studentIds.includes(sanitizedUser.studentId));
     if (!ownsUser) {
       return { status: 403, body: { ok: false, error: "Cannot bind another user's session" } };
     }
@@ -223,6 +225,10 @@ export async function bindDeviceSessionHandler(
     isAnonymousAuth: Boolean(caller.isAnonymous),
     schoolId,
     role: requestedRole || caller.role || "STUDENT",
+    ...(sanitizedUser.studentId ? { studentId: sanitizedUser.studentId } : {}),
+    ...(Array.isArray(sanitizedUser.studentIds) && sanitizedUser.studentIds.length > 0
+      ? { studentIds: sanitizedUser.studentIds }
+      : {}),
     platform: "android_native",
     revoked: false,
     user: sanitizedUser,
@@ -287,28 +293,63 @@ export async function restoreDeviceSessionHandler(
     }
   }
 
-  const customToken =
-    !record.isAnonymousAuth && record.authUid && !isSuper
-      ? mintFirebaseCustomToken(String(record.authUid), {
-          role: restoredUser.role || "STUDENT",
-          ...(recordSchoolId ? { schoolId: recordSchoolId } : {}),
-          ...(restoredUser.studentId ? { studentId: restoredUser.studentId } : {}),
-        })
-      : null;
+  const studentIds = Array.from(
+    new Set<string>([
+      ...(Array.isArray(restoredUser.studentIds) ? restoredUser.studentIds.map((x: any) => String(x || "").trim()) : []),
+      ...(Array.isArray(record.studentIds) ? record.studentIds.map((x: any) => String(x || "").trim()) : []),
+      ...(restoredUser.studentId ? [String(restoredUser.studentId).trim()] : []),
+      ...(record.studentId ? [String(record.studentId).trim()] : []),
+    ].filter(Boolean))
+  ).slice(0, 20);
 
+  const restoredRole = String(restoredUser.role || record.role || "STUDENT").trim().toUpperCase();
+  const resolvedUid = String(record.authUid || restoredUser.uid || restoredUser.id || "").trim();
+  const isNonAdminSchoolPortal =
+    !isSuper &&
+    !isSchoolAdminRoleValue(restoredRole) &&
+    restoredRole !== "ADMIN" &&
+    restoredRole !== "SUPER_ADMIN" &&
+    Boolean(recordSchoolId) &&
+    Boolean(restoredUser.studentId || restoredUser.teacherId || restoredUser.driverId || studentIds.length > 0);
+  const canIssueVerifiedToken = !isSuper && Boolean(resolvedUid) && (!record.isAnonymousAuth || isNonAdminSchoolPortal);
+
+  const customToken = canIssueVerifiedToken
+    ? mintFirebaseCustomToken(resolvedUid, {
+        role: restoredRole || "STUDENT",
+        ...(recordSchoolId ? { schoolId: recordSchoolId } : {}),
+        ...(restoredUser.studentId || studentIds[0] ? { studentId: restoredUser.studentId || studentIds[0] } : {}),
+        ...(studentIds.length > 0 ? { studentIds } : {}),
+      })
+    : null;
+
+  const isSilentRefresh = Boolean(body?.silentRefresh);
   const nowMs = Date.now();
   const lastRestoredMs = Number(record.lastRestoredAlertAtMs || 0);
   const patchPayload = {
     lastRestoredAt: new Date(nowMs).toISOString(),
-    ...(nowMs - lastRestoredMs > 60_000 ? { lastRestoredAlertAtMs: nowMs } : {}),
+    ...(!isSilentRefresh && nowMs - lastRestoredMs > 60_000 ? { lastRestoredAlertAtMs: nowMs } : {}),
   };
 
   const backgroundTasks: Promise<any>[] = [
     rtdbAdminPatch(`device_sessions/${deviceId}`, patchPayload),
     patchKvDocInSupabase(`device_sessions/${deviceId}`, patchPayload, recordSchoolId || undefined),
   ];
+  if (canIssueVerifiedToken && recordSchoolId) {
+    backgroundTasks.push(
+      syncSchoolUserRecordServer({
+        uid: resolvedUid,
+        schoolId: recordSchoolId,
+        role: restoredRole || "STUDENT",
+        name: restoredUser.name,
+        email: restoredUser.email,
+        studentId: restoredUser.studentId || studentIds[0],
+        teacherId: restoredUser.teacherId,
+        driverId: restoredUser.driverId,
+      })
+    );
+  }
 
-  if (recordSchoolId && nowMs - lastRestoredMs > 60_000) {
+  if (!isSilentRefresh && recordSchoolId && nowMs - lastRestoredMs > 60_000) {
     backgroundTasks.push(
       logSchoolDeviceAlert({
         schoolId: recordSchoolId,
@@ -329,15 +370,16 @@ export async function restoreDeviceSessionHandler(
   await Promise.allSettled(backgroundTasks);
 
   const appSessionToken =
-    !isSuper && (record.authUid || restoredUser.uid)
+    !isSuper && resolvedUid
       ? mintAppSessionToken({
-          uid: String(record.authUid || restoredUser.uid),
+          uid: resolvedUid,
           email: String(restoredUser.email || "").trim().toLowerCase(),
-          emailVerified: !record.isAnonymousAuth,
-          role: restoredUser.role || "STUDENT",
+          emailVerified: canIssueVerifiedToken || !record.isAnonymousAuth,
+          role: restoredRole || "STUDENT",
           schoolId: recordSchoolId,
-          studentId: String(restoredUser.studentId || "").trim(),
-          isAnonymous: Boolean(record.isAnonymousAuth),
+          studentId: String(restoredUser.studentId || studentIds[0] || "").trim(),
+          studentIds,
+          isAnonymous: canIssueVerifiedToken ? false : Boolean(record.isAnonymousAuth),
           provider: "device_restore",
           scope: "portal",
         })

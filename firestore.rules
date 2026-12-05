@@ -59,6 +59,11 @@ service cloud.firestore {
         (
           exists(/databases/$(database)/documents/schools/$(schoolId)) &&
           get(/databases/$(database)/documents/schools/$(schoolId)).data.adminUid == request.auth.uid
+        ) ||
+        (
+          request.auth.token.email_verified == true &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          get(/databases/$(database)/documents/schools/$(schoolId)).data.adminEmail == request.auth.token.email
         )
       );
     }
@@ -83,6 +88,11 @@ service cloud.firestore {
         (
           exists(/databases/$(database)/documents/schools/$(schoolId)) &&
           get(/databases/$(database)/documents/schools/$(schoolId)).data.adminUid == request.auth.uid
+        ) ||
+        (
+          request.auth.token.email_verified == true &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          get(/databases/$(database)/documents/schools/$(schoolId)).data.adminEmail == request.auth.token.email
         )
       );
     }

@@ -4,7 +4,7 @@ import App from './App';
 import './index.css';
 import './app.css';
 import { Toaster } from 'sonner';
-import { GlobalOfflineSyncBar } from './components/GlobalOfflineSyncBar';
+import './services/offlineSyncService';
 import { logErrorToFirebase, extractFunctionName, deriveErrorReason, getErrorLoggerContextSnapshot } from './utils/errorLogger';
 import { copyTextSafely } from './components/ErrorBoundary';
 
@@ -174,7 +174,6 @@ if (rootElement) {
     <React.StrictMode>
       <RootErrorBoundary>
         <App />
-        <GlobalOfflineSyncBar />
         <Toaster richColors position="top-center" />
       </RootErrorBoundary>
     </React.StrictMode>

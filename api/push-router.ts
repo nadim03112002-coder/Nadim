@@ -65,10 +65,13 @@ import {
 import {
   authenticateRequest,
   isAuthorizedSchoolAdmin,
+  isAuthorizedSchoolMember,
   isAuthorizedSchoolStaff,
   isSchoolStaffRoleValue,
   issueUploadSessionHandler,
   normalizeFirebaseServiceAccount,
+  portalSessionHandler,
+  resolveVerifiedStudentIdsForCaller,
   rtdbAdminDelete,
   rtdbAdminFetch,
   rtdbAdminPut,
@@ -205,6 +208,7 @@ interface StoredPushSubscription {
   id: string;
   userId: string;
   schoolId?: string;
+  deviceId?: string;
   subscription: webpush.PushSubscription;
   students: LinkedStudentPushMeta[];
   autoMonthlyEnabled: boolean;
@@ -529,10 +533,48 @@ async function dispatchFcmToUsers(
     fetchFcmTokensFromSupabase(),
     rtdbGet<Record<string, any>>("fcm_tokens"),
   ]);
-  const allTokens: Record<string, any> = {
-    ...(rtdbTokens && typeof rtdbTokens === "object" ? rtdbTokens : {}),
-    ...(sbTokens && typeof sbTokens === "object" ? sbTokens : {}),
-  };
+  const allTokens: Record<string, any> = {};
+  const allKeys = new Set<string>([
+    ...Object.keys(rtdbTokens && typeof rtdbTokens === "object" ? rtdbTokens : {}),
+    ...Object.keys(sbTokens && typeof sbTokens === "object" ? sbTokens : {}),
+  ]);
+  for (const k of allKeys) {
+    const r = rtdbTokens?.[k];
+    const s = sbTokens?.[k];
+    if (!r && !s) continue;
+    if (r && !s) {
+      allTokens[k] = r;
+      continue;
+    }
+    if (s && !r) {
+      allTokens[k] = s;
+      continue;
+    }
+    const rTs = Date.parse(String(r.updatedAt || "")) || 0;
+    const sTs = Date.parse(String(s.updatedAt || "")) || 0;
+    const primary = sTs > rTs ? s : r;
+    const mergedStudentIds = Array.from(
+      new Set<string>([
+        ...(Array.isArray(r.studentIds) ? r.studentIds.map((x: any) => String(x || "").trim()) : []),
+        ...(Array.isArray(s.studentIds) ? s.studentIds.map((x: any) => String(x || "").trim()) : []),
+        ...(r.studentId ? [String(r.studentId).trim()] : []),
+        ...(s.studentId ? [String(s.studentId).trim()] : []),
+      ].filter(Boolean))
+    );
+    const rSchool = String(r.schoolId || "").trim();
+    const sSchool = String(s.schoolId || "").trim();
+    const resolvedSchool =
+      primary.schoolId && primary.schoolId !== "default"
+        ? String(primary.schoolId).trim()
+        : (rSchool && rSchool !== "default" ? rSchool : sSchool && sSchool !== "default" ? sSchool : String(primary.schoolId || "").trim());
+    allTokens[k] = {
+      ...r,
+      ...s,
+      ...primary,
+      ...(resolvedSchool ? { schoolId: resolvedSchool } : {}),
+      ...(mergedStudentIds.length > 0 ? { studentIds: mergedStudentIds } : {}),
+    };
+  }
   if (Object.keys(allTokens).length === 0) return 0;
 
   const cleanSet = new Set(recipientIds.map((id) => String(id).trim().replace(/[.#$[\]/]/g, "_")));
@@ -549,7 +591,8 @@ async function dispatchFcmToUsers(
   >();
   for (const [key, entry] of Object.entries(allTokens)) {
     if (!entry?.token) continue;
-    if (filter?.schoolId && entry.schoolId && entry.schoolId !== filter.schoolId) continue;
+    const entrySchool = String(entry.schoolId || "").trim();
+    if (filter?.schoolId && entrySchool && entrySchool !== "default" && entrySchool !== filter.schoolId) continue;
 
     const entryUserId = entry.userId ? String(entry.userId).trim() : "";
     const entryStudentId = entry.studentId ? String(entry.studentId).trim() : "";
@@ -561,7 +604,10 @@ async function dispatchFcmToUsers(
     if (entryUserId && (excludeRawSet.has(entryUserId) || excludeCleanSet.has(entryUserId.replace(/[.#$[\]/]/g, "_")))) continue;
     if (entryStudentId && (excludeRawSet.has(entryStudentId) || excludeCleanSet.has(entryStudentId.replace(/[.#$[\]/]/g, "_")))) continue;
 
-    const baseKey = key.endsWith("__android") ? key.slice(0, -"__android".length) : key;
+    let baseKey = key.endsWith("__android") ? key.slice(0, -"__android".length) : key;
+    const devIdx = baseKey.indexOf("__dev_");
+    if (devIdx > 0) baseKey = baseKey.slice(0, devIdx);
+
     const entryStudentIdsList = Array.isArray(entry.studentIds) ? entry.studentIds.map((x: any) => String(x || "").trim()).filter(Boolean) : [];
     const explicitIdMatch =
       cleanSet.has(key) ||
@@ -569,6 +615,10 @@ async function dispatchFcmToUsers(
       (entryUserId && (rawSet.has(entryUserId) || cleanSet.has(entryUserId.replace(/[.#$[\]/]/g, "_")))) ||
       (entryStudentId && (rawSet.has(entryStudentId) || cleanSet.has(entryStudentId.replace(/[.#$[\]/]/g, "_")))) ||
       entryStudentIdsList.some((sid: string) => rawSet.has(sid) || cleanSet.has(sid.replace(/[.#$[\]/]/g, "_")));
+
+    if (!explicitIdMatch && filter?.schoolId && entrySchool === "default") {
+      continue;
+    }
 
     if (!explicitIdMatch && (filter?.classId || filter?.className)) {
       if (!doesClassMatch(entry.classId, entry.className, filter.classId, filter.className)) {
@@ -886,34 +936,63 @@ export default async function handler(req: any, res: any) {
         return res.status(400).json({ error: "userId and token are required" });
       }
       const reqUserId = String(userId).trim();
-      const ownsTarget =
-        reqUserId === caller.uid ||
-        reqUserId === "guest" ||
-        (caller.studentId && reqUserId === caller.studentId);
-      if (!ownsTarget) {
-        const staffOk =
-          !caller.isAnonymous &&
-          (caller.isSuperAdmin || (schoolId ? await isAuthorizedSchoolStaff(caller, String(schoolId)) : false));
-        if (!staffOk) {
-          return res.status(403).json({ error: "Not authorized to register token for this userId" });
-        }
-      }
-      const safeRole = caller.isAnonymous ? "GUEST" : caller.role;
-      const safeId = reqUserId.replace(/[.#$[\]/]/g, "_");
-      const suffix = platform === "android_native" ? "__android" : "";
-      const tokenKey = `${safeId}${suffix}`;
-      const aliasStudentIds = Array.from(
+      const rawSchoolId = String(schoolId || "").trim();
+      const effectiveSchoolId =
+        rawSchoolId && rawSchoolId !== "default" ? rawSchoolId : String(caller.schoolId || "").trim();
+
+      const reqStudentList = Array.from(
         new Set<string>([
           ...(studentId ? [String(studentId).trim()] : []),
           ...(Array.isArray(studentIds) ? studentIds.map((x: any) => String(x || "").trim()) : []),
         ].filter(Boolean))
       );
 
+      const staffOk =
+        !caller.isAnonymous &&
+        (caller.isSuperAdmin || (effectiveSchoolId ? await isAuthorizedSchoolStaff(caller, effectiveSchoolId) : isSchoolStaffRoleValue(caller.role)));
+
+      const verifiedCallerStudentIds = !caller.isAnonymous
+        ? await resolveVerifiedStudentIdsForCaller(caller.uid, effectiveSchoolId, reqStudentList, caller.email)
+        : [];
+      const verifiedSet = new Set<string>([
+        ...(caller.studentId ? [caller.studentId] : []),
+        ...(Array.isArray(caller.studentIds) ? caller.studentIds : []),
+        ...verifiedCallerStudentIds,
+      ]);
+
+      const ownsTarget =
+        reqUserId === caller.uid ||
+        reqUserId === "guest" ||
+        verifiedSet.has(reqUserId) ||
+        staffOk;
+
+      if (!ownsTarget) {
+        return res.status(403).json({ error: "Not authorized to register token for this userId" });
+      }
+
+      const safeRole = caller.isAnonymous ? "GUEST" : caller.role;
+      const safeId = reqUserId.replace(/[.#$[\]/]/g, "_");
+      const suffix = platform === "android_native" ? "__android" : "";
+      const safeDev = deviceId ? String(deviceId).trim().replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48) : "";
+      const tokenKey = `${safeId}${suffix}`;
+      const aliasStudentIds = staffOk
+        ? reqStudentList
+        : reqStudentList.filter((sid) => verifiedSet.has(sid) || sid === reqUserId);
+
       const targets = new Map<string, string>();
-      targets.set(tokenKey, aliasStudentIds[0] || (studentId ? String(studentId) : ""));
+      const primarySid = aliasStudentIds[0] || (studentId && (staffOk || verifiedSet.has(String(studentId).trim())) ? String(studentId).trim() : "");
+      targets.set(tokenKey, primarySid);
+      if (safeDev) {
+        targets.set(`${safeId}__dev_${safeDev}${suffix}`, primarySid);
+      }
       for (const sid of aliasStudentIds) {
         const safeSid = sid.replace(/[.#$[\]/]/g, "_");
-        if (safeSid) targets.set(`${safeSid}${suffix}`, sid);
+        if (safeSid) {
+          targets.set(`${safeSid}${suffix}`, sid);
+          if (safeDev) {
+            targets.set(`${safeSid}__dev_${safeDev}${suffix}`, sid);
+          }
+        }
       }
 
       const nowIso = new Date().toISOString();
@@ -925,7 +1004,7 @@ export default async function handler(req: any, res: any) {
           platform: String(platform),
           ...(resolvedSid ? { studentId: resolvedSid } : {}),
           ...(aliasStudentIds.length > 0 ? { studentIds: aliasStudentIds } : {}),
-          ...(schoolId ? { schoolId: String(schoolId) } : {}),
+          ...(effectiveSchoolId ? { schoolId: effectiveSchoolId } : {}),
           ...(classId ? { classId: String(classId) } : {}),
           ...(className ? { className: String(className) } : {}),
           ...(deviceId ? { deviceId: String(deviceId) } : {}),
@@ -936,7 +1015,7 @@ export default async function handler(req: any, res: any) {
             tokenKey: k,
             userId: reqUserId,
             studentId: resolvedSid,
-            schoolId: schoolId ? String(schoolId) : "",
+            schoolId: effectiveSchoolId || "",
             classId: classId ? String(classId) : "",
             className: className ? String(className) : "",
             role: safeRole,
@@ -1185,7 +1264,7 @@ export default async function handler(req: any, res: any) {
       if (!caller) {
         return res.status(401).json({ error: "Authentication required" });
       }
-      const { userId, schoolId, subscription, students, autoMonthlyEnabled = true, replaceStudents } = req.body || {};
+      const { userId, schoolId, deviceId, subscription, students, autoMonthlyEnabled = true, replaceStudents } = req.body || {};
       if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
         return res.status(400).json({ error: "Invalid Web Push subscription payload" });
       }
@@ -1194,6 +1273,7 @@ export default async function handler(req: any, res: any) {
         requestedUid === caller.uid ||
         requestedUid === "guest" ||
         (caller.studentId && requestedUid === caller.studentId) ||
+        (Array.isArray(caller.studentIds) && caller.studentIds.includes(requestedUid)) ||
         caller.isSuperAdmin
           ? requestedUid
           : caller.uid;
@@ -1218,10 +1298,12 @@ export default async function handler(req: any, res: any) {
         schoolId || finalStudents?.[0]?.schoolId || existing?.schoolId || ""
       ).trim();
 
+      const cleanDeviceId = String(deviceId || existing?.deviceId || "").trim().slice(0, 80);
       const record: StoredPushSubscription = {
         id: subId,
         userId: validUid || existing?.userId || "guest",
         ...(resolvedSchoolId ? { schoolId: resolvedSchoolId } : {}),
+        ...(cleanDeviceId ? { deviceId: cleanDeviceId } : {}),
         subscription,
         students: finalStudents,
         autoMonthlyEnabled: Boolean(autoMonthlyEnabled),
@@ -1336,9 +1418,9 @@ export default async function handler(req: any, res: any) {
         upperType === "MONTHLY_FEE" ||
         upperType === "FEE_RECEIPT" ||
         upperType === "STORE_RECEIPT" ||
-        upperType === "SCHOOL_NOTICE" ||
         upperType === "SCHOOL_HOLIDAY" ||
-        upperType === "HOMEWORK";
+        upperType === "HOMEWORK" ||
+        (upperType === "SCHOOL_NOTICE" && isBroadcastRequest);
 
       if (isBroadcastRequest || isStaffBroadcastType) {
         const cleanSid = String(schoolId || "").trim();
@@ -1350,8 +1432,17 @@ export default async function handler(req: any, res: any) {
         if (!isDriverOrStaff) {
           return res.status(403).json({ error: "Only authorized school staff can dispatch broadcast or notice pushes" });
         }
-      } else if (caller.isAnonymous && !caller.studentId) {
-        return res.status(403).json({ error: "Authenticated account required to send direct alerts" });
+      } else {
+        const cleanSid = String(schoolId || "").trim();
+        const hasVerifiedId = Boolean(
+          !caller.isAnonymous ||
+            caller.studentId ||
+            (Array.isArray(caller.studentIds) && caller.studentIds.length > 0)
+        );
+        const memberOk = hasVerifiedId && (!cleanSid || (await isAuthorizedSchoolMember(caller, cleanSid)));
+        if (!memberOk && caller.isAnonymous && !caller.studentId) {
+          return res.status(403).json({ error: "Authenticated account required to send direct alerts" });
+        }
       }
 
       const isSelfAllowed = Boolean(allowSelf);
@@ -1455,25 +1546,132 @@ export default async function handler(req: any, res: any) {
         if (ok) delivered++;
       }
 
-      // Also dispatch FCM push to all matching devices
-      const fcmRecipients: string[] = targetUserSet && targetUserSet.size > 0
-        ? Array.from(targetUserSet)
-        : [
-            ...(userId ? [String(userId)] : []),
-            ...(Array.isArray(studentIds) ? studentIds.map(String) : []),
-          ];
+      // Also dispatch FCM push + linked parent RTDB user_notifications to all matching devices
+      const fcmRecipientSet = new Set<string>(
+        targetUserSet && targetUserSet.size > 0
+          ? Array.from(targetUserSet)
+          : [
+              ...(userId ? [String(userId)] : []),
+              ...(Array.isArray(studentIds) ? studentIds.map(String) : []),
+            ].filter(Boolean)
+      );
 
-      // Add linked parent userIds for targeted students
-      if ((!targetUserSet || targetUserSet.size === 0) && Array.isArray(studentIds) && studentIds.length > 0) {
-        const studentIdSet = new Set(studentIds.map(String));
+      const resolvedParentUserIds = new Set<string>();
+      const cleanStudentIds = Array.isArray(studentIds)
+        ? studentIds.map((x: any) => String(x || "").trim()).filter((x) => x && x !== "all")
+        : [];
+
+      if (cleanStudentIds.length > 0) {
+        const studentIdSet = new Set(cleanStudentIds);
         for (const sub of Object.values(subsObj)) {
           const hasStudent = (sub.students || []).some((s) => studentIdSet.has(String(s.id)));
-          if (hasStudent && sub.userId) {
-            fcmRecipients.push(String(sub.userId));
+          if (hasStudent && sub.userId && sub.userId !== "guest") {
+            fcmRecipientSet.add(String(sub.userId));
+            resolvedParentUserIds.add(String(sub.userId));
+          }
+        }
+
+        // Also check RTDB fcm_tokens + schools/{schoolId}/id_card_links for Google parent UIDs
+        const cleanSchoolForLinks = String(schoolId || "").trim();
+        const [rtdbFcmMap, ...linkSlotDocs] = await Promise.all([
+          rtdbGet<Record<string, any>>("fcm_tokens").catch(() => null),
+          ...(cleanSchoolForLinks
+            ? cleanStudentIds.slice(0, 20).map((sid) =>
+                rtdbAdminFetch<any>(`schools/${cleanSchoolForLinks}/id_card_links/${sid}`).catch(() => null)
+              )
+            : []),
+        ]);
+
+        if (rtdbFcmMap && typeof rtdbFcmMap === "object") {
+          for (const entry of Object.values(rtdbFcmMap)) {
+            if (!entry || typeof entry !== "object") continue;
+            const entrySid = String(entry.studentId || "").trim();
+            const entrySids = Array.isArray(entry.studentIds)
+              ? entry.studentIds.map((x: any) => String(x || "").trim())
+              : [];
+            const matchesStudent =
+              (entrySid && studentIdSet.has(entrySid)) ||
+              entrySids.some((s: string) => studentIdSet.has(s));
+            if (matchesStudent && entry.userId && entry.userId !== "guest") {
+              fcmRecipientSet.add(String(entry.userId));
+              resolvedParentUserIds.add(String(entry.userId));
+            }
+          }
+        }
+
+        for (const slot of linkSlotDocs) {
+          if (!slot || typeof slot !== "object") continue;
+          if (slot.holderUid) {
+            const hUid = String(slot.holderUid).trim();
+            if (hUid) {
+              fcmRecipientSet.add(hUid);
+              resolvedParentUserIds.add(hUid);
+            }
+          }
+          const holders = Array.isArray(slot.holders)
+            ? slot.holders
+            : slot.holders && typeof slot.holders === "object"
+            ? Object.values(slot.holders)
+            : [];
+          for (const h of holders as any[]) {
+            if (h?.uid) {
+              const hUid = String(h.uid).trim();
+              if (hUid) {
+                fcmRecipientSet.add(hUid);
+                resolvedParentUserIds.add(hUid);
+              }
+            }
           }
         }
       }
 
+      // Mirror notification to linked parent UIDs in RTDB user_notifications/{uid} so Google Parents get instant chime/voice
+      if (resolvedParentUserIds.size > 0) {
+        const resolvedNotifId = String(notifId || `school_srv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`).replace(/[.#$[\]/]/g, "_");
+        const isIncomingCallPush = upperType === "CALL_INCOMING";
+        const shouldVoice =
+          voiceSpeak !== false &&
+          voiceSpeak !== "0" &&
+          String(voiceSpeak ?? "").toLowerCase() !== "false" &&
+          (isIncomingCallPush ||
+            (String(threadType || "").toUpperCase() !== "TEACHER_CHAT" &&
+              String(threadType || "").toUpperCase() !== "STUDENT_CHAT" &&
+              !url.includes("subTab=teacher") &&
+              !url.includes("subTab=friend")));
+        const rtdbNotifPayload = {
+          id: resolvedNotifId,
+          type: type || "SCHOOL_NOTICE",
+          ...(threadType ? { threadType } : {}),
+          voiceSpeak: shouldVoice,
+          title,
+          body,
+          url,
+          icon: effectiveIcon,
+          senderPhoto: effectiveIcon,
+          senderId: senderId ? String(senderId) : "",
+          senderIds: Array.from(excludedIdSet),
+          senderDeviceId: cleanSenderDeviceId,
+          ...(allowSelf ? { allowSelf: true } : {}),
+          timestamp: Date.now(),
+          status: "UNREAD",
+          urgent: urgent !== false,
+          schoolId: schoolId || "",
+          classId: classId || "",
+          className: className || "",
+          ...(cleanStudentIds.length > 0 ? { studentIds: cleanStudentIds } : {}),
+          ...(extraData && typeof extraData === "object" ? { extraData } : {}),
+        };
+        const parentRtdbWrites = Array.from(resolvedParentUserIds)
+          .filter((pUid) => isSelfAllowed || !excludedIdSet.has(pUid))
+          .map((pUid) => pUid.replace(/[.#$[\]/]/g, "_"))
+          .filter(Boolean)
+          .map((safeParentUid) => rtdbPut(`user_notifications/${safeParentUid}/${resolvedNotifId}`, rtdbNotifPayload).catch(() => false));
+        if (parentRtdbWrites.length > 0) {
+          await Promise.allSettled(parentRtdbWrites);
+        }
+      }
+
+      const fcmRecipients = Array.from(fcmRecipientSet);
       const isFcmBroadcast =
         (!targetUserSet || targetUserSet.size === 0) &&
         (Boolean(schoolBroadcast) ||
@@ -2255,6 +2453,15 @@ export default async function handler(req: any, res: any) {
       const clientIp = String(req.headers?.["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
       const body = await readJsonObjectFromRequest(req).catch(() => ({}));
       const result = await issueUploadSessionHandler(body, clientIp);
+      return res.status(result.status).json(result.body);
+    }
+
+    if (method === "POST" && rawPath === "auth/portal-session") {
+      res.setHeader("Cache-Control", "no-store");
+      const clientIp = String(req.headers?.["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
+      const body = await readJsonObjectFromRequest(req).catch(() => ({}));
+      const caller = req.headers?.authorization ? await authenticateRequest(req) : null;
+      const result = await portalSessionHandler(body, caller, clientIp);
       return res.status(result.status).json(result.body);
     }
 

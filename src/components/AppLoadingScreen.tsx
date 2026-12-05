@@ -42,8 +42,8 @@ interface AppLoadingScreenProps {
   schoolAddress?: string;
 }
 
-const BOOT_TOTAL_MS = 2250;
-const SWITCH_TOTAL_MS = 1250;
+const BOOT_TOTAL_MS = 650;
+const SWITCH_TOTAL_MS = 280;
 const BLACK_POSTER_DATA_URI =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 
@@ -218,7 +218,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     window.setTimeout(() => {
       setIsUnmounted(true);
       onCompleteRef.current();
-    }, 440);
+    }, hasActiveVideo ? 360 : 160);
   };
 
   useEffect(() => {
@@ -400,9 +400,9 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
       return;
     }
 
-    const fadeDurationMs = 420;
-    const minHoldAfterTypeMs = isBootMode ? 500 : 320;
-    const hardMaxDuration = totalDuration + 260;
+    const fadeDurationMs = 180;
+    const minHoldAfterTypeMs = isBootMode ? 140 : 60;
+    const hardMaxDuration = totalDuration + 120;
     const startTime = performance.now();
     let rafId = 0;
     let exitStartedAt: number | null = null;

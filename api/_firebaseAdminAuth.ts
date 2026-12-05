@@ -1,8 +1,11 @@
 import crypto from "crypto";
 import {
+  fetchAllSchoolsFromSupabase,
+  findSupabaseUserByEmailServer,
   getKvDocFromSupabase,
   getSchoolFromSupabase,
   queryKvCollectionFromSupabase,
+  upsertKvDocInSupabase,
 } from "./_supabaseServer.js";
 
 const FIREBASE_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || "nst2512-6a2e4").trim();
@@ -25,6 +28,7 @@ export interface AuthenticatedCaller {
   role: string;
   schoolId: string;
   studentId: string;
+  studentIds?: string[];
   isSuperAdmin: boolean;
   scope?: "portal" | "media_upload";
 }
@@ -463,6 +467,7 @@ export function mintAppSessionToken(input: {
   role?: string;
   schoolId?: string;
   studentId?: string;
+  studentIds?: string[];
   isAnonymous?: boolean;
   provider?: string;
   scope?: "portal" | "media_upload";
@@ -476,6 +481,14 @@ export function mintAppSessionToken(input: {
   const nowSec = Math.floor(Date.now() / 1000);
   const maxTtl = scope === "media_upload" ? 3600 : 12 * 3600;
   const ttlSec = Math.max(60, Math.min(maxTtl, Math.floor(Number(input.ttlSec || maxTtl))));
+  const cleanStudentIds = Array.from(
+    new Set<string>(
+      [
+        ...(input.studentId ? [String(input.studentId).trim()] : []),
+        ...(Array.isArray(input.studentIds) ? input.studentIds.map((x) => String(x || "").trim()) : []),
+      ].filter(Boolean)
+    )
+  ).slice(0, 20);
 
   const payload = {
     v: 1,
@@ -484,7 +497,8 @@ export function mintAppSessionToken(input: {
     emailVerified: Boolean(input.emailVerified),
     role: String(input.role || (isAnonymous ? "ANONYMOUS" : "STUDENT")).trim().toUpperCase(),
     schoolId: String(input.schoolId || "").trim(),
-    studentId: String(input.studentId || "").trim(),
+    studentId: String(input.studentId || cleanStudentIds[0] || "").trim(),
+    ...(cleanStudentIds.length > 0 ? { studentIds: cleanStudentIds } : {}),
     isAnonymous,
     provider: String(input.provider || "app_session").trim().toLowerCase(),
     scope,
@@ -532,6 +546,15 @@ export function verifyAppSessionTokenString(token: string): AuthenticatedCaller 
       : isAnonymous
       ? "ANONYMOUS"
       : String(payload.role || "STUDENT").trim().toUpperCase();
+    const studentId = String(payload.studentId || "").trim();
+    const studentIds = Array.from(
+      new Set<string>(
+        [
+          ...(studentId ? [studentId] : []),
+          ...(Array.isArray(payload.studentIds) ? payload.studentIds.map((x: any) => String(x || "").trim()) : []),
+        ].filter(Boolean)
+      )
+    );
 
     return {
       uid: String(payload.uid).trim(),
@@ -542,7 +565,8 @@ export function verifyAppSessionTokenString(token: string): AuthenticatedCaller 
       claims: payload,
       role: resolvedRole,
       schoolId: String(payload.schoolId || "").trim(),
-      studentId: String(payload.studentId || "").trim(),
+      studentId: studentId || studentIds[0] || "",
+      ...(studentIds.length > 0 ? { studentIds } : {}),
       isSuperAdmin,
       scope,
     };
@@ -677,33 +701,65 @@ export async function verifyFirebaseIdTokenString(
     const claimRole = String(payload.role || "").trim().toUpperCase();
     const claimSchoolId = String(payload.schoolId || "").trim();
     const claimStudentId = String(payload.studentId || "").trim();
+    const claimStudentIds = Array.isArray(payload.studentIds)
+      ? payload.studentIds.map((x: any) => String(x || "").trim()).filter(Boolean)
+      : [];
 
     let resolvedRole = claimRole;
     let resolvedSchoolId = claimSchoolId;
     let resolvedStudentId = claimStudentId;
+    const resolvedStudentIdSet = new Set<string>([
+      ...(claimStudentId ? [claimStudentId] : []),
+      ...claimStudentIds,
+    ]);
     const isSuperAdmin = Boolean(
       !isAnonymous && emailVerified && email === SUPERADMIN_EMAIL
     );
 
     if (isSuperAdmin) {
       resolvedRole = "SUPERADMIN";
-    } else if (!isAnonymous && (!resolvedRole || !resolvedSchoolId)) {
-      const userRecord =
-        (await getKvDocFromSupabase<any>(`users/${uid}`)) ||
-        (await rtdbAdminFetch<any>(`users/${uid}`));
-      if (userRecord && typeof userRecord === "object") {
-        if (!resolvedRole && userRecord.role) {
-          resolvedRole = String(userRecord.role).trim().toUpperCase();
+    } else if (!isAnonymous && (!resolvedRole || !resolvedSchoolId || resolvedStudentIdSet.size === 0)) {
+      const [userRecord, schoolUserRecord, linkedBundle] = await Promise.all([
+        getKvDocFromSupabase<any>(`users/${uid}`).then((v) => v || rtdbAdminFetch<any>(`users/${uid}`)).catch(() => null),
+        getKvDocFromSupabase<any>(`school_users/${uid}`).then((v) => v || rtdbAdminFetch<any>(`school_users/${uid}`)).catch(() => null),
+        getKvDocFromSupabase<any>(`users/${uid}/linkedStudents`).then((v) => v || rtdbAdminFetch<any>(`users/${uid}/linkedStudents`)).catch(() => null),
+      ]);
+      for (const rec of [schoolUserRecord, userRecord]) {
+        if (rec && typeof rec === "object") {
+          if (!resolvedRole && (rec.role || rec.schoolRole)) {
+            resolvedRole = String(rec.role || rec.schoolRole).trim().toUpperCase();
+          }
+          if (!resolvedSchoolId && rec.schoolId) {
+            resolvedSchoolId = String(rec.schoolId).trim();
+          }
+          if (!resolvedStudentId && (rec.studentId || rec.studentRef)) {
+            resolvedStudentId = String(rec.studentId || rec.studentRef).trim();
+          }
+          if (rec.studentId) resolvedStudentIdSet.add(String(rec.studentId).trim());
+          if (rec.studentRef) resolvedStudentIdSet.add(String(rec.studentRef).trim());
+          if (Array.isArray(rec.studentIds)) {
+            rec.studentIds.forEach((x: any) => {
+              const s = String(x || "").trim();
+              if (s) resolvedStudentIdSet.add(s);
+            });
+          }
         }
-        if (!resolvedSchoolId && userRecord.schoolId) {
-          resolvedSchoolId = String(userRecord.schoolId).trim();
+      }
+      if (linkedBundle && Array.isArray(linkedBundle.students)) {
+        for (const st of linkedBundle.students) {
+          const sid = String(st?.id || "").trim();
+          if (sid) resolvedStudentIdSet.add(sid);
+          if (!resolvedSchoolId && st?.schoolId) {
+            resolvedSchoolId = String(st.schoolId).trim();
+          }
         }
-        if (!resolvedStudentId && userRecord.studentId) {
-          resolvedStudentId = String(userRecord.studentId).trim();
-        }
+      }
+      if (!resolvedStudentId && resolvedStudentIdSet.size > 0) {
+        resolvedStudentId = Array.from(resolvedStudentIdSet)[0];
       }
     }
 
+    const finalStudentIds = Array.from(resolvedStudentIdSet).filter(Boolean);
     return {
       uid,
       email,
@@ -714,6 +770,7 @@ export async function verifyFirebaseIdTokenString(
       role: resolvedRole || (isAnonymous ? "ANONYMOUS" : "STUDENT"),
       schoolId: resolvedSchoolId,
       studentId: resolvedStudentId,
+      ...(finalStudentIds.length > 0 ? { studentIds: finalStudentIds } : {}),
       isSuperAdmin,
     };
   } catch {
@@ -752,7 +809,7 @@ export function isSchoolAdminRoleValue(role?: string): boolean {
 export function isSchoolStaffRoleValue(role?: string): boolean {
   if (isSchoolAdminRoleValue(role)) return true;
   const r = String(role || "").trim().toUpperCase();
-  return r === "TEACHER" || r === "ACCOUNTANT" || r === "STAFF";
+  return r === "TEACHER" || r === "ACCOUNTANT" || r === "STAFF" || r === "CASHIER";
 }
 
 export async function isAuthorizedSchoolAdmin(
@@ -866,12 +923,757 @@ export async function isAuthorizedSchoolStaff(
       const matched = entries.some((t: any) => {
         if (!t || typeof t !== "object" || t.active === false || t.isDeleted === true) return false;
         const tUid = String(t.uid || t.userId || t.id || "").trim();
+        const tLinkedUid = String(t.linkedGoogleUid || "").trim();
         const tEmail = String(t.email || "").trim().toLowerCase();
-        return (tUid && tUid === caller.uid) || (caller.email && tEmail && tEmail === caller.email);
+        return (
+          (tUid && tUid === caller.uid) ||
+          (tLinkedUid && tLinkedUid === caller.uid) ||
+          (caller.email && tEmail && tEmail === caller.email)
+        );
       });
       if (matched) return true;
     }
   } catch {}
 
   return false;
+}
+
+export async function isAuthorizedSchoolMember(
+  caller: AuthenticatedCaller | null,
+  targetSchoolId: string
+): Promise<boolean> {
+  if (!caller || caller.isAnonymous) return false;
+  if (await isAuthorizedSchoolStaff(caller, targetSchoolId)) return true;
+
+  const cleanSchoolId = String(targetSchoolId || "").trim();
+  if (!cleanSchoolId) return false;
+  if (caller.schoolId && caller.schoolId === cleanSchoolId) return true;
+
+  try {
+    const [schoolUser, userDoc, linkedBundle] = await Promise.all([
+      getKvDocFromSupabase<any>(`school_users/${caller.uid}`).then(
+        (v) => v || rtdbAdminFetch<any>(`school_users/${caller.uid}`)
+      ),
+      getKvDocFromSupabase<any>(`users/${caller.uid}`).then(
+        (v) => v || rtdbAdminFetch<any>(`users/${caller.uid}`)
+      ),
+      getKvDocFromSupabase<any>(`users/${caller.uid}/linkedStudents`).then(
+        (v) => v || rtdbAdminFetch<any>(`users/${caller.uid}/linkedStudents`)
+      ),
+    ]);
+
+    for (const prof of [schoolUser, userDoc]) {
+      if (prof && typeof prof === "object" && String(prof.schoolId || "").trim() === cleanSchoolId) {
+        return true;
+      }
+    }
+
+    if (linkedBundle && Array.isArray(linkedBundle.students)) {
+      if (linkedBundle.students.some((s: any) => s && String(s.schoolId || "").trim() === cleanSchoolId)) {
+        return true;
+      }
+    }
+
+    const candidateStudentIds = Array.from(
+      new Set<string>([
+        ...(caller.studentId ? [String(caller.studentId).trim()] : []),
+        ...(Array.isArray(caller.studentIds) ? caller.studentIds.map((x) => String(x || "").trim()) : []),
+      ].filter(Boolean))
+    ).slice(0, 10);
+
+    for (const sid of candidateStudentIds) {
+      const [stDoc, linkSlot] = await Promise.all([
+        getKvDocFromSupabase<any>(`schools/${cleanSchoolId}/students/${sid}`)
+          .then((v) => v || rtdbAdminFetch<any>(`schools/${cleanSchoolId}/students/${sid}`))
+          .catch(() => null),
+        rtdbAdminFetch<any>(`schools/${cleanSchoolId}/id_card_links/${sid}`)
+          .then((v) => v || getKvDocFromSupabase<any>(`schools/${cleanSchoolId}/id_card_links/${sid}`))
+          .catch(() => null),
+      ]);
+      if (stDoc && stDoc.active !== false && stDoc.isDeleted !== true) {
+        return true;
+      }
+      if (linkSlot && linkSlot.holderUid && String(linkSlot.holderUid) === caller.uid) {
+        return true;
+      }
+    }
+  } catch {}
+
+  return false;
+}
+
+const portalAuthRateMap = new Map<string, { count: number; blockedUntil: number }>();
+
+function checkPortalAuthRateLimit(ip: string): { ok: true } | { ok: false; retryMin: number } {
+  const cleanIp = String(ip || "unknown").trim() || "unknown";
+  const now = Date.now();
+  if (portalAuthRateMap.size > 1000) {
+    for (const [k, b] of portalAuthRateMap.entries()) {
+      if (b.blockedUntil < now - 15 * 60 * 1000) portalAuthRateMap.delete(k);
+    }
+  }
+  const bucket = portalAuthRateMap.get(cleanIp);
+  if (bucket && bucket.blockedUntil > now) {
+    return { ok: false, retryMin: Math.max(1, Math.ceil((bucket.blockedUntil - now) / 60000)) };
+  }
+  return { ok: true };
+}
+
+function recordPortalAuthFailure(ip: string): void {
+  const cleanIp = String(ip || "unknown").trim() || "unknown";
+  const now = Date.now();
+  const prev = portalAuthRateMap.get(cleanIp);
+  const nextCount = prev && prev.blockedUntil === 0 ? prev.count + 1 : 1;
+  portalAuthRateMap.set(cleanIp, {
+    count: nextCount,
+    blockedUntil: nextCount >= 20 ? now + 10 * 60 * 1000 : 0,
+  });
+}
+
+function normalizePhone10(val?: string | null): string {
+  const d = String(val || "").replace(/\D/g, "");
+  return d.length >= 10 ? d.slice(-10) : d;
+}
+
+export async function syncSchoolUserRecordServer(params: {
+  uid: string;
+  schoolId?: string;
+  role: string;
+  name?: string;
+  email?: string;
+  studentId?: string;
+  teacherId?: string;
+  driverId?: string;
+}): Promise<void> {
+  const cleanUid = String(params.uid || "").trim();
+  const safeUid = cleanUid.replace(/[.#$[\]/]/g, "_");
+  const cleanSchoolId = String(params.schoolId || "").trim();
+  if (!safeUid || !cleanSchoolId) return;
+
+  const upperRole = String(params.role || "STUDENT").trim().toUpperCase();
+  if (upperRole === "SUPERADMIN") return;
+
+  const suRole =
+    upperRole === "STUDENT" ? "SCHOOL_STUDENT" : upperRole === "SCHOOL_ADMIN" ? "SCHOOL_ADMIN" : upperRole;
+  const payload: Record<string, any> = {
+    uid: cleanUid,
+    schoolId: cleanSchoolId,
+    role: suRole,
+    ...(params.name ? { name: String(params.name).trim().slice(0, 120) } : {}),
+    ...(params.email ? { email: String(params.email).trim().toLowerCase() } : {}),
+    ...(params.studentId ? { studentRef: String(params.studentId).trim() } : {}),
+    ...(params.teacherId ? { teacherRef: String(params.teacherId).trim() } : {}),
+    ...(params.driverId ? { driverRef: String(params.driverId).trim() } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+
+  await Promise.allSettled([
+    rtdbAdminPatch(`school_users/${safeUid}`, payload),
+    upsertKvDocInSupabase(`school_users/${safeUid}`, payload, cleanSchoolId),
+  ]);
+}
+
+export async function resolveVerifiedStudentIdsForCaller(
+  uid: string,
+  schoolId: string,
+  requestedIds: string[],
+  callerEmail?: string
+): Promise<string[]> {
+  const cleanUid = String(uid || "").trim();
+  const cleanSchoolId = String(schoolId || "").trim();
+  const cleanEmail = String(callerEmail || "").trim().toLowerCase();
+  const verifiedSet = new Set<string>();
+
+  try {
+    const [linkedBundle, userRec, schoolUserRec] = await Promise.all([
+      getKvDocFromSupabase<any>(`users/${cleanUid}/linkedStudents`)
+        .then((v) => v || rtdbAdminFetch<any>(`users/${cleanUid}/linkedStudents`))
+        .catch(() => null),
+      getKvDocFromSupabase<any>(`users/${cleanUid}`)
+        .then((v) => v || rtdbAdminFetch<any>(`users/${cleanUid}`))
+        .catch(() => null),
+      getKvDocFromSupabase<any>(`school_users/${cleanUid}`)
+        .then((v) => v || rtdbAdminFetch<any>(`school_users/${cleanUid}`))
+        .catch(() => null),
+    ]);
+
+    if (linkedBundle && Array.isArray(linkedBundle.students)) {
+      linkedBundle.students.forEach((s: any) => {
+        if (s?.id) verifiedSet.add(String(s.id).trim());
+      });
+    }
+    for (const rec of [userRec, schoolUserRec]) {
+      if (!rec || typeof rec !== "object") continue;
+      if (rec.studentId) verifiedSet.add(String(rec.studentId).trim());
+      if (rec.studentRef) verifiedSet.add(String(rec.studentRef).trim());
+      if (Array.isArray(rec.studentIds)) {
+        rec.studentIds.forEach((s: any) => s && verifiedSet.add(String(s).trim()));
+      }
+    }
+
+    if (cleanSchoolId && Array.isArray(requestedIds) && requestedIds.length > 0) {
+      for (const sidRaw of requestedIds.slice(0, 12)) {
+        const sid = String(sidRaw || "").trim();
+        if (!sid || verifiedSet.has(sid)) continue;
+        const [linkSlot, stDoc] = await Promise.all([
+          rtdbAdminFetch<any>(`schools/${cleanSchoolId}/id_card_links/${sid}`)
+            .then((v) => v || getKvDocFromSupabase<any>(`schools/${cleanSchoolId}/id_card_links/${sid}`))
+            .catch(() => null),
+          getKvDocFromSupabase<any>(`schools/${cleanSchoolId}/students/${sid}`)
+            .then((v) => v || rtdbAdminFetch<any>(`schools/${cleanSchoolId}/students/${sid}`))
+            .catch(() => null),
+        ]);
+        const holders: any[] = Array.isArray(linkSlot?.holders)
+          ? linkSlot.holders
+          : linkSlot?.holders && typeof linkSlot.holders === "object"
+          ? Object.values(linkSlot.holders)
+          : [];
+        const ownsSlot =
+          (linkSlot?.holderUid && String(linkSlot.holderUid) === cleanUid) ||
+          holders.some(
+            (h: any) =>
+              h &&
+              ((h.uid && String(h.uid) === cleanUid) ||
+                (cleanEmail && h.holderLabel && String(h.holderLabel).toLowerCase() === cleanEmail))
+          );
+        const ownsStudent =
+          stDoc &&
+          ((stDoc.uid && String(stDoc.uid) === cleanUid) ||
+            (stDoc.linkedGoogleUid && String(stDoc.linkedGoogleUid) === cleanUid) ||
+            (cleanEmail && stDoc.email && String(stDoc.email).trim().toLowerCase() === cleanEmail));
+
+        if (ownsSlot || ownsStudent || sid === cleanUid) {
+          verifiedSet.add(sid);
+        }
+      }
+    }
+  } catch {}
+
+  return Array.from(verifiedSet).filter(Boolean).slice(0, 20);
+}
+
+async function loadSchoolRosterEntries(schoolId: string, colName: string): Promise<any[]> {
+  const colPath = `schools/${schoolId}/${colName}`;
+  const [sbRows, rtdbVal] = await Promise.all([
+    queryKvCollectionFromSupabase<any>(colPath, { schoolId, limit: 1200 }).catch(() => null),
+    rtdbAdminFetch<any>(colPath).catch(() => null),
+  ]);
+  const byId = new Map<string, any>();
+  if (Array.isArray(sbRows)) {
+    for (const r of sbRows) {
+      if (r?.data && typeof r.data === "object") {
+        const id = String(r.id || r.data.id || "").trim();
+        if (id) byId.set(id, { ...r.data, id });
+      }
+    }
+  }
+  if (rtdbVal && typeof rtdbVal === "object") {
+    const items = Array.isArray(rtdbVal) ? rtdbVal : Object.entries(rtdbVal).map(([k, v]: [string, any]) => ({ ...(v || {}), id: v?.id || k }));
+    for (const v of items) {
+      if (v && typeof v === "object") {
+        const id = String(v.id || "").trim();
+        if (id) byId.set(id, { ...(byId.get(id) || {}), ...v, id });
+      }
+    }
+  }
+  return Array.from(byId.values());
+}
+
+export async function portalSessionHandler(
+  rawBody: Record<string, any>,
+  caller: AuthenticatedCaller | null,
+  clientIp = "unknown"
+): Promise<{ status: number; body: Record<string, any> }> {
+  const rate = checkPortalAuthRateLimit(clientIp);
+  if (!rate.ok) {
+    return {
+      status: 429,
+      body: { ok: false, error: `Bahut zyada koshish ki gayi. ${rate.retryMin} minute baad dobara try karein.` },
+    };
+  }
+
+  const mode = String(rawBody?.mode || "claim_refresh").trim().toLowerCase();
+
+  // 1. Refresh verified claims + mint appSessionToken for already-signed-in non-anonymous callers (Google Parents, Email/Password, Staff)
+  if (mode === "claim_refresh") {
+    if (!caller || caller.isAnonymous) {
+      return { status: 401, body: { ok: false, error: "Authenticated account required" } };
+    }
+    const reqSchoolId = String(rawBody?.schoolId || caller.schoolId || "").trim();
+    const reqStudentIds = Array.isArray(rawBody?.studentIds)
+      ? rawBody.studentIds.map((x: any) => String(x || "").trim()).filter(Boolean)
+      : [];
+
+    const studentIds = await resolveVerifiedStudentIdsForCaller(
+      caller.uid,
+      reqSchoolId,
+      reqStudentIds,
+      caller.email
+    );
+
+    let resolvedRole = caller.role;
+    let resolvedSchoolId = reqSchoolId || caller.schoolId;
+
+    if (!caller.isSuperAdmin) {
+      const [userRec, schoolUserRec] = await Promise.all([
+        getKvDocFromSupabase<any>(`users/${caller.uid}`).then((v) => v || rtdbAdminFetch<any>(`users/${caller.uid}`)).catch(() => null),
+        getKvDocFromSupabase<any>(`school_users/${caller.uid}`).then((v) => v || rtdbAdminFetch<any>(`school_users/${caller.uid}`)).catch(() => null),
+      ]);
+      for (const rec of [schoolUserRec, userRec]) {
+        if (!rec || typeof rec !== "object") continue;
+        const rRole = String(rec.role || rec.schoolRole || "").trim().toUpperCase();
+        if (rRole && rRole !== "SUPERADMIN" && (resolvedRole === "STUDENT" || !resolvedRole)) {
+          resolvedRole = rRole;
+        }
+        if (!resolvedSchoolId && rec.schoolId) {
+          resolvedSchoolId = String(rec.schoolId).trim();
+        }
+      }
+      if (resolvedSchoolId && (await isAuthorizedSchoolAdmin(caller, resolvedSchoolId))) {
+        resolvedRole = "SCHOOL_ADMIN";
+      } else if (resolvedSchoolId && (await isAuthorizedSchoolStaff(caller, resolvedSchoolId)) && resolvedRole === "STUDENT") {
+        resolvedRole = "TEACHER";
+      }
+      if (resolvedSchoolId) {
+        await syncSchoolUserRecordServer({
+          uid: caller.uid,
+          schoolId: resolvedSchoolId,
+          role: resolvedRole || "STUDENT",
+          email: caller.email,
+          studentId: studentIds[0] || caller.studentId,
+        });
+      }
+    }
+
+    const appSessionToken = mintAppSessionToken({
+      uid: caller.uid,
+      email: caller.email,
+      emailVerified: caller.emailVerified,
+      role: resolvedRole || "STUDENT",
+      schoolId: caller.isSuperAdmin ? "" : resolvedSchoolId,
+      studentId: studentIds[0] || caller.studentId || "",
+      studentIds,
+      isAnonymous: false,
+      provider: caller.signInProvider || "claim_refresh",
+      scope: "portal",
+    });
+
+    const firebaseCustomToken =
+      !caller.isSuperAdmin && (rawBody?.issueCustomToken === true || caller.signInProvider === "custom")
+        ? mintFirebaseCustomToken(caller.uid, {
+            role: resolvedRole || "STUDENT",
+            ...(resolvedSchoolId ? { schoolId: resolvedSchoolId } : {}),
+            ...(studentIds[0] || caller.studentId ? { studentId: studentIds[0] || caller.studentId } : {}),
+            ...(studentIds.length > 0 ? { studentIds } : {}),
+          })
+        : null;
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        role: resolvedRole,
+        schoolId: resolvedSchoolId,
+        studentIds,
+        ...(appSessionToken ? { appSessionToken } : {}),
+        ...(firebaseCustomToken ? { firebaseCustomToken } : {}),
+      },
+    };
+  }
+
+  // 2. Active Student / Teacher / Staff Face ID Login verification
+  if (mode === "face_id") {
+    const schoolId = String(rawBody?.schoolId || "").trim();
+    const studentId = String(rawBody?.studentId || "").trim();
+    const teacherId = String(rawBody?.teacherId || "").trim();
+    const admissionNo = String(rawBody?.admissionNo || "").trim().toLowerCase();
+    const requestedRole = String(rawBody?.role || "").trim().toUpperCase();
+
+    if (!schoolId || (!studentId && !teacherId)) {
+      return { status: 400, body: { ok: false, error: "schoolId and studentId or teacherId required" } };
+    }
+    if (requestedRole === "ADMIN" || requestedRole === "SUPERADMIN" || requestedRole === "SCHOOL_ADMIN") {
+      recordPortalAuthFailure(clientIp);
+      return { status: 403, body: { ok: false, error: "Admin account cannot use passwordless face session" } };
+    }
+
+    if (teacherId && requestedRole === "TEACHER") {
+      const teachers = await loadSchoolRosterEntries(schoolId, "teachers");
+      const matchedT = teachers.find((t) => String(t.id || "").trim() === teacherId);
+      if (!matchedT || matchedT.active === false || matchedT.isDeleted === true) {
+        recordPortalAuthFailure(clientIp);
+        return { status: 404, body: { ok: false, error: "Teacher record not active" } };
+      }
+      const uid = String(matchedT.uid || matchedT.id || teacherId).trim();
+      await syncSchoolUserRecordServer({
+        uid,
+        schoolId,
+        role: "TEACHER",
+        name: matchedT.name,
+        email: matchedT.email,
+        teacherId: matchedT.id,
+      });
+      const firebaseCustomToken = mintFirebaseCustomToken(uid, { role: "TEACHER", schoolId });
+      const appSessionToken = mintAppSessionToken({
+        uid,
+        email: matchedT.email || "",
+        emailVerified: true,
+        role: "TEACHER",
+        schoolId,
+        isAnonymous: false,
+        provider: "face_recognition_login",
+        scope: "portal",
+      });
+      return {
+        status: 200,
+        body: { ok: true, uid, role: "TEACHER", schoolId, ...(firebaseCustomToken ? { firebaseCustomToken } : {}), ...(appSessionToken ? { appSessionToken } : {}) },
+      };
+    }
+
+    const stDoc =
+      (await getKvDocFromSupabase<any>(`schools/${schoolId}/students/${studentId}`)) ||
+      (await rtdbAdminFetch<any>(`schools/${schoolId}/students/${studentId}`));
+    if (!stDoc || stDoc.active === false || stDoc.isDeleted === true || stDoc.status === "DELETED") {
+      recordPortalAuthFailure(clientIp);
+      return { status: 404, body: { ok: false, error: "Student record inactive or not found" } };
+    }
+    if (admissionNo && stDoc.admissionNo && String(stDoc.admissionNo).trim().toLowerCase() !== admissionNo) {
+      recordPortalAuthFailure(clientIp);
+      return { status: 403, body: { ok: false, error: "Student details mismatch" } };
+    }
+
+    const uid = String(rawBody?.preferredUid || stDoc.uid || studentId).trim();
+    await syncSchoolUserRecordServer({
+      uid,
+      schoolId,
+      role: "STUDENT",
+      name: stDoc.name,
+      email: stDoc.email,
+      studentId,
+    });
+    const firebaseCustomToken = mintFirebaseCustomToken(uid, {
+      role: "STUDENT",
+      schoolId,
+      studentId,
+      studentIds: [studentId],
+    });
+    const appSessionToken = mintAppSessionToken({
+      uid,
+      email: stDoc.email || "",
+      emailVerified: true,
+      role: "STUDENT",
+      schoolId,
+      studentId,
+      studentIds: [studentId],
+      isAnonymous: false,
+      provider: "face_recognition_login",
+      scope: "portal",
+    });
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        uid,
+        role: "STUDENT",
+        schoolId,
+        studentIds: [studentId],
+        ...(firebaseCustomToken ? { firebaseCustomToken } : {}),
+        ...(appSessionToken ? { appSessionToken } : {}),
+      },
+    };
+  }
+
+  // 3. Static QR Teacher / Driver 2nd-Factor verification
+  if (mode === "qr_staff") {
+    const schoolId = String(rawBody?.schoolId || "").trim();
+    const kind = String(rawBody?.kind || "").trim().toUpperCase();
+    const targetId = String(rawBody?.targetId || "").trim();
+    const factorDigits = normalizePhone10(rawBody?.factorValue);
+
+    if (!schoolId || !targetId || factorDigits.length < 10) {
+      return { status: 400, body: { ok: false, error: "Valid schoolId, targetId, and 10-digit phone required" } };
+    }
+
+    if (kind === "DRIVER") {
+      const fleet = await loadSchoolRosterEntries(schoolId, "bus_fleet");
+      const drv = fleet.find((b) => String(b.driverId || b.id || "").trim() === targetId || normalizePhone10(b.driverPhone) === factorDigits);
+      const phones = [drv?.driverPhone, drv?.phone, drv?.mobile].map(normalizePhone10).filter((p) => p.length === 10);
+      if (!drv || !phones.includes(factorDigits)) {
+        recordPortalAuthFailure(clientIp);
+        return { status: 401, body: { ok: false, error: "Driver phone verification failed" } };
+      }
+      const uid = `drv_${String(drv.driverId || drv.id || targetId).trim()}`;
+      await syncSchoolUserRecordServer({ uid, schoolId, role: "DRIVER", name: drv.driverName, driverId: uid });
+      const firebaseCustomToken = mintFirebaseCustomToken(uid, { role: "DRIVER", schoolId });
+      const appSessionToken = mintAppSessionToken({
+        uid,
+        emailVerified: true,
+        role: "DRIVER",
+        schoolId,
+        isAnonymous: false,
+        provider: "qr_driver_id",
+        scope: "portal",
+      });
+      return {
+        status: 200,
+        body: { ok: true, uid, role: "DRIVER", schoolId, ...(firebaseCustomToken ? { firebaseCustomToken } : {}), ...(appSessionToken ? { appSessionToken } : {}) },
+      };
+    }
+
+    const teachers = await loadSchoolRosterEntries(schoolId, "teachers");
+    const matchedT = teachers.find((t) => String(t.id || "").trim() === targetId);
+    const phones = [matchedT?.phone, matchedT?.mobile].map(normalizePhone10).filter((p) => p.length === 10);
+    if (!matchedT || matchedT.active === false || matchedT.isDeleted === true || !phones.includes(factorDigits)) {
+      recordPortalAuthFailure(clientIp);
+      return { status: 401, body: { ok: false, error: "Teacher phone verification failed" } };
+    }
+    const uid = String(matchedT.uid || matchedT.id || targetId).trim();
+    await syncSchoolUserRecordServer({
+      uid,
+      schoolId,
+      role: "TEACHER",
+      name: matchedT.name,
+      email: matchedT.email,
+      teacherId: matchedT.id,
+    });
+    const firebaseCustomToken = mintFirebaseCustomToken(uid, { role: "TEACHER", schoolId });
+    const appSessionToken = mintAppSessionToken({
+      uid,
+      email: matchedT.email || "",
+      emailVerified: true,
+      role: "TEACHER",
+      schoolId,
+      isAnonymous: false,
+      provider: "qr_teacher_id",
+      scope: "portal",
+    });
+    return {
+      status: 200,
+      body: { ok: true, uid, role: "TEACHER", schoolId, ...(firebaseCustomToken ? { firebaseCustomToken } : {}), ...(appSessionToken ? { appSessionToken } : {}) },
+    };
+  }
+
+  // 4. Mobile / ID / Password / DB Fallback / Passkey verified portal session
+  if (mode === "password_or_id" || mode === "passkey") {
+    const identifier = String(rawBody?.identifier || rawBody?.uid || rawBody?.email || "").trim();
+    const password = String(rawBody?.password || "").trim();
+    const reqUid = String(rawBody?.uid || "").trim();
+    const reqSchoolId = String(rawBody?.schoolId || "").trim();
+    const reqStudentId = String(rawBody?.studentId || "").trim();
+    const isPasskeyMode = mode === "passkey";
+
+    if (!identifier && !reqUid) {
+      return { status: 400, body: { ok: false, error: "Identifier or uid required" } };
+    }
+    if (!isPasskeyMode && !password) {
+      return { status: 400, body: { ok: false, error: "Password required" } };
+    }
+
+    const cleanLower = identifier.toLowerCase();
+    const cleanDigits = normalizePhone10(identifier);
+    if (cleanLower === SUPERADMIN_EMAIL) {
+      return { status: 403, body: { ok: false, error: "SuperAdmin must sign in with verified email credentials" } };
+    }
+
+    let matchedRecord: any = null;
+    let resolvedRole = "";
+    let resolvedSchoolId = reqSchoolId;
+    let resolvedStudentId = reqStudentId;
+
+    // Search primary users collection by uid or email first
+    if (reqUid) {
+      matchedRecord =
+        (await getKvDocFromSupabase<any>(`users/${reqUid}`)) ||
+        (await rtdbAdminFetch<any>(`users/${reqUid}`));
+    }
+    if (!matchedRecord && cleanLower.includes("@")) {
+      matchedRecord =
+        (await findSupabaseUserByEmailServer<any>(cleanLower).catch(() => null)) ||
+        (await rtdbAdminFindUserByEmail<any>(cleanLower).catch(() => null));
+    }
+
+    if (matchedRecord) {
+      const mRole = String(matchedRecord.role || "").trim().toUpperCase();
+      if (mRole === "SUPERADMIN" || matchedRecord.isSuperAdmin === true || String(matchedRecord.email || "").toLowerCase() === SUPERADMIN_EMAIL) {
+        return { status: 403, body: { ok: false, error: "SuperAdmin must use Firebase auth" } };
+      }
+      if (!isPasskeyMode) {
+        const p1 = String(matchedRecord.password || "").trim();
+        const p2 = String(matchedRecord.recoveryPassword || "").trim();
+        if ((p1 || p2) && password !== p1 && password !== p2) {
+          recordPortalAuthFailure(clientIp);
+          return { status: 401, body: { ok: false, error: "Password galat hai" } };
+        }
+        if (!p1 && !p2 && isSchoolAdminRoleValue(mRole)) {
+          recordPortalAuthFailure(clientIp);
+          return { status: 401, body: { ok: false, error: "Admin password required" } };
+        }
+      } else if (isSchoolAdminRoleValue(mRole)) {
+        // Verify school admin status in DB before minting admin claims via passkey
+        const schDoc = (resolvedSchoolId || matchedRecord.schoolId)
+          ? (await getSchoolFromSupabase(String(resolvedSchoolId || matchedRecord.schoolId))) ||
+            (await rtdbAdminFetch<any>(`schools_profiles/${String(resolvedSchoolId || matchedRecord.schoolId)}`))
+          : null;
+        const dbAdmEmail = String(schDoc?.adminEmail || schDoc?.email || "").trim().toLowerCase();
+        const dbAdmUid = String(schDoc?.adminUid || "").trim();
+        const recEmail = String(matchedRecord.email || "").trim().toLowerCase();
+        const recUid = String(matchedRecord.uid || matchedRecord.id || "").trim();
+        if (!((dbAdmUid && dbAdmUid === recUid) || (dbAdmEmail && recEmail && dbAdmEmail === recEmail))) {
+          recordPortalAuthFailure(clientIp);
+          return { status: 403, body: { ok: false, error: "Passkey school admin verification mismatch" } };
+        }
+      }
+      resolvedRole = mRole || "STUDENT";
+      resolvedSchoolId = resolvedSchoolId || String(matchedRecord.schoolId || "").trim();
+      resolvedStudentId = resolvedStudentId || String(matchedRecord.studentId || "").trim();
+    } else {
+      // Search school rosters (students, teachers, accountants, staff, bus_fleet)
+      const schoolIdsToScan: string[] = [];
+      if (resolvedSchoolId) {
+        schoolIdsToScan.push(resolvedSchoolId);
+      } else {
+        const sbSchools = await fetchAllSchoolsFromSupabase().catch(() => null);
+        if (Array.isArray(sbSchools)) {
+          sbSchools.slice(0, 25).forEach((s) => s?.id && schoolIdsToScan.push(String(s.id)));
+        }
+      }
+
+      for (const sid of schoolIdsToScan) {
+        // Check teachers / accountants / staff
+        for (const col of ["teachers", "accountants", "staff"]) {
+          const rows = await loadSchoolRosterEntries(sid, col);
+          const hit = rows.find((r) => {
+            if (!r || r.active === false || r.isDeleted === true) return false;
+            const rid = String(r.id || r.uid || "").toLowerCase();
+            const remp = String(r.employeeId || "").toLowerCase();
+            const remail = String(r.email || "").toLowerCase();
+            const rphone = normalizePhone10(r.phone || r.mobile);
+            return (
+              (rid && rid === cleanLower) ||
+              (reqUid && rid === reqUid.toLowerCase()) ||
+              (remp && remp === cleanLower) ||
+              (remail && remail === cleanLower) ||
+              (cleanDigits.length >= 10 && rphone === cleanDigits)
+            );
+          });
+          if (hit) {
+            if (!isPasskeyMode && (hit.password || hit.recoveryPassword)) {
+              const p1 = String(hit.password || "").trim();
+              const p2 = String(hit.recoveryPassword || "").trim();
+              if (password !== p1 && password !== p2) {
+                recordPortalAuthFailure(clientIp);
+                return { status: 401, body: { ok: false, error: "Password galat hai" } };
+              }
+            }
+            matchedRecord = hit;
+            resolvedSchoolId = sid;
+            resolvedRole = col === "accountants" ? "ACCOUNTANT" : "TEACHER";
+            break;
+          }
+        }
+        if (matchedRecord) break;
+
+        // Check students
+        const stuRows = await loadSchoolRosterEntries(sid, "students");
+        const stHit = stuRows.find((s) => {
+          if (!s || s.active === false || s.isDeleted === true) return false;
+          const sidStr = String(s.id || "").toLowerCase();
+          const adm = String(s.admissionNo || "").toLowerCase();
+          const roll = String(s.rollNo || "").toLowerCase();
+          const semail = String(s.email || "").toLowerCase();
+          const sphone = normalizePhone10(s.phone || s.fatherPhone || s.mobile);
+          return (
+            (sidStr && (sidStr === cleanLower || sidStr === reqStudentId.toLowerCase() || sidStr === reqUid.toLowerCase())) ||
+            (adm && adm === cleanLower) ||
+            (roll && `roll-${roll}` === cleanLower) ||
+            (semail && semail === cleanLower) ||
+            (cleanDigits.length >= 10 && sphone === cleanDigits)
+          );
+        });
+        if (stHit) {
+          if (!isPasskeyMode && (stHit.password || stHit.recoveryPassword)) {
+            const p1 = String(stHit.password || "").trim();
+            const p2 = String(stHit.recoveryPassword || "").trim();
+            if (password !== p1 && password !== p2) {
+              recordPortalAuthFailure(clientIp);
+              return { status: 401, body: { ok: false, error: "Password galat hai" } };
+            }
+          }
+          matchedRecord = stHit;
+          resolvedSchoolId = sid;
+          resolvedRole = "STUDENT";
+          resolvedStudentId = String(stHit.id || "").trim();
+          break;
+        }
+      }
+    }
+
+    if (!matchedRecord) {
+      recordPortalAuthFailure(clientIp);
+      return { status: 404, body: { ok: false, error: "Account not found" } };
+    }
+
+    const uid = String(matchedRecord.uid || matchedRecord.id || reqUid || resolvedStudentId).trim();
+    if (!uid) {
+      return { status: 400, body: { ok: false, error: "Resolved user uid missing" } };
+    }
+
+    const studentIds = await resolveVerifiedStudentIdsForCaller(
+      uid,
+      resolvedSchoolId,
+      resolvedStudentId ? [resolvedStudentId] : [],
+      matchedRecord.email
+    );
+    if (resolvedStudentId && !studentIds.includes(resolvedStudentId)) {
+      studentIds.unshift(resolvedStudentId);
+    }
+
+    if (resolvedSchoolId) {
+      await syncSchoolUserRecordServer({
+        uid,
+        schoolId: resolvedSchoolId,
+        role: resolvedRole || "STUDENT",
+        name: matchedRecord.name,
+        email: matchedRecord.email,
+        studentId: resolvedStudentId || studentIds[0],
+        teacherId: resolvedRole === "TEACHER" || resolvedRole === "ACCOUNTANT" ? uid : undefined,
+      });
+    }
+
+    const claims: Record<string, any> = {
+      role: resolvedRole || "STUDENT",
+      ...(resolvedSchoolId ? { schoolId: resolvedSchoolId } : {}),
+      ...(resolvedStudentId || studentIds[0] ? { studentId: resolvedStudentId || studentIds[0] } : {}),
+      ...(studentIds.length > 0 ? { studentIds } : {}),
+    };
+    const firebaseCustomToken = mintFirebaseCustomToken(uid, claims);
+    const appSessionToken = mintAppSessionToken({
+      uid,
+      email: String(matchedRecord.email || "").trim().toLowerCase(),
+      emailVerified: true,
+      role: resolvedRole || "STUDENT",
+      schoolId: resolvedSchoolId,
+      studentId: resolvedStudentId || studentIds[0] || "",
+      studentIds,
+      isAnonymous: false,
+      provider: isPasskeyMode ? "passkey_login" : "portal_password_id",
+      scope: "portal",
+    });
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        uid,
+        role: resolvedRole || "STUDENT",
+        schoolId: resolvedSchoolId,
+        studentIds,
+        ...(firebaseCustomToken ? { firebaseCustomToken } : {}),
+        ...(appSessionToken ? { appSessionToken } : {}),
+      },
+    };
+  }
+
+  return { status: 400, body: { ok: false, error: "Unsupported portal session mode" } };
 }

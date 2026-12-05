@@ -12,7 +12,7 @@ import {
   getFreshUserData,
   ensureFirebaseAuthSession
 } from '../firebase';
-import { setAppSessionToken } from '../utils/authFetch';
+import { authFetch, hasValidAppSessionToken, setAppSessionToken } from '../utils/authFetch';
 import { ref as dbRef, get as rtdbGet } from 'firebase/database';
 import {
   createUserWithEmailAndPassword,
@@ -1719,6 +1719,13 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
           localStorage.setItem('nst_app_view_mode', 'DRIVER');
           if (sid) localStorage.setItem('nst_active_school_id', sid);
         } catch {}
+        await establishVerifiedPortalSession({
+          mode: 'qr_staff',
+          kind: 'DRIVER',
+          schoolId: ch.schoolId,
+          targetId: (verifiedUser as any).driverId || (verifiedUser as any).busId || verifiedUser.id,
+          factorValue: rawVal,
+        });
         triggerLoginSuccess(verifiedUser);
         return;
       }
@@ -1737,6 +1744,13 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
             teacherRef: verifiedUser.id,
           })
         );
+        await establishVerifiedPortalSession({
+          mode: 'qr_staff',
+          kind: 'TEACHER',
+          schoolId: ch.schoolId,
+          targetId: verifiedUser.id,
+          factorValue: rawVal,
+        });
         triggerLoginSuccess(verifiedUser);
         saveUserToLive(verifiedUser).catch(() => {});
         saveSchoolUserProfile({
@@ -1919,6 +1933,40 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
       }).catch(() => {});
     }
     triggerLoginSuccess(targetUser);
+  };
+
+  const establishVerifiedPortalSession = async (payload: Record<string, any>): Promise<boolean> => {
+    try {
+      const mode = String(payload?.mode || '').trim().toLowerCase();
+      const res = await authFetch(
+        '/api/auth/portal-session',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        { allowAnonymous: false }
+      );
+      if (!res.ok) return false;
+      const data = await res.json().catch(() => null);
+      if (!data?.ok) return false;
+      if (data.appSessionToken) {
+        setAppSessionToken(String(data.appSessionToken));
+      }
+      const curEmail = String(auth?.currentUser?.email || '').trim().toLowerCase();
+      if (data.firebaseCustomToken && curEmail !== ADMIN_EMAIL.toLowerCase() && mode !== 'claim_refresh') {
+        await signInWithCustomToken(auth, String(data.firebaseCustomToken)).catch(() => {});
+      } else if (
+        data.firebaseCustomToken &&
+        curEmail !== ADMIN_EMAIL.toLowerCase() &&
+        (!auth?.currentUser || auth.currentUser.isAnonymous)
+      ) {
+        await signInWithCustomToken(auth, String(data.firebaseCustomToken)).catch(() => {});
+      }
+      return Boolean(data.appSessionToken || data.firebaseCustomToken);
+    } catch {
+      return false;
+    }
   };
 
   const triggerLoginSuccess = (rawUserToLogin: User) => {
@@ -2167,7 +2215,15 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         await saveUserLinkedStudents(finalUserId, mergedLinks, compositeKey).catch(() => {});
       } catch {}
 
-      // 3. Complete login instantly in UI
+      // 3. Issue verified non-anonymous Firebase Custom Token + Portal App Session Token before finishing login
+      await establishVerifiedPortalSession({
+        mode: 'face_id',
+        schoolId: cleanSchoolId,
+        studentId,
+        preferredUid: finalUserId,
+        admissionNo: admNo,
+        role: 'STUDENT',
+      });
       triggerLoginSuccess(studentUser);
 
       // 4. Dispatch official welcome message in NSTA Messenger School Desk
@@ -2616,6 +2672,30 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         } catch {}
       }
 
+      if (
+        !isSuperAdminEmailClean(matchedUser?.email || '') &&
+        (!auth?.currentUser || auth.currentUser.isAnonymous || !hasValidAppSessionToken())
+      ) {
+        const useClaimRefresh = Boolean(auth?.currentUser && !auth.currentUser.isAnonymous);
+        await establishVerifiedPortalSession(
+          useClaimRefresh
+            ? {
+                mode: 'claim_refresh',
+                schoolId: matchedUser.schoolId || '',
+                studentIds: matchedUser.studentId ? [matchedUser.studentId] : [],
+              }
+            : {
+                mode: 'password_or_id',
+                identifier: formData.id,
+                password: formData.password,
+                uid: matchedUser.uid || matchedUser.id,
+                email: matchedUser.email || '',
+                schoolId: matchedUser.schoolId || '',
+                studentId: matchedUser.studentId || '',
+              }
+        );
+      }
+
       triggerLoginSuccess(matchedUser);
     } catch (err: any) {
       setError(err?.message || 'Login fail hua. Kripya check karke dobara try karein.');
@@ -2668,6 +2748,14 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         loginTimestamp: new Date().toISOString(),
       };
 
+      await establishVerifiedPortalSession({
+        mode: 'passkey',
+        identifier: finalUser.email || finalUser.mobile || finalUser.id,
+        uid: finalUser.uid || finalUser.id,
+        email: finalUser.email || '',
+        schoolId: finalUser.schoolId || '',
+        studentId: finalUser.studentId || (finalUser.userType === 'SCHOOL_STUDENT' ? finalUser.id : ''),
+      });
       triggerAuthHaptic('success');
       setShowQuickLoginModal(false);
       setShowPasskeyDrawerInModal(false);
@@ -2737,6 +2825,14 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         loginTimestamp: new Date().toISOString(),
       };
 
+      await establishVerifiedPortalSession({
+        mode: 'passkey',
+        identifier: finalUser.email || finalUser.mobile || finalUser.id,
+        uid: finalUser.uid || finalUser.id,
+        email: finalUser.email || '',
+        schoolId: finalUser.schoolId || '',
+        studentId: finalUser.studentId || (finalUser.userType === 'SCHOOL_STUDENT' ? finalUser.id : ''),
+      });
       triggerAuthHaptic('success');
       setShowQuickLoginModal(false);
       setShowPasskeyDrawerInModal(false);

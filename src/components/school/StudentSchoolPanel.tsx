@@ -91,7 +91,6 @@ import {
   doesRoomMatchStudentClass,
   type GroupStudyRoom,
 } from "../../services/groupStudyService";
-import { FULL_SYLLABUS } from "../../syllabus_data";
 import {
   loadDailyTeachingLogs,
   SYLLABUS_LOG_EVENT,
@@ -196,8 +195,9 @@ import { ParentTrustDashboardCard } from "./ParentTrustDashboardCard";
 const StudentGrowthAndPortfolioView = lazyWithRetry(() => import("./StudentGrowthAndPortfolioView").then(m => ({ default: m.StudentGrowthAndPortfolioView })), "Growth & Portfolio");
 const StudentHealthAndSafetyView = lazyWithRetry(() => import("./StudentHealthAndSafetyView").then(m => ({ default: m.StudentHealthAndSafetyView })), "Health & Safety");
 import { playBusArrivalAlarmChime, checkAndTriggerBusProximity } from "../../utils/busProximityAlarm";
-import { rtdb } from "../../firebase";
+import { auth, rtdb } from "../../firebase";
 import { ref as dbRef, onValue } from "firebase/database";
+import { authFetch, hasValidAppSessionToken, setAppSessionToken } from "../../utils/authFetch";
 import { getDynamicAcademicSessionLabel } from "../../utils/safeBrowserActions";
 import {
   fetchSchoolRazorpayConfig,
@@ -1634,17 +1634,33 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   const isBoardClass = cleanClassNum === "10" || cleanClassNum === "12";
   const classDisplayTitle = formatClassLabel(studentClassLabel) || `Class ${cleanClassNum}`;
 
+  const [loadedFullSyllabus, setLoadedFullSyllabus] = useState<Record<string, string[]> | null>(null);
+  useEffect(() => {
+    let mounted = true;
+    const timer = window.setTimeout(() => {
+      void import("../../syllabus_data")
+        .then((m) => {
+          if (mounted && m?.FULL_SYLLABUS) setLoadedFullSyllabus(m.FULL_SYLLABUS);
+        })
+        .catch(() => {});
+    }, 350);
+    return () => {
+      mounted = false;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
   const classSyllabusSubjects = useMemo(() => {
     const subjectsMap: Record<string, string[]> = {};
-    if (typeof FULL_SYLLABUS === "object" && FULL_SYLLABUS !== null) {
-      Object.keys(FULL_SYLLABUS).forEach((k) => {
+    if (loadedFullSyllabus && typeof loadedFullSyllabus === "object") {
+      Object.keys(loadedFullSyllabus).forEach((k) => {
         const parts = k.split("-");
         if (parts.length >= 3) {
           const cls = parts[1];
           const subj = parts.slice(2).join(" ");
           if (cls === cleanClassNum) {
-            if (!subjectsMap[subj] || subjectsMap[subj].length < (FULL_SYLLABUS[k]?.length || 0)) {
-              subjectsMap[subj] = FULL_SYLLABUS[k];
+            if (!subjectsMap[subj] || subjectsMap[subj].length < (loadedFullSyllabus[k]?.length || 0)) {
+              subjectsMap[subj] = loadedFullSyllabus[k];
             }
           }
         }
@@ -3217,6 +3233,38 @@ export const StudentSchoolPanel: React.FC<Props> = ({
           detail: { studentId: activeStudent.id, schoolId, classId: activeStudent.classId, className: resolvedClassName },
         })
       );
+    } catch {}
+
+    // Refresh server portal session claims for linked children (throttled per student/school signature)
+    try {
+      const fbUser = auth?.currentUser;
+      if (fbUser && !fbUser.isAnonymous && allStudentIds.length > 0) {
+        const claimSig = `nst_portal_claim_sig_${fbUser.uid}_${schoolId}_${allStudentIds.join("_")}`;
+        if (!sessionStorage.getItem(claimSig) || !hasValidAppSessionToken()) {
+          sessionStorage.setItem(claimSig, "1");
+          void authFetch(
+            "/api/auth/portal-session",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                mode: "claim_refresh",
+                schoolId,
+                studentIds: allStudentIds,
+              }),
+            },
+            { allowAnonymous: false }
+          )
+            .then((r) => (r.ok ? r.json().catch(() => null) : null))
+            .then((d) => {
+              if (d?.ok && d?.appSessionToken) {
+                setAppSessionToken(String(d.appSessionToken));
+                window.dispatchEvent(new CustomEvent("nst_school_identity_updated"));
+              }
+            })
+            .catch(() => {});
+        }
+      }
     } catch {}
 
     // Always sync native Android bridge + any existing FCM token aliases for ALL linked children, even if Web Notification.permission isn't granted (APK WebView / custom browser)

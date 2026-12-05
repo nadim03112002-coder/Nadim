@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -6,6 +6,7 @@ import {
   Bookmark,
   BookmarkCheck,
   BookOpen,
+  Building2,
   Calculator,
   Check,
   CheckCircle2,
@@ -21,6 +22,8 @@ import {
   Grid3X3,
   Layers,
   Loader2,
+  Megaphone,
+  Phone,
   Play,
   RotateCcw,
   Share2,
@@ -32,6 +35,17 @@ import {
 import { toast } from "sonner";
 import type { School } from "../../school-types";
 import { getAppLang, setAppLang } from "../../utils/appLang";
+import campusHeroImg from "../../assets/images/school_campus_hero_1794756374517.jpg";
+import smartLabImg from "../../assets/images/smart_classroom_lab_1794756374079.jpg";
+import sportsArenaImg from "../../assets/images/school_sports_arena_1794756373791.jpg";
+import { resolveTelegramUrl } from "../../services/telegramStorageService";
+import { getSavedSchoolLogo, isAppLogo } from "../../utils/schoolLogoUtils";
+import {
+  buildDefaultSchoolTickerItems,
+  parseCustomTickerItems,
+} from "../../utils/schoolTickerUtils";
+import { resolveWebsiteAdmissionSessionLabel } from "../../utils/safeBrowserActions";
+import { isAdmissionOfferActive } from "../../utils/admissionOfferUtils";
 import {
   BOARD_CATEGORIES,
   BOARD_LESSONS,
@@ -190,12 +204,231 @@ export const BoardPracticeModal: React.FC<Props> = ({
   const [finishDurationMs, setFinishDurationMs] = useState(0);
   const [copiedShare, setCopiedShare] = useState(false);
 
+  // Live School Branding, Auto-Slide Publicity Ticker & Campus Photo Carousel State
+  const tickerScrollRef = useRef<HTMLDivElement | null>(null);
+  const tickerPausedRef = useRef<boolean>(false);
+  const tickerResumeTimerRef = useRef<number | null>(null);
+  const campusStripRef = useRef<HTMLDivElement | null>(null);
+  const campusStripPausedRef = useRef<boolean>(false);
+  const campusResumeTimerRef = useRef<number | null>(null);
+  const [schoolLogoLoaded, setSchoolLogoLoaded] = useState(false);
+  const [schoolLogoFailed, setSchoolLogoFailed] = useState(false);
+  const [cardMediaFailed, setCardMediaFailed] = useState<Record<string, boolean>>({});
+  const [cardMediaLoaded, setCardMediaLoaded] = useState<Record<string, boolean>>({});
+
   const isHi = practiceLang === "hi";
   const tr = (hi: string, en: string) => (isHi ? hi : en);
 
   const handleToggleLang = (nextLang: PracticeLang) => {
     setPracticeLang(nextLang);
     setAppLang(nextLang === "hi" ? "HI" : "EN");
+  };
+
+  const websiteCfg = school?.websiteConfig || {};
+  const activeSessionLabel = useMemo(
+    () => resolveWebsiteAdmissionSessionLabel({ school }),
+    [school]
+  );
+  const admissionsOpen = websiteCfg.admissionsOpen ?? true;
+  const offerCfg = websiteCfg.admissionOffer;
+  const offerActive = isAdmissionOfferActive(offerCfg);
+  const offerDiscountPct = offerActive
+    ? Math.max(0, Math.min(90, Math.round(Number(offerCfg?.discountPercent || 0))))
+    : 0;
+  const schoolPrimaryPhone = String(websiteCfg.whatsappNumber || school?.phone || "").trim();
+
+  const resolvedSchoolLogo = useMemo(() => {
+    const saved = getSavedSchoolLogo(school?.logoUrl, school?.id);
+    if (!saved || isAppLogo(saved)) return "";
+    return resolveTelegramUrl(saved);
+  }, [school?.logoUrl, school?.id]);
+
+  useEffect(() => {
+    setSchoolLogoLoaded(false);
+    setSchoolLogoFailed(false);
+  }, [resolvedSchoolLogo]);
+
+  const tickerEnabled = websiteCfg.topTickerEnabled ?? true;
+  const tickerItems = useMemo(() => {
+    const custom = parseCustomTickerItems(websiteCfg.topTickerText);
+    const base =
+      custom.length > 0
+        ? custom
+        : buildDefaultSchoolTickerItems({
+            school,
+            sessionLabel: activeSessionLabel,
+            admissionsOpen,
+            highlights: websiteCfg.highlights,
+          });
+    if (offerActive && offerDiscountPct > 0) {
+      const offerMsg = `${offerCfg?.badgeText || "Special Admission Offer"}: ${offerDiscountPct}% OFF · Session ${activeSessionLabel}`;
+      return [offerMsg, ...base];
+    }
+    return base;
+  }, [
+    websiteCfg.topTickerText,
+    websiteCfg.highlights,
+    school,
+    activeSessionLabel,
+    admissionsOpen,
+    offerActive,
+    offerDiscountPct,
+    offerCfg?.badgeText,
+  ]);
+
+  const promoCampusSlides = useMemo(() => {
+    const customFacilities = Array.isArray(websiteCfg.campusFacilities)
+      ? websiteCfg.campusFacilities
+      : [];
+    if (customFacilities.length > 0) {
+      return customFacilities.map((f, idx) => {
+        const fallbackImg =
+          f.defaultSlot === "stem"
+            ? smartLabImg
+            : f.defaultSlot === "sports"
+            ? sportsArenaImg
+            : campusHeroImg;
+        const raw = typeof f.imageUrl === "string" ? f.imageUrl.trim() : "";
+        const usable = Boolean(
+          raw && !raw.startsWith("fbmedia://") && !raw.startsWith("rtdbmedia://")
+        );
+        return {
+          id: f.id || `slide_${idx}`,
+          title: f.title || `Campus Photo ${idx + 1}`,
+          img: usable ? resolveTelegramUrl(raw) : fallbackImg,
+          fallbackImg,
+        };
+      });
+    }
+    const offerImgs = Array.isArray(offerCfg?.images)
+      ? offerCfg!.images.filter((im) => Boolean(im?.url?.trim()))
+      : [];
+    if (offerImgs.length > 0) {
+      return offerImgs.map((im, idx) => ({
+        id: im.id || `offer_slide_${idx}`,
+        title: im.caption || offerCfg?.title || school?.name || "Campus Highlights",
+        img: resolveTelegramUrl(im.url.trim()),
+        fallbackImg: campusHeroImg,
+      }));
+    }
+    const rawHero = typeof websiteCfg.heroBannerUrl === "string" ? websiteCfg.heroBannerUrl.trim() : "";
+    const usableHero = Boolean(
+      rawHero && !rawHero.startsWith("fbmedia://") && !rawHero.startsWith("rtdbmedia://")
+    );
+    return [
+      {
+        id: "fac_academic",
+        title: tr("सुरक्षित शैक्षणिक परिसर", "Safe Academic Block"),
+        img: usableHero ? resolveTelegramUrl(rawHero) : campusHeroImg,
+        fallbackImg: campusHeroImg,
+      },
+      {
+        id: "fac_stem",
+        title: tr("स्मार्ट क्लासरूम व लैब", "Smart Classrooms & STEM Labs"),
+        img: smartLabImg,
+        fallbackImg: smartLabImg,
+      },
+      {
+        id: "fac_sports",
+        title: tr("खेल व एथलेटिक्स मैदान", "Sports & Athletics Arena"),
+        img: sportsArenaImg,
+        fallbackImg: sportsArenaImg,
+      },
+    ];
+  }, [websiteCfg.campusFacilities, websiteCfg.heroBannerUrl, offerCfg, school?.name, isHi]);
+
+  useEffect(() => {
+    if (!isOpen || !tickerEnabled || tickerItems.length === 0) return;
+    const el = tickerScrollRef.current;
+    if (!el) return;
+    const speedPx =
+      websiteCfg.topTickerSpeed === "fast"
+        ? 60
+        : websiteCfg.topTickerSpeed === "normal"
+        ? 40
+        : 24;
+    let rafId = 0;
+    let lastTime = performance.now();
+    let accum = el.scrollLeft;
+
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      lastTime = now;
+      if (!tickerPausedRef.current && el) {
+        const halfWidth = el.scrollWidth / 2;
+        if (halfWidth > el.clientWidth) {
+          if (Math.abs(el.scrollLeft - accum) > 2) {
+            accum = el.scrollLeft;
+          }
+          accum += speedPx * dt;
+          if (accum >= halfWidth) accum -= halfWidth;
+          el.scrollLeft = accum;
+        }
+      }
+      rafId = window.requestAnimationFrame(step);
+    };
+    rafId = window.requestAnimationFrame(step);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (tickerResumeTimerRef.current) window.clearTimeout(tickerResumeTimerRef.current);
+    };
+  }, [isOpen, tickerEnabled, tickerItems, websiteCfg.topTickerSpeed]);
+
+  useEffect(() => {
+    if (!isOpen || stage !== "result" || hideSchoolPromo || promoCampusSlides.length === 0) return;
+    const el = campusStripRef.current;
+    if (!el) return;
+    let rafId = 0;
+    let lastTime = performance.now();
+    let accum = el.scrollLeft;
+
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      lastTime = now;
+      if (!campusStripPausedRef.current && el) {
+        const halfWidth = el.scrollWidth / 2;
+        if (halfWidth > el.clientWidth) {
+          if (Math.abs(el.scrollLeft - accum) > 2) {
+            accum = el.scrollLeft;
+          }
+          accum += 20 * dt;
+          if (accum >= halfWidth) accum -= halfWidth;
+          el.scrollLeft = accum;
+        }
+      }
+      rafId = window.requestAnimationFrame(step);
+    };
+    rafId = window.requestAnimationFrame(step);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (campusResumeTimerRef.current) window.clearTimeout(campusResumeTimerRef.current);
+    };
+  }, [isOpen, stage, hideSchoolPromo, promoCampusSlides]);
+
+  const pauseTopTicker = (resumeAfterMs?: number) => {
+    tickerPausedRef.current = true;
+    if (tickerResumeTimerRef.current) {
+      window.clearTimeout(tickerResumeTimerRef.current);
+      tickerResumeTimerRef.current = null;
+    }
+    if (typeof resumeAfterMs === "number") {
+      tickerResumeTimerRef.current = window.setTimeout(() => {
+        tickerPausedRef.current = false;
+      }, resumeAfterMs);
+    }
+  };
+
+  const pauseCampusStrip = (resumeAfterMs?: number) => {
+    campusStripPausedRef.current = true;
+    if (campusResumeTimerRef.current) {
+      window.clearTimeout(campusResumeTimerRef.current);
+      campusResumeTimerRef.current = null;
+    }
+    if (typeof resumeAfterMs === "number") {
+      campusResumeTimerRef.current = window.setTimeout(() => {
+        campusStripPausedRef.current = false;
+      }, resumeAfterMs);
+    }
   };
 
   useEffect(() => {
@@ -609,9 +842,87 @@ export const BoardPracticeModal: React.FC<Props> = ({
       aria-label={tr("कक्षा 9 व 10 बोर्ड 100-MCQ अभ्यास", "Class 9 & 10 Board 100-MCQ Lab")}
     >
       <div className="w-full sm:max-w-4xl bg-white dark:bg-[#0B111E] sm:rounded-2xl border-0 sm:border border-slate-200/90 dark:border-slate-800 shadow-2xl flex flex-col max-h-[100dvh] sm:max-h-[92vh] overflow-hidden">
+        {/* ── SLIM AUTO-SLIDE SCHOOL BAR AT THE VERY TOP (VISIBLE ACROSS SETUP, QUESTION-SOLVING & RESULT) ── */}
+        {tickerEnabled && tickerItems.length > 0 && (
+          <div className="shrink-0 bg-[#0B1324] text-slate-200 border-b border-slate-800/90 flex items-center gap-2 px-2.5 sm:px-4 h-8 text-[11px]">
+            <span className="inline-flex items-center gap-1 text-amber-400 font-semibold whitespace-nowrap shrink-0 pr-2 border-r border-white/10">
+              <Megaphone className="w-3 h-3 shrink-0" />
+              <span className="hidden sm:inline max-w-[140px] truncate">{school.name}</span>
+              <span className="sm:hidden">{tr("अपडेट्स", "Updates")}</span>
+            </span>
+
+            <div
+              ref={tickerScrollRef}
+              onMouseEnter={() => pauseTopTicker()}
+              onMouseLeave={() => pauseTopTicker(400)}
+              onTouchStart={() => pauseTopTicker()}
+              onTouchEnd={() => pauseTopTicker(1400)}
+              onPointerDown={() => pauseTopTicker()}
+              onPointerUp={() => pauseTopTicker(1400)}
+              style={{
+                maskImage:
+                  "linear-gradient(to right, transparent 0%, black 14px, black calc(100% - 14px), transparent 100%)",
+                WebkitMaskImage:
+                  "linear-gradient(to right, transparent 0%, black 14px, black calc(100% - 14px), transparent 100%)",
+              }}
+              className="flex-1 min-w-0 overflow-x-auto no-scrollbar touch-pan-x select-none cursor-grab active:cursor-grabbing py-1"
+            >
+              <div className="inline-flex items-center whitespace-nowrap w-max">
+                {[0, 1].map((dupIdx) => (
+                  <div key={dupIdx} className="inline-flex items-center gap-3.5 pr-6">
+                    {tickerItems.map((itemText, idx) => {
+                      const lower = itemText.toLowerCase();
+                      const isPhoneItem = Boolean(
+                        schoolPrimaryPhone && itemText.includes(schoolPrimaryPhone)
+                      );
+                      const isAdmissionItem =
+                        !isPhoneItem &&
+                        !hideSchoolPromo &&
+                        admissionsOpen &&
+                        Boolean(onOpenAdmission) &&
+                        (lower.includes("admission") ||
+                          lower.includes("apply") ||
+                          lower.includes("off"));
+                      return (
+                        <React.Fragment key={`${dupIdx}-${idx}`}>
+                          {isPhoneItem ? (
+                            <a
+                              href={`tel:${schoolPrimaryPhone}`}
+                              className="inline-flex items-center gap-1 text-emerald-300 hover:text-emerald-200 font-semibold whitespace-nowrap tabular-nums"
+                            >
+                              <Phone className="w-3 h-3 text-amber-400 shrink-0" />
+                              <span>{itemText}</span>
+                            </a>
+                          ) : isAdmissionItem ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onClose();
+                                onOpenAdmission?.();
+                              }}
+                              className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 font-semibold whitespace-nowrap cursor-pointer"
+                            >
+                              <span>{itemText}</span>
+                            </button>
+                          ) : (
+                            <span className="text-slate-200/95 font-medium whitespace-nowrap">
+                              {itemText}
+                            </span>
+                          )}
+                          <span aria-hidden="true" className="text-amber-400/70">•</span>
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* ── MODAL HEADER ─────────────────────────────────────────────────── */}
-        <header className="shrink-0 px-4 sm:px-6 h-15 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-3 bg-white dark:bg-[#0B111E]">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="shrink-0 px-3.5 sm:px-6 h-15 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2.5 bg-white dark:bg-[#0B111E]">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             {stage !== "setup" ? (
               <button
                 type="button"
@@ -627,7 +938,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
               </div>
             )}
 
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h2 className="text-sm sm:text-[15px] font-bold tracking-tight text-slate-950 dark:text-white truncate leading-tight">
                 {stage === "setup"
                   ? tr("बोर्ड 100-MCQ अभ्यास", "Board 100-MCQ Lab")
@@ -649,33 +960,33 @@ export const BoardPracticeModal: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {/* Compact Medium Switcher */}
+            {/* Compact Board / Medium Switcher (BSEB हिन्दी | CBSE EN) */}
             <div
               className="inline-flex items-center bg-slate-100 dark:bg-slate-800/90 p-0.5 rounded-lg border border-slate-200/70 dark:border-slate-700/70"
               role="group"
-              aria-label="Practice language"
+              aria-label="Board & language medium"
             >
               <button
                 type="button"
                 onClick={() => handleToggleLang("hi")}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                className={`px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   isHi
                     ? "bg-white dark:bg-slate-950 text-slate-950 dark:text-white shadow-xs"
                     : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
                 }`}
               >
-                हिन्दी
+                BSEB हिन्दी
               </button>
               <button
                 type="button"
                 onClick={() => handleToggleLang("en")}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                className={`px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
                   !isHi
                     ? "bg-white dark:bg-slate-950 text-slate-950 dark:text-white shadow-xs"
                     : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
                 }`}
               >
-                EN
+                CBSE EN
               </button>
             </div>
 
@@ -1622,14 +1933,30 @@ export const BoardPracticeModal: React.FC<Props> = ({
               )}
             </section>
 
-            {/* Flagship Institutional Admission Card (Nursery to Class 9) */}
+            {/* Upgraded Compact School Branding & Auto-Sliding Campus Card */}
             {!hideSchoolPromo && (
-              <section className="rounded-2xl overflow-hidden border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0F172A] shadow-sm">
-                {/* Executive Obsidian & Gold Crest Header Band */}
-                <div className="px-4 sm:px-5 py-3 bg-[#0F172A] dark:bg-[#090F1E] border-b border-amber-400/20 flex items-center justify-between gap-3">
+              <section className="rounded-xl overflow-hidden border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0F172A] shadow-sm">
+                {/* Compact Header Band with Real School Logo + Live Session / Offer */}
+                <div className="px-3.5 sm:px-4 py-2.5 bg-[#0F172A] dark:bg-[#090F1E] border-b border-amber-400/20 flex items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-lg bg-amber-400/15 border border-amber-400/35 text-amber-300 font-bold text-xs flex items-center justify-center shrink-0">
-                      {(school.name || "LM").slice(0, 2).toUpperCase()}
+                    <div className="w-9 h-9 rounded-lg bg-white/10 border border-amber-400/35 text-amber-300 font-bold text-xs flex items-center justify-center shrink-0 overflow-hidden">
+                      {resolvedSchoolLogo && !schoolLogoFailed ? (
+                        <img
+                          src={resolvedSchoolLogo}
+                          alt={school.name}
+                          referrerPolicy="no-referrer"
+                          onLoad={(e) => {
+                            if (e.currentTarget.naturalWidth > 0) setSchoolLogoLoaded(true);
+                            else setSchoolLogoFailed(true);
+                          }}
+                          onError={() => setSchoolLogoFailed(true)}
+                          className={`w-full h-full object-contain p-0.5 bg-white transition-opacity ${
+                            schoolLogoLoaded ? "opacity-100" : "opacity-0"
+                          }`}
+                        />
+                      ) : (
+                        <span>{(school.name || "LM").slice(0, 2).toUpperCase()}</span>
+                      )}
                     </div>
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-white truncate tracking-tight">
@@ -1642,64 +1969,123 @@ export const BoardPracticeModal: React.FC<Props> = ({
                       )}
                     </div>
                   </div>
-                  <span className="text-[11px] font-semibold text-amber-300 whitespace-nowrap shrink-0">
-                    {tr("नामांकन प्रारंभ", "Admissions Open")}
+                  <span
+                    className={`text-[10px] sm:text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                      offerActive && offerDiscountPct > 0
+                        ? "text-emerald-300"
+                        : "text-amber-300"
+                    }`}
+                  >
+                    {offerActive && offerDiscountPct > 0
+                      ? `${offerDiscountPct}% OFF · ${activeSessionLabel}`
+                      : tr(`सत्र ${activeSessionLabel} प्रवेश`, `Session ${activeSessionLabel}`)}
                   </span>
                 </div>
 
-                {/* Editorial Body */}
-                <div className="p-4 sm:p-5 space-y-4">
-                  <div className="space-y-1.5">
-                    <h4
-                      className="text-base sm:text-lg font-bold text-slate-950 dark:text-white leading-snug tracking-tight"
-                      style={{
-                        fontFamily: isHi ? undefined : "'Playfair Display', Georgia, serif",
-                        textWrap: "balance",
-                      }}
-                    >
-                      {tr(
-                        "नर्सरी से कक्षा 9 तक नामांकन प्रारंभ",
-                        "Admissions Open · Nursery to Class 9"
-                      )}
+                {/* Compact Auto-Sliding Campus Photos Strip */}
+                {promoCampusSlides.length > 0 && (
+                  <div
+                    ref={campusStripRef}
+                    onMouseEnter={() => pauseCampusStrip()}
+                    onMouseLeave={() => pauseCampusStrip(400)}
+                    onTouchStart={() => pauseCampusStrip()}
+                    onTouchEnd={() => pauseCampusStrip(1400)}
+                    onPointerDown={() => pauseCampusStrip()}
+                    onPointerUp={() => pauseCampusStrip(1400)}
+                    className="overflow-x-auto no-scrollbar touch-pan-x select-none cursor-grab active:cursor-grabbing bg-slate-950/95 px-3 py-2.5 border-b border-slate-200/80 dark:border-slate-800"
+                  >
+                    <div className="inline-flex items-center w-max">
+                      {[0, 1].map((dupIdx) => (
+                        <div key={dupIdx} className="inline-flex items-center gap-2.5 pr-2.5">
+                          {promoCampusSlides.map((slide, sIdx) => {
+                            const pKey = `${slide.id}_${sIdx}`;
+                            const primaryFailed = Boolean(cardMediaFailed[`p_${pKey}`]);
+                            const fallbackFailed = Boolean(cardMediaFailed[`f_${pKey}`]);
+                            const activeSrc = primaryFailed ? slide.fallbackImg : slide.img;
+                            const isLoaded = Boolean(cardMediaLoaded[`${pKey}_${activeSrc}`]);
+
+                            return (
+                              <div
+                                key={`${dupIdx}-${pKey}`}
+                                className="w-36 sm:w-44 h-20 sm:h-24 rounded-lg overflow-hidden bg-slate-900 border border-white/10 relative shrink-0"
+                              >
+                                {(!isLoaded || fallbackFailed) && (
+                                  <div className="absolute inset-0 flex flex-col items-center justify-center p-2 text-center bg-gradient-to-br from-[#0F172A] to-[#1E293B]">
+                                    <Building2 className="w-4 h-4 text-amber-300/80 mb-1" />
+                                    <p className="text-[10px] font-semibold text-white/80 line-clamp-1">
+                                      {slide.title}
+                                    </p>
+                                  </div>
+                                )}
+                                {!fallbackFailed && (
+                                  <img
+                                    src={activeSrc}
+                                    alt={slide.title}
+                                    referrerPolicy="no-referrer"
+                                    onLoad={(e) => {
+                                      if (e.currentTarget.naturalWidth > 0) {
+                                        setCardMediaLoaded((prev) =>
+                                          prev[`${pKey}_${activeSrc}`]
+                                            ? prev
+                                            : { ...prev, [`${pKey}_${activeSrc}`]: true }
+                                        );
+                                      } else if (!primaryFailed && activeSrc !== slide.fallbackImg) {
+                                        setCardMediaFailed((prev) => ({ ...prev, [`p_${pKey}`]: true }));
+                                      } else {
+                                        setCardMediaFailed((prev) => ({ ...prev, [`f_${pKey}`]: true }));
+                                      }
+                                    }}
+                                    onError={() => {
+                                      if (!primaryFailed && activeSrc !== slide.fallbackImg) {
+                                        setCardMediaFailed((prev) => ({ ...prev, [`p_${pKey}`]: true }));
+                                      } else {
+                                        setCardMediaFailed((prev) => ({ ...prev, [`f_${pKey}`]: true }));
+                                      }
+                                    }}
+                                    className={`w-full h-full object-cover transition-opacity duration-300 ${
+                                      isLoaded ? "opacity-100" : "opacity-0"
+                                    }`}
+                                  />
+                                )}
+                                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent px-2 py-1">
+                                  <p className="text-[10px] font-semibold text-white truncate">
+                                    {slide.title}
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Compact Info + Direct Actions */}
+                <div className="p-3.5 sm:p-4 space-y-3">
+                  <div>
+                    <h4 className="text-sm sm:text-base font-bold text-slate-950 dark:text-white leading-snug tracking-tight">
+                      {offerActive && offerDiscountPct > 0
+                        ? offerCfg?.title ||
+                          tr(
+                            `${school.name} — ${offerDiscountPct}% एडमिशन छूट`,
+                            `${school.name} — ${offerDiscountPct}% Admission Offer`
+                          )
+                        : tr(
+                            `सत्र ${activeSessionLabel} · नर्सरी से कक्षा 9 नामांकन प्रारंभ`,
+                            `Session ${activeSessionLabel} · Admissions Open`
+                          )}
                     </h4>
-                    <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                      {tr(
-                        "अपने परिवार व छोटे भाई-बहन के लिए पारदर्शी मासिक फीस विवरण, ऑनलाइन सीट बुकिंग और छात्रवृत्ति प्रवेश परीक्षा घर बैठे देखें।",
-                        "Transparent monthly fee structure, instant online seat booking, and scholarship entrance exam for Nursery through Class 9."
-                      )}
+                    <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 leading-relaxed mt-0.5 line-clamp-2">
+                      {websiteCfg.heroSubheadline ||
+                        tr(
+                          "पारदर्शी मासिक फीस, स्मार्ट क्लासरूम व ऑनलाइन एडमिशन की सुविधा।",
+                          "Transparent monthly fee ledger, smart classrooms & instant online admission."
+                        )}
                     </p>
                   </div>
 
-                  {/* 3-Column Quiet Feature Strip */}
-                  <div className="grid grid-cols-3 divide-x divide-slate-200/80 dark:divide-slate-800 border-y border-slate-200/80 dark:border-slate-800 py-2.5">
-                    <div className="pr-2.5">
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        {tr("कक्षाएँ", "Classes")}
-                      </p>
-                      <p className="text-xs font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">
-                        {tr("नर्सरी – 9", "Nursery – 9")}
-                      </p>
-                    </div>
-                    <div className="px-2.5">
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        {tr("प्रवेश प्रक्रिया", "Enrollment")}
-                      </p>
-                      <p className="text-xs font-bold text-slate-900 dark:text-white mt-0.5">
-                        {tr("ऑनलाइन सीट", "Online Seat")}
-                      </p>
-                    </div>
-                    <div className="pl-2.5">
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        {tr("छात्रवृत्ति", "Scholarship")}
-                      </p>
-                      <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
-                        {tr("प्रवेश परीक्षा", "Merit Test")}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Balanced Action Row */}
-                  <div className="flex items-center gap-2.5 pt-0.5">
+                  <div className="flex items-center gap-2">
                     {onViewFees && (
                       <button
                         type="button"
@@ -1707,10 +2093,19 @@ export const BoardPracticeModal: React.FC<Props> = ({
                           onClose();
                           onViewFees();
                         }}
-                        className="flex-1 px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap"
+                        className="flex-1 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-[11px] sm:text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap"
                       >
-                        {tr("फीस व सीटें देखें", "Fees & Seats")}
+                        {tr("फीस व सीटें", "Fees & Seats")}
                       </button>
+                    )}
+                    {schoolPrimaryPhone && (
+                      <a
+                        href={`tel:${schoolPrimaryPhone}`}
+                        className="px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                      >
+                        <Phone className="w-3.5 h-3.5 shrink-0" />
+                        <span>{tr("कॉल", "Call")}</span>
+                      </a>
                     )}
                     {onOpenAdmission && (
                       <button
@@ -1719,7 +2114,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
                           onClose();
                           onOpenAdmission();
                         }}
-                        className="flex-1 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shadow-xs"
+                        className="flex-1 px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap shadow-xs"
                       >
                         <span>{tr("ऑनलाइन एडमिशन", "Apply Online")}</span>
                         <ArrowRight className="w-3.5 h-3.5 shrink-0" />

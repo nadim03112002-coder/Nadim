@@ -38,6 +38,15 @@ export function setAppSessionToken(token?: string | null): void {
     token: clean,
     expMs: decodeTokenExpMs(clean),
   };
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent("nst-auth-session-ready"));
+    } catch {}
+  }
+}
+
+export function hasValidAppSessionToken(): boolean {
+  return isTokenUsable(inMemoryAppSessionToken);
 }
 
 export function clearAuthSessionTokens(): void {
@@ -109,13 +118,23 @@ export async function getFirebaseIdToken(options?: {
       ]);
     }
     const currentUser = auth?.currentUser || null;
-    if (currentUser) {
+    const isAnonUser = Boolean(currentUser?.isAnonymous);
+
+    // 1. Always prefer a genuine non-anonymous Firebase ID token
+    if (currentUser && !isAnonUser) {
       const fbToken = await currentUser.getIdToken(forceRefresh).catch(() => null);
       if (fbToken) return fbToken;
     }
 
-    if (!forceRefresh && isTokenUsable(inMemoryAppSessionToken)) {
+    // 2. Prefer verified in-memory portal session token (nsts1.) over anonymous Firebase auth
+    if (isTokenUsable(inMemoryAppSessionToken) && (!forceRefresh || isAnonUser || !currentUser)) {
       return inMemoryAppSessionToken!.token;
+    }
+
+    // 3. Only use anonymous Firebase ID token when caller explicitly permits anonymous sessions
+    if (currentUser && isAnonUser && options?.allowAnonymous !== false) {
+      const fbToken = await currentUser.getIdToken(forceRefresh).catch(() => null);
+      if (fbToken) return fbToken;
     }
 
     if (options?.allowAnonymous) {
@@ -131,6 +150,9 @@ export async function getFirebaseIdToken(options?: {
 
     return null;
   } catch {
+    if (isTokenUsable(inMemoryAppSessionToken)) {
+      return inMemoryAppSessionToken!.token;
+    }
     if (options?.allowAnonymous) {
       return await fetchAnonymousUploadSessionToken(forceRefresh).catch(() => null);
     }

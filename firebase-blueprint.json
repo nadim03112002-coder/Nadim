@@ -148,6 +148,10 @@
       "schema": { "$ref": "#/entities/SchoolRecord" },
       "description": "School notices and announcements."
     },
+    "/schools/{schoolId}/sim_call_logs/{logId}": {
+      "schema": { "$ref": "#/entities/SchoolRecord" },
+      "description": "Matched school parent/enquiry SIM call logs synced from staff devices."
+    },
     "/app_feedback/{feedbackId}": {
       "schema": { "$ref": "#/entities/FeedbackEntry" },
       "description": "User submitted app feedback."

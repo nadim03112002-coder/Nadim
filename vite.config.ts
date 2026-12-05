@@ -183,6 +183,9 @@ export default defineConfig(async ({ command }) => {
         '@radix-ui/react-toggle',
         '@radix-ui/react-toggle-group',
         '@radix-ui/react-tooltip',
+        'dompurify',
+        'tesseract.js',
+        'workbox-window',
       ],
     },
     plugins,
@@ -262,7 +265,7 @@ export default defineConfig(async ({ command }) => {
         'react/jsx-runtime': path.resolve(__dirname, 'node_modules/react/jsx-runtime'),
         'react/jsx-dev-runtime': path.resolve(__dirname, 'node_modules/react/jsx-dev-runtime'),
       },
-      dedupe: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
+      dedupe: ['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'scheduler'],
     },
     server: {
       port: 3000,

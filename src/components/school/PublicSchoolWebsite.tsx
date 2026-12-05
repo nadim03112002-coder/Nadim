@@ -165,6 +165,10 @@ const BoardPracticeModal = lazyWithRetry(
   () => import("./BoardPracticeModal").then((m) => ({ default: m.BoardPracticeModal })),
   "Board Practice Modal"
 );
+const TeacherParticleRevealModal = lazyWithRetry(
+  () => import("./ParticleRevealStage").then((m) => ({ default: m.TeacherParticleRevealModal })),
+  "3D Faculty Showcase"
+);
 
 interface Props {
   school: School;
@@ -270,6 +274,11 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   const [activeMemoryPreview, setActiveMemoryPreview] = useState<any | null>(null);
   const [isEntranceTestOpen, setIsEntranceTestOpen] = useState(false);
   const [isBoardPracticeOpen, setIsBoardPracticeOpen] = useState(false);
+  const [teacherShowcaseState, setTeacherShowcaseState] = useState<{
+    isOpen: boolean;
+    teacherId: string | null;
+    autoPlayAll: boolean;
+  }>({ isOpen: false, teacherId: null, autoPlayAll: true });
   const [logoImgFailed, setLogoImgFailed] = useState(false);
   const [logoImgLoaded, setLogoImgLoaded] = useState(false);
   const [heroBannerFailed, setHeroBannerFailed] = useState(false);
@@ -920,6 +929,25 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
     const hidden = new Set(websiteCfg.hiddenTeacherIds || []);
     return teachersList.filter((t) => !hidden.has(t.id));
   }, [allowCustomWebsite, teachersList, websiteCfg.hiddenTeacherIds]);
+
+  const is3dFacultyShowcaseEnabled = allowCustomWebsite && websiteCfg.enable3dTeacherReveal !== false;
+
+  const openTeacher3dShowcase = (teacherId?: string | null, autoPlayAll = false) => {
+    if (!allowCustomWebsite) {
+      toast.info("✨ 3D Particle Faculty Showcase केवल Elite / Ultra Plan वाले स्कूलों की वेबसाइट पर उपलब्ध है।");
+      return;
+    }
+    if (websiteCfg.enable3dTeacherReveal === false) {
+      toast.info("School Website CMS से 3D Teacher Showcase चालू किया जा सकता है।");
+      return;
+    }
+    if (visibleTeachers.length === 0) return;
+    setTeacherShowcaseState({
+      isOpen: true,
+      teacherId: teacherId || null,
+      autoPlayAll,
+    });
+  };
 
   const filteredTableClasses = useMemo(() => {
     if (wingFilter === "ALL") return sortedClasses;
@@ -4373,19 +4401,50 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                     Dedicated educators guiding every classroom with consistency and care.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => navigateSection("campus")}
-                  className="text-xs font-bold text-indigo-600 dark:text-amber-400 hover:underline cursor-pointer"
-                >
-                  View All Faculty ({visibleTeachers.length}) →
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(is3dFacultyShowcaseEnabled || !allowCustomWebsite) && (
+                    <button
+                      type="button"
+                      onClick={() => openTeacher3dShowcase(null, true)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition ${
+                        is3dFacultyShowcaseEnabled
+                          ? "bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-500 hover:to-purple-500 text-white shadow-sm"
+                          : "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
+                      }`}
+                    >
+                      {is3dFacultyShowcaseEnabled ? (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                          <span>3D Faculty Showcase</span>
+                        </>
+                      ) : (
+                        <>
+                          <Crown className="w-3.5 h-3.5 text-amber-500" />
+                          <span>3D Showcase (Elite)</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => navigateSection("campus")}
+                    className="text-xs font-bold text-indigo-600 dark:text-amber-400 hover:underline cursor-pointer"
+                  >
+                    View All Faculty ({visibleTeachers.length}) →
+                  </button>
+                </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {visibleTeachers.slice(0, 8).map((t) => (
-                  <div
+                  <button
                     key={t.id}
-                    className="bg-white dark:bg-[#0B1324] border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-center gap-3.5"
+                    type="button"
+                    onClick={() => openTeacher3dShowcase(t.id, false)}
+                    className={`w-full text-left bg-white dark:bg-[#0B1324] border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-center gap-3.5 transition ${
+                      is3dFacultyShowcaseEnabled
+                        ? "hover:border-purple-400 dark:hover:border-purple-500 hover:shadow-md cursor-pointer group"
+                        : "cursor-pointer"
+                    }`}
                   >
                     <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-amber-400 font-bold flex items-center justify-center shrink-0 overflow-hidden">
                       {allowCustomWebsite && t.photoUrl && !failedMediaMap[`teacher_${t.id}`] ? (
@@ -4400,14 +4459,21 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                         t.name.slice(0, 2).toUpperCase()
                       )}
                     </div>
-                    <div className="min-w-0">
-                      <h4 className="text-sm font-bold text-slate-950 dark:text-white truncate">{t.name}</h4>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <h4 className="text-sm font-bold text-slate-950 dark:text-white truncate">{t.name}</h4>
+                        {is3dFacultyShowcaseEnabled && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 shrink-0 opacity-85 group-hover:opacity-100">
+                            ✨ 3D
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-indigo-600 dark:text-amber-400 font-medium truncate">
                         {t.designation || t.qualification || "Faculty"}
                       </p>
                       {t.experience && <p className="text-[11px] text-slate-500 truncate">{t.experience}</p>}
                     </div>
-                  </div>
+                  </button>
                 ))}
               </div>
             </section>
@@ -5025,12 +5091,37 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
 
           {/* Faculty Directory */}
           <section className="space-y-4">
-            <h3
-              className="text-2xl font-bold text-slate-950 dark:text-white"
-              style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
-            >
-              Experienced Faculty Directory
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3
+                className="text-2xl font-bold text-slate-950 dark:text-white"
+                style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
+              >
+                Experienced Faculty Directory
+              </h3>
+              {visibleTeachers.length > 0 && (is3dFacultyShowcaseEnabled || !allowCustomWebsite) && (
+                <button
+                  type="button"
+                  onClick={() => openTeacher3dShowcase(null, true)}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition ${
+                    is3dFacultyShowcaseEnabled
+                      ? "bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-500 hover:to-purple-500 text-white shadow-sm"
+                      : "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
+                  }`}
+                >
+                  {is3dFacultyShowcaseEnabled ? (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                      <span>Play All in 3D Showcase</span>
+                    </>
+                  ) : (
+                    <>
+                      <Crown className="w-3.5 h-3.5 text-amber-500" />
+                      <span>3D Showcase (Elite)</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
             {visibleTeachers.length === 0 ? (
               <div className="bg-white dark:bg-[#0B1324] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-xs text-slate-500">
                 Faculty profiles update automatically from the School Staff Directory.
@@ -5038,9 +5129,15 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {visibleTeachers.map((t) => (
-                  <div
+                  <button
                     key={t.id}
-                    className="bg-white dark:bg-[#0B1324] border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-start gap-3.5"
+                    type="button"
+                    onClick={() => openTeacher3dShowcase(t.id, false)}
+                    className={`w-full text-left bg-white dark:bg-[#0B1324] border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-start gap-3.5 transition ${
+                      is3dFacultyShowcaseEnabled
+                        ? "hover:border-purple-400 dark:hover:border-purple-500 hover:shadow-md cursor-pointer group"
+                        : "cursor-pointer"
+                    }`}
                   >
                     <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 text-indigo-600 dark:text-amber-400 font-bold flex items-center justify-center shrink-0 overflow-hidden">
                       {allowCustomWebsite && t.photoUrl && !failedMediaMap[`teacher_all_${t.id}`] ? (
@@ -5055,14 +5152,21 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                         t.name.slice(0, 2).toUpperCase()
                       )}
                     </div>
-                    <div className="min-w-0">
-                      <h4 className="text-sm font-bold text-slate-950 dark:text-white truncate">{t.name}</h4>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <h4 className="text-sm font-bold text-slate-950 dark:text-white truncate">{t.name}</h4>
+                        {is3dFacultyShowcaseEnabled && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 shrink-0 opacity-85 group-hover:opacity-100">
+                            ✨ 3D
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-indigo-600 dark:text-amber-400 font-medium">
                         {t.designation || t.qualification || "Subject Faculty"}
                       </p>
                       {t.experience && <p className="text-[11px] text-slate-500 mt-0.5">{t.experience}</p>}
                     </div>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
@@ -6635,6 +6739,25 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
               setIsBoardPracticeOpen(false);
               navigateSection("campus");
             }}
+          />
+        </Suspense>
+      )}
+
+      {teacherShowcaseState.isOpen && (
+        <Suspense fallback={null}>
+          <TeacherParticleRevealModal
+            isOpen={true}
+            onClose={() => setTeacherShowcaseState((s) => ({ ...s, isOpen: false }))}
+            schoolName={school?.name || "School Faculty"}
+            teachers={visibleTeachers.map((t) => ({
+              id: t.id,
+              name: t.name,
+              subtitle: t.designation || t.qualification || "Subject Faculty",
+              experience: t.experience,
+              photoUrl: t.photoUrl,
+            }))}
+            initialTeacherId={teacherShowcaseState.teacherId}
+            autoPlayAll={teacherShowcaseState.autoPlayAll}
           />
         </Suspense>
       )}

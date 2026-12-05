@@ -596,21 +596,6 @@ export const CallerIdSettingsCard: React.FC<Props> = ({
               <span>
                 {dirMeta.parentCount} Parent · {dirMeta.enquiryCount} Enquiry · {dirMeta.staffCount} Staff
               </span>
-              {schoolId && pendingSyncCount > 0 && (
-                <button
-                  type="button"
-                  disabled={syncingPending}
-                  onClick={handleSyncPendingNow}
-                  className="px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 inline-flex items-center gap-1 cursor-pointer hover:bg-amber-200 transition"
-                >
-                  {syncingPending ? (
-                    <RefreshCw className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <CloudUpload className="w-3 h-3" />
-                  )}
-                  <span>{pendingSyncCount} Pending</span>
-                </button>
-              )}
             </div>
           </div>
 

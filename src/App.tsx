@@ -21,7 +21,7 @@ import {
   syncSchoolAdminPinHashToNative,
   syncUninstallPinRequiredToNative,
 } from './utils/androidDeviceAdmin';
-import { authFetch, clearAuthSessionTokens, setAppSessionToken } from './utils/authFetch';
+import { authFetch, clearAuthSessionTokens, hasValidAppSessionToken, setAppSessionToken } from './utils/authFetch';
 import { PremiumLoadingState } from './components/school/PremiumLoadingState';
 import { AppLoadingScreen } from './components/AppLoadingScreen';
 import {
@@ -89,7 +89,6 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
         await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
       }
     }
-    console.error(`[lazyWithRetry] All attempts failed for ${moduleName}:`, lastError);
     const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
     if (isOnlineNow) {
       try {
@@ -98,8 +97,12 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
         if (Date.now() - lastReload > 8000) {
           sessionStorage.setItem(reloadKey, String(Date.now()));
           window.location.reload();
+          return new Promise<never>(() => {});
         }
       } catch {}
+    }
+    console.error(`[lazyWithRetry] All attempts failed for ${moduleName}:`, lastError);
+    if (isOnlineNow) {
       // Log non-fatal chunk load failure when online
       void logErrorToFirebase(
         lastError instanceof Error ? lastError : new Error(`Failed to dynamically load ${moduleName}`),
@@ -723,9 +726,18 @@ export function App() {
         () => import('./components/school/BoardPracticeModal'),
         () => import('./components/Auth'),
         () => import('./components/school/OnlineAdmissionManager'),
-        ...(user ? [() => import('./components/school/SchoolEcosystem')] : []),
+        ...(user
+          ? [
+              () => import('./components/school/SchoolEcosystem'),
+              () => import('./components/school/SchoolAdminPanel'),
+              () => import('./components/school/StudentSchoolPanel'),
+              () => import('./components/school/AccountantPanel'),
+              () => import('./components/school/FeeManager'),
+              () => import('./components/school/AttendanceManager'),
+            ]
+          : []),
       ],
-      2800
+      900
     );
     return cancelPreload;
   }, [Boolean(user)]);
@@ -918,7 +930,7 @@ export function App() {
   useEffect(() => {
     const authTimer = setTimeout(() => {
       ensureFirebaseAuthSession().catch(() => {});
-    }, 1200);
+    }, 150);
     try {
       if (!isDemoDataEnabled()) {
         const cleanedFlag = 'nst_real_school_demo_cleanup_v1';
@@ -1178,6 +1190,7 @@ export function App() {
   }, []);
 
   const [schoolIdentityRev, setSchoolIdentityRev] = useState(0);
+  const [firebaseAuthUid, setFirebaseAuthUid] = useState<string>(() => auth?.currentUser?.uid || '');
 
   useEffect(() => {
     const bumpIdentity = () => setSchoolIdentityRev((r) => r + 1);
@@ -1644,6 +1657,7 @@ export function App() {
   // Keep native Android APK Firebase Auth ID token fresh so VoiceGuardService & FCM sync pass RTDB auth rules
   useEffect(() => {
     const unsubToken = onIdTokenChanged(auth, async (fbUser) => {
+      setFirebaseAuthUid(fbUser?.uid || '');
       if (!fbUser) return;
       try {
         const idToken = await fbUser.getIdToken();
@@ -1656,14 +1670,98 @@ export function App() {
     return () => unsubToken();
   }, []);
 
+  // Refresh in-memory appSessionToken + verified student/staff claims on Web/PWA/APK reload
+  useEffect(() => {
+    if (!user?.id && !user?.uid) return;
+    let cancelled = false;
+    const refreshPortalClaims = async () => {
+      try {
+        const fbUser = auth?.currentUser;
+        if (!fbUser || fbUser.isAnonymous) return;
+        if (hasValidAppSessionToken()) return;
+
+        let studentIds: string[] = [];
+        try {
+          const linkedRaw = localStorage.getItem('nst_linked_students');
+          if (linkedRaw) {
+            const parsed = JSON.parse(linkedRaw);
+            if (Array.isArray(parsed)) {
+              studentIds = parsed.map((s: any) => String(s?.id || '').trim()).filter(Boolean);
+            }
+          }
+          if ((user as any)?.studentId && !studentIds.includes(String((user as any).studentId))) {
+            studentIds.unshift(String((user as any).studentId));
+          }
+        } catch {}
+
+        const res = await authFetch(
+          '/api/auth/portal-session',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              mode: 'claim_refresh',
+              schoolId: user.schoolId || urlSchoolParam || '',
+              studentIds,
+            }),
+          },
+          { allowAnonymous: false }
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => null);
+        if (data?.ok && data?.appSessionToken && !cancelled) {
+          setAppSessionToken(String(data.appSessionToken));
+          setSchoolIdentityRev((r) => r + 1);
+        }
+      } catch {}
+    };
+    void refreshPortalClaims();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, user?.uid, user?.schoolId, firebaseAuthUid]);
+
   // Clear-Data Auto-Reconnect + Native Tamper Alert Sync inside SCHOOL+ Android APK
   useEffect(() => {
     const deviceId = getNativePersistentDeviceId();
     if (!/^and_[a-f0-9]{32}$/.test(deviceId)) return;
 
     if (user && (user.id || user.uid)) {
-      void syncNativeDeviceSession(user);
-      return;
+      let cancelledRefresh = false;
+      const refreshAndBind = async () => {
+        const isSuper = String(user.role || '').toUpperCase() === 'SUPERADMIN';
+        if (!isSuper && (!auth?.currentUser || auth.currentUser.isAnonymous)) {
+          try {
+            const res = await fetch('/api/device-session/restore', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                deviceId,
+                schoolIdHint: user.schoolId || urlSchoolParam || '',
+                silentRefresh: true,
+              }),
+            });
+            if (res.ok && !cancelledRefresh) {
+              const data = await res.json().catch(() => null);
+              if (data?.ok) {
+                if (data.customToken) {
+                  await signInWithCustomToken(auth, String(data.customToken)).catch(() => {});
+                }
+                if (data.appSessionToken) {
+                  setAppSessionToken(String(data.appSessionToken));
+                }
+              }
+            }
+          } catch {}
+        }
+        if (!cancelledRefresh) {
+          void syncNativeDeviceSession(user);
+        }
+      };
+      void refreshAndBind();
+      return () => {
+        cancelledRefresh = true;
+      };
     }
 
     let cancelled = false;
@@ -1901,7 +1999,7 @@ export function App() {
       window.removeEventListener('android-push-navigate', onAndroidPushNavigate);
       window.removeEventListener('school-push-navigate', onBannerPushNavigate);
     };
-  }, [user?.uid, user?.id, schoolIdentityRev]);
+  }, [user?.uid, user?.id, firebaseAuthUid, schoolIdentityRev]);
 
   // Public QR Document Verification Route (Live check for TC, Marksheet & ID Card scans without requiring login)
   const isPublicDocVerify = (() => {

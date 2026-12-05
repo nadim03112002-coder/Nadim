@@ -781,7 +781,6 @@ export const NstaMessengerSuite: React.FC<Props> = ({
 
   // Message Tracking Refs for Auto-Voice Readout (prevent speaking historical cache/snapshot on open)
   const knownMsgIdsRef = useRef<Set<string>>(new Set());
-  const isInitialLoadRef = useRef<boolean>(true);
   const mountedAtMsRef = useRef<number>(Date.now());
   const hasHydratedVoiceBaselineRef = useRef<boolean>(false);
 
@@ -2252,7 +2251,6 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       isUserScrolledUpRef.current = false;
       setShowScrollBottomBtn(false);
       setVisibleMessageLimit(60);
-      isInitialLoadRef.current = true;
       if (typeof window !== "undefined") {
         requestAnimationFrame(() => scrollToBottom("auto", true));
       }
@@ -2273,7 +2271,6 @@ export const NstaMessengerSuite: React.FC<Props> = ({
     knownMsgIdsRef.current.clear();
     const t = window.setTimeout(() => {
       hasHydratedVoiceBaselineRef.current = true;
-      isInitialLoadRef.current = false;
     }, 2500);
     return () => window.clearTimeout(t);
   }, [school?.id, currentUserId, currentUserRole]);
@@ -2284,12 +2281,11 @@ export const NstaMessengerSuite: React.FC<Props> = ({
     if (allList.length === 0) return;
 
     // First populated emission (IndexedDB/Firestore cache) -> record all IDs silently without speaking!
-    if (!hasHydratedVoiceBaselineRef.current || isInitialLoadRef.current) {
+    if (!hasHydratedVoiceBaselineRef.current) {
       for (const m of allList) {
         if (m?.id) knownMsgIdsRef.current.add(m.id);
       }
       hasHydratedVoiceBaselineRef.current = true;
-      isInitialLoadRef.current = false;
       return;
     }
 

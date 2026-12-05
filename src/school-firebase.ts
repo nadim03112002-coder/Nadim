@@ -13707,17 +13707,21 @@ export const saveMatchedSimCallLogsBatch = async (
     return addedOrUpdated;
   }
 
-  for (const rec of cleanRecords.slice(0, 25)) {
-    if (db) {
-      try {
-        await withTimeout(setDoc(d(`schools/${schoolId}/sim_call_logs/${rec.id}`), rec, { merge: true }), 3000);
-      } catch {}
-    }
-    if (rtdb) {
-      try {
-        await withTimeout(set(ref(rtdb, `schools/${schoolId}/sim_call_logs/${rec.id}`), rec), 2500);
-      } catch {}
-    }
+  const batch = cleanRecords.slice(0, 25);
+  for (let i = 0; i < batch.length; i += 5) {
+    const slice = batch.slice(i, i + 5);
+    await Promise.allSettled(
+      slice.map(async (rec) => {
+        try {
+          await withTimeout(setDoc(d(`schools/${schoolId}/sim_call_logs/${rec.id}`), rec, { merge: true }), 4500);
+        } catch {}
+        if (rtdb) {
+          try {
+            await withTimeout(set(ref(rtdb, `schools/${schoolId}/sim_call_logs/${rec.id}`), rec), 2500);
+          } catch {}
+        }
+      })
+    );
   }
   return addedOrUpdated;
 };

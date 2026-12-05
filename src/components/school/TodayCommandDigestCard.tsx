@@ -255,10 +255,9 @@ export const TodayCommandDigestCard: React.FC<TodayCommandDigestCardProps> = ({
         ["Expected Tomorrow Promise Amount", `Rs. ${tomorrowPromiseAmount.toLocaleString("en-IN")}`],
       ]);
 
-      drawSection("4. Admissions & Sync Status", [
+      drawSection("4. Admissions Summary", [
         ["Active Open Enquiries", `${openInquiriesCount}`],
         ["New Enquiries Today", `${todayInquiriesCount}`],
-        ["Pending Offline Sync Items", `${pendingSyncCount}`],
       ]);
 
       doc.setFontSize(9);
@@ -293,31 +292,6 @@ export const TodayCommandDigestCard: React.FC<TodayCommandDigestCardProps> = ({
             </span>
             <span aria-hidden="true">·</span>
             <span>{todayLabel}</span>
-            <span aria-hidden="true">·</span>
-            {pendingSyncCount > 0 ? (
-              <button
-                type="button"
-                disabled={syncingPending || !isOnline}
-                onClick={onSyncPending}
-                className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 font-semibold cursor-pointer disabled:opacity-60"
-              >
-                {syncingPending ? (
-                  <RefreshCw className="w-3 h-3 animate-spin" />
-                ) : (
-                  <CloudUpload className="w-3 h-3" />
-                )}
-                <span className="tabular-nums">
-                  {pendingSyncCount} {t("सिंक लंबित", "Pending Sync")}
-                </span>
-              </button>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-emerald-400">
-                <CheckCircle2 className="w-3 h-3" />
-                <span>
-                  {isOnline ? t("क्लाउड सिंक", "Cloud Synced") : t("ऑफलाइन तैयार", "Offline Ready")}
-                </span>
-              </span>
-            )}
           </div>
 
           <h2 className="text-base sm:text-lg font-bold tracking-tight text-white">

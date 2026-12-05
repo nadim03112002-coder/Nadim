@@ -939,6 +939,7 @@ export interface SchoolWebsiteConfig {
   highlights?: SchoolWebsiteHighlight[];
   campusFacilities?: SchoolWebsiteFacilityItem[];
   hiddenTeacherIds?: string[];
+  enable3dTeacherReveal?: boolean;
   topTickerEnabled?: boolean;
   topTickerText?: string;
   topTickerSpeed?: "slow" | "normal" | "fast";

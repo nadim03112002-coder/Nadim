@@ -3282,7 +3282,7 @@ async function startServer() {
           resolveSchoolBranding({ origin, pathname: req.path, schoolQuery }),
         ]);
         const brandedHtml = injectSchoolBrandingIntoHtml(transformed, branding);
-        res.status(200).set({ "Content-Type": "text/html; charset=utf-8" }).end(brandedHtml);
+        res.status(200).set({ "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }).end(brandedHtml);
       } catch (e: any) {
         if (vite?.ssrFixStacktrace) vite.ssrFixStacktrace(e);
         next(e);
@@ -3304,7 +3304,7 @@ async function startServer() {
           resolveSchoolBranding({ origin, pathname: req.path, schoolQuery }),
         ]);
         const brandedHtml = injectSchoolBrandingIntoHtml(transformed, branding);
-        res.status(200).set({ "Content-Type": "text/html; charset=utf-8" }).end(brandedHtml);
+        res.status(200).set({ "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }).end(brandedHtml);
       } catch (e: any) {
         if (vite?.ssrFixStacktrace) vite.ssrFixStacktrace(e);
         next(e);

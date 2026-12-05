@@ -225,10 +225,7 @@ export const AttendanceManager: React.FC<Props> = ({ schoolId, classId, classNam
     setIsSyncingQueue(false);
 
     if (synced > 0) {
-      const alertSuffix = totalAlertsSent > 0 ? ` व ${totalAlertsSent} अभिभावकों को NSTA + Push अलर्ट भेजा गया` : "";
-      setOfflineAlertMsg(`☁️ बैकग्राउंड सिंक पूर्ण: ${synced} ऑफलाइन हाजिरी रिकॉर्ड्स क्लाउड पर सफलतापूर्वक सिंक हो गए${alertSuffix}!`);
-      speakNotification("अटेंडेंस सिंक पूर्ण", `${synced} हाजिरी रिकॉर्ड क्लाउड पर सिंक हो गए।`);
-      setTimeout(() => setOfflineAlertMsg(null), 5000);
+      // Background sync completed silently without interrupting UI
     }
   }, [QUEUE_KEY, className, getStoredQueue, schoolId]);
 
@@ -1112,34 +1109,9 @@ export const AttendanceManager: React.FC<Props> = ({ schoolId, classId, classNam
               </h2>
               <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                 <span className="font-medium">{students.length} Students</span>
-                <span className="text-slate-300 dark:text-slate-700">·</span>
-                {isOnline ? (
-                  <span className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">
-                    <Cloud className="w-3.5 h-3.5 shrink-0" />
-                    <span>Cloud Synced</span>
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400">
-                    <WifiOff className="w-3.5 h-3.5 shrink-0" />
-                    <span>Offline Cache</span>
-                  </span>
-                )}
               </div>
             </div>
           </div>
-
-          {offlineQueue.length > 0 && (
-            <button
-              type="button"
-              onClick={syncOfflineQueue}
-              disabled={isSyncingQueue}
-              className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800/60 font-semibold text-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
-              title="Sync pending offline attendance to cloud"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingQueue ? "animate-spin" : ""}`} />
-              <span>{isSyncingQueue ? "Syncing..." : `Sync ${offlineQueue.length} Pending`}</span>
-            </button>
-          )}
         </div>
 
         {/* Single-Row Responsive Segmented Navigation */}

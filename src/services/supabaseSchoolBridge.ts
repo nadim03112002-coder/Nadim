@@ -867,11 +867,15 @@ export async function sbBridgeSetDocDirect(
   let fsOk = false;
   let fsErr: any = null;
   if (db) {
-    try {
-      await withBridgeTimeout(fsSetDoc(fsDoc(db, p), payload, opts ? opts : {}), 3000);
-      fsOk = true;
-    } catch (err) {
-      fsErr = err;
+    if (sbOk || serverOk) {
+      void fsSetDoc(fsDoc(db, p), payload, opts ? opts : {}).catch(() => {});
+    } else {
+      try {
+        await withBridgeTimeout(fsSetDoc(fsDoc(db, p), payload, opts ? opts : {}), 3000);
+        fsOk = true;
+      } catch (err) {
+        fsErr = err;
+      }
     }
   }
 
