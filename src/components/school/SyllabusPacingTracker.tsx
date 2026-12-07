@@ -32,7 +32,11 @@ import {
   loadDailyTeachingLogs,
   computeLessonPacingStats,
   formatShortDisplayDate,
+  buildMergedLessonsForClassSubject,
+  canonicalSubjectKey,
 } from "../../utils/schoolSyllabusLogEngine";
+import { normalizeSchoolClassNumber } from "../../data/schoolDefaultCurriculum";
+import { DEFAULT_SUBJECTS_BY_CLASS } from "./ClassCurriculumNotesManager";
 import { PeriodTeachingLogModal } from "./PeriodTeachingLogModal";
 import { printElementInIframe } from "./AdmissionFormPrintModal";
 import { exportElementToPdf } from "../../utils/universalPdfExport";
@@ -115,15 +119,66 @@ export const SyllabusPacingTracker: React.FC<Props> = ({
     return () => window.removeEventListener(SYLLABUS_LOG_EVENT, handler);
   }, [school?.id]);
 
+  // Unified curriculum lessons: merge NCERT/SCERT defaults + School custom lessons for all classes & subjects
+  const unifiedLessons = useMemo(() => {
+    const out: SubjectLessonPlan[] = [];
+    const seenKeys = new Set<string>();
+    const schoolIdSafe = school?.id || "default";
+
+    const addForPair = (clsId: string, clsName: string, subjId: string | undefined, subjName: string) => {
+      const pairKey = `${normalizeSchoolClassNumber(clsName || clsId)}__${canonicalSubjectKey(subjName)}`;
+      if (!pairKey || seenKeys.has(pairKey)) return;
+      seenKeys.add(pairKey);
+      const merged = buildMergedLessonsForClassSubject({
+        schoolId: schoolIdSafe,
+        classId: clsId,
+        className: clsName,
+        subjectId: subjId,
+        subjectName: subjName,
+        savedLessons: lessons,
+        board: "cbse",
+      });
+      out.push(...merged);
+    };
+
+    // 1. All configured school subjects per class
+    (subjects || []).forEach((sub) => {
+      const matchedCls = (classes || []).find((c) => c.id === sub.classId);
+      addForPair(sub.classId, matchedCls?.name || sub.className || sub.classId, sub.id, sub.name);
+    });
+
+    // 2. All saved curriculum lessons (in case a custom subject was added via Notes Manager or Period Log)
+    (lessons || []).forEach((l) => {
+      addForPair(l.classId, l.className, l.subjectId, l.subjectName);
+    });
+
+    // 3. Default NCERT/SCERT subjects for each school class (so Pacing Tracker is never empty!)
+    (classes || []).forEach((cls) => {
+      const norm = normalizeSchoolClassNumber(cls.name);
+      const defaults = DEFAULT_SUBJECTS_BY_CLASS[norm] || [];
+      defaults.forEach((d) => {
+        addForPair(cls.id, cls.name, undefined, d.name);
+      });
+    });
+
+    return out;
+  }, [school?.id, classes, subjects, lessons]);
+
   const { lessonStats, subjectSummaries } = useMemo(
-    () => computeLessonPacingStats(lessons, logs),
-    [lessons, logs]
+    () => computeLessonPacingStats(unifiedLessons, logs),
+    [unifiedLessons, logs]
   );
 
   const filteredSubjectSummaries = useMemo(() => {
     if (filterClassId === "ALL") return subjectSummaries;
-    return subjectSummaries.filter((s) => s.classId === filterClassId);
-  }, [subjectSummaries, filterClassId]);
+    const targetCls = classes.find((c) => c.id === filterClassId);
+    return subjectSummaries.filter(
+      (s) =>
+        s.classId === filterClassId ||
+        (targetCls &&
+          normalizeSchoolClassNumber(s.className) === normalizeSchoolClassNumber(targetCls.name))
+    );
+  }, [subjectSummaries, filterClassId, classes]);
 
   useEffect(() => {
     if (filteredSubjectSummaries.length === 0) {
@@ -274,15 +329,6 @@ export const SyllabusPacingTracker: React.FC<Props> = ({
           >
             <Plus className="w-4 h-4" />
             <span>Log Teaching / Exercise</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleDownloadTrackerPdf}
-            disabled={downloadingPdf}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold transition cursor-pointer shadow"
-          >
-            {downloadingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-            <span>{downloadingPdf ? "Saving..." : "Download PDF"}</span>
           </button>
           <button
             type="button"

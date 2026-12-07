@@ -814,32 +814,6 @@ export const LibraryManager: React.FC<Props> = ({
               <>
                 <button
                   type="button"
-                  onClick={async () => {
-                    const el = document.getElementById("library-register-print-area") as HTMLElement | null;
-                    if (!el) return;
-                    const tid = toast.loading("रजिस्टर PDF बन रहा है...");
-                    try {
-                      await exportElementToPdf(el, {
-                        filename: `Library_Store_Register_${school?.name || "School"}`,
-                        format: "a4",
-                        orientation: "portrait",
-                        pageMode: "auto_slice",
-                        widthPx: 920,
-                        scale: 1.8,
-                      });
-                      toast.success("रजिस्टर PDF डाउनलोड हो गया!", { id: tid });
-                    } catch {
-                      toast.dismiss(tid);
-                      printElementInIframe(el, `Library_Store_Register_${school?.name || "School"}`, "", "portrait");
-                    }
-                  }}
-                  className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition shadow cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>PDF</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => {
                     const el = document.getElementById("library-register-print-area") as HTMLElement | null;
                     printElementInIframe(el, `Library_Store_Register_${school?.name || "School"}`, "", "portrait");

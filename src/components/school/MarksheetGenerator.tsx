@@ -4460,15 +4460,6 @@ export const MarksheetGenerator: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              onClick={() => handleDownloadPdf()}
-              disabled={downloadingPdf}
-              className="px-2.5 py-1 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-60 text-white rounded-lg text-[11px] font-extrabold flex items-center gap-1 shadow-sm shadow-emerald-500/20 active:scale-95 transition-transform cursor-pointer shrink-0"
-            >
-              {downloadingPdf ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
-              <span>{downloadingPdf ? "PDF..." : "Download PDF"}</span>
-            </button>
-            <button
-              type="button"
               onClick={() => handlePrint()}
               className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-[11px] font-extrabold flex items-center gap-1 shadow-sm active:scale-95 transition-transform cursor-pointer shrink-0"
             >

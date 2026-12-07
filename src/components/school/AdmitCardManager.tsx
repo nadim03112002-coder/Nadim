@@ -1592,15 +1592,6 @@ export const AdmitCardManager: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              onClick={handleDownloadPdf}
-              disabled={downloadingPdf}
-              className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg text-xs font-black flex items-center gap-1.5 shadow active:scale-95 transition-transform cursor-pointer"
-            >
-              {downloadingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-              <span>{downloadingPdf ? "Saving PDF..." : "Download PDF"}</span>
-            </button>
-            <button
-              type="button"
               onClick={handlePrint}
               className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-black flex items-center gap-1.5 shadow active:scale-95 transition-transform cursor-pointer"
             >

@@ -3,31 +3,49 @@ import {
   BOARD_CATEGORIES,
   BOARD_LESSONS,
   BOARD_SUBJECTS,
+  BSEB_LESSONS,
+  PRIMARY_CATEGORIES,
+  getAllLessonsForBoard,
+  getAllSubjectIdsForClass,
+  getCategoriesForClass,
   getLessonsForClassSubject,
   type BoardCategoryId,
   type BoardClassLevel,
+  type BoardEdition,
   type BoardLessonMeta,
+  type BoardMatchColumnData,
   type BoardMcqQuestion,
   type BoardSubjectId,
 } from "./types";
+import { getSubtopicMetaForLesson, type LessonSubtopicMeta } from "./subtopicsMeta";
+import { getCompetencyPackQuestions } from "./competencyPack";
 
 import { localizeBoardQuestion, type PracticeLang } from "./hindiLocalizer";
 
 export {
   BOARD_CATEGORIES,
+  PRIMARY_CATEGORIES,
   BOARD_LESSONS,
   BOARD_SUBJECTS,
+  BSEB_LESSONS,
+  getAllLessonsForBoard,
+  getAllSubjectIdsForClass,
+  getCategoriesForClass,
   getLessonsForClassSubject,
+  getSubtopicMetaForLesson,
   localizeBoardQuestion,
+  type LessonSubtopicMeta,
   type PracticeLang,
   type BoardCategoryId,
   type BoardClassLevel,
+  type BoardEdition,
   type BoardLessonMeta,
+  type BoardMatchColumnData,
   type BoardMcqQuestion,
   type BoardSubjectId,
 };
 
-export type PracticeTestCount = 100;
+export type PracticeTestCount = number;
 export type PracticeMode =
   | "lesson"
   | "subject_mix"
@@ -35,6 +53,67 @@ export type PracticeMode =
   | "mega_mix"
   | "revision";
 export type PracticeFeedbackStyle = "instant" | "exam";
+
+const SYNTHETIC_PADDING_ID_RE = /_(?:rev|ver|odd|dr|cmb)_\d+$/;
+
+/**
+ * Returns true for genuine curated/conceptual/numerical MCQs and false for
+ * synthetic reverse-recall / statement-matching padding added to reach 100.
+ */
+export function isGenuineBoardQuestion(q: BoardMcqQuestion): boolean {
+  return !SYNTHETIC_PADDING_ID_RE.test(String(q?.id || ""));
+}
+
+/**
+ * Resolves enriched subtopics + Hindi subtopics for any Class 1-10 lesson.
+ */
+export function getLessonSubtopics(lesson: BoardLessonMeta): LessonSubtopicMeta {
+  if (lesson.subtopics && lesson.subtopics.length > 0) {
+    return {
+      subtopics: lesson.subtopics,
+      hindiSubtopics: lesson.hindiSubtopics || lesson.subtopics,
+      notes: lesson.subtopics.map(
+        (s) => `${lesson.title} — ${s}: Core concepts, examples & key definitions.`
+      ),
+      hindiNotes: (lesson.hindiSubtopics || lesson.subtopics).map(
+        (s) => `${lesson.hindiTitle} — ${s}: मुख्य अवधारणाएँ, नियम एवं परीक्षा उपयोगी तथ्य।`
+      ),
+    };
+  }
+  return getSubtopicMetaForLesson(
+    lesson.id,
+    lesson.subjectId,
+    lesson.title,
+    lesson.hindiTitle
+  );
+}
+
+function attachSubtopicMetadata(
+  questions: BoardMcqQuestion[],
+  board: BoardEdition
+): BoardMcqQuestion[] {
+  const catalog = getAllLessonsForBoard(board);
+  const lessonMap = new Map<string, BoardLessonMeta>();
+  for (const l of catalog) lessonMap.set(l.id, l);
+
+  const counterByLesson = new Map<string, number>();
+
+  return questions.map((q) => {
+    if (q.subtopic && q.subtopicHi) return q;
+    const lesson = lessonMap.get(q.lessonId);
+    if (!lesson) return q;
+    const meta = getLessonSubtopics(lesson);
+    if (meta.subtopics.length === 0) return q;
+    const count = counterByLesson.get(q.lessonId) || 0;
+    counterByLesson.set(q.lessonId, count + 1);
+    const subIdx = count % meta.subtopics.length;
+    return {
+      ...q,
+      subtopic: q.subtopic || meta.subtopics[subIdx],
+      subtopicHi: q.subtopicHi || meta.hindiSubtopics[subIdx] || meta.subtopics[subIdx],
+    };
+  });
+}
 
 function shuffleArray<T>(items: T[], seedStr: string): T[] {
   const copy = [...items];
@@ -86,11 +165,60 @@ function sampleBalanced(
 }
 
 // ── LAZY SUBJECT LOADERS (ZERO INITIAL BUNDLE BLOAT) ────────────────────────
-export async function loadSubjectQuestions(
+async function loadBaseSecondaryQuestions(
   classLevel: BoardClassLevel,
   subjectId: BoardSubjectId,
-  lessonId?: string
+  lessonId: string | undefined,
+  board: BoardEdition
 ): Promise<BoardMcqQuestion[]> {
+  if (classLevel === 6 || classLevel === 7 || classLevel === 8) {
+    if (board === "bseb") {
+      const mod = await import("./middleBsebBank");
+      return mod.getMiddleBsebQuestions(classLevel, subjectId, lessonId);
+    }
+    const mod = await import("./middleCbseBank");
+    return mod.getMiddleCbseQuestions(classLevel, subjectId, lessonId);
+  }
+
+  if (board === "bseb") {
+    switch (subjectId) {
+      case "physics": {
+        const mod = await import("./bsebScience");
+        return mod.getBsebPhysicsQuestions(classLevel, lessonId);
+      }
+      case "chemistry": {
+        const mod = await import("./bsebScience");
+        return mod.getBsebChemistryQuestions(classLevel, lessonId);
+      }
+      case "biology": {
+        const mod = await import("./bsebScience");
+        return mod.getBsebBiologyQuestions(classLevel, lessonId);
+      }
+      case "history": {
+        const mod = await import("./bsebSocialHistoryGeo");
+        return mod.getBsebHistoryQuestions(classLevel, lessonId);
+      }
+      case "geography": {
+        const mod = await import("./bsebSocialHistoryGeo");
+        return mod.getBsebGeographyQuestions(classLevel, lessonId);
+      }
+      case "polity": {
+        const mod = await import("./bsebSocialPolityEco");
+        return mod.getBsebPolityQuestions(classLevel, lessonId);
+      }
+      case "economics": {
+        const mod = await import("./bsebSocialPolityEco");
+        return mod.getBsebEconomicsQuestions(classLevel, lessonId);
+      }
+      case "mathematics": {
+        const mod = await import("./bsebMath");
+        return mod.getBsebMathematicsQuestions(classLevel, lessonId);
+      }
+      default:
+        return [];
+    }
+  }
+
   switch (subjectId) {
     case "physics": {
       const mod = await import("./sciencePhysics");
@@ -124,7 +252,48 @@ export async function loadSubjectQuestions(
       const mod = await import("./mathematics");
       return mod.getMathematicsQuestions(classLevel, lessonId);
     }
+    default:
+      return [];
   }
+}
+
+export async function loadSubjectQuestions(
+  classLevel: BoardClassLevel,
+  subjectId: BoardSubjectId,
+  lessonId?: string,
+  board: BoardEdition = "cbse"
+): Promise<BoardMcqQuestion[]> {
+  if (classLevel <= 5) {
+    const mod = await import("./primaryBank");
+    const primary = mod.getPrimaryQuestions(classLevel, subjectId, lessonId, board);
+    return attachSubtopicMetadata(primary, board);
+  }
+
+  const [baseQuestions, compQuestions] = await Promise.all([
+    loadBaseSecondaryQuestions(classLevel, subjectId, lessonId, board),
+    Promise.resolve(getCompetencyPackQuestions(classLevel, subjectId, lessonId, board)),
+  ]);
+
+  // Put curated 8-format competency questions ahead of synthetic fillers while avoiding duplicates
+  const genuine = baseQuestions.filter(isGenuineBoardQuestion);
+  const synthetic = baseQuestions.filter((q) => !isGenuineBoardQuestion(q));
+  const merged = [...compQuestions, ...genuine, ...synthetic];
+
+  return attachSubtopicMetadata(merged, board);
+}
+
+export async function loadGenuineLessonCounts(
+  classLevel: BoardClassLevel,
+  subjectId: BoardSubjectId,
+  board: BoardEdition = "cbse"
+): Promise<Record<string, number>> {
+  const all = await loadSubjectQuestions(classLevel, subjectId, undefined, board);
+  const counts: Record<string, number> = {};
+  for (const q of all) {
+    if (!isGenuineBoardQuestion(q)) continue;
+    counts[q.lessonId] = (counts[q.lessonId] || 0) + 1;
+  }
+  return counts;
 }
 
 export async function loadLessonQuestions(
@@ -132,24 +301,33 @@ export async function loadLessonQuestions(
   subjectId: BoardSubjectId,
   lessonId: string,
   count: PracticeTestCount = 100,
-  seedStr?: string
+  seedStr?: string,
+  board: BoardEdition = "cbse",
+  genuineOnly = false
 ): Promise<BoardMcqQuestion[]> {
-  const all = await loadSubjectQuestions(classLevel, subjectId, lessonId);
+  const all = await loadSubjectQuestions(classLevel, subjectId, lessonId, board);
+  const source = genuineOnly ? all.filter(isGenuineBoardQuestion) : all;
+  if (genuineOnly) {
+    return seedStr ? shuffleArray(source, seedStr) : source;
+  }
   const seed = seedStr || `lesson_${lessonId}_${count}`;
-  const ordered = count === 100 && !seedStr ? all : shuffleArray(all, seed);
-  return ordered.slice(0, Math.min(count, all.length));
+  const ordered = count === 100 && !seedStr ? source : shuffleArray(source, seed);
+  return ordered.slice(0, Math.min(count, source.length));
 }
 
 export async function loadSubjectMixQuestions(
   classLevel: BoardClassLevel,
   subjectId: BoardSubjectId,
   count: PracticeTestCount = 100,
-  seedStr?: string
+  seedStr?: string,
+  board: BoardEdition = "cbse",
+  genuineOnly = false
 ): Promise<BoardMcqQuestion[]> {
-  const all = await loadSubjectQuestions(classLevel, subjectId);
-  const lessons = getLessonsForClassSubject(classLevel, subjectId);
-  const buckets = lessons.map((l) => all.filter((q) => q.lessonId === l.id));
-  const seed = seedStr || `submix_${classLevel}_${subjectId}_${Date.now()}`;
+  const all = await loadSubjectQuestions(classLevel, subjectId, undefined, board);
+  const filtered = genuineOnly ? all.filter(isGenuineBoardQuestion) : all;
+  const lessons = getLessonsForClassSubject(classLevel, subjectId, board);
+  const buckets = lessons.map((l) => filtered.filter((q) => q.lessonId === l.id));
+  const seed = seedStr || `submix_${board}_${classLevel}_${subjectId}_${Date.now()}`;
   return sampleBalanced(buckets, count, seed);
 }
 
@@ -157,36 +335,38 @@ export async function loadCategoryMixQuestions(
   classLevel: BoardClassLevel,
   categoryId: BoardCategoryId,
   count: PracticeTestCount = 100,
-  seedStr?: string
+  seedStr?: string,
+  board: BoardEdition = "cbse",
+  genuineOnly = false
 ): Promise<BoardMcqQuestion[]> {
-  const cat = BOARD_CATEGORIES.find((c) => c.id === categoryId);
+  const cats = getCategoriesForClass(classLevel);
+  const cat = cats.find((c) => c.id === categoryId) || cats[0];
   if (!cat) return [];
-  const buckets = await Promise.all(
-    cat.subjects.map((subId) => loadSubjectQuestions(classLevel, subId))
+  const rawBuckets = await Promise.all(
+    cat.subjects.map((subId) => loadSubjectQuestions(classLevel, subId, undefined, board))
   );
-  const seed = seedStr || `catmix_${classLevel}_${categoryId}_${Date.now()}`;
+  const buckets = genuineOnly
+    ? rawBuckets.map((b) => b.filter(isGenuineBoardQuestion))
+    : rawBuckets;
+  const seed = seedStr || `catmix_${board}_${classLevel}_${categoryId}_${Date.now()}`;
   return sampleBalanced(buckets, count, seed);
 }
 
 export async function loadMegaMixQuestions(
   classLevel: BoardClassLevel,
   count: PracticeTestCount = 100,
-  seedStr?: string
+  seedStr?: string,
+  board: BoardEdition = "cbse",
+  genuineOnly = false
 ): Promise<BoardMcqQuestion[]> {
-  const allSubjects: BoardSubjectId[] = [
-    "physics",
-    "chemistry",
-    "biology",
-    "mathematics",
-    "history",
-    "geography",
-    "polity",
-    "economics",
-  ];
-  const buckets = await Promise.all(
-    allSubjects.map((subId) => loadSubjectQuestions(classLevel, subId))
+  const allSubjects = getAllSubjectIdsForClass(classLevel);
+  const rawBuckets = await Promise.all(
+    allSubjects.map((subId) => loadSubjectQuestions(classLevel, subId, undefined, board))
   );
-  const seed = seedStr || `megamix_${classLevel}_${Date.now()}`;
+  const buckets = genuineOnly
+    ? rawBuckets.map((b) => b.filter(isGenuineBoardQuestion))
+    : rawBuckets;
+  const seed = seedStr || `megamix_${board}_${classLevel}_${Date.now()}`;
   return sampleBalanced(buckets, count, seed);
 }
 
@@ -196,19 +376,19 @@ export async function loadQuestionsByIds(
 ): Promise<BoardMcqQuestion[]> {
   if (targetIds.length === 0) return [];
   const wanted = new Set(targetIds);
-  const allSubjects: BoardSubjectId[] = [
-    "physics",
-    "chemistry",
-    "biology",
-    "mathematics",
-    "history",
-    "geography",
-    "polity",
-    "economics",
-  ];
-  const chunks = await Promise.all(
-    allSubjects.map((subId) => loadSubjectQuestions(classLevel, subId))
-  );
+  const allSubjects = getAllSubjectIdsForClass(classLevel);
+  const needBseb = targetIds.some((id) => id.startsWith("bseb_"));
+  const needCbse = targetIds.some((id) => !id.startsWith("bseb_"));
+
+  const loaders: Promise<BoardMcqQuestion[]>[] = [];
+  if (needCbse) {
+    loaders.push(...allSubjects.map((subId) => loadSubjectQuestions(classLevel, subId, undefined, "cbse")));
+  }
+  if (needBseb) {
+    loaders.push(...allSubjects.map((subId) => loadSubjectQuestions(classLevel, subId, undefined, "bseb")));
+  }
+
+  const chunks = await Promise.all(loaders);
   const found: BoardMcqQuestion[] = [];
   for (const list of chunks) {
     for (const q of list) {
@@ -231,9 +411,13 @@ export interface LessonMasteryStat {
   updatedAt: string;
 }
 
+export type BoardClassKey = "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10";
+
+const ALL_CLASS_KEYS: BoardClassKey[] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+
 export interface BoardPracticeProgress {
-  wrongIdsByClass: Record<"9" | "10", string[]>;
-  bookmarkIdsByClass: Record<"9" | "10", string[]>;
+  wrongIdsByClass: Record<BoardClassKey, string[]>;
+  bookmarkIdsByClass: Record<BoardClassKey, string[]>;
   lessonStats: Record<string, LessonMasteryStat>;
   totalSolvedCount: number;
 }
@@ -255,10 +439,25 @@ export interface ActivePracticeSession {
   startedAt: number;
 }
 
+function emptyClassMap(): Record<BoardClassKey, string[]> {
+  return {
+    "1": [],
+    "2": [],
+    "3": [],
+    "4": [],
+    "5": [],
+    "6": [],
+    "7": [],
+    "8": [],
+    "9": [],
+    "10": [],
+  };
+}
+
 function emptyProgress(): BoardPracticeProgress {
   return {
-    wrongIdsByClass: { "9": [], "10": [] },
-    bookmarkIdsByClass: { "9": [], "10": [] },
+    wrongIdsByClass: emptyClassMap(),
+    bookmarkIdsByClass: emptyClassMap(),
     lessonStats: {},
     totalSolvedCount: 0,
   };
@@ -269,15 +468,15 @@ export function loadBoardPracticeProgress(): BoardPracticeProgress {
     const raw = localStorage.getItem(STORAGE_KEY_PROGRESS);
     if (!raw) return emptyProgress();
     const parsed = JSON.parse(raw) as Partial<BoardPracticeProgress>;
+    const wrong = emptyClassMap();
+    const bookmark = emptyClassMap();
+    for (const k of ALL_CLASS_KEYS) {
+      wrong[k] = Array.isArray(parsed.wrongIdsByClass?.[k]) ? parsed.wrongIdsByClass[k] : [];
+      bookmark[k] = Array.isArray(parsed.bookmarkIdsByClass?.[k]) ? parsed.bookmarkIdsByClass[k] : [];
+    }
     return {
-      wrongIdsByClass: {
-        "9": Array.isArray(parsed.wrongIdsByClass?.["9"]) ? parsed.wrongIdsByClass["9"] : [],
-        "10": Array.isArray(parsed.wrongIdsByClass?.["10"]) ? parsed.wrongIdsByClass["10"] : [],
-      },
-      bookmarkIdsByClass: {
-        "9": Array.isArray(parsed.bookmarkIdsByClass?.["9"]) ? parsed.bookmarkIdsByClass["9"] : [],
-        "10": Array.isArray(parsed.bookmarkIdsByClass?.["10"]) ? parsed.bookmarkIdsByClass["10"] : [],
-      },
+      wrongIdsByClass: wrong,
+      bookmarkIdsByClass: bookmark,
       lessonStats: parsed.lessonStats && typeof parsed.lessonStats === "object" ? parsed.lessonStats : {},
       totalSolvedCount: typeof parsed.totalSolvedCount === "number" ? parsed.totalSolvedCount : 0,
     };
@@ -300,7 +499,7 @@ export function recordQuestionOutcome(
   questionId: string,
   isCorrect: boolean
 ): BoardPracticeProgress {
-  const key = String(classLevel) as "9" | "10";
+  const key = String(classLevel) as BoardClassKey;
   const currentWrong = progress.wrongIdsByClass[key] || [];
   let nextWrong: string[];
 
@@ -329,7 +528,7 @@ export function toggleBookmarkId(
   classLevel: BoardClassLevel,
   questionId: string
 ): BoardPracticeProgress {
-  const key = String(classLevel) as "9" | "10";
+  const key = String(classLevel) as BoardClassKey;
   const current = progress.bookmarkIdsByClass[key] || [];
   const exists = current.includes(questionId);
   const nextList = exists
@@ -375,14 +574,19 @@ export function recordLessonMastery(
 
 export function clearClassWrongQuestions(
   progress: BoardPracticeProgress,
-  classLevel: BoardClassLevel
+  classLevel: BoardClassLevel,
+  board?: BoardEdition
 ): BoardPracticeProgress {
-  const key = String(classLevel) as "9" | "10";
+  const key = String(classLevel) as BoardClassKey;
+  const current = progress.wrongIdsByClass[key] || [];
+  const remaining = board
+    ? current.filter((id) => (board === "bseb" ? !id.startsWith("bseb_") : id.startsWith("bseb_")))
+    : [];
   const next: BoardPracticeProgress = {
     ...progress,
     wrongIdsByClass: {
       ...progress.wrongIdsByClass,
-      [key]: [],
+      [key]: remaining,
     },
   };
   saveBoardPracticeProgress(next);

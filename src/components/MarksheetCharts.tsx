@@ -47,6 +47,17 @@ export const MarksheetPieChart: React.FC<{
     );
 };
 
+const TopicCustomBar = (props: any) => {
+    const { x, y, width, height, payload, weakestTopicName } = props;
+    let fill = '#3b82f6';
+    if (payload?.fullName === weakestTopicName) {
+        fill = '#ef4444';
+    } else if ((payload?.percentage ?? 0) >= 80) {
+        fill = '#22c55e';
+    }
+    return <rect x={x} y={y} width={width} height={height} fill={fill} rx={4} ry={4} />;
+};
+
 // BAR CHART FOR TOPIC WISE PERFORMANCE
 export const MarksheetTopicBarChart: React.FC<{
     topicAnalysis?: Record<string, { correct?: number, total?: number, percentage?: number }>;
@@ -68,20 +79,6 @@ export const MarksheetTopicBarChart: React.FC<{
 
     // Identify the weakest subject/topic specifically
     const weakestTopic = data.reduce((prev, current) => current.percentage < prev.percentage ? current : prev, data[0]);
-
-    // Custom Bar to handle color mapping based on performance relative to weakest
-    const CustomBar = (props: any) => {
-        const { x, y, width, height, payload } = props;
-        // If this is the definitively lowest scoring topic, mark it red. Otherwise default color.
-        let fill = '#3b82f6'; // Default blue
-        if (payload.fullName === weakestTopic.fullName) {
-             fill = '#ef4444'; // Red for weakest
-        } else if (payload.percentage >= 80) {
-             fill = '#22c55e'; // Green for strong
-        }
-
-        return <rect x={x} y={y} width={width} height={height} fill={fill} rx={4} ry={4} />;
-    };
 
     return (
          <div className="w-full h-64 mt-6">
@@ -119,7 +116,11 @@ export const MarksheetTopicBarChart: React.FC<{
                             return null;
                         }}
                     />
-                    <Bar dataKey="percentage" shape={<CustomBar />} barSize={32} />
+                    <Bar
+                        dataKey="percentage"
+                        shape={(barProps: any) => <TopicCustomBar {...barProps} weakestTopicName={weakestTopic.fullName} />}
+                        barSize={32}
+                    />
                 </BarChart>
             </ResponsiveContainer>
         </div>

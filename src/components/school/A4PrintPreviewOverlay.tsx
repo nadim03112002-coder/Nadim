@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Download, ExternalLink, Info, Loader2, Printer, X } from "lucide-react";
+import { ArrowLeft, ExternalLink, Info, Loader2, Printer, X } from "lucide-react";
 import { toast } from "sonner";
 import {
   isNativeAndroidWebView,
@@ -30,11 +30,9 @@ export const A4PrintPreviewOverlay: React.FC<Props> = ({
   docTitle,
   orientation = "portrait",
   onClose,
-  onDownloadPdfFallback,
 }) => {
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const [scale, setScale] = useState<number>(1);
-  const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false);
   const [openingChrome, setOpeningChrome] = useState<boolean>(false);
   const insideIframe = useMemo(() => (isOpen ? isRunningInsideIframe() : false), [isOpen]);
   const inNativeApk = useMemo(() => (isOpen ? isNativeAndroidWebView() : false), [isOpen]);
@@ -81,14 +79,17 @@ export const A4PrintPreviewOverlay: React.FC<Props> = ({
     };
   }, [isOpen, pageWidthPx]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -123,21 +124,6 @@ export const A4PrintPreviewOverlay: React.FC<Props> = ({
       toast.error("Chrome Print त्रुटि: " + (err?.message || "पुनः प्रयास करें"));
     } finally {
       setOpeningChrome(false);
-    }
-  };
-
-  const handleDownloadFallback = async () => {
-    if (!onDownloadPdfFallback) return;
-    setDownloadingPdf(true);
-    try {
-      await onDownloadPdfFallback();
-      toast.success(
-        isLandscape ? "A4 Landscape Booklet PDF डाउनलोड हो गया!" : "A4 PDF डाउनलोड हो गया!"
-      );
-    } catch (err: any) {
-      toast.error("PDF बनाने में त्रुटि: " + (err?.message || "पुनः प्रयास करें"));
-    } finally {
-      setDownloadingPdf(false);
     }
   };
 
@@ -200,22 +186,6 @@ export const A4PrintPreviewOverlay: React.FC<Props> = ({
             )}
             <span>Open in Chrome (Vector PDF)</span>
           </button>
-
-          {onDownloadPdfFallback && (
-            <button
-              type="button"
-              disabled={downloadingPdf}
-              onClick={() => void handleDownloadFallback()}
-              className="flex-1 sm:flex-initial h-9 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-            >
-              {downloadingPdf ? (
-                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-              ) : (
-                <Download className="w-4 h-4 text-emerald-400 shrink-0" />
-              )}
-              <span>{isLandscape ? "Save Booklet PDF" : "Save A4 PDF"}</span>
-            </button>
-          )}
 
           <button
             type="button"

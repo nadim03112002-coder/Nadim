@@ -297,27 +297,14 @@ export const AnnualBulkFeeStatementModal: React.FC<Props> = ({
               </button>
             </div>
 
-            {!isStudentView && (
-              <button
-                type="button"
-                onClick={handlePrint}
-                className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold rounded-lg shadow-xs transition cursor-pointer shrink-0"
-                title="A4 Paper Print"
-              >
-                <Printer className="w-3.5 h-3.5 text-white" />
-                <span>A4 Print</span>
-              </button>
-            )}
-
             <button
               type="button"
-              onClick={handleDownloadPdf}
-              disabled={downloadingPdf}
-              className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold rounded-lg shadow-xs transition cursor-pointer disabled:opacity-50 shrink-0"
-              title="Download A4 PDF"
+              onClick={handlePrint}
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold rounded-lg shadow-xs transition cursor-pointer shrink-0"
+              title="A4 Paper Print"
             >
-              {downloadingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin text-white" /> : <Download className="w-3.5 h-3.5 text-white" />}
-              <span>{downloadingPdf ? "Generating..." : "Download PDF"}</span>
+              <Printer className="w-3.5 h-3.5 text-white" />
+              <span>A4 Print</span>
             </button>
 
             {!isStudentView && (
@@ -682,25 +669,13 @@ export const AnnualBulkFeeStatementModal: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {!isStudentView && (
-              <button
-                type="button"
-                onClick={handlePrint}
-                className="px-4 py-2 rounded-xl text-xs font-black bg-indigo-600 hover:bg-indigo-500 text-white transition flex items-center gap-1.5 cursor-pointer shadow-sm"
-              >
-                <Printer className="w-4 h-4" />
-                <span>A4 Paper Print</span>
-              </button>
-            )}
-
             <button
               type="button"
-              onClick={handleDownloadPdf}
-              disabled={downloadingPdf}
-              className="px-4 py-2 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-500 text-white transition flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-50"
+              onClick={handlePrint}
+              className="px-4 py-2 rounded-xl text-xs font-black bg-indigo-600 hover:bg-indigo-500 text-white transition flex items-center gap-1.5 cursor-pointer shadow-sm"
             >
-              {downloadingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-              <span>{downloadingPdf ? "डाउनलोड हो रहा है..." : "Download A4 PDF"}</span>
+              <Printer className="w-4 h-4" />
+              <span>A4 Paper Print</span>
             </button>
 
             <button

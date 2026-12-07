@@ -1634,8 +1634,23 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
 
   return (
     <div className="space-y-4">
-      {/* Top Paper Studio Control Strip */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+      {showBulkModal ? (
+        <BulkQuestionUploadModal
+          isOpen={showBulkModal}
+          variant="page"
+          backLabel="Paper Builder"
+          onClose={() => setShowBulkModal(false)}
+          schoolId={school?.id || ""}
+          defaultClass={selectedClass}
+          defaultExamCategory={examCategory}
+          allowAddToPaper={true}
+          defaultSessionOnly={true}
+          onQuestionsSaved={handleBulkSaved}
+        />
+      ) : (
+        <>
+          {/* Top Paper Studio Control Strip */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h3 className="text-sm sm:text-base font-bold text-slate-950 dark:text-white flex items-center gap-2">
@@ -4065,16 +4080,8 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         </div>
       )}
 
-      <BulkQuestionUploadModal
-        isOpen={showBulkModal}
-        onClose={() => setShowBulkModal(false)}
-        schoolId={school?.id || ""}
-        defaultClass={selectedClass}
-        defaultExamCategory={examCategory}
-        allowAddToPaper={true}
-        defaultSessionOnly={true}
-        onQuestionsSaved={handleBulkSaved}
-      />
+        </>
+      )}
 
       <A4PrintPreviewOverlay
         isOpen={Boolean(printPreviewData)}
@@ -4084,11 +4091,6 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         docTitle={printPreviewData?.docTitle || "Question_Paper_A4"}
         orientation={printPreviewData?.orientation || "portrait"}
         onClose={() => setPrintPreviewData(null)}
-        onDownloadPdfFallback={
-          printPreviewData
-            ? () => downloadCustomEntrancePaperPdf(getPaperBuildInput(printPreviewData.mode))
-            : undefined
-        }
       />
     </div>
   );

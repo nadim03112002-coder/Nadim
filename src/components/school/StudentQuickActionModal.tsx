@@ -33,6 +33,7 @@ import { exportHtmlDocumentToPdf } from "../../utils/universalPdfExport";
 import { EasyScanQrPanel } from "./EasyScanQrPanel";
 import { resolveGoogleMapsLocationInput, type StudentHomePin } from "../../utils/busProximity";
 import { saveStudentStopLocationPin, getLocalRoutes } from "../../utils/schoolTransportStore";
+import { captureLiveGpsSmart } from "../../utils/geoUtils";
 
 export type StudentQuickActionTab =
   | "profile"
@@ -437,32 +438,27 @@ export const StudentQuickActionModal: React.FC<Props> = ({
     }
   };
 
-  const handleCaptureStopGps = () => {
-    if (!navigator.geolocation) {
-      toast.error("Device me GPS supported nahi hai.");
-      return;
-    }
+  const handleCaptureStopGps = async () => {
     setCapturingStopGps(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = Number(pos.coords.latitude.toFixed(6));
-        const lng = Number(pos.coords.longitude.toFixed(6));
-        setTransportForm((prev) => ({
-          ...prev,
-          usesBus: true,
-          homeLat: lat,
-          homeLng: lng,
-        }));
-        setStopPinInput(`${lat}, ${lng}`);
-        setCapturingStopGps(false);
-        toast.success(`Live GPS (${lat.toFixed(4)}, ${lng.toFixed(4)}) capture ho gaya!`);
-      },
-      (err) => {
-        setCapturingStopGps(false);
-        toast.error(err?.message || "GPS location capture nahi ho saki.");
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+    try {
+      const res = await captureLiveGpsSmart();
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      const lat = Number(res.coords.latitude.toFixed(6));
+      const lng = Number(res.coords.longitude.toFixed(6));
+      setTransportForm((prev) => ({
+        ...prev,
+        usesBus: true,
+        homeLat: lat,
+        homeLng: lng,
+      }));
+      setStopPinInput(`${lat}, ${lng}`);
+      toast.success(`Live GPS (${lat.toFixed(4)}, ${lng.toFixed(4)}) capture ho gaya!`);
+    } finally {
+      setCapturingStopGps(false);
+    }
   };
 
   const handleSaveTransport = async (e: React.FormEvent) => {
@@ -1899,15 +1895,6 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                 <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
-                    onClick={handleDownloadReportCardPdf}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold cursor-pointer shadow-xs"
-                    title="Download Official Report Card PDF"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download PDF</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={handlePrintReportCard}
                     className="inline-flex items-center gap-1 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold cursor-pointer shadow-xs"
                     title="1-Click Official Report Card Print"
@@ -2268,14 +2255,6 @@ export const StudentQuickActionModal: React.FC<Props> = ({
               </div>
 
               <div className="flex gap-2 flex-wrap justify-center">
-                <button
-                  type="button"
-                  onClick={handleDownloadIdCardPdf}
-                  className="inline-flex items-center gap-1.5 px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs cursor-pointer shadow-md"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download ID Card PDF</span>
-                </button>
                 <button
                   type="button"
                   onClick={handlePrintIdCard}

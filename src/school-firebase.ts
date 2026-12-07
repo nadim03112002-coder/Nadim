@@ -2757,10 +2757,32 @@ export const unassignTeacherForAccountantRole = async (schoolId: string, teacher
 // ── STUDENTS ─────────────────────────────────────────────────────────────────
 const LOCAL_STUDENTS_PREFIX = "nst_school_students_";
 
+const dedupeStudentsById = (students: SchoolStudent[]): SchoolStudent[] => {
+  const byId = new Map<string, SchoolStudent>();
+  const withoutId: SchoolStudent[] = [];
+  for (const s of students) {
+    if (!s || typeof s !== "object") continue;
+    const sid = String(s.id || "").trim();
+    if (!sid) {
+      withoutId.push(s);
+      continue;
+    }
+    const prev = byId.get(sid);
+    if (!prev) {
+      byId.set(sid, s);
+    } else {
+      const prevTs = Date.parse((prev as any).updatedAt || prev.createdAt || "") || 0;
+      const nextTs = Date.parse((s as any).updatedAt || s.createdAt || "") || 0;
+      byId.set(sid, nextTs >= prevTs ? { ...prev, ...s } : { ...s, ...prev });
+    }
+  }
+  return [...byId.values(), ...withoutId];
+};
+
 export const getLocalStudents = (schoolId: string): SchoolStudent[] => {
   try {
     const list = getSchoolCacheSync<SchoolStudent[]>(`${LOCAL_STUDENTS_PREFIX}${schoolId}`, []);
-    const arr = Array.isArray(list) ? list : [];
+    const arr = dedupeStudentsById(Array.isArray(list) ? list : []);
     return !shouldUseDemoForSchool(schoolId) ? arr.filter(s => !isDemoRecord(s)) : arr;
   } catch {
     return [];
@@ -2769,7 +2791,8 @@ export const getLocalStudents = (schoolId: string): SchoolStudent[] => {
 
 export const setLocalStudents = (schoolId: string, students: SchoolStudent[]) => {
   try {
-    setSchoolCacheSync(`${LOCAL_STUDENTS_PREFIX}${schoolId}`, Array.isArray(students) ? students : []);
+    const deduped = dedupeStudentsById(Array.isArray(students) ? students : []);
+    setSchoolCacheSync(`${LOCAL_STUDENTS_PREFIX}${schoolId}`, deduped);
   } catch {}
 };
 
@@ -13713,11 +13736,11 @@ export const saveMatchedSimCallLogsBatch = async (
     await Promise.allSettled(
       slice.map(async (rec) => {
         try {
-          await withTimeout(setDoc(d(`schools/${schoolId}/sim_call_logs/${rec.id}`), rec, { merge: true }), 4500);
+          await withTimeout(setDoc(d(`schools/${schoolId}/sim_call_logs/${rec.id}`), rec, { merge: true }), 8500);
         } catch {}
         if (rtdb) {
           try {
-            await withTimeout(set(ref(rtdb, `schools/${schoolId}/sim_call_logs/${rec.id}`), rec), 2500);
+            await withTimeout(set(ref(rtdb, `schools/${schoolId}/sim_call_logs/${rec.id}`), rec), 3500);
           } catch {}
         }
       })

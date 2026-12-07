@@ -37,6 +37,8 @@ import {
   saveDailyTeachingLogs,
   syncTeachingLogToDailyHomework,
   computeLessonPacingStats,
+  buildMergedLessonsForClassSubject,
+  upsertLessonInSavedList,
   normalizeKeyText,
 } from "../../utils/schoolSyllabusLogEngine";
 
@@ -68,12 +70,14 @@ interface Props {
 
 const MAX_PICS_PER_LOG = 15;
 
+const EMPTY_SUBJECTS: SchoolSubject[] = [];
+
 export const PeriodTeachingLogModal: React.FC<Props> = ({
   isOpen,
   onClose,
   schoolId,
   classes,
-  subjects = [],
+  subjects = EMPTY_SUBJECTS,
   prefill,
   defaultTeacherId,
   defaultTeacherName = "Teacher",
@@ -99,14 +103,17 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
   // Step 1 selection
   const [selectedLessonId, setSelectedLessonId] = useState<string>("");
   const [selectedTopicIds, setSelectedTopicIds] = useState<string[]>([]);
+  const [selectedSubtopicIds, setSelectedSubtopicIds] = useState<string[]>([]);
   const [exerciseNote, setExerciseNote] = useState<string>("");
 
-  // Quick inline add Lesson / Topic so teacher is never stuck
+  // Quick inline add Lesson / Topic / Subtopic so teacher is never stuck
   const [showQuickAddLesson, setShowQuickAddLesson] = useState(false);
   const [quickLessonTitle, setQuickLessonTitle] = useState("");
   const [quickLessonTopicsText, setQuickLessonTopicsText] = useState("");
   const [showQuickAddTopic, setShowQuickAddTopic] = useState(false);
   const [quickTopicText, setQuickTopicText] = useState("");
+  const [quickSubtopicTopicId, setQuickSubtopicTopicId] = useState<string | null>(null);
+  const [quickSubtopicText, setQuickSubtopicText] = useState("");
 
   // Step 2: Multiple Pics (1 to 15 photos on Telegram Cloud) & Optional Homework
   const [noteImages, setNoteImages] = useState<string[]>([]);
@@ -123,6 +130,41 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
   const wasOpenRef = useRef(false);
   const lastPrefillSigRef = useRef<string>("");
 
+  const classesRef = useRef(classes);
+  classesRef.current = classes;
+  const prefillRef = useRef(prefill);
+  prefillRef.current = prefill;
+  const classesCountSig = Array.isArray(classes) ? classes.length : 0;
+  const prefillSig = useMemo(
+    () =>
+      JSON.stringify({
+        schoolId,
+        classId: prefill?.classId || "",
+        className: prefill?.className || "",
+        section: prefill?.section || "",
+        subjectName: prefill?.subjectName || "",
+        periodNumber: prefill?.periodNumber || 1,
+        periodTime: prefill?.periodTime || "",
+        teacherId: prefill?.teacherId || "",
+        teacherName: prefill?.teacherName || "",
+        date: prefill?.date || "",
+        initialMode: prefill?.initialMode || "lesson_teaching",
+      }),
+    [
+      schoolId,
+      prefill?.classId,
+      prefill?.className,
+      prefill?.section,
+      prefill?.subjectName,
+      prefill?.periodNumber,
+      prefill?.periodTime,
+      prefill?.teacherId,
+      prefill?.teacherName,
+      prefill?.date,
+      prefill?.initialMode,
+    ]
+  );
+
   // Initialize from prefill ONLY on fresh open (or when switching to a genuinely different slot/school),
   // never when parent re-renders pass new `classes` / `prefill` object references while typing.
   useEffect(() => {
@@ -132,31 +174,20 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
       return;
     }
 
-    const prefillSig = JSON.stringify({
-      schoolId,
-      classId: prefill?.classId || "",
-      className: prefill?.className || "",
-      section: prefill?.section || "",
-      subjectName: prefill?.subjectName || "",
-      periodNumber: prefill?.periodNumber || 1,
-      periodTime: prefill?.periodTime || "",
-      teacherId: prefill?.teacherId || "",
-      teacherName: prefill?.teacherName || "",
-      date: prefill?.date || "",
-      initialMode: prefill?.initialMode || "lesson_teaching",
-    });
+    const currentPrefill = prefillRef.current;
+    const currentClasses = classesRef.current || [];
 
     const isFreshOpen = !wasOpenRef.current || lastPrefillSigRef.current !== prefillSig;
     wasOpenRef.current = true;
     lastPrefillSigRef.current = prefillSig;
 
     const resolvedCls =
-      classes.find(
+      currentClasses.find(
         (c) =>
-          (prefill?.classId && c.id === prefill.classId) ||
-          (prefill?.className &&
-            normalizeKeyText(c.name) === normalizeKeyText(prefill.className))
-      ) || classes[0];
+          (currentPrefill?.classId && c.id === currentPrefill.classId) ||
+          (currentPrefill?.className &&
+            normalizeKeyText(c.name) === normalizeKeyText(currentPrefill.className))
+      ) || currentClasses[0];
 
     if (!isFreshOpen) {
       // If classes loaded asynchronously after open and classId was still blank, fill only classId/section.
@@ -170,24 +201,27 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
     setStep(1);
     setSavedLogId(null);
     setSelectedTopicIds([]);
+    setSelectedSubtopicIds([]);
     setExerciseNote("");
     setNoteImages([]);
     setNoteImageFileIds([]);
     setHomeworkText("");
     setShowQuickAddLesson(false);
     setShowQuickAddTopic(false);
+    setQuickSubtopicTopicId(null);
     setQuickLessonTitle("");
     setQuickLessonTopicsText("");
     setQuickTopicText("");
-    setMode(prefill?.initialMode || "lesson_teaching");
-    setDate(prefill?.date || getTodayIsoDate());
+    setQuickSubtopicText("");
+    setMode(currentPrefill?.initialMode || "lesson_teaching");
+    setDate(currentPrefill?.date || getTodayIsoDate());
 
-    setClassId(resolvedCls?.id || prefill?.classId || "");
-    setSection(prefill?.section || resolvedCls?.section || "A");
-    setSubjectName(prefill?.subjectName || "");
-    setTeacherName(prefill?.teacherName || defaultTeacherName || "Teacher");
-    setPeriodNumber(prefill?.periodNumber || 1);
-    setPeriodTime(prefill?.periodTime || "");
+    setClassId(resolvedCls?.id || currentPrefill?.classId || "");
+    setSection(currentPrefill?.section || resolvedCls?.section || "A");
+    setSubjectName(currentPrefill?.subjectName || "");
+    setTeacherName(currentPrefill?.teacherName || defaultTeacherName || "Teacher");
+    setPeriodNumber(currentPrefill?.periodNumber || 1);
+    setPeriodTime(currentPrefill?.periodTime || "");
 
     if (schoolId) {
       Promise.all([
@@ -198,7 +232,7 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
         setAllLogs(lg);
       });
     }
-  }, [isOpen, prefill, schoolId, classes, defaultTeacherName, classId]);
+  }, [isOpen, prefillSig, schoolId, classesCountSig, defaultTeacherName, classId]);
 
   const currentClass = useMemo(
     () => classes.find((c) => c.id === classId) || null,
@@ -243,28 +277,26 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
     return Array.from(set);
   }, [subjects, allLessons, classId, currentClass, prefill?.subjectName, prefill?.className, subjectName]);
 
+  const firstAvailableSubject = availableSubjects[0] || "";
   // Auto-pick first subject if empty
   useEffect(() => {
-    if (!subjectName && availableSubjects.length > 0) {
-      setSubjectName(availableSubjects[0]);
+    if (!subjectName && firstAvailableSubject) {
+      setSubjectName(firstAvailableSubject);
     }
-  }, [availableSubjects, subjectName]);
+  }, [firstAvailableSubject, subjectName]);
 
-  // Matching Lessons for Class + Subject
+  // Matching Lessons for Class + Subject (Unified: School Custom + Auto-Merged NCERT/SCERT Default)
   const matchingLessons = useMemo(() => {
-    return allLessons
-      .filter((l) => {
-        const clsMatch =
-          l.classId === classId ||
-          (currentClass &&
-            normalizeKeyText(l.className) === normalizeKeyText(currentClass.name));
-        const subMatch =
-          !subjectName ||
-          normalizeKeyText(l.subjectName) === normalizeKeyText(subjectName);
-        return clsMatch && subMatch;
-      })
-      .sort((a, b) => (a.lessonNumber || 0) - (b.lessonNumber || 0));
-  }, [allLessons, classId, currentClass, subjectName]);
+    const clsName = currentClass?.name || prefill?.className || "";
+    if (!subjectName && !clsName && !classId) return [];
+    return buildMergedLessonsForClassSubject({
+      schoolId,
+      classId,
+      className: clsName,
+      subjectName,
+      savedLessons: allLessons,
+    });
+  }, [allLessons, schoolId, classId, currentClass, prefill?.className, subjectName]);
 
   // Compute pacing stats for matching lessons (to show already-taught topic badges!)
   const lessonPacingMap = useMemo(() => {
@@ -302,11 +334,27 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
   if (!isOpen) return null;
 
   const toggleTopic = (topicId: string) => {
-    setSelectedTopicIds((prev) =>
-      prev.includes(topicId)
-        ? prev.filter((id) => id !== topicId)
-        : [...prev, topicId]
-    );
+    const targetTopic = activeLesson?.topics.find((t) => t.id === topicId);
+    const childSubIds = (targetTopic?.subtopics || []).map((s) => s.id);
+    const isCurrentlySelected = selectedTopicIds.includes(topicId);
+    if (isCurrentlySelected) {
+      setSelectedTopicIds((prev) => prev.filter((id) => id !== topicId));
+      if (childSubIds.length > 0) {
+        setSelectedSubtopicIds((prev) => prev.filter((sid) => !childSubIds.includes(sid)));
+      }
+    } else {
+      setSelectedTopicIds((prev) => [...prev, topicId]);
+    }
+  };
+
+  const toggleSubtopic = (topicId: string, subtopicId: string) => {
+    const isSelected = selectedSubtopicIds.includes(subtopicId);
+    if (isSelected) {
+      setSelectedSubtopicIds((prev) => prev.filter((id) => id !== subtopicId));
+    } else {
+      setSelectedSubtopicIds((prev) => [...prev, subtopicId]);
+      setSelectedTopicIds((prev) => (prev.includes(topicId) ? prev : [...prev, topicId]));
+    }
   };
 
   const handleQuickAddLesson = async () => {
@@ -324,11 +372,24 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
       .split(/\r?\n/)
       .map((line) => line.replace(/^[-•*\d.)\s]+/, "").trim())
       .filter(Boolean)
-      .map((t, idx) => ({
-        id: `top_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-        title: t,
-        order: idx + 1,
-      }));
+      .map((rawLine, idx) => {
+        const [topicPart, subsPart] = rawLine.split("::");
+        const subs = (subsPart || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((sTitle, sIdx) => ({
+            id: `sub_${Date.now()}_${idx}_${sIdx}_${Math.random().toString(36).slice(2, 6)}`,
+            title: sTitle,
+            order: sIdx + 1,
+          }));
+        return {
+          id: `top_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          title: (topicPart || rawLine).trim(),
+          order: idx + 1,
+          ...(subs.length > 0 ? { subtopics: subs } : {}),
+        };
+      });
 
     const now = new Date().toISOString();
     const nextNum =
@@ -345,14 +406,17 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
       lessonNumber: nextNum,
       title,
       topics: parsedTopics,
+      source: "school_custom",
       createdAt: now,
       updatedAt: now,
     };
 
-    const nextAll = [...allLessons, created];
+    const nextAll = upsertLessonInSavedList(allLessons, created, (les) => les);
     setAllLessons(nextAll);
     await saveCurriculumLessons(schoolId, nextAll);
     setSelectedLessonId(created.id);
+    setSelectedTopicIds([]);
+    setSelectedSubtopicIds([]);
     setQuickLessonTitle("");
     setQuickLessonTopicsText("");
     setShowQuickAddLesson(false);
@@ -370,24 +434,78 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
       return;
     }
     const now = new Date().toISOString();
-    const newTopics = lines.map((title, idx) => ({
-      id: `top_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-      title,
-      order: activeLesson.topics.length + idx + 1,
-    }));
+    const newTopics = lines.map((rawLine, idx) => {
+      const [topicPart, subsPart] = rawLine.split("::");
+      const subs = (subsPart || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((sTitle, sIdx) => ({
+          id: `sub_${Date.now()}_${idx}_${sIdx}_${Math.random().toString(36).slice(2, 6)}`,
+          title: sTitle,
+          order: sIdx + 1,
+        }));
+      return {
+        id: `top_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        title: (topicPart || rawLine).trim(),
+        order: activeLesson.topics.length + idx + 1,
+        ...(subs.length > 0 ? { subtopics: subs } : {}),
+      };
+    });
 
-    const nextAll = allLessons.map((les) =>
-      les.id === activeLesson.id
-        ? { ...les, topics: [...les.topics, ...newTopics], updatedAt: now }
-        : les
-    );
+    const nextAll = upsertLessonInSavedList(allLessons, activeLesson, (les) => ({
+      ...les,
+      topics: [...les.topics, ...newTopics],
+      updatedAt: now,
+    }));
     setAllLessons(nextAll);
     await saveCurriculumLessons(schoolId, nextAll);
-    // Auto-select newly added topics
     setSelectedTopicIds((prev) => [...prev, ...newTopics.map((t) => t.id)]);
+    const newSubIds = newTopics.flatMap((t) => (t.subtopics || []).map((s) => s.id));
+    if (newSubIds.length > 0) {
+      setSelectedSubtopicIds((prev) => [...prev, ...newSubIds]);
+    }
     setQuickTopicText("");
     setShowQuickAddTopic(false);
     toast.success(`${newTopics.length} topic(s) add & select ho gaye!`);
+  };
+
+  const handleQuickAddSubtopic = async (topicId: string) => {
+    if (!activeLesson) return;
+    const parts = quickSubtopicText
+      .split(/[\n,]+/)
+      .map((s) => s.replace(/^[-•*\d.)\s]+/, "").trim())
+      .filter(Boolean);
+    if (parts.length === 0) {
+      toast.error("Kam se kam 1 subtopic naam likhein");
+      return;
+    }
+    const now = new Date().toISOString();
+    let createdIds: string[] = [];
+    const nextAll = upsertLessonInSavedList(allLessons, activeLesson, (les) => ({
+      ...les,
+      updatedAt: now,
+      topics: les.topics.map((top) => {
+        if (top.id !== topicId) return top;
+        const existingSubs = Array.isArray(top.subtopics) ? top.subtopics : [];
+        const added = parts.map((title, idx) => ({
+          id: `sub_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          title,
+          order: existingSubs.length + idx + 1,
+        }));
+        createdIds = added.map((a) => a.id);
+        return { ...top, subtopics: [...existingSubs, ...added] };
+      }),
+    }));
+    setAllLessons(nextAll);
+    await saveCurriculumLessons(schoolId, nextAll);
+    setSelectedTopicIds((prev) => (prev.includes(topicId) ? prev : [...prev, topicId]));
+    if (createdIds.length > 0) {
+      setSelectedSubtopicIds((prev) => [...prev, ...createdIds]);
+    }
+    setQuickSubtopicText("");
+    setQuickSubtopicTopicId(null);
+    toast.success(`${parts.length} subtopic(s) add & select ho gaye!`);
   };
 
   // Build DailyTeachingLog record & persist (used both when completing Step 1 AND when finalizing Step 2 with Pics)
@@ -402,14 +520,33 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
     }
 
     const lessonTitle = activeLesson?.title || quickLessonTitle.trim() || `${subjectName} Daily Class`;
+    const effectiveTopicIdSet = new Set<string>(selectedTopicIds);
+    const selectedSubTitles: string[] = [];
+    if (activeLesson) {
+      activeLesson.topics.forEach((t) => {
+        (t.subtopics || []).forEach((s) => {
+          if (selectedSubtopicIds.includes(s.id)) {
+            effectiveTopicIdSet.add(t.id);
+            selectedSubTitles.push(s.title);
+          }
+        });
+      });
+    }
+    const effectiveTopicIds = Array.from(effectiveTopicIdSet);
     const selectedTitles = activeLesson
       ? activeLesson.topics
-          .filter((t) => selectedTopicIds.includes(t.id))
+          .filter((t) => effectiveTopicIdSet.has(t.id))
           .map((t) => t.title)
       : [];
 
-    if (mode === "lesson_teaching" && activeLesson && activeLesson.topics.length > 0 && selectedTopicIds.length === 0) {
-      toast.error("Jo topic aaj padhaya gaya, us par kam se kam 1 tick lagayein!");
+    if (
+      mode === "lesson_teaching" &&
+      activeLesson &&
+      activeLesson.topics.length > 0 &&
+      effectiveTopicIds.length === 0 &&
+      selectedSubtopicIds.length === 0
+    ) {
+      toast.error("Jo topic ya subtopic aaj padhaya gaya, us par kam se kam 1 tick lagayein!");
       return null;
     }
 
@@ -440,8 +577,10 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
         lessonId: activeLesson?.id,
         lessonTitle,
         logMode: mode,
-        selectedTopicIds: mode === "lesson_teaching" ? selectedTopicIds : [],
+        selectedTopicIds: mode === "lesson_teaching" ? effectiveTopicIds : [],
         selectedTopicTitles: mode === "lesson_teaching" ? selectedTitles : [],
+        selectedSubtopicIds: mode === "lesson_teaching" ? selectedSubtopicIds : [],
+        selectedSubtopicTitles: mode === "lesson_teaching" ? selectedSubTitles : [],
         exerciseNote: mode === "exercise" ? exerciseNote.trim() : undefined,
         homeworkText: hwText.trim() || undefined,
         noteImages: imagesToSave,
@@ -465,13 +604,16 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
     }
   };
 
-  // Step 1 -> Save Topics/Exercise & Move to Step 2 (Upload 1 to 15 Pics via Telegram Cloud)
+  // Step 1 -> Save Topics/Subtopics/Exercise & Move to Step 2 (Upload 1 to 15 Pics via Telegram Cloud)
   const handleStep1SaveAndNext = async () => {
     const saved = await persistCurrentLog(noteImages, noteImageFileIds, homeworkText);
     if (!saved) return;
+    const subCount = saved.selectedSubtopicTitles?.length || 0;
     toast.success(
       mode === "exercise"
         ? "Exercise details save! Ab solved questions ki pics Telegram Cloud par add karein."
+        : subCount > 0
+        ? `${saved.selectedTopicTitles.length} topic(s) · ${subCount} subtopic(s) save! Ab notes/board pics add karein.`
         : `${saved.selectedTopicTitles.length} topic(s) save! Ab notes ki pics Telegram Cloud par add karein.`
     );
     setStep(2);
@@ -781,7 +923,7 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
                       rows={3}
                       value={quickLessonTopicsText}
                       onChange={(e) => setQuickLessonTopicsText(e.target.value)}
-                      placeholder={"Topics (1 line = 1 topic):\nProperties of Acids\npH Scale\nNeutralization Reaction"}
+                      placeholder={"Topics & optional Subtopics (1 line = 1 topic):\nProperties of Acids :: Litmus Test, Reaction with Metals\npH Scale :: Importance in Daily Life"}
                       className="w-full px-3 py-1.5 text-xs rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                     />
                     <div className="flex gap-2">
@@ -809,15 +951,18 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
                     onChange={(e) => {
                       setSelectedLessonId(e.target.value);
                       setSelectedTopicIds([]);
+                      setSelectedSubtopicIds([]);
+                      setQuickSubtopicTopicId(null);
                     }}
                     className="w-full px-3 py-2.5 rounded-xl border-2 border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-800 text-xs sm:text-sm font-black text-slate-900 dark:text-white"
                   >
                     {matchingLessons.map((les) => {
                       const st = lessonPacingMap.get(les.id);
                       const pct = st?.percentComplete || 0;
+                      const subTotal = les.topics.reduce((acc, t) => acc + (t.subtopics?.length || 0), 0);
                       return (
                         <option key={les.id} value={les.id}>
-                          L-{les.lessonNumber}: {les.title} ({pct}% Done · {les.topics.length} Topics)
+                          L-{les.lessonNumber}: {les.title} ({pct}% Done · {les.topics.length} Topics{subTotal > 0 ? ` · ${subTotal} Subtopics` : ""})
                         </option>
                       );
                     })}
@@ -834,13 +979,13 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-xs font-black text-slate-800 dark:text-slate-100">
-                      Aaj jo Topic padhaya gaya un par tick karein ({selectedTopicIds.length} Selected):
+                      Aaj jo Topic / Subtopic padhaya gaya tick karein ({selectedTopicIds.length} Topics · {selectedSubtopicIds.length} Subtopics):
                     </p>
                     {activeLesson && (
                       <button
                         type="button"
                         onClick={() => setShowQuickAddTopic((p) => !p)}
-                        className="text-[11px] font-black text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
+                        className="text-[11px] font-black text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer shrink-0"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>+ Topic Add</span>
@@ -854,7 +999,7 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
                         rows={2}
                         value={quickTopicText}
                         onChange={(e) => setQuickTopicText(e.target.value)}
-                        placeholder="Har line me naya topic likhein..."
+                        placeholder="Har line me naya topic likhein (optional: Topic :: Subtopic 1, Subtopic 2)"
                         className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                       />
                       <div className="flex gap-2">
@@ -877,45 +1022,124 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
                   )}
 
                   {activeLesson && activeLesson.topics.length > 0 ? (
-                    <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                       {activeLesson.topics.map((top, idx) => {
                         const checked = selectedTopicIds.includes(top.id);
                         const prevDate = activeLessonStat?.topicFirstTaughtDate?.[top.id];
+                        const subs = Array.isArray(top.subtopics) ? top.subtopics : [];
                         return (
-                          <button
+                          <div
                             key={top.id}
-                            type="button"
-                            onClick={() => toggleTopic(top.id)}
-                            className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left transition cursor-pointer ${
+                            className={`rounded-xl border transition ${
                               checked
-                                ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                                ? "border-indigo-500 bg-indigo-50/50 dark:bg-indigo-950/30"
                                 : prevDate
-                                ? "bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-slate-800 dark:text-slate-100 hover:border-indigo-400"
-                                : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:border-indigo-400"
+                                ? "border-emerald-200 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20"
+                                : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800"
                             }`}
                           >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              {checked ? (
-                                <CheckCircle2 className="w-4 h-4 text-white shrink-0" />
-                              ) : (
-                                <Circle className="w-4 h-4 text-slate-400 shrink-0" />
-                              )}
-                              <span className="text-xs font-bold truncate">
-                                {idx + 1}. {top.title}
-                              </span>
-                            </div>
-                            {prevDate && (
-                              <span
-                                className={`text-[10px] font-black px-2 py-0.5 rounded shrink-0 ${
-                                  checked
-                                    ? "bg-white/20 text-white"
-                                    : "bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300"
-                                }`}
+                            <div className="flex items-center justify-between gap-2 px-3 py-2">
+                              <button
+                                type="button"
+                                onClick={() => toggleTopic(top.id)}
+                                className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
                               >
-                                ✓ {formatShortDisplayDate(prevDate)}
-                              </span>
+                                {checked ? (
+                                  <CheckCircle2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                ) : (
+                                  <Circle className="w-4 h-4 text-slate-400 shrink-0" />
+                                )}
+                                <span className={`text-xs font-black truncate ${
+                                  checked
+                                    ? "text-indigo-900 dark:text-indigo-100"
+                                    : "text-slate-800 dark:text-slate-100"
+                                }`}>
+                                  {idx + 1}. {top.title}
+                                </span>
+                              </button>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {prevDate && (
+                                  <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                                    ✓ {formatShortDisplayDate(prevDate)}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setQuickSubtopicTopicId((prev) => (prev === top.id ? null : top.id));
+                                    setQuickSubtopicText("");
+                                  }}
+                                  className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700/80 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-[10px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap"
+                                >
+                                  + Subtopic
+                                </button>
+                              </div>
+                            </div>
+
+                            {subs.length > 0 && (
+                              <div className="px-3 pb-2.5 pt-1 border-t border-slate-200/70 dark:border-slate-700/70 flex flex-wrap gap-1.5">
+                                {subs.map((sub, sIdx) => {
+                                  const subChecked = selectedSubtopicIds.includes(sub.id);
+                                  const subPrevDate = activeLessonStat?.subtopicFirstTaughtDate?.[sub.id];
+                                  return (
+                                    <button
+                                      key={sub.id}
+                                      type="button"
+                                      onClick={() => toggleSubtopic(top.id, sub.id)}
+                                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                                        subChecked
+                                          ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                                          : subPrevDate
+                                          ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700"
+                                          : "bg-slate-50 dark:bg-slate-900/70 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400"
+                                      }`}
+                                    >
+                                      {subChecked ? (
+                                        <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                      ) : subPrevDate ? (
+                                        <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                      ) : (
+                                        <Circle className="w-3 h-3 text-slate-400 shrink-0" />
+                                      )}
+                                      <span>
+                                        {idx + 1}.{sIdx + 1} {sub.title}
+                                      </span>
+                                      {subPrevDate && !subChecked && (
+                                        <span className="text-[9px] font-semibold opacity-80">
+                                          ({formatShortDisplayDate(subPrevDate)})
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             )}
-                          </button>
+
+                            {quickSubtopicTopicId === top.id && (
+                              <div className="px-3 pb-2.5 pt-1.5 border-t border-slate-200/70 dark:border-slate-700/70 flex items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={quickSubtopicText}
+                                  onChange={(e) => setQuickSubtopicText(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      handleQuickAddSubtopic(top.id);
+                                    }
+                                  }}
+                                  placeholder="Subtopic names (comma separated)..."
+                                  className="flex-1 px-2.5 py-1 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickAddSubtopic(top.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-black cursor-pointer shrink-0"
+                                >
+                                  Add
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         );
                       })}
                     </div>
@@ -954,15 +1178,30 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
                   <p className="font-black text-emerald-900 dark:text-emerald-200">
                     {mode === "exercise"
                       ? `Exercise Saved: ${activeLesson?.title || subjectName}`
-                      : `Topics Saved (${selectedTopicIds.length}): ${activeLesson?.title || subjectName}`}
+                      : `Taught Today (${selectedTopicIds.length} Topics${selectedSubtopicIds.length > 0 ? ` · ${selectedSubtopicIds.length} Subtopics` : ""}): ${activeLesson?.title || subjectName}`}
                   </p>
-                  {mode === "lesson_teaching" && activeLesson && selectedTopicIds.length > 0 && (
-                    <p className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">
-                      {activeLesson.topics
-                        .filter((t) => selectedTopicIds.includes(t.id))
-                        .map((t) => t.title)
-                        .join(" • ")}
-                    </p>
+                  {mode === "lesson_teaching" && activeLesson && (selectedTopicIds.length > 0 || selectedSubtopicIds.length > 0) && (
+                    <div className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5 space-y-0.5">
+                      {selectedTopicIds.length > 0 && (
+                        <p>
+                          Topics:{" "}
+                          {activeLesson.topics
+                            .filter((t) => selectedTopicIds.includes(t.id))
+                            .map((t) => t.title)
+                            .join(" · ")}
+                        </p>
+                      )}
+                      {selectedSubtopicIds.length > 0 && (
+                        <p className="font-bold">
+                          Subtopics:{" "}
+                          {activeLesson.topics
+                            .flatMap((t) => t.subtopics || [])
+                            .filter((s) => selectedSubtopicIds.includes(s.id))
+                            .map((s) => s.title)
+                            .join(" · ")}
+                        </p>
+                      )}
+                    </div>
                   )}
                   {mode === "exercise" && exerciseNote && (
                     <p className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">

@@ -810,6 +810,21 @@ export function App() {
     return visiblePublicSchools[0];
   }, [domainMatchedSchool, visiblePublicSchools, urlSchoolParam, selectedPublicSchoolId]);
 
+  const publicWebsiteSchools = useMemo(
+    () => (isDomainLocked ? [activePublicSchool] : visiblePublicSchools),
+    [isDomainLocked, activePublicSchool, visiblePublicSchools]
+  );
+
+  const driverConsoleSchoolProp = useMemo(
+    () =>
+      ({
+        id: user?.schoolId || '',
+        code: user?.schoolCode || '',
+        name: user?.schoolName || 'School Bus Fleet',
+      }) as any,
+    [user?.schoolId, user?.schoolCode, user?.schoolName]
+  );
+
   // Warm active school logo & hero image into Service Worker cache so offline home looks crisp
   useEffect(() => {
     if (typeof window === 'undefined' || navigator.onLine === false) return;
@@ -2052,7 +2067,7 @@ export function App() {
       <div className="min-h-screen min-h-[100dvh] w-full max-w-full flex flex-col bg-slate-900 overflow-x-clip">
         <PublicWebsiteTopBar
           school={activePublicSchool}
-          schools={isDomainLocked ? [activePublicSchool] : visiblePublicSchools}
+          schools={publicWebsiteSchools}
           sessions={publicAdmSessions}
           activeSection="verify"
           isAuthenticated={isLoggedIn}
@@ -2287,7 +2302,7 @@ export function App() {
       <div className="min-h-screen min-h-[100dvh] w-full max-w-full bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col overflow-x-clip">
         <PublicWebsiteTopBar
           school={activePublicSchool}
-          schools={isDomainLocked ? [activePublicSchool] : visiblePublicSchools}
+          schools={publicWebsiteSchools}
           sessions={publicAdmSessions}
           activeSection="admissions"
           isAuthenticated={loggedInMode}
@@ -2396,7 +2411,7 @@ export function App() {
           <Suspense fallback={renderSchoolLoader('Loading School Campus Website...')}>
             <PublicSchoolWebsite
               school={activePublicSchool}
-              schools={isDomainLocked ? [activePublicSchool] : visiblePublicSchools}
+              schools={publicWebsiteSchools}
               selectedSchoolId={activePublicSchool?.id}
               onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
               classes={publicAdmClasses}
@@ -2452,7 +2467,7 @@ export function App() {
           <Suspense fallback={renderSchoolLoader('Loading School Campus Website...')}>
             <PublicSchoolWebsite
               school={activePublicSchool}
-              schools={isDomainLocked ? [activePublicSchool] : visiblePublicSchools}
+              schools={publicWebsiteSchools}
               selectedSchoolId={activePublicSchool?.id}
               onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
               classes={publicAdmClasses}
@@ -2532,11 +2547,7 @@ export function App() {
           <Suspense fallback={renderSchoolLoader(`Loading ${view === 'DRIVER' || isDriverUser(user) ? 'Driver GPS' : 'School ERP'}...`)}>
             {view === 'DRIVER' || isDriverUser(user) ? (
               <DriverTripConsole
-                school={{
-                  id: user.schoolId || '',
-                  code: user.schoolCode || '',
-                  name: user.schoolName || 'School Bus Fleet',
-                } as any}
+                school={driverConsoleSchoolProp}
                 initialBusId={user.busId || undefined}
                 initialBusMeta={
                   user.busId || user.busNumber

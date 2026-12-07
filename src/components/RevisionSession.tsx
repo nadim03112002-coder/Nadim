@@ -14,6 +14,7 @@ import { renderMathInHtml } from '../utils/mathUtils';
 import { ReadingScoreSession } from '../utils/readingScoreEngine';
 import { getLevelFromScore } from '../utils/levelSystem';
 import { fireSessionComplete } from '../utils/sessionNotify';
+import { findRelevantNote, formatMcqNotes } from '../utils/noteFormatter';
 import McqQuestionNavigator from './McqQuestionNavigator';
 
 interface Props {
@@ -636,7 +637,7 @@ export const RevisionSession: React.FC<Props> = ({ user, settings, chapterId, su
                                         <p className="font-bold text-slate-600">No quick practice questions found.</p>
                                         <p className="text-xs mt-1">Try taking the full chapter test.</p>
                                         <button
-                                            onClick={finishSession}
+                                            onClick={() => { flushQaSession(); onClose(); }}
                                             className="mt-4 px-6 py-2 bg-slate-100 text-slate-600 font-bold rounded-xl"
                                         >
                                             Go Back

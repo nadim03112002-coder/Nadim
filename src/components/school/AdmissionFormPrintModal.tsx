@@ -193,7 +193,7 @@ export function printHtmlInIframe(
   if (isNativeAndroidApp()) {
     void smartPrintHtmlDocument(htmlDocument, title, orientation).then((handled) => {
       if (!handled) {
-        toast.error("Print start nahi ho paya — kripya Download PDF button use karein.");
+        toast.error("Print start nahi ho paya — kripya Chrome / Print option dubara try karein.");
       }
     });
     return;
@@ -3414,27 +3414,14 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                 </button>
               )}
 
-              {!isStudentView && (
-                <button
-                  type="button"
-                  onClick={handlePrintA4}
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold shadow-xs active:scale-95 cursor-pointer shrink-0 transition"
-                  title="Full A4 शीट प्रिंट करें"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>Print A4</span>
-                </button>
-              )}
-
               <button
                 type="button"
-                onClick={handleDownloadPdf}
-                disabled={downloadingPdf}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shadow-xs active:scale-95 cursor-pointer shrink-0 transition disabled:opacity-60"
-                title="Full A4 शीट PDF डाउनलोड करें"
+                onClick={handlePrintA4}
+                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold shadow-xs active:scale-95 cursor-pointer shrink-0 transition"
+                title="Full A4 शीट प्रिंट करें"
               >
-                {downloadingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                <span>{downloadingPdf ? "Saving..." : "PDF (A4)"}</span>
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print A4</span>
               </button>
 
               {!isStudentView && resolvedFee && (

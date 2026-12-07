@@ -953,14 +953,6 @@ export const StaffPayrollManager: React.FC<Props> = ({
             Bank NEFT CSV
           </button>
           <button
-            onClick={handleDownloadPaySheetPdf}
-            disabled={staffPayrollList.length === 0 || downloadingSheetPdf}
-            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
-          >
-            {downloadingSheetPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-            Pay-Sheet PDF
-          </button>
-          <button
             onClick={handlePrintPaySheet}
             disabled={staffPayrollList.length === 0}
             className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-40 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
@@ -1508,17 +1500,8 @@ export const StaffPayrollManager: React.FC<Props> = ({
               <div className="flex flex-wrap items-center gap-2.5 pt-1 no-print">
                 <button
                   type="button"
-                  onClick={() => handleDownloadSalarySlipPdf(s)}
-                  disabled={downloadingSlipPdf}
-                  className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-black text-xs flex items-center justify-center gap-2 cursor-pointer shadow-md"
-                >
-                  {downloadingSlipPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-                  <span>{downloadingSlipPdf ? "PDF बन रहा है..." : "स्लिप PDF डाउनलोड करें"}</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => handlePrintSalarySlip(s)}
-                  className="py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Printer className="w-4 h-4" />
                   <span>प्रिंट करें</span>

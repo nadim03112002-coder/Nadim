@@ -10,6 +10,15 @@ if (typeof window !== 'undefined') {
   });
 }
 
+const SB_OP_TIMEOUT_MS = 4500;
+
+async function withSbTimeout<T>(promise: PromiseLike<T>, ms = SB_OP_TIMEOUT_MS): Promise<T> {
+  return await Promise.race([
+    Promise.resolve(promise),
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('supabase timeout')), ms)),
+  ]);
+}
+
 export async function isSupabaseSchemaReady(forceRecheck = false): Promise<boolean> {
   if (!supabase) return false;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -23,10 +32,10 @@ export async function isSupabaseSchemaReady(forceRecheck = false): Promise<boole
 
   schemaProbePromise = (async () => {
     try {
-      const { error } = await supabase
-        .from('kv_documents')
-        .select('path', { head: true, count: 'exact' })
-        .limit(1);
+      const { error } = await withSbTimeout(
+        supabase.from('kv_documents').select('path', { head: true, count: 'exact' }).limit(1),
+        3500
+      );
       const ready = !error;
       schemaReadyCache = { ready, checkedAt: Date.now() };
       return ready;
@@ -61,11 +70,10 @@ export async function sbGetDocument<T = Record<string, any>>(docPath: string): P
   if (!path) return null;
 
   try {
-    const { data, error } = await supabase
-      .from('kv_documents')
-      .select('data')
-      .eq('path', path)
-      .maybeSingle();
+    const { data, error } = await withSbTimeout(
+      supabase.from('kv_documents').select('data').eq('path', path).maybeSingle(),
+      3500
+    );
     if (error || !data) return null;
     return (data.data ?? null) as T | null;
   } catch {
@@ -76,7 +84,8 @@ export async function sbGetDocument<T = Record<string, any>>(docPath: string): P
 export async function sbSetDocument(
   docPath: string,
   payload: Record<string, any>,
-  merge = true
+  merge = true,
+  skipPreRead = false
 ): Promise<boolean> {
   if (!supabase || !(await isSupabaseSchemaReady())) return false;
   const { path, collectionPath, docId, schoolId } = normalizeDocPath(docPath);
@@ -84,7 +93,7 @@ export async function sbSetDocument(
 
   try {
     let nextData = payload || {};
-    if (merge) {
+    if (merge && !skipPreRead) {
       const existing = await sbGetDocument<Record<string, any>>(path);
       if (existing && typeof existing === 'object') {
         nextData = { ...existing, ...payload };
@@ -92,16 +101,19 @@ export async function sbSetDocument(
     }
 
     const rowSchoolId = String((nextData as any)?.schoolId || schoolId || '').trim();
-    const { error } = await supabase.from('kv_documents').upsert(
-      {
-        path,
-        collection_path: collectionPath,
-        doc_id: docId,
-        school_id: rowSchoolId,
-        data: nextData,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'path' }
+    const { error } = await withSbTimeout(
+      supabase.from('kv_documents').upsert(
+        {
+          path,
+          collection_path: collectionPath,
+          doc_id: docId,
+          school_id: rowSchoolId,
+          data: nextData,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'path' }
+      ),
+      SB_OP_TIMEOUT_MS
     );
     return !error;
   } catch {
@@ -115,7 +127,10 @@ export async function sbDeleteDocument(docPath: string): Promise<boolean> {
   if (!path) return false;
 
   try {
-    const { error } = await supabase.from('kv_documents').delete().eq('path', path);
+    const { error } = await withSbTimeout(
+      supabase.from('kv_documents').delete().eq('path', path),
+      SB_OP_TIMEOUT_MS
+    );
     return !error;
   } catch {
     return false;
@@ -239,6 +254,38 @@ export async function sbBatchDeleteDocuments(paths: string[]): Promise<boolean> 
     return true;
   } catch {
     return false;
+  }
+}
+
+export async function sbCleanupExpiredHistoryDocs(
+  collectionPattern = 'lesson_%/_history',
+  nowIso = new Date().toISOString()
+): Promise<number> {
+  if (!supabase || !(await isSupabaseSchemaReady())) return 0;
+  try {
+    const { data, error } = await withSbTimeout(
+      supabase
+        .from('kv_documents')
+        .select('path,data')
+        .like('collection_path', collectionPattern)
+        .limit(1000),
+      5000
+    );
+    if (error || !Array.isArray(data) || data.length === 0) return 0;
+
+    const expiredPaths = data
+      .filter((row: any) => {
+        const exp = row?.data?.expiresAt;
+        return typeof exp === 'string' && exp.length > 0 && exp < nowIso;
+      })
+      .map((row: any) => String(row.path || ''))
+      .filter(Boolean);
+
+    if (expiredPaths.length === 0) return 0;
+    const ok = await sbBatchDeleteDocuments(expiredPaths);
+    return ok ? expiredPaths.length : 0;
+  } catch {
+    return 0;
   }
 }
 

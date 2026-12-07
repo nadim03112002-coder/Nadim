@@ -134,27 +134,41 @@ export function extractStatements(questionText: string): { statements: string[],
     const statements: string[] = [];
     let cleanedQuestion = "";
 
-    // Normalize horizontal statements if string has no newlines
-    let normalized = questionText;
-    if (!normalized.includes('\n') && !normalized.includes('<br')) {
-        normalized = normalized
-            .replace(/(?<=[^\n])\s*(?=(?:(?:कथन|Statement)\s*(?:\(?\s*[0-9IVXivxABab]+\s*\)?)?\s*[:.\-)]|\(?\d+[\)\.\:\-]\s*|\(?[IVXivx]+[\)\.\:\-]\s*))/gi, '\n')
-            .replace(/(?<=[^\n])\s*(?=(?:उपर्युक्त|उपरोक्त|निम्नलिखित\s+में\s+से|कूट\b|which\s+of\s+the\s+above))/gi, '\n');
+    const rawNormalizedInput = (questionText || '').replace(/<br\s*\/?>/gi, '\n');
+
+    // Normalize horizontal statements ONLY when clear multi-statement markers exist at whitespace boundaries
+    let normalized = rawNormalizedInput;
+    if (!normalized.includes('\n')) {
+        const hasExplicitKw = /(?:^|\s)(?:Statement|कथन|Assertion|Reason|अभिकथन|कारण)\s*(?:\(?\s*[0-9IVXivxABab]{1,4}\s*\)?)?\s*[:：.\-)]/i.test(normalized);
+        const hasNum1 = /(?:^|\s)(?:\(1\)|1[.)])\s+[A-Za-z\u0900-\u097F]/.test(normalized);
+        const hasNum2 = /\s(?:\(2\)|2[.)])\s+[A-Za-z\u0900-\u097F]/.test(normalized);
+        const hasRom1 = /(?:^|\s)(?:\((?:i|I)\)|(?:i|I)[.)])\s+[A-Za-z\u0900-\u097F]/.test(normalized);
+        const hasRom2 = /\s(?:\((?:ii|II)\)|(?:ii|II)[.)])\s+[A-Za-z\u0900-\u097F]/.test(normalized);
+
+        if (hasExplicitKw) {
+            normalized = normalized
+                .replace(/(?<=\s)(?=(?:Statement|कथन|Assertion|Reason|अभिकथन|कारण)\s*(?:\(?\s*[0-9IVXivxABab]{1,4}\s*\)?)?\s*[:：.\-)]?\s+\S)/gi, '\n')
+                .replace(/(?<=\s)(?=(?:उपर्युक्त|उपरोक्त|निम्नलिखित\s+में\s+से|कूट\b|which\s+of\s+the\s+above))/gi, '\n');
+        } else if (hasNum1 && hasNum2) {
+            normalized = normalized
+                .replace(/(?<=\s)(?=(?:\([1-9]\)|[1-9][.)])\s+[A-Za-z\u0900-\u097F])/g, '\n')
+                .replace(/(?<=\s)(?=(?:उपर्युक्त|उपरोक्त|निम्नलिखित\s+में\s+से|कूट\b|which\s+of\s+the\s+above))/gi, '\n');
+        } else if (hasRom1 && hasRom2) {
+            normalized = normalized
+                .replace(/(?<=\s)(?=(?:\((?:i|ii|iii|iv|v|I|II|III|IV|V)\)|(?:I|II|III|IV|V|i|ii|iii|iv|v)[.)])\s+[A-Za-z\u0900-\u097F])/g, '\n')
+                .replace(/(?<=\s)(?=(?:उपर्युक्त|उपरोक्त|निम्नलिखित\s+में\s+से|कूट\b|which\s+of\s+the\s+above))/gi, '\n');
+        }
     }
 
-    const lines = normalized.split(/<br\s*\/?>|\n/);
+    const lines = normalized.split('\n');
     let inStatementBlock = false;
     let currentStatement = "";
     const tempQuestionLines: string[] = [];
     const endingQuestionLines: string[] = [];
 
-    // Supports:
-    // 1. Bullets: * or - or • or ▪ or ◦
-    // 2. "Statement 1", "कथन I", "अभिकथन (A)", "कारण (R)"
-    // 3. Numbers "1.", "(1)", "1)"
-    // 4. Roman "(i)", "I."
-    // 5. Letter "(a)"
-    const statementStartRegex = /^(?:(?:\*|-|•|▪|◦)\s+|(?:Statement|कथन|Assertion|Reason|अभिकथन|कारण)\s*(?:\(?\s*[0-9IVXivxABab]+\s*\)?)?\s*[:\-\.]?|\(?\d+[\)\.\:\-]\s*|\(?[IVXivx]+[\)\.\:\-]\s*|\(?[a-dA-D]\)[\s\:\.]*)/i;
+    // Strict start-of-line statement regex: never matches colons ("6:00"), math parens ("6)"), or abbreviations ("(Pi)", "(HDI)")
+    const explicitKeywordRegex = /^(?:Statement|कथन|Assertion|Reason|अभिकथन|कारण)\s*(?:\(?\s*[0-9IVXivxABab]{1,4}\s*\)?)?\s*[:：.\-)]?\s+\S/i;
+    const statementStartRegex = /^(?:(?:\*|-|•|▪|◦)\s+\S|(?:Statement|कथन|Assertion|Reason|अभिकथन|कारण)\s*(?:\(?\s*[0-9IVXivxABab]{1,4}\s*\)?)?\s*[:：.\-)]?\s+\S|(?:\([1-9]\)|[1-9][.)])\s+\S|(?:\((?:i|ii|iii|iv|v|vi|I|II|III|IV|V|VI)\)|(?:I|II|III|IV|V|VI|i|ii|iii|iv|v|vi)[.)])\s+\S|\([a-dA-D]\)\s+\S)/;
     const endingQuestionRegex = /^(?:which\s+of\s+the|which\s+of\s+above|उपर्युक्त|उपरोक्त|choose\s+the|select\s+the|find\s+the|निम्नलिखित\s+में\s+से|कूट\b|कूट\s+का|उपर्युक्त\s+कथनों|\*\*\s*कूट|उपर्युक्त\s+में\s+से|उपरोक्त\s+में\s+से|सही\s+विकल्प|सही\s+कूट|दिए\s*गए\s*कूट)/i;
 
     let bulletCounter = 0;
@@ -201,12 +215,26 @@ export function extractStatements(questionText: string): { statements: string[],
         statements.push(currentStatement.trim());
     }
 
-    cleanedQuestion = tempQuestionLines.join('<br/>');
-    if (endingQuestionLines.length > 0) {
-        cleanedQuestion += (cleanedQuestion ? "<br/><br/>" : "") + endingQuestionLines.join('<br/>');
+    // Post-validation: reject bogus single fragments or non-statement leftovers
+    const hasExplicit = statements.some((s) => explicitKeywordRegex.test(s));
+    const allHaveMeaning = statements.every((s) => {
+        const stripped = s
+            .replace(/^(?:Statement|कथन|Assertion|Reason|अभिकथन|कारण)\s*(?:\(?\s*[0-9IVXivxABab]{1,4}\s*\)?)?\s*[:：.\-)]?\s*/i, '')
+            .replace(/^(?:\([1-9]\)|[1-9][.)]|\((?:i|ii|iii|iv|v|vi|I|II|III|IV|V|VI)\)|(?:I|II|III|IV|V|VI|i|ii|iii|iv|v|vi)[.)]|\([a-dA-D]\))\s+/, '')
+            .replace(/[^A-Za-z0-9\u0900-\u097F]/g, '');
+        return stripped.length >= 2;
+    });
+
+    if (statements.length === 0 || (!hasExplicit && statements.length < 2) || !allHaveMeaning) {
+        return { statements: [], cleanedQuestion: rawNormalizedInput.trim() || questionText };
     }
 
-    return { statements, cleanedQuestion: cleanedQuestion || questionText };
+    cleanedQuestion = tempQuestionLines.join('\n');
+    if (endingQuestionLines.length > 0) {
+        cleanedQuestion += (cleanedQuestion ? "\n\n" : "") + endingQuestionLines.join('\n');
+    }
+
+    return { statements, cleanedQuestion: cleanedQuestion || rawNormalizedInput.trim() || questionText };
 }
 
 function parseSimpleFormatBlock(block: string, topic: string): Partial<MCQItem> | null {

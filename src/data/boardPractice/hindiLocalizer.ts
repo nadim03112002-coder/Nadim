@@ -1046,9 +1046,21 @@ export function localizeBoardQuestion(
   q: BoardMcqQuestion,
   lang: PracticeLang
 ): BoardMcqQuestion {
-  if (lang === "en") return q;
+  if (lang === "en" || q.id.startsWith("bseb_") || q.lessonId.startsWith("bseb_")) {
+    return q;
+  }
 
   const hiLessonTitle = toHindiLessonName(q.lessonId, q.lessonTitle);
+
+  // If question is already authored in Hindi/Devanagari (e.g. primary Hindi / 8-format competency bank), keep text intact
+  if (/[\u0900-\u097F]/.test(q.question || "")) {
+    return {
+      ...q,
+      lessonTitle: hiLessonTitle,
+      subtopic: q.subtopicHi || q.subtopic,
+    };
+  }
+
   const translatedPrompt =
     DIRECT_QUESTION_HINDI[q.question] ||
     translateNumericalQuestion(q.question) ||
@@ -1067,6 +1079,7 @@ export function localizeBoardQuestion(
   return {
     ...q,
     lessonTitle: hiLessonTitle,
+    subtopic: q.subtopicHi || q.subtopic,
     question: translatedPrompt,
     options: translatedOptions,
     explanation: translatedExp,

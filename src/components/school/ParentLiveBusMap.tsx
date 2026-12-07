@@ -37,6 +37,7 @@ import {
   formatDistanceShort,
   getProximityStatus,
 } from "../../utils/busProximity";
+import { captureLiveGpsSmart } from "../../utils/geoUtils";
 
 interface ParentLiveBusMapProps {
   school: School;
@@ -547,25 +548,21 @@ export const ParentLiveBusMap: React.FC<ParentLiveBusMapProps> = ({
     }
   };
 
-  const handleCaptureGps = () => {
-    if (!navigator.geolocation) {
-      toast.error("आपके फोन में GPS उपलब्ध नहीं है।");
-      return;
-    }
+  const handleCaptureGps = async () => {
     setSavingPin(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        saveHomePin(
-          Number(pos.coords.latitude.toFixed(6)),
-          Number(pos.coords.longitude.toFixed(6))
-        );
-      },
-      (err) => {
-        setSavingPin(false);
-        toast.error(err?.message || "GPS permission allow karein ya Google Maps link paste karein.");
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+    try {
+      const res = await captureLiveGpsSmart();
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      await saveHomePin(
+        Number(res.coords.latitude.toFixed(6)),
+        Number(res.coords.longitude.toFixed(6))
+      );
+    } finally {
+      setSavingPin(false);
+    }
   };
 
   const handleSaveLink = async () => {

@@ -1242,31 +1242,6 @@ export function SchoolErpDashboard({ onNavigate }: { onNavigate?: (view: string)
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 print:hidden">
               <button
-                onClick={async () => {
-                  if (!reportCardRef.current || downloadingErpPdf) return;
-                  setDownloadingErpPdf("report");
-                  try {
-                    await exportElementToPdf(reportCardRef.current, {
-                      filename: `Report_Card_${reportCardStudent.name}`,
-                      format: "a4",
-                      orientation: "portrait",
-                      pageMode: "fit_single",
-                      widthPx: 720,
-                      scale: 2,
-                    });
-                  } catch {
-                    printElementInIframe(reportCardRef.current, `Report_Card_${reportCardStudent.name}`, "", "portrait");
-                  } finally {
-                    setDownloadingErpPdf(null);
-                  }
-                }}
-                disabled={downloadingErpPdf === "report"}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow cursor-pointer"
-              >
-                {downloadingErpPdf === "report" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                <span>Download PDF</span>
-              </button>
-              <button
                 onClick={() => printElementInIframe(reportCardRef.current, `Report_Card_${reportCardStudent.name}`, "", "portrait")}
                 className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow cursor-pointer"
               >
@@ -1334,31 +1309,6 @@ export function SchoolErpDashboard({ onNavigate }: { onNavigate?: (view: string)
                 className="px-4 py-2 text-xs font-bold text-slate-500 hover:bg-slate-100 rounded-xl cursor-pointer"
               >
                 Close
-              </button>
-              <button
-                onClick={async () => {
-                  if (!feeReceiptRef.current || downloadingErpPdf) return;
-                  setDownloadingErpPdf("receipt");
-                  try {
-                    await exportElementToPdf(feeReceiptRef.current, {
-                      filename: `Fee_Receipt_${activeReceiptFee.student.name}`,
-                      format: "a4",
-                      orientation: "portrait",
-                      pageMode: "fit_single",
-                      widthPx: 640,
-                      scale: 2.2,
-                    });
-                  } catch {
-                    printElementInIframe(feeReceiptRef.current, `Fee_Receipt_${activeReceiptFee.student.name}`, "", "portrait");
-                  } finally {
-                    setDownloadingErpPdf(null);
-                  }
-                }}
-                disabled={downloadingErpPdf === "receipt"}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-xl text-xs font-black shadow flex items-center gap-1.5 cursor-pointer"
-              >
-                {downloadingErpPdf === "receipt" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                <span>Download PDF</span>
               </button>
               <button
                 onClick={() => printElementInIframe(feeReceiptRef.current, `Fee_Receipt_${activeReceiptFee.student.name}`, "", "portrait")}

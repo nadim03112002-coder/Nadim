@@ -1542,15 +1542,6 @@ export const IdCardManager: React.FC<Props> = ({
               </button>
               <button
                 type="button"
-                onClick={handleDownloadPdf}
-                disabled={downloadingPdf}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-60 text-white rounded-xl text-xs font-black shadow-sm active:scale-95 transition cursor-pointer shrink-0"
-              >
-                {downloadingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                <span>{downloadingPdf ? "PDF..." : "Download PDF"}</span>
-              </button>
-              <button
-                type="button"
                 onClick={handlePrint}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-black shadow-sm active:scale-95 transition cursor-pointer shrink-0"
               >
@@ -2000,15 +1991,6 @@ export const IdCardManager: React.FC<Props> = ({
                 </select>
                 <button
                   type="button"
-                  onClick={handleDownloadPdf}
-                  disabled={downloadingPdf || currentList.length === 0}
-                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black shadow flex items-center gap-1.5 cursor-pointer"
-                >
-                  {downloadingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                  <span>{downloadingPdf ? "Saving PDF..." : `Download PDF (${selectedIds.length || currentList.length})`}</span>
-                </button>
-                <button
-                  type="button"
                   onClick={handlePrint}
                   disabled={currentList.length === 0}
                   className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-black shadow flex items-center gap-1.5 cursor-pointer"
@@ -2115,15 +2097,6 @@ export const IdCardManager: React.FC<Props> = ({
                   </div>
 
                   <div className="mt-5 flex gap-3 print:hidden flex-wrap justify-center">
-                    <button
-                      type="button"
-                      onClick={handleDownloadPdf}
-                      disabled={downloadingPdf}
-                      className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-black flex items-center gap-2 shadow-md active:scale-95 transition-transform cursor-pointer"
-                    >
-                      {downloadingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-                      <span>{downloadingPdf ? "Generating PDF..." : "Download PDF"}</span>
-                    </button>
                     <button
                       type="button"
                       onClick={handlePrint}
@@ -2238,7 +2211,7 @@ export const IdCardManager: React.FC<Props> = ({
             setStudents(prev => [newStu, ...prev]);
             setSelectedStudent(newStu);
             setActiveTab("students");
-            setPrintAllMode(false);
+            setBulkMode(false);
           }}
         />
       )}

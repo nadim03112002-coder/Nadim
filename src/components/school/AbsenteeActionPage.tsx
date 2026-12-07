@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { toast } from "sonner";
 import {
   ShieldAlert, Calendar, Users, Phone, PhoneCall, Bell, Send, AlertTriangle,
@@ -49,10 +49,12 @@ const PRESET_REASONS = [
   { id: "other", label: "अन्य विशेष कारण", desc: "अभिभावक द्वारा सूचित अन्य कारण" },
 ];
 
+const EMPTY_CLASSES: SchoolClass[] = [];
+
 export const AbsenteeActionPage: React.FC<AbsenteeActionPageProps> = ({
   schoolId,
   schoolName = "School",
-  classes = [],
+  classes = EMPTY_CLASSES,
   currentRole = "ADMIN",
   currentUserId = "staff_user",
   currentUserName = "Staff",
@@ -112,6 +114,13 @@ export const AbsenteeActionPage: React.FC<AbsenteeActionPageProps> = ({
 
   const yesterdayDateStr = useMemo(() => getPreviousWorkingDateStr(selectedDate), [selectedDate]);
 
+  const classesRef = useRef(classes);
+  classesRef.current = classes;
+  const classesSig = useMemo(
+    () => (classes || []).map((c) => c?.id || "").join("|"),
+    [classes]
+  );
+
   // Load all students, attendance records, acknowledged leaves, and call logs
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -135,8 +144,9 @@ export const AbsenteeActionPage: React.FC<AbsenteeActionPageProps> = ({
       const todayRecMap: { [classId: string]: AttendanceRecord | null } = {};
       const yestRecMap: { [classId: string]: AttendanceRecord | null } = {};
 
-      const classList = classes.length > 0
-        ? classes
+      const currentClasses = classesRef.current || [];
+      const classList = currentClasses.length > 0
+        ? currentClasses
         : Array.from(new Set(allSts.map((s) => s.classId).filter(Boolean))).map((cid) => ({ id: cid, name: cid }));
 
       await Promise.allSettled(
@@ -157,7 +167,7 @@ export const AbsenteeActionPage: React.FC<AbsenteeActionPageProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [schoolId, classes, selectedDate, yesterdayDateStr]);
+  }, [schoolId, classesSig, selectedDate, yesterdayDateStr]);
 
   useEffect(() => {
     void loadData();

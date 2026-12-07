@@ -1,8 +1,9 @@
 // ═══════════════════════════════════════════════════════════════════════════════
-// IMMORTAL LESSON STORAGE — Har mode ka alag document, data KABHI delete nahi
+// IMMORTAL LESSON STORAGE (Supabase Primary + Firestore Fallback)
+// Har mode ka alag document, data KABHI delete nahi
 // ═══════════════════════════════════════════════════════════════════════════════
 //
-// Collections:
+// Collections (stored in Supabase kv_documents + legacy Firestore fallback):
 //   lesson_meta/{key}           — lesson metadata
 //   lesson_free_notes/{key}     — free reading notes
 //   lesson_premium_notes/{key}  — premium reading notes
@@ -13,7 +14,7 @@
 //   lesson_audio/{key}          — audio playlist
 //   lesson_pdf/{key}            — PDF links
 //
-// History subcollection (har mode ke andar):
+// History collection (har mode ke andar):
 //   lesson_free_notes/{key}/_history/{timestamp}
 //     ├── content    — purana data snapshot
 //     ├── updatedBy  — admin UID
@@ -30,11 +31,18 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 
 import {
-  doc, setDoc, getDoc, getDocs, collection, query, where, deleteDoc,
+  doc, setDoc, getDoc, getDocs, collection,
   getFirestore,
 } from 'firebase/firestore';
 import { storage } from './storage';
 import { db as defaultDb, app } from '../firebase';
+import {
+  isSupabaseSchemaReady,
+  sbCleanupExpiredHistoryDocs,
+  sbGetDocument,
+  sbQueryCollectionWithIds,
+  sbSetDocument,
+} from '../services/supabaseDbAdapter';
 
 // Circular-dependency-free: returns the already-initialized
 // Firestore instance or safely initializes with app.
@@ -81,7 +89,7 @@ export interface LessonHistoryMeta {
   reason?: string;    // kyun change kiya
 }
 
-// ── Sanitize (undefined values remove karo Firestore ke liye) ─────────────────
+// ── Sanitize (undefined values remove karo) ────────────────────────────────────
 
 const sanitize = (obj: any): any => {
   if (obj === null || obj === undefined) return null;
@@ -223,7 +231,7 @@ export const mergeModeData = (modes: Partial<Record<LessonMode, any>>): any => {
 const modeHasContent = (modeData: any): boolean =>
   Object.values(modeData).some(v => v !== null && v !== undefined);
 
-// ── Core: Save ONE mode — history pehle, phir main doc ───────────────────────
+// ── Core: Save ONE mode — history pehle, phir main doc (Supabase Primary) ─────
 
 export const saveLessonMode = async (
   key: string,
@@ -231,13 +239,8 @@ export const saveLessonMode = async (
   content: any,
   historyMeta: LessonHistoryMeta = {},
 ): Promise<void> => {
-  const db = getSafeDb();
-  if (!db) {
-    console.warn('[LessonStorage] Firestore not initialized for saveLessonMode');
-    return;
-  }
   const colName  = LESSON_COLLECTION[mode];
-  const docRef   = doc(db, colName, key);
+  const docPath  = `${colName}/${key}`;
   const now      = new Date().toISOString();
   const expires  = new Date(
     Date.now() + HISTORY_RETENTION_DAYS * 24 * 60 * 60 * 1000
@@ -245,15 +248,81 @@ export const saveLessonMode = async (
   const cleaned  = sanitize(content);
 
   try {
-    // Step 1: Read existing doc to get current version
+    // 1. Primary: Supabase kv_documents
+    const sbReady = await isSupabaseSchemaReady();
+    if (sbReady) {
+      let existingSb = await sbGetDocument<any>(docPath).catch(() => null);
+      if (!existingSb) {
+        const db = getSafeDb();
+        if (db) {
+          const fsSnap = await getDoc(doc(db, colName, key)).catch(() => null);
+          if (fsSnap?.exists()) existingSb = fsSnap.data();
+        }
+      }
+
+      if (existingSb && typeof existingSb === 'object') {
+        const version = (existingSb._version ?? 0) + 1;
+        const historyId = now.replace(/[:.]/g, '-');
+        await sbSetDocument(
+          `${colName}/${key}/_history/${historyId}`,
+          sanitize({
+            content:   existingSb,
+            updatedBy: historyMeta.updatedBy ?? 'system',
+            updatedAt: now,
+            version,
+            reason:    historyMeta.reason ?? '',
+            expiresAt: expires,
+          }),
+          false,
+        );
+
+        const ok = await sbSetDocument(
+          docPath,
+          sanitize({
+            ...cleaned,
+            _version:   version,
+            _updatedAt: now,
+            _key:       key,
+          }),
+          true,
+        );
+        if (ok) {
+          const cacheKey = `nst_v2_${key}_${mode}`;
+          await storage.setItem(cacheKey, cleaned).catch(() => {});
+          return;
+        }
+      } else {
+        const ok = await sbSetDocument(
+          docPath,
+          sanitize({
+            ...cleaned,
+            _version:   1,
+            _createdAt: now,
+            _updatedAt: now,
+            _key:       key,
+          }),
+          false,
+        );
+        if (ok) {
+          const cacheKey = `nst_v2_${key}_${mode}`;
+          await storage.setItem(cacheKey, cleaned).catch(() => {});
+          return;
+        }
+      }
+    }
+
+    // 2. Fallback: Firestore (only if Supabase unavailable or write failed)
+    const db = getSafeDb();
+    if (!db) {
+      console.warn('[LessonStorage] Neither Supabase nor Firestore initialized for saveLessonMode');
+      return;
+    }
+    const docRef   = doc(db, colName, key);
     const existing = await getDoc(docRef).catch(() => null);
 
     if (existing?.exists()) {
-      const oldData  = existing.data();
-      const version  = (oldData._version ?? 0) + 1;
-
-      // Step 2: Save OLD content to _history BEFORE overwriting
-      // ✅ Purana data preserve hoga
+      const oldData    = existing.data();
+      const version    = (oldData._version ?? 0) + 1;
       const historyId  = now.replace(/[:.]/g, '-');
       const historyRef = doc(db, colName, key, '_history', historyId);
 
@@ -266,7 +335,6 @@ export const saveLessonMode = async (
         expiresAt: expires,
       }));
 
-      // Step 3: Update main doc (merge:true so extra fields not lost)
       await setDoc(docRef, sanitize({
         ...cleaned,
         _version:   version,
@@ -275,7 +343,6 @@ export const saveLessonMode = async (
       }), { merge: true });
 
     } else {
-      // First time — no history needed yet
       await setDoc(docRef, sanitize({
         ...cleaned,
         _version:   1,
@@ -285,7 +352,6 @@ export const saveLessonMode = async (
       }));
     }
 
-    // Step 4: Update IndexedDB cache (mode-specific key)
     const cacheKey = `nst_v2_${key}_${mode}`;
     await storage.setItem(cacheKey, cleaned).catch(() => {});
 
@@ -295,16 +361,13 @@ export const saveLessonMode = async (
   }
 };
 
-// ── Save lesson_meta ──────────────────────────────────────────────────────────
+// ── Save lesson_meta (Supabase Primary) ───────────────────────────────────────
 
 export const saveLessonMeta = async (key: string, data: any): Promise<void> => {
-  const db = getSafeDb();
-  if (!db) return;
   try {
     const now   = new Date().toISOString();
     const parts = key.replace('nst_content_', '').split('_');
-
-    await setDoc(doc(db, 'lesson_meta', key), sanitize({
+    const metaPayload = sanitize({
       key,
       board:      parts[0] ?? '',
       classLevel: parts[1] ?? '',
@@ -318,7 +381,14 @@ export const saveLessonMeta = async (key: string, data: any): Promise<void> => {
       hasAudio:   !!(data.audioPlaylist?.length),
       hasPdf:     !!(data.pdfUrl || data.pdfList?.length),
       _updatedAt: now,
-    }), { merge: true });
+    });
+
+    const sbSaved = await sbSetDocument(`lesson_meta/${key}`, metaPayload, true).catch(() => false);
+    if (sbSaved) return;
+
+    const db = getSafeDb();
+    if (!db) return;
+    await setDoc(doc(db, 'lesson_meta', key), metaPayload, { merge: true });
 
   } catch (err) {
     // Non-fatal — meta failure should not block content save
@@ -326,7 +396,7 @@ export const saveLessonMeta = async (key: string, data: any): Promise<void> => {
   }
 };
 
-// ── Fetch ONE mode ────────────────────────────────────────────────────────────
+// ── Fetch ONE mode (IndexedDB -> Supabase -> Firestore auto-seed) ─────────────
 
 export const getLessonMode = async (
   key: string,
@@ -340,7 +410,16 @@ export const getLessonMode = async (
     if (cached) return cached;
   } catch {}
 
-  // 2. Firestore
+  // 2. Supabase Primary
+  try {
+    const sbData = await sbGetDocument<any>(`${LESSON_COLLECTION[mode]}/${key}`);
+    if (sbData && typeof sbData === 'object') {
+      await storage.setItem(cacheKey, sbData).catch(() => {});
+      return sbData;
+    }
+  } catch {}
+
+  // 3. Legacy Firestore fallback + auto-seed into Supabase
   const db = getSafeDb();
   if (!db) return null;
   try {
@@ -348,6 +427,7 @@ export const getLessonMode = async (
     if (snap.exists()) {
       const data = snap.data();
       await storage.setItem(cacheKey, data).catch(() => {});
+      sbSetDocument(`${LESSON_COLLECTION[mode]}/${key}`, sanitize(data), false).catch(() => {});
       return data;
     }
   } catch (err) {
@@ -407,37 +487,58 @@ export const saveChapterDataV2 = async (
 // ── getChapterDataV2 — naye collections se fetch, purane se fallback ──────────
 
 export const getChapterDataV2 = async (key: string): Promise<any | null> => {
-  // 1. Try new collections first
+  // 1. Try new collections first (Supabase -> Firestore)
   const newData = await getLessonAllModes(key);
   if (newData) return newData;
 
-  // 2. Fallback to old content_data (for unmigrated chapters)
+  // 2. Fallback to content_data in Supabase first
+  try {
+    const sbLegacy = await sbGetDocument<any>(`content_data/${key}`);
+    if (sbLegacy && typeof sbLegacy === 'object') return sbLegacy;
+  } catch {}
+
+  // 3. Fallback to old Firestore content_data (for unmigrated chapters)
   const db = getSafeDb();
   if (!db) return null;
   try {
     const snap = await getDoc(doc(db, 'content_data', key));
-    if (snap.exists()) return snap.data();
+    if (snap.exists()) {
+      const data = snap.data();
+      sbSetDocument(`content_data/${key}`, sanitize(data), false).catch(() => {});
+      return data;
+    }
   } catch {}
 
   return null;
 };
 
-// ── Migrate one chapter: content_data → new collections ──────────────────────
+// ── Migrate one chapter: content_data → new collections (Supabase Primary) ────
 // ❌ Purana content_data document KABHI delete nahi hoga — sirf copy hoga.
 
 export const migrateChapterToV2 = async (key: string): Promise<boolean> => {
-  const db = getSafeDb();
-  if (!db) return false;
   try {
-    // Already migrated check
-    const meta = await getDoc(doc(db, 'lesson_meta', key)).catch(() => null);
-    if (meta?.exists()) return true;
+    // Already migrated check in Supabase first
+    const sbMeta = await sbGetDocument<any>(`lesson_meta/${key}`).catch(() => null);
+    if (sbMeta) return true;
 
-    // Get from old Firestore structure
-    const oldSnap = await getDoc(doc(db, 'content_data', key)).catch(() => null);
-    if (!oldSnap?.exists()) return false;
+    const db = getSafeDb();
+    if (db) {
+      const meta = await getDoc(doc(db, 'lesson_meta', key)).catch(() => null);
+      if (meta?.exists()) {
+        sbSetDocument(`lesson_meta/${key}`, sanitize(meta.data()), false).catch(() => {});
+        return true;
+      }
+    }
 
-    await saveChapterDataV2(key, oldSnap.data(), {
+    // Get from Supabase content_data first, then Firestore fallback
+    let oldData = await sbGetDocument<any>(`content_data/${key}`).catch(() => null);
+    if (!oldData && db) {
+      const oldSnap = await getDoc(doc(db, 'content_data', key)).catch(() => null);
+      if (oldSnap?.exists()) oldData = oldSnap.data();
+    }
+    if (!oldData) return false;
+
+    await saveChapterDataV2(key, oldData, {
       reason: 'auto_migration_from_content_data',
     });
 
@@ -450,44 +551,16 @@ export const migrateChapterToV2 = async (key: string): Promise<boolean> => {
   }
 };
 
-// ── 30-din History Cleanup ────────────────────────────────────────────────────
-// SIRF _history subcollection ki purani entries delete hogi.
-// Main lesson documents pe KABHI deleteDoc nahi chalega.
+// ── 30-din History Cleanup (Supabase Primary — Zero Firestore Read Burn) ──────
+// SIRF _history entries ki purani entries delete hogi.
+// Main lesson documents pe KABHI delete nahi chalega.
 
 export const runHistoryCleanup = async (): Promise<void> => {
-  const db = getSafeDb();
-  if (!db) return;
-  const modes = Object.keys(LESSON_COLLECTION) as LessonMode[];
-  const now   = new Date().toISOString();
-  let   total = 0;
-
   try {
-    for (const mode of modes) {
-      const colName  = LESSON_COLLECTION[mode];
-      const docsSnap = await getDocs(collection(db, colName)).catch(() => null);
-      if (!docsSnap || docsSnap.empty) continue;
-
-      for (const lessonDoc of docsSnap.docs) {
-        // Only query _history subcollection — main docs are NEVER touched
-        const expiredHistory = await getDocs(
-          query(
-            collection(db, colName, lessonDoc.id, '_history'),
-            where('expiresAt', '<', now),
-          )
-        ).catch(() => null);
-
-        if (!expiredHistory) continue;
-
-        for (const histDoc of expiredHistory.docs) {
-          // ✅ Safe to delete: ye sirf 30-din purani history hai, content nahi
-          await deleteDoc(histDoc.ref).catch(() => {});
-          total++;
-        }
-      }
-    }
-
+    const now   = new Date().toISOString();
+    const total = await sbCleanupExpiredHistoryDocs('lesson_%/_history', now);
     if (total > 0) {
-      console.log(`[LessonStorage] History cleanup: ${total} expired entries removed`);
+      console.log(`[LessonStorage] Supabase history cleanup: ${total} expired entries removed`);
     }
   } catch (err) {
     // Non-fatal — cleanup failure should not affect app
@@ -495,7 +568,7 @@ export const runHistoryCleanup = async (): Promise<void> => {
   }
 };
 
-// ── Fetch history of a lesson mode (Admin use) ────────────────────────────────
+// ── Fetch history of a lesson mode (Admin use — Supabase + Firestore merged) ──
 
 export interface LessonHistoryEntry {
   id: string;
@@ -511,16 +584,32 @@ export const getLessonModeHistory = async (
   key: string,
   mode: LessonMode,
 ): Promise<LessonHistoryEntry[]> => {
-  const db = getSafeDb();
-  if (!db) return [];
+  const byId = new Map<string, LessonHistoryEntry>();
+
   try {
-    const snap = await getDocs(
-      collection(db, LESSON_COLLECTION[mode], key, '_history')
-    );
-    return snap.docs
-      .map(d => ({ id: d.id, ...d.data() } as LessonHistoryEntry))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  } catch {
-    return [];
+    const sbRows = await sbQueryCollectionWithIds<any>(`${LESSON_COLLECTION[mode]}/${key}/_history`);
+    if (Array.isArray(sbRows)) {
+      sbRows.forEach((row) => {
+        if (row?.id && row.data) {
+          byId.set(row.id, { id: row.id, ...row.data } as LessonHistoryEntry);
+        }
+      });
+    }
+  } catch {}
+
+  const db = getSafeDb();
+  if (db) {
+    try {
+      const snap = await getDocs(
+        collection(db, LESSON_COLLECTION[mode], key, '_history')
+      );
+      snap.docs.forEach((d) => {
+        if (!byId.has(d.id)) {
+          byId.set(d.id, { id: d.id, ...d.data() } as LessonHistoryEntry);
+        }
+      });
+    } catch {}
   }
+
+  return Array.from(byId.values()).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
 };

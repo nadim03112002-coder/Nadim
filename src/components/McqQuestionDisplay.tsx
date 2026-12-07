@@ -92,8 +92,8 @@ const McqQuestionDisplay: React.FC<Props> = ({
   const { questionHtml, statements, suffixHtml } = parseMcqQuestion(questionForDisplay);
 
   const defaultStmtClass = isDark
-    ? 'bg-slate-800/80 border-l-4 border-indigo-400 text-slate-200 rounded-xl px-3 py-2.5 mb-1.5 text-xs sm:text-sm leading-relaxed'
-    : 'bg-sky-50 border-l-4 border-sky-400 text-slate-800 rounded-xl px-3 py-2.5 mb-1.5 text-xs sm:text-sm leading-relaxed shadow-2xs';
+    ? 'bg-slate-800/80 border border-indigo-400/35 text-slate-100 rounded-xl px-3.5 py-2.5 mb-1.5 text-xs sm:text-sm leading-relaxed'
+    : 'bg-sky-50/80 border border-sky-200/90 text-slate-800 rounded-xl px-3.5 py-2.5 mb-1.5 text-xs sm:text-sm leading-relaxed';
 
   const statementClassName = stmtClassName || `${questionClassName} ${defaultStmtClass}`;
 

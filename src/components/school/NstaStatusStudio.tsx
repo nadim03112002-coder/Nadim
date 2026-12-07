@@ -159,6 +159,9 @@ export const NstaStatusStudio: React.FC<NstaStatusStudioProps> = ({
     });
   };
 
+  const onClearRequestedOpenStatusRef = useRef(onClearRequestedOpenStatus);
+  onClearRequestedOpenStatusRef.current = onClearRequestedOpenStatus;
+
   useEffect(() => {
     if (!requestedOpenStatusId) return;
     let foundGroup = -1;
@@ -176,8 +179,8 @@ export const NstaStatusStudio: React.FC<NstaStatusStudioProps> = ({
       setShowAnalyticsSheet(false);
       setViewerState({ groupIndex: foundGroup, itemIndex: foundItem });
     }
-    onClearRequestedOpenStatus?.();
-  }, [requestedOpenStatusId, groupedStatuses, onClearRequestedOpenStatus]);
+    onClearRequestedOpenStatusRef.current?.();
+  }, [requestedOpenStatusId, groupedStatuses]);
 
   const activeGroup =
     viewerState !== null && groupedStatuses[viewerState.groupIndex]

@@ -103,7 +103,27 @@ export class ErrorBoundary extends Component<Props, State> {
         const lastReload = Number(sessionStorage.getItem('nst_vite_hook_reload_ts') || '0');
         if (Date.now() - lastReload > 15000) {
           sessionStorage.setItem('nst_vite_hook_reload_ts', String(Date.now()));
-          window.location.reload();
+          const clearCaches =
+            typeof window !== 'undefined' && 'caches' in window
+              ? window.caches
+                  .keys()
+                  .then((keys) =>
+                    Promise.all(
+                      keys
+                        .filter((k) => k === 'nsta-assets-v2' || k === 'nsta-pages-v2' || k === 'nsta-shell-v2')
+                        .map((k) => window.caches.delete(k))
+                    )
+                  )
+              : Promise.resolve();
+          const updateSw =
+            typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+              ? navigator.serviceWorker
+                  .getRegistrations()
+                  .then((regs) => Promise.allSettled(regs.map((r) => r.update())))
+              : Promise.resolve();
+          void Promise.allSettled([clearCaches, updateSw]).finally(() => {
+            window.location.reload();
+          });
           return;
         }
       } catch {}

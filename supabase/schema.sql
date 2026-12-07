@@ -299,14 +299,19 @@ CREATE POLICY webpush_dues_scoped ON public.webpush_dues
   FOR ALL USING (public.app_can_access_school(school_id))
   WITH CHECK (public.app_can_access_school(school_id));
 
--- kv_documents: Block sensitive backend secret prefixes, allow public school website metadata, isolate ERP tenant data
+-- kv_documents: Block sensitive backend secret prefixes, allow public school/lesson metadata, student chat, and isolate ERP tenant data
 DROP POLICY IF EXISTS kv_documents_select_scoped ON public.kv_documents;
 CREATE POLICY kv_documents_select_scoped ON public.kv_documents
   FOR SELECT USING (
     collection_path NOT IN ('system_config', 'school_payment_configs', 'school_payment_orders', 'system_email_otps', 'system_otp_cooldowns', 'qr_login_nonces')
     AND (
       public.app_is_superadmin()
-      OR collection_path IN ('system_settings', 'settings', 'config', 'schools')
+      OR collection_path IN ('system_settings', 'settings', 'config', 'schools', 'content_data', 'lesson_meta')
+      OR collection_path LIKE 'lesson\_%' ESCAPE '\'
+      OR collection_path LIKE 'content\_index%' ESCAPE '\'
+      OR collection_path LIKE 'chat/%'
+      OR collection_path ~ '^users/[^/]+/(test_results|history)$'
+      OR (collection_path ~ '^users/[^/]+$' AND doc_id IN ('lastMcqPerformance', 'lastHistoryItem'))
       OR collection_path ~ '^schools/[^/]+/(classes|sessions|notices|holidays|events|class_seat_configs|bus_routes)$'
       OR (public.app_jwt_uid() <> '' AND collection_path IN ('users', 'school_users', 'school_user_links') AND doc_id = public.app_jwt_uid())
       OR public.app_can_access_school(school_id)
@@ -319,6 +324,12 @@ CREATE POLICY kv_documents_insert_scoped ON public.kv_documents
     collection_path NOT IN ('system_config', 'school_payment_configs', 'school_payment_orders', 'system_email_otps', 'system_otp_cooldowns', 'qr_login_nonces')
     AND (
       public.app_is_superadmin()
+      OR collection_path LIKE 'lesson\_%' ESCAPE '\'
+      OR collection_path IN ('content_data', 'lesson_meta')
+      OR collection_path LIKE 'content\_index%' ESCAPE '\'
+      OR collection_path LIKE 'chat/%'
+      OR collection_path ~ '^users/[^/]+/(test_results|history)$'
+      OR (collection_path ~ '^users/[^/]+$' AND doc_id IN ('lastMcqPerformance', 'lastHistoryItem'))
       OR collection_path ~ '^schools/[^/]+/(admissions|inquiries|public_test_attempts)$'
       OR (public.app_jwt_uid() <> '' AND collection_path IN ('users', 'school_user_links') AND doc_id = public.app_jwt_uid())
       OR public.app_can_access_school(school_id)
@@ -331,6 +342,12 @@ CREATE POLICY kv_documents_update_scoped ON public.kv_documents
     collection_path NOT IN ('system_config', 'school_payment_configs', 'school_payment_orders', 'system_email_otps', 'system_otp_cooldowns', 'qr_login_nonces')
     AND (
       public.app_is_superadmin()
+      OR collection_path LIKE 'lesson\_%' ESCAPE '\'
+      OR collection_path IN ('content_data', 'lesson_meta')
+      OR collection_path LIKE 'content\_index%' ESCAPE '\'
+      OR collection_path LIKE 'chat/%'
+      OR collection_path ~ '^users/[^/]+/(test_results|history)$'
+      OR (collection_path ~ '^users/[^/]+$' AND doc_id IN ('lastMcqPerformance', 'lastHistoryItem'))
       OR (public.app_jwt_uid() <> '' AND collection_path IN ('users', 'school_user_links') AND doc_id = public.app_jwt_uid())
       OR public.app_can_access_school(school_id)
     )
@@ -339,6 +356,12 @@ CREATE POLICY kv_documents_update_scoped ON public.kv_documents
     collection_path NOT IN ('system_config', 'school_payment_configs', 'school_payment_orders', 'system_email_otps', 'system_otp_cooldowns', 'qr_login_nonces')
     AND (
       public.app_is_superadmin()
+      OR collection_path LIKE 'lesson\_%' ESCAPE '\'
+      OR collection_path IN ('content_data', 'lesson_meta')
+      OR collection_path LIKE 'content\_index%' ESCAPE '\'
+      OR collection_path LIKE 'chat/%'
+      OR collection_path ~ '^users/[^/]+/(test_results|history)$'
+      OR (collection_path ~ '^users/[^/]+$' AND doc_id IN ('lastMcqPerformance', 'lastHistoryItem'))
       OR (public.app_jwt_uid() <> '' AND collection_path IN ('users', 'school_user_links') AND doc_id = public.app_jwt_uid())
       OR public.app_can_access_school(school_id)
     )
@@ -350,6 +373,10 @@ CREATE POLICY kv_documents_delete_scoped ON public.kv_documents
     public.app_is_superadmin()
     OR (
       collection_path NOT IN ('system_config', 'school_payment_configs', 'school_payment_orders', 'system_email_otps', 'system_otp_cooldowns', 'qr_login_nonces')
-      AND public.app_can_access_school(school_id)
+      AND (
+        collection_path LIKE 'lesson\_%/_history' ESCAPE '\'
+        OR collection_path LIKE 'chat/%'
+        OR public.app_can_access_school(school_id)
+      )
     )
   );

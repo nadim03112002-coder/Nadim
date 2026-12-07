@@ -5,6 +5,7 @@ import { resolveGoogleMapsLocationInput, haversineMeters } from "../../utils/bus
 import { getLocalRoutes, type SchoolBusRoute } from "../../utils/schoolTransportStore";
 import { toUpperFormText } from "../../utils/schoolFormUtils";
 import { LiveBusGoogleMap, type MapRouteOverlay, type MapHomePinOverlay } from "./LiveBusGoogleMap";
+import { captureLiveGpsSmart } from "../../utils/geoUtils";
 
 interface StudentStopLocationFieldsProps {
   schoolId?: string;
@@ -147,32 +148,27 @@ export const StudentStopLocationFields: React.FC<StudentStopLocationFieldsProps>
     }
   };
 
-  const handleCaptureGps = (alsoFocusMap = false) => {
-    if (!navigator.geolocation) {
-      toast.error("Is device par GPS supported nahi hai.");
-      return;
-    }
+  const handleCaptureGps = async (alsoFocusMap = false) => {
     setCapturing(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = Number(pos.coords.latitude.toFixed(6));
-        const lng = Number(pos.coords.longitude.toFixed(6));
-        applyResolvedCoords(
-          lat,
-          lng,
-          `Live GPS (${lat.toFixed(4)}, ${lng.toFixed(4)}) capture ho gaya!`
-        );
-        if (alsoFocusMap) {
-          setMapFocus({ lat, lng, zoom: 16, seq: Date.now() });
-        }
-        setCapturing(false);
-      },
-      (err) => {
-        setCapturing(false);
-        toast.error(err?.message || "GPS location capture nahi ho saki.");
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+    try {
+      const res = await captureLiveGpsSmart();
+      if (!("coords" in res)) {
+        toast.error(res.message);
+        return;
+      }
+      const lat = Number(res.coords.latitude.toFixed(6));
+      const lng = Number(res.coords.longitude.toFixed(6));
+      applyResolvedCoords(
+        lat,
+        lng,
+        `Live GPS (${lat.toFixed(4)}, ${lng.toFixed(4)}) capture ho gaya!`
+      );
+      if (alsoFocusMap) {
+        setMapFocus({ lat, lng, zoom: 16, seq: Date.now() });
+      }
+    } finally {
+      setCapturing(false);
+    }
   };
 
   const pickerRoutes = useMemo<MapRouteOverlay[]>(() => {

@@ -45,9 +45,12 @@ export const CreditConfirmationModal: React.FC<Props> = ({
         return false;
     })();
 
+    const onConfirmRef = React.useRef(onConfirm);
+    onConfirmRef.current = onConfirm;
+
     React.useEffect(() => {
         if (isWithoutCredit) {
-            onConfirm(false);
+            onConfirmRef.current(false);
             return;
         }
         document.body.classList.add('nsta-modal-open');
@@ -61,7 +64,7 @@ export const CreditConfirmationModal: React.FC<Props> = ({
                 }
             }, 10);
         };
-    }, [isWithoutCredit, onConfirm]);
+    }, [isWithoutCredit]);
 
     if (isWithoutCredit) return null;
     const canPayCredits = userCredits >= cost;

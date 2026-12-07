@@ -9,11 +9,24 @@ import {
   loadSchoolSettingBlob,
 } from "./schoolCloudSync";
 import { saveHomework } from "../school-firebase";
+import {
+  buildDefaultSubjectLessonPlansForSubject,
+  matchBoardSubjectId,
+  normalizeSchoolClassNumber,
+} from "../data/schoolDefaultCurriculum";
+import type { BoardEdition } from "../data/boardPractice";
+
+export interface CurriculumSubtopic {
+  id: string;
+  title: string;
+  order: number;
+}
 
 export interface CurriculumTopic {
   id: string;
   title: string;
   order: number;
+  subtopics?: CurriculumSubtopic[];
 }
 
 export interface SubjectLessonPlan {
@@ -26,6 +39,10 @@ export interface SubjectLessonPlan {
   lessonNumber: number;
   title: string;
   topics: CurriculumTopic[];
+  /** 'ncert_default' = auto-seeded NCERT/SCERT default; 'school_custom' = added/customized by school */
+  source?: "ncert_default" | "school_custom";
+  /** True when dynamically merged from default NCERT/SCERT and not yet persisted as an override */
+  isVirtualDefault?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -51,6 +68,8 @@ export interface DailyTeachingLog {
   logMode: TeachingLogMode;
   selectedTopicIds: string[];
   selectedTopicTitles: string[];
+  selectedSubtopicIds?: string[];
+  selectedSubtopicTitles?: string[];
   exerciseNote?: string;
   homeworkText?: string;
   noteImages: string[]; // Supports 1 to 15 Telegram CDN / proxy URLs (or offline compressed DataURL fallback)
@@ -80,8 +99,11 @@ export interface LessonPacingStat {
   exerciseDays: number;
   totalDays: number;
   taughtTopicIds: string[];
+  taughtSubtopicIds: string[];
   topicFirstTaughtDate: Record<string, string>;
+  subtopicFirstTaughtDate: Record<string, string>;
   totalTopics: number;
+  totalSubtopics: number;
   percentComplete: number;
   status: "NOT_STARTED" | "RUNNING" | "COMPLETED";
   totalPicsCount: number;
@@ -176,6 +198,166 @@ export const normalizeKeyText = (v?: string | null): string =>
     .trim()
     .toLowerCase()
     .replace(/\s+/g, " ");
+
+/**
+ * Strips parenthetical translations like "(गणित)" and maps common aliases
+ * ("Maths" -> "mathematics", "Civics" -> "polity") so Classes & Sections,
+ * Notes Manager, Homework, Routine, Pacing Tracker, and Online Test always match!
+ */
+export const canonicalSubjectKey = (subjectName?: string | null): string => {
+  const raw = String(subjectName || "").trim();
+  if (!raw) return "";
+  const boardId = matchBoardSubjectId(raw);
+  if (boardId) return boardId;
+  const cleaned = raw
+    .replace(/\(.*?\)/g, "")
+    .replace(/[^a-z0-9\u0900-\u097f]+/gi, " ")
+    .trim()
+    .toLowerCase();
+  if (cleaned === "maths" || cleaned === "math") return "mathematics";
+  if (cleaned === "sst" || cleaned === "social science" || cleaned === "social studies") return "social";
+  if (cleaned === "sci" || cleaned === "general science") return "science";
+  if (cleaned === "comp" || cleaned === "computer science" || cleaned === "it") return "computer";
+  return cleaned;
+};
+
+export const subjectsMatch = (a?: string | null, b?: string | null): boolean => {
+  const ka = canonicalSubjectKey(a);
+  const kb = canonicalSubjectKey(b);
+  if (!ka || !kb) return false;
+  if (ka === kb) return true;
+  const na = normalizeKeyText(String(a || "").replace(/\(.*?\)/g, ""));
+  const nb = normalizeKeyText(String(b || "").replace(/\(.*?\)/g, ""));
+  if (!na || !nb) return false;
+  return na === nb || na.includes(nb) || nb.includes(na);
+};
+
+export const classesMatch = (
+  aId?: string | null,
+  aName?: string | null,
+  bId?: string | null,
+  bName?: string | null
+): boolean => {
+  if (aId && bId && aId === bId) return true;
+  const na = normalizeSchoolClassNumber(aName || aId || "").toLowerCase();
+  const nb = normalizeSchoolClassNumber(bName || bId || "").toLowerCase();
+  if (na && nb && na === nb) return true;
+  const ka = normalizeKeyText(aName || aId);
+  const kb = normalizeKeyText(bName || bId);
+  return Boolean(ka && kb && ka === kb);
+};
+
+/**
+ * Returns the live unified lesson list for a given Class + Subject by merging:
+ * 1) Default NCERT/SCERT chapters (always visible by default), AND
+ * 2) School's saved/custom lessons, topics, and subtopics (from Classes & Sections or Notes Manager).
+ */
+export const buildMergedLessonsForClassSubject = (params: {
+  schoolId: string;
+  classId: string;
+  className: string;
+  subjectId?: string;
+  subjectName: string;
+  savedLessons: SubjectLessonPlan[];
+  board?: BoardEdition;
+}): SubjectLessonPlan[] => {
+  const {
+    schoolId,
+    classId,
+    className,
+    subjectId,
+    subjectName,
+    savedLessons,
+    board = "cbse",
+  } = params;
+
+  const savedMatching = (Array.isArray(savedLessons) ? savedLessons : []).filter(
+    (l) =>
+      classesMatch(l.classId, l.className, classId, className) &&
+      (Boolean(subjectId && l.subjectId && l.subjectId === subjectId) ||
+        subjectsMatch(l.subjectName, subjectName))
+  );
+
+  const seeds = buildDefaultSubjectLessonPlansForSubject(className || classId, subjectName, board);
+  const nowIso = "2026-01-01T00:00:00.000Z";
+
+  const merged: SubjectLessonPlan[] = [];
+  const usedSavedIds = new Set<string>();
+
+  for (const seed of seeds) {
+    const seedTitleKey = normalizeKeyText(seed.title);
+    const matchedSaved = savedMatching.find(
+      (sl) =>
+        (seed.stableId && sl.id === seed.stableId) ||
+        normalizeKeyText(sl.title) === seedTitleKey
+    );
+
+    if (matchedSaved) {
+      usedSavedIds.add(matchedSaved.id);
+      merged.push({
+        ...matchedSaved,
+        source: matchedSaved.source || "school_custom",
+        isVirtualDefault: false,
+      });
+    } else {
+      merged.push({
+        id: seed.stableId || `ncert_${board}_${normalizeSchoolClassNumber(className)}_${canonicalSubjectKey(subjectName)}_ch${seed.lessonNumber}`,
+        schoolId,
+        classId,
+        className,
+        subjectId,
+        subjectName,
+        lessonNumber: seed.lessonNumber,
+        title: seed.title,
+        topics: seed.topics.map((t) => ({
+          id: t.id,
+          title: t.title,
+          order: t.order,
+          subtopics: (t.subtopics || []).map((s) => ({ ...s })),
+        })),
+        source: "ncert_default",
+        isVirtualDefault: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+  }
+
+  // Append all School Custom lessons that are not part of default NCERT/SCERT
+  for (const sl of savedMatching) {
+    if (usedSavedIds.has(sl.id)) continue;
+    merged.push({
+      ...sl,
+      source: sl.source || "school_custom",
+      isVirtualDefault: false,
+    });
+  }
+
+  return merged.sort((a, b) => (a.lessonNumber || 0) - (b.lessonNumber || 0));
+};
+
+/**
+ * Ensures a virtual default NCERT lesson is promoted into `savedLessons` before editing
+ * (adding a Topic or Subtopic from Classes & Sections, Notes Manager, or Daily Homework).
+ */
+export const upsertLessonInSavedList = (
+  savedLessons: SubjectLessonPlan[],
+  targetLesson: SubjectLessonPlan,
+  updater: (lesson: SubjectLessonPlan) => SubjectLessonPlan
+): SubjectLessonPlan[] => {
+  const safeList = Array.isArray(savedLessons) ? savedLessons : [];
+  const existingIdx = safeList.findIndex((l) => l.id === targetLesson.id);
+  const baseLesson: SubjectLessonPlan = {
+    ...(existingIdx >= 0 ? safeList[existingIdx] : targetLesson),
+    isVirtualDefault: false,
+    updatedAt: new Date().toISOString(),
+  };
+  const updated = updater(baseLesson);
+  if (existingIdx >= 0) {
+    return safeList.map((l, idx) => (idx === existingIdx ? updated : l));
+  }
+  return [...safeList, updated];
+};
 
 export const lessonsLocalKey = (schoolId: string) =>
   `nst_school_curriculum_lessons_${schoolId || "default"}`;
@@ -310,6 +492,10 @@ export const syncTeachingLogToDailyHomework = async (
       log.selectedTopicTitles.length > 0
         ? `Topics Taught: ${log.selectedTopicTitles.join(", ")}`
         : "";
+    const subtopicsSummary =
+      Array.isArray(log.selectedSubtopicTitles) && log.selectedSubtopicTitles.length > 0
+        ? `Subtopics Taught: ${log.selectedSubtopicTitles.join(", ")}`
+        : "";
     const exerciseSummary = log.exerciseNote
       ? `Exercise Solved: ${log.exerciseNote}`
       : "";
@@ -318,12 +504,20 @@ export const syncTeachingLogToDailyHomework = async (
         ? ` (${log.noteImages.length} Class Notes ${log.noteImages.length === 1 ? "Pic" : "Pics"} uploaded)`
         : "";
 
+    const countSummary =
+      Array.isArray(log.selectedSubtopicTitles) && log.selectedSubtopicTitles.length > 0
+        ? ` (${log.selectedSubtopicTitles.length} Subtopics)`
+        : log.selectedTopicTitles.length > 0
+        ? ` (${log.selectedTopicTitles.length} Topics)`
+        : "";
+
     const title = isExercise
       ? `✍️ Exercise: ${log.lessonTitle}${log.exerciseNote ? ` — ${log.exerciseNote}` : ""}`
-      : `📖 ${log.lessonTitle}${log.selectedTopicTitles.length > 0 ? ` (${log.selectedTopicTitles.length} Topics)` : ""}`;
+      : `📖 ${log.lessonTitle}${countSummary}`;
 
     const descParts = [
       topicsSummary,
+      subtopicsSummary,
       exerciseSummary,
       log.homeworkText ? `Homework: ${log.homeworkText}` : "",
       picsTag ? `Notes: ${picsTag.trim()}` : "",
@@ -384,32 +578,33 @@ export const computeLessonPacingStats = (
   lessonStats: LessonPacingStat[];
   subjectSummaries: SubjectPacingSummary[];
 } => {
-  const lessonStats: LessonPacingStat[] = lessons.map((lesson) => {
-    const matchedLogs = logs
+  const safeLessons = Array.isArray(lessons) ? lessons : [];
+  const safeLogs = Array.isArray(logs) ? logs : [];
+
+  const lessonStats: LessonPacingStat[] = safeLessons.map((lesson) => {
+    const matchedLogs = safeLogs
       .filter((log) => {
         if (log.lessonId && log.lessonId === lesson.id) return true;
-        const sameClass =
-          log.classId === lesson.classId ||
-          normalizeKeyText(log.className) === normalizeKeyText(lesson.className);
-        const sameSub =
-          normalizeKeyText(log.subjectName) ===
-          normalizeKeyText(lesson.subjectName);
+        const sameClass = classesMatch(log.classId, log.className, lesson.classId, lesson.className);
+        const sameSub = subjectsMatch(log.subjectName, lesson.subjectName);
         const sameLesson =
           normalizeKeyText(log.lessonTitle) === normalizeKeyText(lesson.title);
         return sameClass && sameSub && sameLesson;
       })
-      .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
 
     const lessonTeachingDates = new Set<string>();
     const exerciseDates = new Set<string>();
     const allDates = new Set<string>();
     const taughtTopicSet = new Set<string>();
+    const taughtSubtopicSet = new Set<string>();
     const topicFirstTaughtDate: Record<string, string> = {};
+    const subtopicFirstTaughtDate: Record<string, string> = {};
     let totalPicsCount = 0;
 
-    // Sort ascending to capture exact first taught date for each topic & lesson
+    // Sort ascending to capture exact first taught date for each topic/subtopic & lesson
     const ascLogs = [...matchedLogs].sort((a, b) =>
-      (a.date || "").localeCompare(b.date || "")
+      String(a.date || "").localeCompare(String(b.date || ""))
     );
 
     ascLogs.forEach((lg) => {
@@ -425,6 +620,12 @@ export const computeLessonPacingStats = (
           topicFirstTaughtDate[tid] = lg.date;
         }
       });
+      (lg.selectedSubtopicIds || []).forEach((sid) => {
+        taughtSubtopicSet.add(sid);
+        if (!subtopicFirstTaughtDate[sid] && lg.date) {
+          subtopicFirstTaughtDate[sid] = lg.date;
+        }
+      });
     });
 
     const sortedDates = Array.from(allDates).sort();
@@ -432,26 +633,44 @@ export const computeLessonPacingStats = (
     const lastDate =
       sortedDates.length > 0 ? sortedDates[sortedDates.length - 1] : null;
 
-    const totalTopics = lesson.topics.length;
-    const validTaughtCount =
-      totalTopics > 0
-        ? lesson.topics.filter((t) => taughtTopicSet.has(t.id)).length
-        : taughtTopicSet.size;
+    const lessonTopics = Array.isArray(lesson.topics) ? lesson.topics : [];
+    const totalTopics = lessonTopics.length;
+    const allSubtopics = lessonTopics.flatMap((t) =>
+      Array.isArray(t.subtopics) ? t.subtopics : []
+    );
+    const totalSubtopics = allSubtopics.length;
+
+    // Subtopic-aware completion: count each subtopic unit (or topic itself when it has no subtopics)
+    let totalUnits = 0;
+    let taughtUnits = 0;
+    lessonTopics.forEach((t) => {
+      const subs = Array.isArray(t.subtopics) ? t.subtopics : [];
+      if (subs.length > 0) {
+        totalUnits += subs.length;
+        const anySubExplicit = subs.some((s) => taughtSubtopicSet.has(s.id));
+        if (anySubExplicit) {
+          taughtUnits += subs.filter((s) => taughtSubtopicSet.has(s.id)).length;
+        } else if (taughtTopicSet.has(t.id)) {
+          // Whole topic was checked without granular subtopic ticks
+          taughtUnits += subs.length;
+        }
+      } else {
+        totalUnits += 1;
+        if (taughtTopicSet.has(t.id)) taughtUnits += 1;
+      }
+    });
 
     let percentComplete = 0;
-    if (totalTopics > 0) {
-      percentComplete = Math.min(
-        100,
-        Math.round((validTaughtCount / totalTopics) * 100)
-      );
+    if (totalUnits > 0) {
+      percentComplete = Math.min(100, Math.round((taughtUnits / totalUnits) * 100));
     } else if (matchedLogs.length > 0) {
       percentComplete = exerciseDates.size > 0 ? 100 : 50;
     }
 
     let status: "NOT_STARTED" | "RUNNING" | "COMPLETED" = "NOT_STARTED";
-    if (percentComplete >= 100 && (totalTopics > 0 || matchedLogs.length > 0)) {
+    if (percentComplete >= 100 && (totalUnits > 0 || matchedLogs.length > 0)) {
       status = "COMPLETED";
-    } else if (matchedLogs.length > 0 || validTaughtCount > 0) {
+    } else if (matchedLogs.length > 0 || taughtUnits > 0) {
       status = "RUNNING";
     }
 
@@ -463,8 +682,11 @@ export const computeLessonPacingStats = (
       exerciseDays: exerciseDates.size,
       totalDays: allDates.size,
       taughtTopicIds: Array.from(taughtTopicSet),
+      taughtSubtopicIds: Array.from(taughtSubtopicSet),
       topicFirstTaughtDate,
+      subtopicFirstTaughtDate,
       totalTopics,
+      totalSubtopics,
       percentComplete,
       status,
       totalPicsCount,
@@ -472,10 +694,10 @@ export const computeLessonPacingStats = (
     };
   });
 
-  // Group into SubjectPacingSummary
+  // Group into SubjectPacingSummary using canonical subject keys so "Maths" & "Mathematics" merge
   const groupMap = new Map<string, SubjectPacingSummary>();
   lessonStats.forEach((ls) => {
-    const key = `${ls.lesson.classId}__${normalizeKeyText(ls.lesson.subjectName)}`;
+    const key = `${normalizeSchoolClassNumber(ls.lesson.className || ls.lesson.classId)}__${canonicalSubjectKey(ls.lesson.subjectName)}`;
     if (!groupMap.has(key)) {
       groupMap.set(key, {
         key,

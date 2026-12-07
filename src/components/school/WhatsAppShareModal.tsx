@@ -377,7 +377,7 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
                 फोन में व्हाट्सएप पर <strong>सीधा PDF डॉक्यूमेंट</strong> अटैच करके भेजने के लिए नीचे बटन दबाएं:
               </p>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2">
                 {/* Direct Share Document */}
                 <button
                   type="button"
@@ -394,26 +394,6 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
                     <>
                       <Share2 className="w-4 h-4" />
                       <span>📱 WhatsApp पर PDF शेयर करें</span>
-                    </>
-                  )}
-                </button>
-
-                {/* Download PDF */}
-                <button
-                  type="button"
-                  onClick={handleDownloadPdf}
-                  disabled={isDownloadingPdf}
-                  className="py-2.5 px-3 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition cursor-pointer disabled:opacity-50"
-                >
-                  {isDownloadingPdf ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>डाउनलोड हो रहा है...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Download className="w-4 h-4" />
-                      <span>⬇️ PDF डाउनलोड करें</span>
                     </>
                   )}
                 </button>

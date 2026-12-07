@@ -533,14 +533,6 @@ export const TodayCommandDigestCard: React.FC<TodayCommandDigestCardProps> = ({
               <MessageCircle className="w-4 h-4" />
               <span>{t("WhatsApp पर साझा करें", "Share on WhatsApp")}</span>
             </button>
-            <button
-              type="button"
-              onClick={handleSaveClosingPdf}
-              className="min-h-[42px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
-            >
-              <FileDown className="w-4 h-4" />
-              <span>{t("क्लोजिंग PDF सहेजें", "Save Closing PDF")}</span>
-            </button>
           </div>
         </div>
       )}

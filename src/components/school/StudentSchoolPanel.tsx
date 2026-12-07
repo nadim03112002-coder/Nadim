@@ -80,6 +80,13 @@ const StudentDatewiseNotesView = lazyWithRetry(() => import("./StudentDatewiseNo
 const SchoolLucentViewer = lazyWithRetry(loadSchoolLucentViewer, "Lesson Viewer");
 import type { LucentViewerTab } from "./SchoolLucentViewer";
 import { DEFAULT_SUBJECTS_BY_CLASS } from "./ClassCurriculumNotesManager";
+import {
+  getCustomSubjectsForClass,
+  getDefaultCurriculumStubsForClass,
+  loadDefaultCurriculumNotesForClass,
+  normalizeSchoolClassNumber,
+  SCHOOL_CUSTOM_SUBJECTS_EVENT,
+} from "../../data/schoolDefaultCurriculum";
 const CustomPlayer = lazyWithRetry(() => import("../CustomPlayer").then(m => ({ default: m.CustomPlayer })), "Video Player");
 const GroupStudyModal = lazyWithRetry(loadGroupStudyModal, "Online Test");
 const BoardPracticeModal = lazyWithRetry(
@@ -437,56 +444,8 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   const [pushEnabled, setPushEnabled] = useState<boolean>(() => getSchoolPushEnabledState(effectiveUid));
   const [pushBusy, setPushBusy] = useState<boolean>(false);
   const [pushFeedback, setPushFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
-  const [confirmRemoveLinkedKey, setConfirmRemoveLinkedKey] = useState<string | null>(null);
-  const confirmRemoveTimerRef = useRef<number | null>(null);
-
   const getLinkedCompositeKey = (st: any) =>
     `${st?.schoolId || schoolId || ""}__${st?.id || st?.admissionNo || ""}`;
-
-  const handleRequestRemoveLinkedStudent = (st: any, list: any[]) => {
-    const compositeKey = getLinkedCompositeKey(st);
-    const fallbackKey = st?.id || st?.admissionNo || compositeKey;
-    if (confirmRemoveLinkedKey !== compositeKey) {
-      if (confirmRemoveTimerRef.current) {
-        window.clearTimeout(confirmRemoveTimerRef.current);
-      }
-      setConfirmRemoveLinkedKey(compositeKey);
-      confirmRemoveTimerRef.current = window.setTimeout(() => {
-        setConfirmRemoveLinkedKey((cur) => (cur === compositeKey ? null : cur));
-      }, 4500);
-      return;
-    }
-
-    if (confirmRemoveTimerRef.current) {
-      window.clearTimeout(confirmRemoveTimerRef.current);
-      confirmRemoveTimerRef.current = null;
-    }
-    setConfirmRemoveLinkedKey(null);
-    if (list.length <= 1) {
-      setShowStudentSwitcherModal(false);
-    }
-
-    if (onRemoveLinkedStudent) {
-      onRemoveLinkedStudent(compositeKey);
-      return;
-    }
-
-    try {
-      const remaining = list.filter((x: any) => getLinkedCompositeKey(x) !== compositeKey && (x.id || x.admissionNo) !== fallbackKey);
-      localStorage.setItem("nst_linked_students", JSON.stringify(remaining));
-      if (uid) {
-        localStorage.setItem(
-          `nst_user_linked_students_${uid}`,
-          JSON.stringify({ students: remaining, activeStudentKey: remaining[0] ? getLinkedCompositeKey(remaining[0]) : "" })
-        );
-      }
-      if (remaining.length > 0 && onSwitchStudent) {
-        onSwitchStudent(getLinkedCompositeKey(remaining[0]));
-      } else {
-        window.location.reload();
-      }
-    } catch {}
-  };
 
   const [busAlarmTriggered, setBusAlarmTriggered] = useState<boolean>(false);
   const [showBusLiveMapModal, setShowBusLiveMapModal] = useState<boolean>(false);
@@ -1485,6 +1444,8 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   const [selectedSchoolSubject, setSelectedSchoolSubject] = useState<string | null>(null);
   const [selectedSchoolNote, setSelectedSchoolNote] = useState<any | null>(null);
   const [selectedNoteInitialTab, setSelectedNoteInitialTab] = useState<LucentViewerTab>("reading");
+  const [studentNotesSourceTab, setStudentNotesSourceTab] = useState<"SCHOOL" | "DEFAULT">("SCHOOL");
+  const studentToggledNotesSourceRef = React.useRef(false);
 
   // School-specific curriculum notes (strictly for this schoolId) — live-synced from IndexedDB + Cloud
   const [schoolCurriculumNotes, setSchoolCurriculumNotes] = useState<any[]>(() => {
@@ -1517,6 +1478,61 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       return noteClass === targetLvl;
     });
   }, [schoolCurriculumNotes, selectedClassLevel]);
+
+  const studentBoardEdition = useMemo<"cbse" | "bseb">(() => {
+    const raw = String(activeStudent?.board || school?.board || "").toLowerCase();
+    return /bseb|bihar|scert/.test(raw) ? "bseb" : "cbse";
+  }, [activeStudent?.board, school?.board]);
+
+  const [defaultClassNotes, setDefaultClassNotes] = useState<any[]>(() =>
+    getDefaultCurriculumStubsForClass(selectedClassLevel, "cbse")
+  );
+  const [customSubjectsForClass, setCustomSubjectsForClass] = useState<string[]>(() =>
+    getCustomSubjectsForClass(schoolId, selectedClassLevel)
+  );
+
+  useEffect(() => {
+    setCustomSubjectsForClass(getCustomSubjectsForClass(schoolId, selectedClassLevel));
+    const onCustomSubj = () => {
+      setCustomSubjectsForClass(getCustomSubjectsForClass(schoolId, selectedClassLevel));
+    };
+    window.addEventListener(SCHOOL_CUSTOM_SUBJECTS_EVENT, onCustomSubj);
+    return () => window.removeEventListener(SCHOOL_CUSTOM_SUBJECTS_EVENT, onCustomSubj);
+  }, [schoolId, selectedClassLevel]);
+
+  useEffect(() => {
+    let active = true;
+    const normCls = Number(normalizeSchoolClassNumber(selectedClassLevel));
+    if (!Number.isInteger(normCls) || normCls < 1 || normCls > 10) {
+      setDefaultClassNotes([]);
+      return;
+    }
+    setDefaultClassNotes(getDefaultCurriculumStubsForClass(normCls, studentBoardEdition));
+    loadDefaultCurriculumNotesForClass(normCls, studentBoardEdition, { genuineOnly: false })
+      .then((entries) => {
+        if (active) setDefaultClassNotes(entries);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [selectedClassLevel, studentBoardEdition]);
+
+  useEffect(() => {
+    if (studentToggledNotesSourceRef.current) return;
+    if (schoolClassNotes.length > 0) {
+      setStudentNotesSourceTab("SCHOOL");
+    } else if (defaultClassNotes.length > 0) {
+      setStudentNotesSourceTab("DEFAULT");
+    }
+  }, [schoolClassNotes.length, defaultClassNotes.length]);
+
+  const effectiveClassNotes = useMemo(() => {
+    if (studentNotesSourceTab === "SCHOOL") {
+      return schoolClassNotes.map((n: any) => ({ ...n, isSchoolCustom: true }));
+    }
+    return defaultClassNotes;
+  }, [studentNotesSourceTab, schoolClassNotes, defaultClassNotes]);
 
   // Helper to extract unified pages, plain text summary, media attachments & MCQs from either LucentNoteEntry (pages[]) or flat legacy note objects
   const extractNoteDetails = (note: any) => {
@@ -1581,48 +1597,88 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     };
   };
 
-  // Resolve clean display label for a school subject id/slug (e.g. "hindi" -> "Hindi (हिंदी)")
+  // Resolve clean display label for a school subject id/slug (keeping Phy/Chem/Bio & Hist/Geo/Civics/Econ separate)
   const resolveSchoolSubjectLabel = (rawSubj: any): string => {
     const raw = String(rawSubj || 'School Notes').trim();
     if (!raw) return 'School Notes';
+    const low = raw.toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+    const separatedAliases: Record<string, string> = {
+      physics: 'Physics (भौतिकी)',
+      phy: 'Physics (भौतिकी)',
+      chemistry: 'Chemistry (रसायन शास्त्र)',
+      chem: 'Chemistry (रसायन शास्त्र)',
+      biology: 'Biology (जीव विज्ञान)',
+      bio: 'Biology (जीव विज्ञान)',
+      mathematics: 'Mathematics (गणित)',
+      maths: 'Mathematics (गणित)',
+      math: 'Mathematics (गणित)',
+      history: 'History (इतिहास)',
+      geography: 'Geography (भूगोल)',
+      polity: 'Civics / Polity (नागरिक शास्त्र)',
+      civics: 'Civics / Polity (नागरिक शास्त्र)',
+      'civics / polity': 'Civics / Polity (नागरिक शास्त्र)',
+      'political science': 'Civics / Polity (नागरिक शास्त्र)',
+      economics: 'Economics (अर्थशास्त्र)',
+      hindi: 'Hindi (हिंदी)',
+      english: 'English (अंग्रेज़ी)',
+      sanskrit: 'Sanskrit (संस्कृत)',
+      computer: 'Computer / IT (कंप्यूटर)',
+      'information technology': 'Computer / IT (कंप्यूटर)',
+      information_technology: 'Computer / IT (कंप्यूटर)',
+    };
+    if (separatedAliases[low]) return separatedAliases[low];
+
     const clsKey = String(selectedClassLevel || '6').replace(/^(cls_|class\s*)/i, '').trim();
     const list = DEFAULT_SUBJECTS_BY_CLASS[clsKey] || [];
-    const low = raw.toLowerCase();
     const found = list.find(
       (s) => s.id.toLowerCase() === low || s.name.toLowerCase() === low || s.name.toLowerCase().startsWith(`${low} `)
     );
     if (found) return found.name;
-    // Also check across all class subject maps if teacher reused another class's subject id
     for (const arr of Object.values(DEFAULT_SUBJECTS_BY_CLASS)) {
       const alt = arr.find((s) => s.id.toLowerCase() === low || s.name.toLowerCase() === low);
       if (alt) return alt.name;
     }
-    return raw.length <= 24 ? raw.replace(/(^\w|\s\w)/g, (m) => m.toUpperCase()) : raw;
+    return raw.length <= 32 ? raw.replace(/(^\w|\s\w)/g, (m) => m.toUpperCase()) : raw;
   };
 
-  // Group notes by normalized subject key for this school
+  // Group strictly the active source (School Uploaded OR Default NCERT/SCERT) by subject
   const schoolClassSubjectsMap = useMemo(() => {
     const map = new Map<string, any[]>();
-    schoolClassNotes.forEach((n: any) => {
+    effectiveClassNotes.forEach((n: any) => {
       const subjName = resolveSchoolSubjectLabel(n.subjectName || n.subject || 'School Notes');
       if (!map.has(subjName)) {
         map.set(subjName, []);
       }
       map.get(subjName)!.push(n);
     });
+    if (studentNotesSourceTab === "SCHOOL") {
+      customSubjectsForClass.forEach((cSub) => {
+        const label = resolveSchoolSubjectLabel(cSub);
+        if (label && !map.has(label)) {
+          map.set(label, []);
+        }
+      });
+    }
     return map;
-  }, [schoolClassNotes, selectedClassLevel]);
+  }, [effectiveClassNotes, customSubjectsForClass, selectedClassLevel, studentNotesSourceTab]);
 
   const schoolSubjectsCount = schoolClassSubjectsMap.size;
-  const schoolLessonsCount = schoolClassNotes.length;
-  const schoolMcqCount = useMemo(() => {
+  const schoolLessonsCount = effectiveClassNotes.length;
+  const schoolCustomMcqCount = useMemo(() => {
     let count = 0;
     schoolClassNotes.forEach((n: any) => {
-      const details = extractNoteDetails(n);
-      count += details.mcqs.length;
+      count += extractNoteDetails(n).mcqs.length;
     });
     return count;
   }, [schoolClassNotes]);
+  const defaultMcqCount = useMemo(() => {
+    let count = 0;
+    defaultClassNotes.forEach((n: any) => {
+      count += extractNoteDetails(n).mcqs.length;
+    });
+    return count;
+  }, [defaultClassNotes]);
+  const schoolMcqCount = studentNotesSourceTab === "SCHOOL" ? schoolCustomMcqCount : defaultMcqCount;
 
   const handleOpenClassSyllabus = (_targetClass?: string) => {
     // Strictly opens only the student's own locked class syllabus (Step 1: Subject -> Lesson -> Page -> Notes)
@@ -2837,6 +2893,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       status: string;
       description: string;
       topics: string[];
+      subtopics: string[];
       homeworkText?: string;
       picsCount: number;
       isTeachingLog: boolean;
@@ -2847,6 +2904,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       const hwMirrorId = `hw_from_log_${lg.id}`;
       seenIds.add(lg.id);
       seenIds.add(hwMirrorId);
+      const subTitles = Array.isArray(lg.selectedSubtopicTitles) ? lg.selectedSubtopicTitles : [];
       items.push({
         id: lg.id,
         date: lg.date || getTodayIsoDate(),
@@ -2855,8 +2913,16 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         assignedBy: lg.teacherName || "Teacher",
         dueDate: formatShortDisplayDate(lg.date),
         status: "pending",
-        description: lg.exerciseNote || lg.homeworkText || (lg.selectedTopicTitles?.length ? `${lg.selectedTopicTitles.length} Topic(s) taught in class` : "Daily classwork covered"),
+        description:
+          lg.exerciseNote ||
+          lg.homeworkText ||
+          (subTitles.length > 0
+            ? `${subTitles.length} Subtopic(s) taught today`
+            : lg.selectedTopicTitles?.length
+            ? `${lg.selectedTopicTitles.length} Topic(s) taught in class`
+            : "Daily classwork covered"),
         topics: Array.isArray(lg.selectedTopicTitles) ? lg.selectedTopicTitles : [],
+        subtopics: subTitles,
         homeworkText: lg.homeworkText,
         picsCount: Array.isArray(lg.noteImages) ? lg.noteImages.length : 0,
         isTeachingLog: true,
@@ -2884,6 +2950,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         status: "pending",
         description: hw.description || "",
         topics: [],
+        subtopics: [],
         homeworkText: hw.description || hw.title,
         picsCount: hw.attachmentUrl ? 1 : 0,
         isTeachingLog: false,
@@ -2905,6 +2972,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         status: "pending",
         description: "Solve Question 1 to 10 in the fair register. Show step-by-step formula derivation.",
         topics: ["Discriminant Method", "Roots of Quadratic Equation"],
+        subtopics: [],
         homeworkText: "Solve Question 1 to 5 in fair notebook.",
         picsCount: 0,
         isTeachingLog: true,
@@ -2912,13 +2980,14 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       {
         id: "hw-2",
         date: getTodayIsoDate(),
-        subject: "Science",
+        subject: "Chemistry",
         title: "Chemical Reactions & Equations - Lab Notes",
         assignedBy: "Dr. Anjali Sen",
         dueDate: "3 Days Remaining",
         status: "completed",
         description: "Write displacement and double displacement reaction observations with balanced equations.",
         topics: ["Displacement Reaction", "Double Displacement"],
+        subtopics: [],
         picsCount: 0,
         isTeachingLog: true,
       },
@@ -3100,7 +3169,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   useBackHandler(showBulkFeeModal, () => setShowBulkFeeModal(false), 20);
   useBackHandler(Boolean(selectedAdmissionModal), () => setSelectedAdmissionModal(null), 20);
   useBackHandler(showPreAdmissionMonths, () => setShowPreAdmissionMonths(false), 20);
-  useBackHandler(Boolean(confirmRemoveLinkedKey), () => setConfirmRemoveLinkedKey(null), 20);
   useBackHandler(activeTab !== "overview", () => setActiveTab("overview"), 0);
 
   // Automated Birthday Detection & School Dispatch
@@ -4028,6 +4096,11 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                             ))}
                           </div>
                         )}
+                        {item.subtopics && item.subtopics.length > 0 && (
+                          <p className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                            Subtopics Today: {item.subtopics.join(" · ")}
+                          </p>
+                        )}
                         {item.homeworkText && (
                           <p className="text-[11px] text-amber-700 dark:text-amber-300 font-semibold">
                             📝 Homework: {item.homeworkText}
@@ -4294,8 +4367,25 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                   setSelectedFeeForReceipt(f);
                 }}
                 onOpenWhatsAppPay={(f) => {
-                  setPendingWhatsAppFee(f);
-                  setShowWhatsAppModal(true);
+                  const dueAmt = Math.max(
+                    0,
+                    Number(
+                      f?.remainingAmount ??
+                        f?.dueAmount ??
+                        (Number(f?.totalFee ?? f?.amount ?? 0) - Number(f?.paidAmount ?? 0))
+                    )
+                  );
+                  if (dueAmt > 0) {
+                    setUpiPayTarget({
+                      month: f?.month || "",
+                      monthLabel: f?.monthLabel || f?.month || "Fee",
+                      exactAmount: dueAmt,
+                      feeItem: f,
+                      initialMethod: "choose",
+                    });
+                  } else {
+                    void handleShareStudentWhatsApp(f);
+                  }
                 }}
               />
             </LazyPanelBoundary>
@@ -5223,16 +5313,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                                 <FileText className="w-3.5 h-3.5" />
                                 <span>फॉर्म विवरण</span>
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDownloadStudentPdf(f)}
-                                disabled={downloadingFeeId === (f.id || f.month)}
-                                className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold transition flex items-center justify-center gap-1 active:scale-95 cursor-pointer disabled:opacity-50"
-                                title="आधिकारिक PDF डाउनलोड करें"
-                              >
-                                <Download className="w-3.5 h-3.5" />
-                                <span>PDF</span>
-                              </button>
                             </div>
                           ) : isPaid ? (
                             <div className="flex items-center gap-2 flex-wrap">
@@ -5259,16 +5339,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                               >
                                 <FileText className="w-3.5 h-3.5" />
                                 <span>फीस स्लिप</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDownloadStudentPdf(f)}
-                                disabled={downloadingFeeId === (f.id || f.month)}
-                                className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold transition flex items-center justify-center gap-1 active:scale-95 cursor-pointer disabled:opacity-50"
-                                title="PDF डाउनलोड करें"
-                              >
-                                <Download className="w-3.5 h-3.5" />
-                                <span>PDF</span>
                               </button>
                             </div>
                           ) : isUpcoming ? (
@@ -5360,16 +5430,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                                 >
                                   <FileText className="w-3.5 h-3.5 text-slate-950" />
                                   <span>{pickLang(lang, "फीस मांग पर्ची", "Demand Slip")}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDownloadStudentPdf(f)}
-                                  disabled={downloadingFeeId === (f.id || f.month)}
-                                  className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold transition flex items-center justify-center gap-1 active:scale-95 cursor-pointer disabled:opacity-50"
-                                  title="मांग पर्ची PDF डाउनलोड करें"
-                                >
-                                  <Download className="w-3.5 h-3.5" />
-                                  <span>PDF</span>
                                 </button>
                               </div>
                             </div>
@@ -5556,16 +5616,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                                       <FileText className="w-3 h-3 text-indigo-400" />
                                       <span>फॉर्म विवरण</span>
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDownloadStudentPdf(f)}
-                                      disabled={downloadingFeeId === (f.id || f.month)}
-                                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-bold transition flex items-center gap-1 disabled:opacity-50 cursor-pointer"
-                                      title="Download Official PDF Document"
-                                    >
-                                      <Download className="w-3 h-3" />
-                                      <span>PDF</span>
-                                    </button>
                                   </div>
                                 ) : (
                                   <div className="flex items-center justify-end gap-1.5 flex-wrap">
@@ -5663,17 +5713,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                                         </button>
                                       </>
                                     )}
-
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDownloadStudentPdf(f)}
-                                      disabled={downloadingFeeId === (f.id || f.month)}
-                                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-bold transition flex items-center gap-1 disabled:opacity-50 cursor-pointer shadow-xs"
-                                      title="Download Official PDF Document"
-                                    >
-                                      <Download className="w-3 h-3" />
-                                      <span>PDF</span>
-                                    </button>
                                   </div>
                                 )}
                               </td>
@@ -5702,29 +5741,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                   6-Stage Examination System: PA-1 (40), PA-2 (40), Half Yearly (100), PA-3 (40), PA-4 (40), Annual Exam (100)
                 </p>
               </div>
-
-              {!(school?.notificationRules?.resultPublished?.blockResultIfFeeDue && pendingDues > 0) && (
-                <button
-                  onClick={async () => {
-                    const mEl = document.getElementById("student-marksheet-card-section");
-                    if (!mEl) return;
-                    try {
-                      const html2canvas = (await import("html2canvas")).default;
-                      const canvas = await html2canvas(mEl, { scale: 2, useCORS: true, backgroundColor: "#0f172a" });
-                      const a = document.createElement("a");
-                      a.download = `Marksheet_${selectedExamCycle}_${(activeStudent.name || "Student").replace(/\s+/g, "_")}.png`;
-                      a.href = canvas.toDataURL("image/png");
-                      a.click();
-                    } catch (e) {
-                      console.warn("Marksheet download error:", e);
-                    }
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-emerald-600/30 transition cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  Download Marksheet
-                </button>
-              )}
             </div>
 
             {school?.notificationRules?.resultPublished?.blockResultIfFeeDue && pendingDues > 0 ? (
@@ -5925,6 +5941,11 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                             ))}
                           </div>
                         </div>
+                      )}
+                      {hw.subtopics && hw.subtopics.length > 0 && (
+                        <p className="text-xs font-bold text-indigo-600 dark:text-indigo-300">
+                          Subtopics Taught Today: {hw.subtopics.join(" · ")}
+                        </p>
                       )}
 
                       {hw.homeworkText ? (
@@ -6206,35 +6227,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                 >
                   <FileText className="w-4 h-4" />
                   <span>Welcome Letter &amp; History</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const card = document.getElementById("student-id-card-cr80-element");
-                    if (!card) return;
-                    const tId = toast.loading("Student ID Card PDF taiyar ho raha hai...");
-                    try {
-                      const { exportElementToPdf } = await import("../../utils/universalPdfExport");
-                      const measuredHeight = Math.max(card.scrollHeight || 0, card.offsetHeight || 0, 236);
-                      await exportElementToPdf(card, {
-                        filename: `Student_ID_Card_${activeStudent.name || "Student"}_${activeStudent.admissionNo || ""}`,
-                        format: "cr80",
-                        orientation: "landscape",
-                        widthPx: 372,
-                        heightPx: measuredHeight,
-                        backgroundColor: "#ffffff",
-                        scale: 4,
-                      });
-                      toast.success("ID Card PDF download ho gaya!", { id: tId });
-                    } catch (e) {
-                      console.warn("ID Card PDF error:", e);
-                      toast.error("PDF download nahi ho paya, Print option try karein.", { id: tId });
-                    }
-                  }}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-emerald-600/30 transition cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download PDF</span>
                 </button>
                 <button
                   type="button"
@@ -6720,14 +6712,20 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                     </p>
                   </div>
                 </div>
-                {(selectedClassLevel === "9" || selectedClassLevel === "10" || isSelectedBoardClass) && (
+                {(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"].includes(normalizeSchoolClassNumber(selectedClassLevel)) || isSelectedBoardClass) && (
                   <button
                     type="button"
                     onClick={() => setShowBoardPracticeModal(true)}
                     className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs inline-flex items-center gap-1.5 shadow-sm cursor-pointer shrink-0"
                   >
                     <GraduationCap className="w-4 h-4" />
-                    <span>Class {selectedClassLevel === "9" ? "9" : "10"} 100-MCQ Lab</span>
+                    <span>
+                      1st–10th Quiz (Class{" "}
+                      {["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"].includes(normalizeSchoolClassNumber(selectedClassLevel))
+                        ? normalizeSchoolClassNumber(selectedClassLevel)
+                        : "10"}
+                      )
+                    </span>
                   </button>
                 )}
               </div>
@@ -6854,15 +6852,32 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                     </div>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => handleOpenClassSyllabus(selectedClassLevel)}
-                    className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-md cursor-pointer transition active:scale-[0.99]"
-                  >
-                    <BookOpen className="w-4 h-4" />
-                    <span>Open {lockedClassDisplay} Academic Syllabus &amp; Notes</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        studentToggledNotesSourceRef.current = true;
+                        setStudentNotesSourceTab("SCHOOL");
+                        handleOpenClassSyllabus(selectedClassLevel);
+                      }}
+                      className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-md cursor-pointer transition active:scale-[0.99]"
+                    >
+                      <BookOpen className="w-4 h-4 shrink-0" />
+                      <span>🏫 School Uploaded Notes ({schoolClassNotes.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        studentToggledNotesSourceRef.current = true;
+                        setStudentNotesSourceTab("DEFAULT");
+                        handleOpenClassSyllabus(selectedClassLevel);
+                      }}
+                      className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-md cursor-pointer transition active:scale-[0.99]"
+                    >
+                      <Layers className="w-4 h-4 shrink-0" />
+                      <span>📚 Default NCERT / SCERT ({defaultClassNotes.length})</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -7589,7 +7604,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                       Linked Student Accounts
                     </h3>
                     <p className={`text-[11px] mt-0.5 ${mutedText}`}>
-                      Naya student jodein, switch karein ya galat student add ho gaya ho to apni ID se hatayein
+                      Naya student jodein ya parivar ke sabhi bacho ki ID ke beech switch karein
                     </p>
                   </div>
 
@@ -7619,7 +7634,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                   const list = Array.isArray(allLinkedStudents) && allLinkedStudents.length > 0
                     ? allLinkedStudents
                     : [activeStudent];
-                  const canRemoveStudents = Boolean(onRemoveLinkedStudent) || list.length > 1;
                   return (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {list.map((st: any) => {
@@ -7629,7 +7643,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                           : (formatClassLabel(studentClassLabel) || "");
                         const stCompositeKey = getLinkedCompositeKey(st);
                         const stKey = st.id || st.admissionNo;
-                        const isConfirming = confirmRemoveLinkedKey === stCompositeKey;
                         const stInitials = String(st.name || "S")
                           .split(" ")
                           .map((w: string) => w[0])
@@ -7683,55 +7696,13 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                             </button>
 
                             <div className="flex items-center gap-1.5 shrink-0">
-                              {!isConfirming && (
-                                <span className={`text-[11px] font-semibold ${
-                                  isSelected
-                                    ? isWhite ? "text-emerald-700" : "text-emerald-400"
-                                    : mutedText
-                                }`}>
-                                  {isSelected ? "Active" : "Switch"}
-                                </span>
-                              )}
-                              {canRemoveStudents && (
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleRequestRemoveLinkedStudent(st, list);
-                                    }}
-                                    className={`min-h-[30px] px-2 rounded-lg flex items-center gap-1 text-[11px] font-bold transition cursor-pointer ${
-                                      isConfirming
-                                        ? "bg-rose-600 hover:bg-rose-500 text-white shadow-xs"
-                                        : isWhite
-                                        ? "bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200"
-                                        : "bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30"
-                                    }`}
-                                    title="Is student ko apni ID se hatayein"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                                    <span>{isConfirming ? "पक्का हटाएं?" : "हटाएं"}</span>
-                                  </button>
-                                  {isConfirming && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setConfirmRemoveLinkedKey(null);
-                                      }}
-                                      className={`w-7 h-7 rounded-lg flex items-center justify-center border cursor-pointer ${
-                                        isWhite
-                                          ? "bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-600"
-                                          : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300"
-                                      }`}
-                                      title="Cancel"
-                                      aria-label="Cancel remove"
-                                    >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
-                                  )}
-                                </div>
-                              )}
+                              <span className={`text-[11px] font-semibold ${
+                                isSelected
+                                  ? isWhite ? "text-emerald-700" : "text-emerald-400"
+                                  : mutedText
+                              }`}>
+                                {isSelected ? "Active" : "Switch"}
+                              </span>
                             </div>
                           </div>
                         );
@@ -8367,16 +8338,13 @@ export const StudentSchoolPanel: React.FC<Props> = ({
             {/* Body */}
             <div className="p-4 overflow-y-auto space-y-3 flex-1">
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                एक ही डिवाइस में परिवार के सभी बच्चों की आईडी जोड़ें, स्विच करें या गलत छात्र जुड़ गया हो तो हटाएं:
+                एक ही डिवाइस में परिवार के सभी बच्चों की आईडी जोड़ें और उनके बीच आसानी से स्विच करें:
               </p>
 
               {(() => {
                 const modalList = Array.isArray(allLinkedStudents) && allLinkedStudents.length > 0
                   ? allLinkedStudents
                   : [activeStudent];
-                const canRemoveModal = Boolean(onRemoveLinkedStudent) || modalList.length > 1;
-                const activeCompositeKey = getLinkedCompositeKey(activeStudent);
-                const isConfirmingActive = confirmRemoveLinkedKey === activeCompositeKey;
 
                 return (
                   <div className="space-y-2">
@@ -8397,39 +8365,10 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {!isConfirmingActive && (
-                          <span className="text-[10px] font-bold px-2 py-1 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 flex items-center gap-1">
-                            <Check className="w-3 h-3" />
-                            <span>Active</span>
-                          </span>
-                        )}
-                        {canRemoveModal && (
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleRequestRemoveLinkedStudent(activeStudent, modalList)}
-                              className={`min-h-[28px] px-2 rounded-lg flex items-center gap-1 text-[10px] font-bold transition cursor-pointer ${
-                                isConfirmingActive
-                                  ? "bg-rose-600 hover:bg-rose-500 text-white shadow-xs"
-                                  : "bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30"
-                              }`}
-                              title="Is student ko apni ID se hatayein"
-                            >
-                              <Trash2 className="w-3 h-3 shrink-0" />
-                              <span>{isConfirmingActive ? "पक्का हटाएं?" : "हटाएं"}</span>
-                            </button>
-                            {isConfirmingActive && (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmRemoveLinkedKey(null)}
-                                className="w-7 h-7 rounded-lg flex items-center justify-center bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 cursor-pointer"
-                                title="Cancel"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            )}
-                          </div>
-                        )}
+                        <span className="text-[10px] font-bold px-2 py-1 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 flex items-center gap-1">
+                          <Check className="w-3 h-3" />
+                          <span>Active</span>
+                        </span>
                       </div>
                     </div>
 
@@ -8438,7 +8377,6 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                       .filter((s: any) => s.id !== activeStudent.id && s.admissionNo !== activeStudent.admissionNo)
                       .map((sib: any) => {
                         const sibCompositeKey = getLinkedCompositeKey(sib);
-                        const isConfirmingSib = confirmRemoveLinkedKey === sibCompositeKey;
                         return (
                           <div
                             key={sibCompositeKey || sib.id || sib.admissionNo}
@@ -8473,52 +8411,23 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                               </div>
                             </button>
                             <div className="flex items-center gap-1.5 shrink-0">
-                              {!isConfirmingSib && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setShowStudentSwitcherModal(false);
-                                    if (onSwitchStudent) {
-                                      onSwitchStudent(sibCompositeKey);
-                                    } else {
-                                      try {
-                                        localStorage.setItem("nst_current_user", JSON.stringify(sib));
-                                        window.location.reload();
-                                      } catch {}
-                                    }
-                                  }}
-                                  className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-600/30 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 hover:bg-indigo-600 hover:text-white transition cursor-pointer"
-                                >
-                                  Switch
-                                </button>
-                              )}
-                              {canRemoveModal && (
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRequestRemoveLinkedStudent(sib, modalList)}
-                                    className={`min-h-[28px] px-2 rounded-lg flex items-center gap-1 text-[10px] font-bold transition cursor-pointer ${
-                                      isConfirmingSib
-                                        ? "bg-rose-600 hover:bg-rose-500 text-white shadow-xs"
-                                        : "bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30"
-                                    }`}
-                                    title="Is student ko apni ID se hatayein"
-                                  >
-                                    <Trash2 className="w-3 h-3 shrink-0" />
-                                    <span>{isConfirmingSib ? "पक्का हटाएं?" : "हटाएं"}</span>
-                                  </button>
-                                  {isConfirmingSib && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmRemoveLinkedKey(null)}
-                                      className="w-7 h-7 rounded-lg flex items-center justify-center bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 cursor-pointer"
-                                      title="Cancel"
-                                    >
-                                      <X className="w-3 h-3" />
-                                    </button>
-                                  )}
-                                </div>
-                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowStudentSwitcherModal(false);
+                                  if (onSwitchStudent) {
+                                    onSwitchStudent(sibCompositeKey);
+                                  } else {
+                                    try {
+                                      localStorage.setItem("nst_current_user", JSON.stringify(sib));
+                                      window.location.reload();
+                                    } catch {}
+                                  }
+                                }}
+                                className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-600/30 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30 hover:bg-indigo-600 hover:text-white transition cursor-pointer"
+                              >
+                                Switch
+                              </button>
                             </div>
                           </div>
                         );
@@ -8848,15 +8757,53 @@ export const StudentSchoolPanel: React.FC<Props> = ({
               </button>
             </div>
 
+            {/* School Uploaded vs Default NCERT/SCERT Switcher */}
+            <div className="px-4 py-2.5 bg-slate-900 border-b border-slate-800 grid grid-cols-2 gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  studentToggledNotesSourceRef.current = true;
+                  setStudentNotesSourceTab("SCHOOL");
+                  setSelectedSchoolSubject(null);
+                  setSelectedSchoolNote(null);
+                }}
+                className={`py-2 px-3 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                  studentNotesSourceTab === "SCHOOL"
+                    ? "bg-emerald-600 text-white shadow-sm"
+                    : "bg-slate-800/80 text-slate-300 hover:bg-slate-800"
+                }`}
+              >
+                <span>🏫 School Uploaded Notes ({schoolClassNotes.length} · {schoolCustomMcqCount} MCQs)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  studentToggledNotesSourceRef.current = true;
+                  setStudentNotesSourceTab("DEFAULT");
+                  setSelectedSchoolSubject(null);
+                  setSelectedSchoolNote(null);
+                }}
+                className={`py-2 px-3 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                  studentNotesSourceTab === "DEFAULT"
+                    ? "bg-indigo-600 text-white shadow-sm"
+                    : "bg-slate-800/80 text-slate-300 hover:bg-slate-800"
+                }`}
+              >
+                <span>📚 Default NCERT / SCERT ({defaultClassNotes.length} · {defaultMcqCount} MCQs)</span>
+              </button>
+            </div>
+
             {/* Content Body: Step 1 (Subjects) -> Step 2 (Lessons of Subject) */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
-              {schoolClassNotes.length === 0 ? (
+              {schoolClassSubjectsMap.size === 0 && effectiveClassNotes.length === 0 ? (
                 <div className="p-8 text-center bg-slate-950/60 rounded-2xl border border-slate-800 space-y-3">
                   <div className="w-14 h-14 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-400 flex items-center justify-center text-3xl mx-auto">
-                    🏫
+                    {studentNotesSourceTab === "SCHOOL" ? "🏫" : "📚"}
                   </div>
                   <h4 className="text-base font-black text-white">
-                    {formatClassLabel(selectedClassLevel)} के नोट्स अभी अपलोड नहीं हुए हैं
+                    {studentNotesSourceTab === "SCHOOL"
+                      ? `${formatClassLabel(selectedClassLevel)} ke School Notes abhi upload nahi hue hain`
+                      : `${formatClassLabel(selectedClassLevel)} ka Default NCERT/SCERT content available nahi hai`}
                   </h4>
                   <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
                     {schoolDisplayName} के शिक्षकों द्वारा इस कक्षा के नोट्स, PDF, Video या MCQ अपलोड करने पर वे यहाँ सीधे उपलब्ध होंगे।
@@ -8972,31 +8919,44 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                             }}
                             className="space-y-2 cursor-pointer"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                                Lesson {idx + 1} • {selectedSchoolSubject}
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                              <span className="text-indigo-300">
+                                Lesson {idx + 1} · {selectedSchoolSubject}
+                                {note.isSchoolCustom ? ' · School Custom' : note.isDefaultCurriculum ? ` · ${note.board || 'NCERT'} Default` : ''}
                               </span>
-                              <div className="flex items-center gap-1">
-                                <span className="px-2 py-0.5 rounded-md text-[10px] font-black border bg-violet-500/20 text-violet-200 border-violet-500/40">
-                                  📄 {pageCount} {pageCount === 1 ? 'Page' : 'Pages'} →
-                                </span>
-                                {d.hasPdf && (
-                                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                                    PDF
-                                  </span>
-                                )}
-                              </div>
+                              <span className="text-violet-300">
+                                {pageCount} {pageCount === 1 ? 'Subtopic' : 'Subtopics'} {d.hasPdf ? '· PDF' : ''} →
+                              </span>
                             </div>
                             <h4 className="text-sm sm:text-base font-black text-white group-hover:text-indigo-300 transition-colors line-clamp-2">
                               {note.lessonTitle || note.title || note.chapterName || `Lesson ${idx + 1}`}
                             </h4>
-                            <p className="text-xs text-slate-400 line-clamp-2">
-                              {d.summaryText || 'School curated study material.'}
-                            </p>
+                            {note.topicTitle && (
+                              <p className="text-[11px] font-bold text-indigo-300 truncate">
+                                Topic: {note.topicTitle}
+                              </p>
+                            )}
+                            {(() => {
+                              const subs = Array.isArray(note.subtopics) && note.subtopics.length > 0
+                                ? note.subtopics
+                                : d.pages.map((p: any) => p?.subtopic || p?.topicName || p?.title).filter(Boolean);
+                              if (subs.length === 0) {
+                                return (
+                                  <p className="text-xs text-slate-400 line-clamp-2">
+                                    {d.summaryText || 'School curated study material.'}
+                                  </p>
+                                );
+                              }
+                              return (
+                                <p className="text-xs text-slate-400 line-clamp-2">
+                                  Subtopics: {subs.slice(0, 4).join(' · ')}{subs.length > 4 ? '…' : ''}
+                                </p>
+                              );
+                            })()}
                             <div className="flex items-center gap-2 text-[10px] text-slate-500">
-                              <span>📄 {pageCount} {pageCount === 1 ? 'Page' : 'Pages'}</span>
-                              {mcqsCount > 0 && <span>⚡ {mcqsCount} MCQs</span>}
-                              <span>📅 {note.updatedAt ? new Date(note.updatedAt).toLocaleDateString() : 'Active'}</span>
+                              <span>{pageCount} {pageCount === 1 ? 'Subtopic' : 'Subtopics'}</span>
+                              {mcqsCount > 0 && <span>· {mcqsCount} MCQs</span>}
+                              {note.bookName && <span>· {note.bookName}</span>}
                             </div>
                           </div>
 
@@ -9141,7 +9101,10 @@ export const StudentSchoolPanel: React.FC<Props> = ({
             isOpen={true}
             onClose={() => setShowBoardPracticeModal(false)}
             school={school}
-            initialClassLevel={selectedClassLevel === "9" ? 9 : 10}
+            initialClassLevel={(() => {
+              const n = Number(normalizeSchoolClassNumber(selectedClassLevel));
+              return n >= 1 && n <= 10 ? (n as any) : 10;
+            })()}
             hideSchoolPromo={true}
           />
         </Suspense>

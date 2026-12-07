@@ -97,7 +97,6 @@ import {
   getLocalExpenseVouchers,
   saveSchoolExpenseVoucher,
   deleteSchoolExpenseVoucher,
-  getAdmissions,
   saveStudent,
   updateStudent,
   getAttendance,
@@ -3595,33 +3594,6 @@ export const AccountantPanel: React.FC<Props> = ({
                 </div>
 
                 <div className="flex items-center gap-2 print:hidden">
-                  <button
-                    onClick={async () => {
-                      const el = document.getElementById("accountant-daybook-sheet") as HTMLElement | null;
-                      if (!el) return;
-                      const tid = toast.loading("Daybook PDF तैयार हो रहा है...");
-                      try {
-                        const { exportElementToPdf } = await import("../../utils/universalPdfExport");
-                        await exportElementToPdf(el, {
-                          filename: `Daily_Cashbook_${getTodayDateStr()}`,
-                          format: "a4",
-                          orientation: "portrait",
-                          pageMode: "fit_single",
-                          widthPx: 920,
-                          scale: 2,
-                        });
-                        toast.success("Daybook PDF डाउनलोड हो गया!", { id: tid });
-                      } catch {
-                        toast.dismiss(tid);
-                        const { printElementInIframe } = await import("./AdmissionFormPrintModal");
-                        printElementInIframe(el, `Daily_Cashbook_${getTodayDateStr()}`, "", "portrait");
-                      }
-                    }}
-                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-2 transition cursor-pointer whitespace-nowrap shadow-xs"
-                  >
-                    <Download className="w-4 h-4" />
-                    <span>PDF</span>
-                  </button>
                   <button
                     onClick={() => {
                       const el = document.getElementById("accountant-daybook-sheet") as HTMLElement | null;

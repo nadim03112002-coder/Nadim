@@ -34,12 +34,11 @@ export const SlidePageTransition: React.FC<SlidePageTransitionProps> = ({
   const touchStartRef = useRef<{ x: number; y: number; time: number; target: EventTarget | null } | null>(null);
 
   useEffect(() => {
-    setCurrentKey(pageKey);
-    setDisplayChildren(children);
+    setCurrentKey((prev) => (prev === pageKey ? prev : pageKey));
     setExitingChildren(null);
     setIsTransitioning(false);
     prevKeyRef.current = pageKey;
-  }, [pageKey, children]);
+  }, [pageKey]);
 
   useEffect(() => {
     return () => {
@@ -115,7 +114,7 @@ export const SlidePageTransition: React.FC<SlidePageTransitionProps> = ({
       onTouchEnd={handleTouchEnd}
     >
       <div className="w-full min-h-full">
-        {displayChildren}
+        {children}
       </div>
     </div>
   );

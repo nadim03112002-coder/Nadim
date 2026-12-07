@@ -313,7 +313,7 @@ async function hasCloudDeletedTombstone(studentId: string, schoolId: string): Pr
   if (!studentId || !schoolId || schoolId === "default") return false;
   try {
     const { doc, getDoc } = await import("firebase/firestore");
-    const { db } = await import("../school-firebase");
+    const { db } = await import("../firebase");
     if (!db) return false;
     const snap = await getDoc(doc(db, `schools/${schoolId}/face_descriptors_v2/${studentId}`));
     if (!snap.exists()) return false;
@@ -515,7 +515,8 @@ export async function saveFaceDescriptor(
   // 8. Replace Firestore document with bounded timeout so slow networks never stall Face ID enrollment.
   try {
     const { doc, setDoc } = await import("firebase/firestore");
-    const { db: firestoreDb, touchSchoolSyncVersion } = await import("../school-firebase");
+    const { db: firestoreDb } = await import("../firebase");
+    const { touchSchoolSyncVersion } = await import("../school-firebase");
     const { markSchoolCacheFresh } = await import("./schoolIndexedDb");
 
     if (firestoreDb) {
@@ -630,8 +631,8 @@ export async function getSchoolFaceDescriptors(schoolId: string): Promise<Record
 
   // 4. Sync from Firestore ONLY if TTL (30 min) expired AND meta/sync_versions changed
   try {
+    const { db } = await import("../firebase");
     const {
-      db,
       shouldFetchDomainFromCloud,
       dedupInflight,
     } = await import("../school-firebase");
@@ -712,7 +713,8 @@ export async function deleteFaceDescriptor(studentId: string, schoolId: string):
   //    and do NOT resurrect this face from photoUrl. Delete legacy V1 / default docs.
   try {
     const { doc, setDoc, deleteDoc } = await import("firebase/firestore");
-    const { db, touchSchoolSyncVersion } = await import("../school-firebase");
+    const { db } = await import("../firebase");
+    const { touchSchoolSyncVersion } = await import("../school-firebase");
     const { markSchoolCacheFresh } = await import("./schoolIndexedDb");
     if (db) {
       const tombstone = {

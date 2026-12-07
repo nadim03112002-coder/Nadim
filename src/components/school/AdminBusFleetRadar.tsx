@@ -41,6 +41,7 @@ import {
   formatDistanceShort,
   getProximityStatus,
 } from "../../utils/busProximity";
+import { captureLiveGpsSmart, fetchApproxIpLocation } from "../../utils/geoUtils";
 
 interface Props {
   school: School;
@@ -224,6 +225,8 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
   const [studentRouteInput, setStudentRouteInput] = useState<string>("");
   const [studentPinLinkInput, setStudentPinLinkInput] = useState<string>("");
   const [savingStudentPin, setSavingStudentPin] = useState<boolean>(false);
+  const [capturingStudentGps, setCapturingStudentGps] = useState<boolean>(false);
+  const [gpsPermissionHint, setGpsPermissionHint] = useState<string>("");
   const [pinningStudentTarget, setPinningStudentTarget] = useState<{
     studentId: string;
     studentName: string;
@@ -727,22 +730,15 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
     toast.success("Aapke ghar ka GPS location save ho gaya! Ab bus door se hi live distance dikhegi.");
   };
 
-  const handleCaptureSelfHomeGps = () => {
-    if (!navigator.geolocation) {
-      toast.error("Aapke mobile me GPS supported nahi hai.");
+  const handleCaptureSelfHomeGps = async () => {
+    const res = await captureLiveGpsSmart();
+    if (!res.ok) {
+      toast.error(res.message);
       return;
     }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        saveSelfHomePin(
-          Number(pos.coords.latitude.toFixed(6)),
-          Number(pos.coords.longitude.toFixed(6))
-        );
-      },
-      (err) => {
-        toast.error(err?.message || "GPS permission allow karein ya Google Maps link paste karein.");
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
+    saveSelfHomePin(
+      Number(res.coords.latitude.toFixed(6)),
+      Number(res.coords.longitude.toFixed(6))
     );
   };
 
@@ -1126,6 +1122,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
   const openStudentPinEditor = (st?: Partial<SchoolStudent> | StudentHomePin | null) => {
     setPinningStopName(null);
     setPinningStudentTarget(null);
+    setGpsPermissionHint("");
     if (st) {
       const id = (st as any).studentId || (st as any).id || "";
       const name = (st as any).studentName || (st as any).name || "";
@@ -1198,7 +1195,8 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
       }
       if (!target.studentId.startsWith("custom_stop_")) {
         const keepBus = Boolean(existingStudent?.usesBus || hasRoute);
-        await updateStudent(school.id, target.studentId, {
+        // LocalStorage & UI state are updated synchronously inside updateStudent before cloud sync
+        void updateStudent(school.id, target.studentId, {
           usesBus: keepBus,
           homeLat: lat,
           homeLng: lng,
@@ -1219,6 +1217,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
       );
       setShowStudentPinModal(false);
       setPinningStudentTarget(null);
+      setGpsPermissionHint("");
       setStudentPinLinkInput("");
     } finally {
       setSavingStudentPin(false);
@@ -1291,6 +1290,18 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {(pinningStudentTarget || pinningStopName) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinningStudentTarget(null);
+                    setPinningStopName(null);
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-black flex items-center gap-1 cursor-pointer border border-rose-400/50 shadow-xs"
+                >
+                  <X size={13} /> Cancel Pin
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowStopsDrawerInFullscreen((p) => !p)}
@@ -1377,7 +1388,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
 
           {/* Main 95% Map Canvas */}
           <div className="flex-1 min-h-0 relative bg-slate-950">
-            {visibleBuses.length === 0 && mapRouteOverlays.length === 0 && mapHomePinOverlays.length === 0 && !schoolPin ? (
+            {visibleBuses.length === 0 && mapRouteOverlays.length === 0 && mapHomePinOverlays.length === 0 && !schoolPin && !(pinningStudentTarget || pinningStopName) ? (
               <div className="h-full flex flex-col items-center justify-center p-6 text-center space-y-3">
                 <div className="w-12 h-12 rounded-2xl bg-slate-900 border border-slate-800 text-amber-400 flex items-center justify-center">
                   <Bus size={24} />
@@ -1790,7 +1801,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
       )}
 
       {/* Grid: Left List + Right Interactive Vector Radar */}
-      {!currentSelectedBus && routeCatalog.length === 0 && mergedStudentPins.length === 0 && unpinnedNonBusStudents.length === 0 && !schoolPin ? (
+      {!currentSelectedBus && routeCatalog.length === 0 && mergedStudentPins.length === 0 && unpinnedNonBusStudents.length === 0 && !schoolPin && !(pinningStudentTarget || pinningStopName) ? (
         <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-6 text-center space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-slate-900 border border-slate-800 text-amber-400 flex items-center justify-center mx-auto">
             <Bus size={24} />
@@ -2789,7 +2800,10 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
               </h3>
               <button
                 type="button"
-                onClick={() => setShowStudentPinModal(false)}
+                onClick={() => {
+                  setGpsPermissionHint("");
+                  setShowStudentPinModal(false);
+                }}
                 className="text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -2800,6 +2814,17 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
               <p className="text-[11px] text-slate-300 bg-emerald-950/40 border border-emerald-500/30 rounded-xl p-2.5">
                 Har student ke <strong>ghar ya bus stop ki live location</strong> add karein — bus wale bachhon ka stop route par aur bina bus wale bachhon ka ghar map par dikhega.
               </p>
+              {gpsPermissionHint && (
+                <div className="p-2.5 rounded-xl bg-amber-950/50 border border-amber-500/50 text-amber-200 text-[11px] font-medium flex items-start gap-2">
+                  <AlertCircle size={14} className="text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p>{gpsPermissionHint}</p>
+                    <p className="text-amber-300 font-bold">
+                      Aasan Tarika: Niche peele rang ke &ldquo;Map Par Tap Karein&rdquo; button se sidhe map par tap karke location save karein!
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {/* Search & Select Student */}
               <div>
@@ -3002,8 +3027,8 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    disabled={savingStudentPin}
-                    onClick={() => {
+                    disabled={savingStudentPin || capturingStudentGps}
+                    onClick={async () => {
                       const pickedStudent = effectiveStudents.find(
                         (s) => s.id === selectedPinStudentId
                       );
@@ -3013,41 +3038,47 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                         toast.error("Pehle Student chunein ya naam likhein.");
                         return;
                       }
-                      if (!navigator.geolocation) {
-                        toast.error("Device me GPS available nahi hai.");
-                        return;
+                      setGpsPermissionHint("");
+                      setCapturingStudentGps(true);
+                      try {
+                        const res = await captureLiveGpsSmart();
+                        if (!res.ok) {
+                          setGpsPermissionHint(res.message);
+                          toast.error(res.message);
+                          return;
+                        }
+                        const lat = Number(res.coords.latitude.toFixed(6));
+                        const lng = Number(res.coords.longitude.toFixed(6));
+                        setStudentPinLinkInput(`${lat}, ${lng}`);
+                        const cleanRoute = studentRouteInput.trim();
+                        const matchedBus = cleanRoute
+                          ? buses.find((b) => normalizeRouteBucket(b.route).key === normalizeRouteBucket(cleanRoute).key) || currentSelectedBus
+                          : null;
+                        await handleSaveStudentStopLocation(
+                          {
+                            studentId:
+                              pickedStudent?.id || `custom_stop_${Date.now()}`,
+                            studentName,
+                            rollNo: pickedStudent?.rollNo,
+                            className: pickedStudent?.className,
+                            busStop:
+                              studentStopInput.trim() ||
+                              (cleanRoute ? (pickedStudent?.busStop || `${studentName.split(" ")[0]} Stop`) : ""),
+                            busRoute: cleanRoute,
+                            busNumber: cleanRoute ? (matchedBus?.busNumber || pickedStudent?.busNumber || "") : "",
+                            busId: cleanRoute ? (matchedBus?.busId || "") : "",
+                          },
+                          lat,
+                          lng
+                        );
+                      } finally {
+                        setCapturingStudentGps(false);
                       }
-                      navigator.geolocation.getCurrentPosition(
-                        (pos) => {
-                          const cleanRoute = studentRouteInput.trim();
-                          const matchedBus = cleanRoute
-                            ? buses.find((b) => normalizeRouteBucket(b.route).key === normalizeRouteBucket(cleanRoute).key) || currentSelectedBus
-                            : null;
-                          void handleSaveStudentStopLocation(
-                            {
-                              studentId:
-                                pickedStudent?.id || `custom_stop_${Date.now()}`,
-                              studentName,
-                              rollNo: pickedStudent?.rollNo,
-                              className: pickedStudent?.className,
-                              busStop:
-                                studentStopInput.trim() ||
-                                (cleanRoute ? (pickedStudent?.busStop || `${studentName.split(" ")[0]} Stop`) : ""),
-                              busRoute: cleanRoute,
-                              busNumber: cleanRoute ? (matchedBus?.busNumber || pickedStudent?.busNumber || "") : "",
-                              busId: cleanRoute ? (matchedBus?.busId || "") : "",
-                            },
-                            Number(pos.coords.latitude.toFixed(6)),
-                            Number(pos.coords.longitude.toFixed(6))
-                          );
-                        },
-                        (err) => toast.error(err?.message || "GPS permission allow karein."),
-                        { enableHighAccuracy: true, timeout: 10000 }
-                      );
                     }}
-                    className="py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Crosshair size={13} /> My Current GPS
+                    <Crosshair size={13} className={capturingStudentGps ? "animate-spin" : ""} />
+                    <span>{capturingStudentGps ? "Capturing..." : "My Current GPS"}</span>
                   </button>
 
                   <button
@@ -3066,6 +3097,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                       const matchedBus = cleanRoute
                         ? buses.find((b) => normalizeRouteBucket(b.route).key === normalizeRouteBucket(cleanRoute).key) || currentSelectedBus
                         : null;
+                      setGpsPermissionHint("");
                       setPinningStudentTarget({
                         studentId:
                           pickedStudent?.id || `custom_stop_${Date.now()}`,
@@ -3080,7 +3112,21 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                         busId: cleanRoute ? (matchedBus?.busId || "") : "",
                       });
                       setShowStudentPinModal(false);
+                      setShowStopsDrawerInFullscreen(false);
                       setVisualizerMode("map");
+                      setIsFullscreenMap(true);
+                      if (!schoolPin && visibleBuses.length === 0) {
+                        void fetchApproxIpLocation().then((loc) => {
+                          if (loc) {
+                            setMapFocusPoint({
+                              lat: loc.latitude,
+                              lng: loc.longitude,
+                              zoom: 13,
+                              seq: Date.now(),
+                            });
+                          }
+                        });
+                      }
                       toast.info("Ab Live Map par us jagah tap karein jahan student ka ghar ya stop hai!");
                     }}
                     className="py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black flex items-center justify-center gap-1.5 cursor-pointer"

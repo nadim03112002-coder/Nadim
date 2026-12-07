@@ -23,6 +23,7 @@ import {
   resolveGoogleMapsLocationInput,
   type StudentHomePin,
 } from "../../utils/busProximity";
+import { captureLiveGpsSmart } from "../../utils/geoUtils";
 import {
   loadTransportData,
   getLocalDrivers,
@@ -389,23 +390,16 @@ export const BusTransportModal: React.FC<Props> = ({
     applyStudentHomeCoords(student, parsed.lat, parsed.lng);
   };
 
-  const handleCaptureCurrentGpsForStudent = (student: SchoolStudent) => {
-    if (!navigator.geolocation) {
-      toast.error("Device me GPS supported nahi hai.");
+  const handleCaptureCurrentGpsForStudent = async (student: SchoolStudent) => {
+    const res = await captureLiveGpsSmart();
+    if (!res.ok) {
+      toast.error(res.message);
       return;
     }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        applyStudentHomeCoords(
-          student,
-          Number(pos.coords.latitude.toFixed(6)),
-          Number(pos.coords.longitude.toFixed(6))
-        );
-      },
-      (err) => {
-        toast.error(err?.message || "GPS location capture nahi ho saki.");
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
+    applyStudentHomeCoords(
+      student,
+      Number(res.coords.latitude.toFixed(6)),
+      Number(res.coords.longitude.toFixed(6))
     );
   };
 

@@ -213,6 +213,7 @@ import {
   getPosterFeeRowForClass,
   getRegistrationDiscountMeta,
   isLifeMakerSchool,
+  isPrePrimaryClass,
   normalizeClassNameForChart,
   resolveEffectiveClassForAdmission,
   type AdmissionPaymentPlanType,
@@ -1378,6 +1379,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
   const [submittingScreenshot, setSubmittingScreenshot] = useState<boolean>(false);
   const [screenshotError, setScreenshotError] = useState<string | null>(null);
   const [viewScreenshotUrl, setViewScreenshotUrl] = useState<string | null>(null);
+  const [selectedScreenshotApp, setSelectedScreenshotApp] = useState<AdmissionApplication | null>(null);
   const [paymentSubmittedNotice, setPaymentSubmittedNotice] = useState<boolean>(false);
 
   // Admin Class-Wise Fee & Active Heads Setup State
@@ -2409,7 +2411,9 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           const byName = oldCls?.name
             ? activeClsList.find((c) => (c.name || "").trim().toLowerCase() === oldCls.name.trim().toLowerCase())
             : undefined;
-          return { ...prev, classId: (byName || activeClsList[0]).id };
+          const nextId = (byName || activeClsList[0])?.id || "";
+          if (!nextId || nextId === prev.classId) return prev;
+          return { ...prev, classId: nextId };
         }
         return prev;
       });
@@ -2519,14 +2523,16 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
     };
   }, [school.id]);
 
+  const isWaitingForApproval =
+    !isAdmin &&
+    Boolean(school?.id) &&
+    (paymentSubmittedNotice ||
+      submittedApp?.status === "pending" ||
+      parentApplications.some((a) => a.status === "pending"));
+
   // Fast background sync & real-time auto-jump to Student Portal when Admin approves while Parent is waiting
   useEffect(() => {
-    if (isAdmin || !school?.id) return;
-    const isWaitingForApproval =
-      paymentSubmittedNotice ||
-      submittedApp?.status === "pending" ||
-      parentApplications.some((a) => a.status === "pending");
-    if (!isWaitingForApproval) return;
+    if (!isWaitingForApproval || !school?.id) return;
 
     const timer = window.setInterval(() => {
       void getAdmissionApplications(school.id)
@@ -2534,7 +2540,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         .catch(() => {});
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [isAdmin, school?.id, paymentSubmittedNotice, submittedApp?.status, parentApplications]);
+  }, [isWaitingForApproval, school?.id]);
 
   const onStudentEnrolledAndLinkRef = useRef(onStudentEnrolledAndLink);
   onStudentEnrolledAndLinkRef.current = onStudentEnrolledAndLink;

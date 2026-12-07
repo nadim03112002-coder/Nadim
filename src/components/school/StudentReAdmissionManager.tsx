@@ -785,16 +785,22 @@ export const StudentReAdmissionManager: React.FC<Props> = ({
 
       if (savedStudent.phone) {
         try {
-          await saveSchoolUserProfile(`student_${school.id}_${savedStudent.id}`, {
+          await saveSchoolUserProfile({
+            uid: `student_${school.id}_${savedStudent.id}`,
             role: "student",
             schoolId: school.id,
             schoolName: school.name,
+            name: savedStudent.name,
+            email: savedStudent.email || "",
+            studentRef: savedStudent.id,
             studentId: savedStudent.id,
             studentName: savedStudent.name,
+            classId: savedStudent.classId,
             className: savedStudent.className,
+            sessionId: savedStudent.sessionId,
             admissionNo: savedStudent.admissionNo,
             phone: savedStudent.phone,
-          });
+          } as any);
         } catch {}
       }
 
@@ -993,16 +999,22 @@ export const StudentReAdmissionManager: React.FC<Props> = ({
 
         if (newSt.phone) {
           try {
-            await saveSchoolUserProfile(`student_${school.id}_${newSt.id}`, {
+            await saveSchoolUserProfile({
+              uid: `student_${school.id}_${newSt.id}`,
               role: "student",
               schoolId: school.id,
               schoolName: school.name,
+              name: newSt.name,
+              email: newSt.email || "",
+              studentRef: newSt.id,
               studentId: newSt.id,
               studentName: newSt.name,
+              classId: newSt.classId,
               className: newSt.className,
+              sessionId: newSt.sessionId,
               admissionNo: newSt.admissionNo,
               phone: newSt.phone,
-            });
+            } as any);
           } catch {}
         }
 

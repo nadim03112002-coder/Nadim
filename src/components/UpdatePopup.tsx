@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Rocket, Download } from 'lucide-react';
 import { TimeConfig } from '../types';
 
@@ -17,12 +17,15 @@ export const UpdatePopup: React.FC<Props> = ({ latestVersion, updateUrl, launchD
     const [isForceUpdate, setIsForceUpdate] = useState(false);
     const [timeLeft, setTimeLeft] = useState('');
 
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
+
     useEffect(() => {
-        if (!isForceUpdate && durationSeconds && durationSeconds > 0 && onClose) {
-            const timer = setTimeout(() => { onClose(); }, durationSeconds * 1000);
+        if (!isForceUpdate && durationSeconds && durationSeconds > 0) {
+            const timer = setTimeout(() => { onCloseRef.current?.(); }, durationSeconds * 1000);
             return () => clearTimeout(timer);
         }
-    }, [isForceUpdate, durationSeconds, onClose]);
+    }, [isForceUpdate, durationSeconds]);
 
     useEffect(() => {
         const updateTimer = () => {

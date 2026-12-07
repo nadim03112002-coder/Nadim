@@ -39,11 +39,15 @@ interface Props {
   onBack: () => void;
 }
 
+const EMPTY_CLASSES: SchoolClass[] = [];
+const EMPTY_STUDENTS: SchoolStudent[] = [];
+const EMPTY_FEES: MonthlyFee[] = [];
+
 export const SchoolMessengerBroadcastStudio: React.FC<Props> = ({
   school,
-  classes = [],
-  students = [],
-  fees = [],
+  classes = EMPTY_CLASSES,
+  students = EMPTY_STUDENTS,
+  fees = EMPTY_FEES,
   currentUserName,
   currentUserRole,
   teacherClassId,
@@ -85,7 +89,12 @@ export const SchoolMessengerBroadcastStudio: React.FC<Props> = ({
 
   // Keep selected students in sync when class changes (default to all selected)
   useEffect(() => {
-    setSelectedStudentIds(availableStudentsForClass.map((s) => s.id));
+    const nextIds = availableStudentsForClass.map((s) => s.id);
+    setSelectedStudentIds((prev) =>
+      prev.length === nextIds.length && prev.every((id, idx) => id === nextIds[idx])
+        ? prev
+        : nextIds
+    );
   }, [availableStudentsForClass]);
 
   const targetStudents = useMemo(() => {

@@ -2,8 +2,9 @@
 import React, { useState, useEffect } from "react";
 import { getStudents, getExams, getMonthlyAttendance, currentMonthStr, getSchool, getTeachers, getClasses } from "../../school-firebase";
 import { resolveSchoolSignatory, type School, type SchoolTeacher, type SchoolStudent, type ExamEntry } from "../../school-types";
-import { Download, User, Award, Calendar, ChevronLeft } from "lucide-react";
+import { Printer, User, Award, Calendar, ChevronLeft } from "lucide-react";
 import { PremiumLoadingState } from "./PremiumLoadingState";
+import { printHtmlInIframe } from "./AdmissionFormPrintModal";
 
 interface Props {
   schoolId: string;
@@ -176,19 +177,9 @@ tr:last-child td{border:none}
 </body></html>`;
   };
 
-  const downloadReportCard = (student: SchoolStudent) => {
+  const printReportCard = (student: SchoolStudent) => {
     const html = generateStudentHTML(student);
-    const blob = new Blob([html], { type: "text/html" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `ReportCard_${student.name.replace(/\s+/g, "_")}_${selectedMonth}.mhtml`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const downloadAllReportCards = () => {
-    students.forEach(s => downloadReportCard(s));
+    printHtmlInIframe(html, `ReportCard_${student.name.replace(/\s+/g, "_")}_${selectedMonth}`, "portrait");
   };
 
   if (loading) return (
@@ -219,11 +210,6 @@ tr:last-child td{border:none}
             className="flex-1 bg-transparent text-slate-800 dark:text-white outline-none font-medium" />
         </div>
 
-        <button onClick={downloadAllReportCards}
-          className="w-full py-3 bg-blue-600 text-white rounded-xl font-semibold flex items-center justify-center gap-2 shadow-md">
-          <Download className="w-5 h-5" /> Download All Report Cards
-        </button>
-
         <div className="bg-white dark:bg-slate-800 rounded-xl shadow-sm overflow-hidden">
           {students.map(student => {
             const att = getStudentAttendance(student.id);
@@ -242,9 +228,13 @@ tr:last-child td{border:none}
                   <p className="font-medium text-slate-800 dark:text-white text-sm">{student.name}</p>
                   <p className="text-xs text-slate-400">Roll {student.rollNo} • Attendance: <span className={att.pct >= 75 ? "text-green-500" : "text-red-400"}>{att.pct}%</span> • Score: <span style={{ color: perf.color }}>{pct}%</span></p>
                 </div>
-                <button onClick={() => downloadReportCard(student)}
-                  className="p-2 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors">
-                  <Download className="w-4 h-4 text-slate-600 dark:text-slate-300" />
+                <button
+                  type="button"
+                  onClick={() => printReportCard(student)}
+                  title="Print Report Card"
+                  className="p-2 rounded-lg bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors cursor-pointer"
+                >
+                  <Printer className="w-4 h-4 text-slate-700 dark:text-slate-200" />
                 </button>
               </div>
             );

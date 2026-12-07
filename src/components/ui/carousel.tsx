@@ -96,13 +96,16 @@ const Carousel = React.forwardRef<
       [scrollPrev, scrollNext]
     )
 
+    const setApiRef = React.useRef(setApi)
+    setApiRef.current = setApi
+
     React.useEffect(() => {
-      if (!api || !setApi) {
+      if (!api || !setApiRef.current) {
         return
       }
 
-      setApi(api)
-    }, [api, setApi])
+      setApiRef.current(api)
+    }, [api])
 
     React.useEffect(() => {
       if (!api) {
@@ -114,6 +117,7 @@ const Carousel = React.forwardRef<
       api.on("select", onSelect)
 
       return () => {
+        api?.off("reInit", onSelect)
         api?.off("select", onSelect)
       }
     }, [api, onSelect])

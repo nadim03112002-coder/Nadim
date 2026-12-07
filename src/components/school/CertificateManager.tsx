@@ -877,15 +877,6 @@ export const CertificateManager: React.FC<Props> = ({
 
             <button
               type="button"
-              onClick={handleDownloadPdf}
-              disabled={downloadingPdf}
-              className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md active:scale-95 transition-transform cursor-pointer"
-            >
-              {downloadingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-              <span>{downloadingPdf ? "Saving PDF..." : "Download PDF"}</span>
-            </button>
-            <button
-              type="button"
               onClick={handlePrint}
               className="px-4 py-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md active:scale-95 transition-transform cursor-pointer"
             >

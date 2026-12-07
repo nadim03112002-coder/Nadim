@@ -36,6 +36,7 @@ import { CustomPlayer } from '../CustomPlayer';
 import { ModernVideoPlayer } from '../ModernVideoPlayer';
 import { ModernAudioPlayer } from '../ModernAudioPlayer';
 import { formatSamsungNotesToHtml } from './ClassCurriculumNotesManager';
+import { CompetencyQuestionBody } from './CompetencyQuestionBody';
 import { renderMathInHtml, formatExplanationHtml } from '../../utils/mathUtils';
 import { downloadAsMHTML } from '../../utils/downloadUtils';
 import { printElementInIframe } from './AdmissionFormPrintModal';
@@ -149,6 +150,11 @@ const normalizeMcqItem = (raw: any, index: number, fallbackTopic: string): MCQIt
     subTopic: raw?.subTopic ? String(raw.subTopic) : undefined,
     imageUrl: raw?.imageUrl ? String(raw.imageUrl) : undefined,
     questionType: raw?.questionType,
+    statements: Array.isArray(raw?.statements) && raw.statements.length > 0 ? raw.statements : undefined,
+    assertion: raw?.assertion ? String(raw.assertion) : undefined,
+    reason: raw?.reason ? String(raw.reason) : undefined,
+    matchColumns: raw?.matchColumns || undefined,
+    passage: raw?.passage ? String(raw.passage) : undefined,
   };
 };
 
@@ -206,7 +212,7 @@ export const SchoolLucentViewer: React.FC<SchoolLucentViewerProps> = ({
         : [];
 
     const extractPageHeading = (pg: any, plainText: string, idx: number, totalCount: number): string => {
-      const explicit = String(pg?.topicName || pg?.title || '').trim();
+      const explicit = String(pg?.subtopic || pg?.topicName || pg?.title || '').trim();
       if (explicit) return explicit;
       const firstLine = (plainText || '')
         .split(/\r?\n/)
@@ -319,6 +325,7 @@ export const SchoolLucentViewer: React.FC<SchoolLucentViewerProps> = ({
   const [mcqScope, setMcqScope] = useState<'page' | 'all'>(() =>
     activePage?.mcqs?.length > 0 ? 'page' : 'all'
   );
+  const [selectedSubtopicFilter, setSelectedSubtopicFilter] = useState<string>('ALL');
   const [mistakeOnlyIndices, setMistakeOnlyIndices] = useState<number[] | null>(null);
   const [mcqSessionKey, setMcqSessionKey] = useState<number>(1);
   const [mcqResultSummary, setMcqResultSummary] = useState<{
@@ -349,6 +356,7 @@ export const SchoolLucentViewer: React.FC<SchoolLucentViewerProps> = ({
     setActivePageIndex(0);
     setExpandedPageIdx(normalizedPages.length > 1 ? null : 0);
     setActiveTab(initialTab);
+    setSelectedSubtopicFilter('ALL');
     setMistakeOnlyIndices(null);
     setMcqResultSummary(null);
   }, [noteId, initialTab, normalizedPages.length]);
@@ -484,11 +492,26 @@ export const SchoolLucentViewer: React.FC<SchoolLucentViewerProps> = ({
     lessonLabel: `${noteTitle} · Pg ${activePage.pageNo}`,
   }), [viewerUser.id, viewerUser.totalScore, noteTitle, activePage.pageNo]);
 
+  const availableMcqSubtopics = useMemo(() => {
+    const set = new Set<string>();
+    allLessonMcqs.forEach((m: any) => {
+      const t = String(m?.topic || '').trim();
+      if (t && t.toLowerCase() !== 'general') set.add(t);
+    });
+    return Array.from(set);
+  }, [allLessonMcqs]);
+
   // Resolve active MCQs strictly for the opened page (or full lesson only when triggered via "All MCQs")
   const activePageMcqs: MCQItem[] = useMemo(() => {
-    if (mcqScope === 'all') return allLessonMcqs.length > 0 ? allLessonMcqs : activePage.mcqs;
+    if (mcqScope === 'all') {
+      const base = allLessonMcqs.length > 0 ? allLessonMcqs : activePage.mcqs;
+      if (selectedSubtopicFilter !== 'ALL') {
+        return base.filter((m: any) => String(m?.topic || '').trim() === selectedSubtopicFilter);
+      }
+      return base;
+    }
     return activePage.mcqs;
-  }, [mcqScope, activePage.mcqs, allLessonMcqs]);
+  }, [mcqScope, activePage.mcqs, allLessonMcqs, selectedSubtopicFilter]);
 
   const activePracticeQuestions: MCQItem[] = useMemo(() => {
     if (mistakeOnlyIndices && mistakeOnlyIndices.length > 0) {
@@ -586,16 +609,7 @@ export const SchoolLucentViewer: React.FC<SchoolLucentViewerProps> = ({
 
         {/* Scrollable 3-per-screen equal-width tab strip (NO Pages button here!) */}
         <div
-          ref={(el) => {
-            tabScrollRef.current = el;
-            if (el) {
-              const btn = tabButtonRefs.current[activeTab];
-              if (btn) {
-                const targetLeft = Math.max(0, btn.offsetLeft - (el.clientWidth - btn.clientWidth) / 2);
-                el.scrollLeft = targetLeft;
-              }
-            }
-          }}
+          ref={tabScrollRef}
           className="flex-1 min-w-0 flex items-stretch overflow-x-auto no-scrollbar"
         >
           {/* Tab 1: Reading Mode */}
@@ -1043,33 +1057,6 @@ export const SchoolLucentViewer: React.FC<SchoolLucentViewerProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
-                    const el = document.getElementById('school-notes-maker-printable') as HTMLElement | null;
-                    if (!el) return;
-                    const tid = toast.loading('Notes PDF ban raha hai...');
-                    try {
-                      await exportElementToPdf(el, {
-                        filename: `${noteTitle}_Page_${activePage.pageNo}`,
-                        format: 'a4',
-                        orientation: 'portrait',
-                        pageMode: 'auto_slice',
-                        widthPx: 820,
-                        scale: 2,
-                      });
-                      toast.success('Notes PDF download ho gaya!', { id: tid });
-                    } catch {
-                      toast.dismiss(tid);
-                      printElementInIframe(el, `${noteTitle}_Page_${activePage.pageNo}`, '', 'portrait');
-                    }
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-black flex items-center gap-1 cursor-pointer"
-                  title="Download Notes PDF"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">PDF</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => {
                     const el = document.getElementById('school-notes-maker-printable') as HTMLElement | null;
                     printElementInIframe(el, `${noteTitle}_Page_${activePage.pageNo}`, '', 'portrait');
@@ -1228,12 +1215,20 @@ export const SchoolLucentViewer: React.FC<SchoolLucentViewerProps> = ({
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <div
-                              className="text-sm font-bold text-slate-900"
-                              dangerouslySetInnerHTML={{
-                                __html: renderMathInHtml(`Q${idx + 1}. ${q.question}`),
-                              }}
-                            />
+                            <div className="flex-1 min-w-0">
+                              <CompetencyQuestionBody
+                                question={(q as any).question}
+                                questionNumber={idx + 1}
+                                questionType={(q as any).questionType}
+                                statements={(q as any).statements}
+                                assertion={(q as any).assertion}
+                                reason={(q as any).reason}
+                                matchColumns={(q as any).matchColumns}
+                                passage={(q as any).passage}
+                                subtopic={(q as any).topic}
+                                compact={true}
+                              />
+                            </div>
                             {isCorrect ? (
                               <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
                             ) : (
@@ -1276,14 +1271,15 @@ export const SchoolLucentViewer: React.FC<SchoolLucentViewerProps> = ({
             ) : (
               /* Active UnifiedMcqPracticeView */
               <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                {normalizedPages.length > 1 && (activePage.mcqs.length > 0 || allLessonMcqs.length > activePage.mcqs.length) && (
-                  <div className="shrink-0 bg-white border-b border-slate-200 px-3 py-1.5 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
+                {(normalizedPages.length > 1 || availableMcqSubtopics.length > 1) && (activePage.mcqs.length > 0 || allLessonMcqs.length > 0) && (
+                  <div className="shrink-0 bg-white border-b border-slate-200 px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       {activePage.mcqs.length > 0 && (
                         <button
                           type="button"
                           onClick={() => {
                             setMcqScope('page');
+                            setSelectedSubtopicFilter('ALL');
                             setMistakeOnlyIndices(null);
                             setMcqSessionKey((k) => k + 1);
                           }}
@@ -1293,13 +1289,14 @@ export const SchoolLucentViewer: React.FC<SchoolLucentViewerProps> = ({
                               : 'bg-slate-100 text-slate-600'
                           }`}
                         >
-                          Page {activePage.pageNo} ({activePage.mcqs.length})
+                          {activePage.topicName ? activePage.topicName.slice(0, 26) : `Page ${activePage.pageNo}`} ({activePage.mcqs.length})
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => {
                           setMcqScope('all');
+                          setSelectedSubtopicFilter('ALL');
                           setMistakeOnlyIndices(null);
                           setMcqSessionKey((k) => k + 1);
                         }}
@@ -1311,6 +1308,23 @@ export const SchoolLucentViewer: React.FC<SchoolLucentViewerProps> = ({
                       >
                         All Lesson ({allLessonMcqs.length})
                       </button>
+
+                      {mcqScope === 'all' && availableMcqSubtopics.length > 1 && (
+                        <select
+                          value={selectedSubtopicFilter}
+                          onChange={(e) => {
+                            setSelectedSubtopicFilter(e.target.value);
+                            setMistakeOnlyIndices(null);
+                            setMcqSessionKey((k) => k + 1);
+                          }}
+                          className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-700 outline-none"
+                        >
+                          <option value="ALL">Subtopic: Sabhi ({allLessonMcqs.length})</option>
+                          {availableMcqSubtopics.map((sub) => (
+                            <option key={sub} value={sub}>{sub}</option>
+                          ))}
+                        </select>
+                      )}
                     </div>
                     {mistakeOnlyIndices && (
                       <span className="text-[10px] font-black text-rose-600 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">

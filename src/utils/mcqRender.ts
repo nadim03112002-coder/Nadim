@@ -33,11 +33,86 @@ export const inlineMd = (s: string): string => {
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Statement detection helpers
+// Statement detection helpers (strict guards against math, times & abbreviations)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** A line is a numbered statement: "1. text", "(1) text", "1) text", "Statement 1: text", "कथन I", "कथन 1", "कथन (1)", "I. text", "(i) text", "Assertion/Reason/अभिकथन/कारण", or bullets "* ", "- ", "• " */
-const STMT_LINE_RE = /^(?:(?:\*|-|•|▪|◦)\s+|(?:\(?\d+[\).\:\-\s]\s*|\(?[IVXivx]+[\).\:\-\s]\s*|\(?[a-dA-D]\)[\s\:\.]*|(?:Statement|कथन|Assertion|Reason|अभिकथन|कारण)\s*(?:\(?\s*[0-9IVXivxABab]+\s*\)?)?\s*[:.\-)]?\s*)).+/i;
+const EXPLICIT_STMT_KW_RE = /^(?:Statement|कथन|Assertion|Reason|अभिकथन|कारण)\s*(?:\(?\s*[0-9IVXivxABab]{1,4}\s*\)?)?\s*[:：.\-)]?\s+\S/i;
+
+/**
+ * Strict start-of-line statement detector.
+ * Matches:
+ *  - Explicit keywords: "Statement 1: ...", "कथन I: ...", "Assertion (A): ...", "Reason (R): ..."
+ *  - Bullets: "• ...", "- ...", "* ..."
+ *  - Numbered list items: "1. ...", "(1) ...", "1) ..." (NEVER bare colon like "6:00" or fragments like "5):")
+ *  - Valid Roman numerals: "I. ...", "II. ...", "(i) ...", "(ii) ..." (NEVER "(Pi)", "(HDI)")
+ *  - Lettered items: "(a) ...", "(b) ..."
+ */
+const STMT_LINE_RE = /^(?:(?:\*|-|•|▪|◦)\s+\S|(?:Statement|कथन|Assertion|Reason|अभिकथन|कारण)\s*(?:\(?\s*[0-9IVXivxABab]{1,4}\s*\)?)?\s*[:：.\-)]?\s+\S|(?:\([1-9]\)|[1-9][.)])\s+\S|(?:\((?:i|ii|iii|iv|v|vi|I|II|III|IV|V|VI)\)|(?:I|II|III|IV|V|VI|i|ii|iii|iv|v|vi)[.)])\s+\S|\([a-dA-D]\)\s+\S)/;
+
+const stripStmtPrefix = (line: string): string =>
+  line
+    .replace(/^(?:\*|-|•|▪|◦)\s+/, '')
+    .replace(/^(?:Statement|कथन|Assertion|Reason|अभिकथन|कारण)\s*(?:\(?\s*[0-9IVXivxABab]{1,4}\s*\)?)?\s*[:：.\-)]?\s*/i, '')
+    .replace(/^(?:\([1-9]\)|[1-9][.)]|\((?:i|ii|iii|iv|v|vi|I|II|III|IV|V|VI)\)|(?:I|II|III|IV|V|VI|i|ii|iii|iv|v|vi)[.)]|\([a-dA-D]\))\s+/, '')
+    .trim();
+
+/**
+ * Safely splits single-line horizontal statements ONLY when clear multi-statement
+ * markers appear at whitespace boundaries (never mid-word, mid-number, inside math
+ * expressions like "(7 + √6)(7 - √6)", HCF(20, 25), "(Pi)", "(HDI)", or clock times "6:00").
+ */
+export const normalizeHorizontalStatements = (rawText: string): string => {
+  if (!rawText || rawText.includes('\n')) return rawText;
+
+  // 1. Explicit statement / assertion-reason keywords (e.g. "Statement 1: ... Statement 2: ...")
+  const hasExplicitKw = /(?:^|\s)(?:Statement|कथन|Assertion|Reason|अभिकथन|कारण)\s*(?:\(?\s*[0-9IVXivxABab]{1,4}\s*\)?)?\s*[:：.\-)]/i.test(rawText);
+  if (hasExplicitKw) {
+    return rawText
+      .replace(/(?<=\s)(?=(?:Statement|कथन|Assertion|Reason|अभिकथन|कारण)\s*(?:\(?\s*[0-9IVXivxABab]{1,4}\s*\)?)?\s*[:：.\-)]?\s+\S)/gi, '\n')
+      .replace(/(?<=\s)(?=(?:उपर्युक्त|उपरोक्त|निम्नलिखित\s+में\s+से|कूट\b|which\s+of\s+the\s+above))/gi, '\n');
+  }
+
+  // 2. Numbered inline statements: MUST have both 1 and 2 preceded by whitespace & followed by text
+  const hasNum1 = /(?:^|\s)(?:\(1\)|1[.)])\s+[A-Za-z\u0900-\u097F]/.test(rawText);
+  const hasNum2 = /\s(?:\(2\)|2[.)])\s+[A-Za-z\u0900-\u097F]/.test(rawText);
+  if (hasNum1 && hasNum2) {
+    return rawText
+      .replace(/(?<=\s)(?=(?:\([1-9]\)|[1-9][.)])\s+[A-Za-z\u0900-\u097F])/g, '\n')
+      .replace(/(?<=\s)(?=(?:उपर्युक्त|उपरोक्त|निम्नलिखित\s+में\s+से|कूट\b|which\s+of\s+the\s+above))/gi, '\n');
+  }
+
+  // 3. Roman inline statements: MUST have both I/i and II/ii preceded by whitespace & followed by text
+  const hasRom1 = /(?:^|\s)(?:\((?:i|I)\)|(?:i|I)[.)])\s+[A-Za-z\u0900-\u097F]/.test(rawText);
+  const hasRom2 = /\s(?:\((?:ii|II)\)|(?:ii|II)[.)])\s+[A-Za-z\u0900-\u097F]/.test(rawText);
+  if (hasRom1 && hasRom2) {
+    return rawText
+      .replace(/(?<=\s)(?=(?:\((?:i|ii|iii|iv|v|I|II|III|IV|V)\)|(?:I|II|III|IV|V|i|ii|iii|iv|v)[.)])\s+[A-Za-z\u0900-\u097F])/g, '\n')
+      .replace(/(?<=\s)(?=(?:उपर्युक्त|उपरोक्त|निम्नलिखित\s+में\s+से|कूट\b|which\s+of\s+the\s+above))/gi, '\n');
+  }
+
+  return rawText;
+};
+
+/**
+ * Validates that extracted statements are genuinely statements and not corrupted
+ * math/clock/parenthesis fragments (e.g. "5):", "6)(7 - √", "0:").
+ */
+const areValidStatements = (stmts: string[]): boolean => {
+  if (stmts.length === 0) return false;
+  const hasExplicit = stmts.some((s) => EXPLICIT_STMT_KW_RE.test(s));
+  const hasBullets = stmts.every((s) => /^(?:\*|-|•|▪|◦)\s+/.test(s));
+
+  // Without explicit keywords ("Statement"/"कथन"/"Assertion"), require at least 2 statements
+  if (!hasExplicit && !hasBullets && stmts.length < 2) return false;
+
+  // Reject if any statement is a tiny punctuation/fragment leftover (< 3 alphanumeric/Hindi chars after marker)
+  for (const s of stmts) {
+    const body = stripStmtPrefix(s);
+    const meaningfulChars = body.replace(/[^A-Za-z0-9\u0900-\u097F]/g, '');
+    if (meaningfulChars.length < 2) return false;
+  }
+  return true;
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Parsed MCQ result
@@ -58,14 +133,20 @@ export interface ParsedMcq {
 export const getRawStatementsArray = (q: any): string[] | null => {
   if (!q) return null;
   const rawStmts = q.statements ?? q.statement ?? q.statementsList;
+  let list: string[] | null = null;
   if (Array.isArray(rawStmts) && rawStmts.length > 0) {
-    return rawStmts.map((s: any) => String(s || '').trim()).filter(Boolean);
-  }
-  if (typeof rawStmts === 'string' && rawStmts.trim()) {
+    list = rawStmts.map((s: any) => String(s || '').trim()).filter(Boolean);
+  } else if (typeof rawStmts === 'string' && rawStmts.trim()) {
     const lines = rawStmts.replace(/<br\s*\/?>/gi, '\n').split('\n').map((l: string) => l.trim()).filter(Boolean);
-    if (lines.length > 0) return lines;
+    if (lines.length > 0) list = lines;
   }
-  return null;
+  if (!list || list.length === 0) return null;
+
+  // Guard against legacy pre-corrupted fragments stored in DB (e.g. ["5):"], ["6: 0", "0:"])
+  const looksCorrupted = list.some((s) => /^\d+[):]\s*$/.test(s) || /^[0-9]:\s*0?$/.test(s) || /^\d+\)\(/.test(s));
+  if (looksCorrupted) return null;
+
+  return list;
 };
 
 /**
@@ -149,15 +230,8 @@ export const parseMcqQuestion = (q: MCQItem): ParsedMcq => {
 
   // ── Case 2: auto-extract from question text ──────────────────────────────
   // Normalise: convert <br/> HTML breaks to \n
-  let rawText = (q.question || '').replace(/<br\s*\/?>/gi, '\n');
-
-  // If there are no line breaks but statements are embedded horizontally (e.g. "कथन 1: ... कथन 2: ...")
-  // insert clean linebreaks before statement and suffix triggers
-  if (!rawText.includes('\n')) {
-    rawText = rawText
-      .replace(/(?<=[^\n])\s*(?=(?:(?:कथन|Statement)\s*(?:\(?\s*[0-9IVXivxABab]+\s*\)?)?\s*[:.\-)]|\(?\d+[\).\:\-]\s*|\(?[IVXivx]+[\).\:\-]\s*))/gi, '\n')
-      .replace(/(?<=[^\n])\s*(?=(?:उपर्युक्त|उपरोक्त|निम्नलिखित\s+में\s+से|कूट\b|which\s+of\s+the\s+above))/gi, '\n');
-  }
+  const originalRaw = (q.question || '').replace(/<br\s*\/?>/gi, '\n');
+  const rawText = normalizeHorizontalStatements(originalRaw);
 
   const lines = rawText.split('\n').map(l => l.trim()).filter(Boolean);
 
@@ -197,10 +271,10 @@ export const parseMcqQuestion = (q: MCQItem): ParsedMcq => {
     }
   }
 
-  // If nothing was extracted as statements, treat whole text as question
-  if (stmtLines.length === 0) {
+  // If nothing valid was extracted as statements, treat whole original text as question
+  if (!areValidStatements(stmtLines)) {
     return {
-      questionHtml: renderLine(rawText.replace(/\n/g, '<br/>')),
+      questionHtml: renderLine(originalRaw.replace(/\n/g, '<br/>')),
       statements:   [],
       suffixHtml:   '',
     };

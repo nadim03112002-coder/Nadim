@@ -229,11 +229,14 @@ export const ModernVideoPlayer: React.FC<ModernVideoPlayerProps> = ({
     } catch {}
   }, [isFullscreen, onFullscreenChange]);
 
+  const onFullscreenChangeRef = useRef(onFullscreenChange);
+  onFullscreenChangeRef.current = onFullscreenChange;
+
   useEffect(() => {
     const handleFsChange = () => {
       const isFs = !!document.fullscreenElement;
       setIsFullscreen(isFs);
-      onFullscreenChange?.(isFs);
+      onFullscreenChangeRef.current?.(isFs);
       if (isFs) {
         document.body.classList.add('nsta-video-fullscreen-active');
         document.documentElement.classList.add('nsta-video-fullscreen-active');
@@ -260,7 +263,7 @@ export const ModernVideoPlayer: React.FC<ModernVideoPlayerProps> = ({
         );
       } catch {}
     };
-  }, [onFullscreenChange]);
+  }, []);
 
   // Screen orientation auto-detection (landscape vs portrait)
   useEffect(() => {

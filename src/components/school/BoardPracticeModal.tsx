@@ -14,6 +14,7 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  Crown,
   Eye,
   Flame,
   FlaskConical,
@@ -50,11 +51,16 @@ import {
   BOARD_CATEGORIES,
   BOARD_LESSONS,
   BOARD_SUBJECTS,
+  BSEB_LESSONS,
   clearClassWrongQuestions,
+  getAllLessonsForBoard,
+  getCategoriesForClass,
+  getLessonSubtopics,
   getLessonsForClassSubject,
   loadActivePracticeSession,
   loadBoardPracticeProgress,
   loadCategoryMixQuestions,
+  loadGenuineLessonCounts,
   loadLessonQuestions,
   loadMegaMixQuestions,
   loadQuestionsByIds,
@@ -66,7 +72,9 @@ import {
   toggleBookmarkId,
   type ActivePracticeSession,
   type BoardCategoryId,
+  type BoardClassKey,
   type BoardClassLevel,
+  type BoardEdition,
   type BoardLessonMeta,
   type BoardMcqQuestion,
   type BoardPracticeProgress,
@@ -75,6 +83,7 @@ import {
   type PracticeLang,
   type PracticeMode,
 } from "../../data/boardPractice";
+import { CompetencyQuestionBody } from "./CompetencyQuestionBody";
 
 interface Props {
   isOpen: boolean;
@@ -101,6 +110,10 @@ const SUBJECT_ICONS: Record<BoardSubjectId, React.ReactNode> = {
   polity: <Layers className="w-3.5 h-3.5" />,
   economics: <Layers className="w-3.5 h-3.5" />,
   mathematics: <Calculator className="w-3.5 h-3.5" />,
+  hindi: <BookOpen className="w-3.5 h-3.5" />,
+  english: <BookOpen className="w-3.5 h-3.5" />,
+  evs: <Globe2 className="w-3.5 h-3.5" />,
+  gk: <Award className="w-3.5 h-3.5" />,
 };
 
 function formatDuration(ms: number): string {
@@ -116,7 +129,9 @@ function getSavedSessionHiTitles(saved: ActivePracticeSession): {
   subtitleHi: string;
 } {
   if (saved.mode === "lesson" && saved.lessonId) {
-    const lesson = BOARD_LESSONS.find((l) => l.id === saved.lessonId);
+    const lesson =
+      BSEB_LESSONS.find((l) => l.id === saved.lessonId) ||
+      BOARD_LESSONS.find((l) => l.id === saved.lessonId);
     if (lesson) {
       return {
         titleHi: `कक्षा ${saved.classLevel} · ${BOARD_SUBJECTS[lesson.subjectId].hindiName}`,
@@ -131,7 +146,8 @@ function getSavedSessionHiTitles(saved: ActivePracticeSession): {
     };
   }
   if (saved.mode === "category_mix" && saved.categoryId) {
-    const cat = BOARD_CATEGORIES.find((c) => c.id === saved.categoryId);
+    const cat = getCategoriesForClass(saved.classLevel).find((c) => c.id === saved.categoryId)
+      || BOARD_CATEGORIES.find((c) => c.id === saved.categoryId);
     return {
       titleHi: `कक्षा ${saved.classLevel} · ${cat?.hindiLabel || "संयुक्त"} मिक्स`,
       subtitleHi: `${cat?.subjects.map((s) => BOARD_SUBJECTS[s].hindiName).join(" + ") || ""} (${saved.questionIds.length} प्रश्न)`,
@@ -140,7 +156,10 @@ function getSavedSessionHiTitles(saved: ActivePracticeSession): {
   if (saved.mode === "mega_mix") {
     return {
       titleHi: `कक्षा ${saved.classLevel} · संपूर्ण बोर्ड मॉक`,
-      subtitleHi: `विज्ञान, सामाजिक विज्ञान व गणित (${saved.questionIds.length} प्रश्न)`,
+      subtitleHi:
+        saved.classLevel <= 5
+          ? `हिंदी, अंग्रेजी, गणित, EVS व जी.के. (${saved.questionIds.length} प्रश्न)`
+          : `विज्ञान, सामाजिक विज्ञान व गणित (${saved.questionIds.length} प्रश्न)`,
     };
   }
   if (saved.mode === "revision") {
@@ -175,6 +194,23 @@ export const BoardPracticeModal: React.FC<Props> = ({
     BOARD_CATEGORIES.find((c) => c.id === initialCategory)?.subjects[0] || "physics"
   );
   const [feedbackStyle, setFeedbackStyle] = useState<PracticeFeedbackStyle>("instant");
+  const [showClassDrawer, setShowClassDrawer] = useState(false);
+  const [genuineOnly, setGenuineOnly] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("school_board_practice_genuine_only_v1");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+  const [genuineCountsByLesson, setGenuineCountsByLesson] = useState<Record<string, number>>({});
+
+  const handleToggleGenuineOnly = (nextVal: boolean) => {
+    setGenuineOnly(nextVal);
+    try {
+      localStorage.setItem("school_board_practice_genuine_only_v1", String(nextVal));
+    } catch {}
+  };
 
   const [progress, setProgress] = useState<BoardPracticeProgress>(() =>
     loadBoardPracticeProgress()
@@ -217,6 +253,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
   const [cardMediaLoaded, setCardMediaLoaded] = useState<Record<string, boolean>>({});
 
   const isHi = practiceLang === "hi";
+  const boardEdition: BoardEdition = isHi ? "bseb" : "cbse";
   const tr = (hi: string, en: string) => (isHi ? hi : en);
 
   const handleToggleLang = (nextLang: PracticeLang) => {
@@ -437,12 +474,38 @@ export const BoardPracticeModal: React.FC<Props> = ({
     setSavedSession(loadActivePracticeSession());
   }, [isOpen]);
 
+  const categoriesForClass = useMemo(
+    () => getCategoriesForClass(classLevel),
+    [classLevel]
+  );
+
   useEffect(() => {
-    const cat = BOARD_CATEGORIES.find((c) => c.id === activeCategory);
-    if (cat && !cat.subjects.includes(activeSubject)) {
-      setActiveSubject(cat.subjects[0]);
+    const validCat = categoriesForClass.find((c) => c.id === activeCategory);
+    if (!validCat) {
+      const nextCat = categoriesForClass[0];
+      if (nextCat) {
+        setActiveCategory(nextCat.id);
+        setActiveSubject(nextCat.subjects[0]);
+      }
+      return;
     }
-  }, [activeCategory, activeSubject]);
+    if (!validCat.subjects.includes(activeSubject)) {
+      setActiveSubject(validCat.subjects[0]);
+    }
+  }, [categoriesForClass, activeCategory, activeSubject]);
+
+  useEffect(() => {
+    if (!isOpen || stage !== "setup") return;
+    let cancelled = false;
+    loadGenuineLessonCounts(classLevel, activeSubject, boardEdition)
+      .then((counts) => {
+        if (!cancelled) setGenuineCountsByLesson(counts);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, stage, classLevel, activeSubject, boardEdition]);
 
   const questions = useMemo(
     () => rawQuestions.map((q) => localizeBoardQuestion(q, practiceLang)),
@@ -471,18 +534,30 @@ export const BoardPracticeModal: React.FC<Props> = ({
     setSavedSession(payload);
   }, [stage, sessionMeta, rawQuestions, answers, currentIdx, classLevel, feedbackStyle]);
 
-  const classKey = String(classLevel) as "9" | "10";
-  const wrongIds = progress.wrongIdsByClass[classKey] || [];
-  const bookmarkIds = progress.bookmarkIdsByClass[classKey] || [];
+  const classKey = String(classLevel) as BoardClassKey;
+  const wrongIds = useMemo(
+    () =>
+      (progress.wrongIdsByClass[classKey] || []).filter((id) =>
+        boardEdition === "bseb" ? id.startsWith("bseb_") : !id.startsWith("bseb_")
+      ),
+    [progress.wrongIdsByClass, classKey, boardEdition]
+  );
+  const bookmarkIds = useMemo(
+    () =>
+      (progress.bookmarkIdsByClass[classKey] || []).filter((id) =>
+        boardEdition === "bseb" ? id.startsWith("bseb_") : !id.startsWith("bseb_")
+      ),
+    [progress.bookmarkIdsByClass, classKey, boardEdition]
+  );
 
   const lessonsForSubject: BoardLessonMeta[] = useMemo(
-    () => getLessonsForClassSubject(classLevel, activeSubject),
-    [classLevel, activeSubject]
+    () => getLessonsForClassSubject(classLevel, activeSubject, boardEdition),
+    [classLevel, activeSubject, boardEdition]
   );
 
   const classLessonCount = useMemo(
-    () => BOARD_LESSONS.filter((l) => l.classLevel === classLevel).length,
-    [classLevel]
+    () => getAllLessonsForBoard(boardEdition).filter((l) => l.classLevel === classLevel).length,
+    [classLevel, boardEdition]
   );
 
   const currentQuestion = questions[currentIdx] || null;
@@ -576,14 +651,17 @@ export const BoardPracticeModal: React.FC<Props> = ({
         classLevel,
         lesson.subjectId,
         lesson.id,
-        FIXED_QUESTION_COUNT
+        FIXED_QUESTION_COUNT,
+        undefined,
+        boardEdition,
+        genuineOnly
       );
       startSession({
         mode: "lesson",
         titleEn: `Class ${classLevel} · ${BOARD_SUBJECTS[lesson.subjectId].name}`,
         titleHi: `कक्षा ${classLevel} · ${BOARD_SUBJECTS[lesson.subjectId].hindiName}`,
-        subtitleEn: `Ch. ${lesson.chapterNo}: ${lesson.title}`,
-        subtitleHi: `अध्याय ${lesson.chapterNo}: ${lesson.hindiTitle}`,
+        subtitleEn: `Ch. ${lesson.chapterNo}: ${lesson.title} (${list.length} ${genuineOnly ? "Important" : "Full"} MCQs)`,
+        subtitleHi: `अध्याय ${lesson.chapterNo}: ${lesson.hindiTitle} (${list.length} ${genuineOnly ? "महत्वपूर्ण" : "कुल"} प्रश्न)`,
         subjectId: lesson.subjectId,
         lessonId: lesson.id,
         list,
@@ -600,7 +678,9 @@ export const BoardPracticeModal: React.FC<Props> = ({
         classLevel,
         subjectId,
         FIXED_QUESTION_COUNT,
-        `submix_${classLevel}_${subjectId}_${Date.now()}`
+        `submix_${boardEdition}_${classLevel}_${subjectId}_${Date.now()}`,
+        boardEdition,
+        genuineOnly
       );
       startSession({
         mode: "subject_mix",
@@ -619,12 +699,14 @@ export const BoardPracticeModal: React.FC<Props> = ({
   const handleStartCategoryMix = async (categoryId: BoardCategoryId) => {
     setLoadingQuestions(true);
     try {
-      const cat = BOARD_CATEGORIES.find((c) => c.id === categoryId);
+      const cat = categoriesForClass.find((c) => c.id === categoryId) || categoriesForClass[0];
       const list = await loadCategoryMixQuestions(
         classLevel,
         categoryId,
         FIXED_QUESTION_COUNT,
-        `catmix_${classLevel}_${categoryId}_${Date.now()}`
+        `catmix_${boardEdition}_${classLevel}_${categoryId}_${Date.now()}`,
+        boardEdition,
+        genuineOnly
       );
       startSession({
         mode: "category_mix",
@@ -646,14 +728,30 @@ export const BoardPracticeModal: React.FC<Props> = ({
       const list = await loadMegaMixQuestions(
         classLevel,
         FIXED_QUESTION_COUNT,
-        `megamix_${classLevel}_${Date.now()}`
+        `megamix_${boardEdition}_${classLevel}_${Date.now()}`,
+        boardEdition,
+        genuineOnly
       );
       startSession({
         mode: "mega_mix",
-        titleEn: `Class ${classLevel} · Full-Syllabus Mock`,
-        titleHi: `कक्षा ${classLevel} · संपूर्ण बोर्ड मॉक`,
-        subtitleEn: `Science, Social Science & Maths (${list.length} MCQs)`,
-        subtitleHi: `विज्ञान, सामाजिक विज्ञान व गणित (${list.length} प्रश्न)`,
+        titleEn:
+          classLevel >= 9
+            ? `Class ${classLevel} · Full-Syllabus Board Mock`
+            : `Class ${classLevel} · Full-Syllabus Mock`,
+        titleHi:
+          classLevel >= 9
+            ? `कक्षा ${classLevel} · संपूर्ण बिहार बोर्ड मॉक`
+            : `कक्षा ${classLevel} · संपूर्ण पाठ्यक्रम मॉक`,
+        subtitleEn:
+          classLevel <= 5
+            ? `Hindi, English, Maths, EVS & GK (${list.length} MCQs)`
+            : `Science, Social Science & Maths (${list.length} MCQs)`,
+        subtitleHi:
+          classLevel >= 9
+            ? `विज्ञान, सामाजिक विज्ञान, आपदा प्रबंधन व गणित (${list.length} प्रश्न)`
+            : classLevel <= 5
+            ? `हिंदी, अंग्रेजी, गणित, पर्यावरण व सामान्य ज्ञान (${list.length} प्रश्न)`
+            : `विज्ञान, सामाजिक विज्ञान व गणित (${list.length} प्रश्न)`,
         list,
       });
     } finally {
@@ -697,6 +795,12 @@ export const BoardPracticeModal: React.FC<Props> = ({
     if (!savedSession) return;
     setLoadingQuestions(true);
     try {
+      const isSavedBseb = savedSession.questionIds.some((id) => id.startsWith("bseb_"));
+      if (isSavedBseb && !isHi) {
+        handleToggleLang("hi");
+      } else if (!isSavedBseb && isHi) {
+        handleToggleLang("en");
+      }
       setClassLevel(savedSession.classLevel);
       setFeedbackStyle(savedSession.feedbackStyle);
       const loaded = await loadQuestionsByIds(
@@ -803,9 +907,9 @@ export const BoardPracticeModal: React.FC<Props> = ({
   const shareText = useMemo(() => {
     if (!sessionMeta) return "";
     if (isHi) {
-      return `${school.name} फ्री कक्षा ${classLevel} 100-MCQ अभ्यास में मेरा स्कोर: ${liveCounts.correct}/${liveCounts.total} (${liveCounts.pct}%) — ${sessionMeta.titleHi}! आप भी अपनी तैयारी जांचें।`;
+      return `${school.name} फ्री कक्षा ${classLevel} ${liveCounts.total}-MCQ अभ्यास में मेरा स्कोर: ${liveCounts.correct}/${liveCounts.total} (${liveCounts.pct}%) — ${sessionMeta.titleHi}! आप भी अपनी तैयारी जांचें।`;
     }
-    return `${school.name} Free Class ${classLevel} 100-MCQ Practice score: ${liveCounts.correct}/${liveCounts.total} (${liveCounts.pct}%) — ${sessionMeta.titleEn}! Test your preparation for free.`;
+    return `${school.name} Free Class ${classLevel} ${liveCounts.total}-MCQ Practice score: ${liveCounts.correct}/${liveCounts.total} (${liveCounts.pct}%) — ${sessionMeta.titleEn}! Test your preparation for free.`;
   }, [school.name, classLevel, liveCounts, sessionMeta, isHi]);
 
   const handleCopyShare = async () => {
@@ -823,8 +927,9 @@ export const BoardPracticeModal: React.FC<Props> = ({
 
   if (!isOpen) return null;
 
-  const activeSubjectMeta = BOARD_SUBJECTS[activeSubject];
-  const activeCatMeta = BOARD_CATEGORIES.find((c) => c.id === activeCategory);
+  const activeSubjectMeta = BOARD_SUBJECTS[activeSubject] || BOARD_SUBJECTS.mathematics;
+  const activeCatMeta =
+    categoriesForClass.find((c) => c.id === activeCategory) || categoriesForClass[0];
   const skippedCount = Math.max(0, liveCounts.total - liveCounts.attempted);
 
   // Radial gauge metrics for result summary
@@ -839,7 +944,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
       className="fixed inset-0 z-[120] bg-slate-950/70 backdrop-blur-sm flex items-stretch sm:items-center justify-center sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label={tr("कक्षा 9 व 10 बोर्ड 100-MCQ अभ्यास", "Class 9 & 10 Board 100-MCQ Lab")}
+      aria-label={tr("1st–10th Quiz · कक्षा 1 से 10 तैयारी", "1st–10th Quiz · CBSE & BSEB Prep")}
     >
       <div className="w-full sm:max-w-4xl bg-white dark:bg-[#0B111E] sm:rounded-2xl border-0 sm:border border-slate-200/90 dark:border-slate-800 shadow-2xl flex flex-col max-h-[100dvh] sm:max-h-[92vh] overflow-hidden">
         {/* ── SLIM AUTO-SLIDE SCHOOL BAR AT THE VERY TOP (VISIBLE ACROSS SETUP, QUESTION-SOLVING & RESULT) ── */}
@@ -941,7 +1046,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
             <div className="min-w-0 flex-1">
               <h2 className="text-sm sm:text-[15px] font-bold tracking-tight text-slate-950 dark:text-white truncate leading-tight">
                 {stage === "setup"
-                  ? tr("बोर्ड 100-MCQ अभ्यास", "Board 100-MCQ Lab")
+                  ? tr("1st–10th Quiz (कक्षा 1 से 10 तैयारी)", "1st–10th Quiz · CBSE & BSEB Prep")
                   : isHi
                   ? sessionMeta?.titleHi
                   : sessionMeta?.titleEn}
@@ -949,8 +1054,8 @@ export const BoardPracticeModal: React.FC<Props> = ({
               <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5 tabular-nums">
                 {stage === "setup"
                   ? tr(
-                      `कक्षा ${classLevel} · ${classLessonCount} अध्याय · 100 प्रश्न प्रति पाठ`,
-                      `Class ${classLevel} · ${classLessonCount} Chapters · 100 MCQs/Lesson`
+                      `बिहार बोर्ड (SCERT) · कक्षा ${classLevel} · ${classLessonCount} अध्याय · ${genuineOnly ? "MCQ Pro (Important Only)" : "100 प्रश्न प्रति पाठ"}`,
+                      `CBSE (NCERT) · Class ${classLevel} · ${classLessonCount} Chapters · ${genuineOnly ? "MCQ Pro (Important Only)" : "100 MCQs/Lesson"}`
                     )
                   : isHi
                   ? sessionMeta?.subtitleHi
@@ -1006,7 +1111,9 @@ export const BoardPracticeModal: React.FC<Props> = ({
           <div className="flex-1 flex flex-col items-center justify-center p-12 gap-3 text-slate-600 dark:text-slate-300">
             <Loader2 className="w-6 h-6 animate-spin text-slate-900 dark:text-white" />
             <p className="text-sm font-medium">
-              {tr("100 MCQs तैयार किए जा रहे हैं...", "Preparing 100-MCQ set...")}
+              {genuineOnly
+                ? tr("महत्वपूर्ण MCQs लोड हो रहे हैं...", "Loading Important MCQs...")
+                : tr("100 MCQs तैयार किए जा रहे हैं...", "Preparing 100-MCQ set...")}
             </p>
           </div>
         )}
@@ -1052,66 +1159,71 @@ export const BoardPracticeModal: React.FC<Props> = ({
               </div>
             )}
 
-            {/* Unified Configuration Strip: Class + Mode in one single row */}
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="hidden sm:inline text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-                  {tr("कक्षा", "Class")}
-                </span>
-                <div className="inline-grid grid-cols-2 bg-slate-200/70 dark:bg-slate-800/80 p-0.5 rounded-lg shrink-0">
-                  {([10, 9] as BoardClassLevel[]).map((cls) => {
-                    const selected = classLevel === cls;
-                    return (
-                      <button
-                        key={cls}
-                        type="button"
-                        onClick={() => setClassLevel(cls)}
-                        className={`px-2.5 sm:px-3.5 py-1.5 rounded-md text-[11px] sm:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                          selected
-                            ? "bg-white dark:bg-slate-950 text-slate-950 dark:text-white shadow-xs"
-                            : "text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
-                        }`}
-                      >
-                        {cls === 10
-                          ? tr("कक्षा 10", "Class 10")
-                          : tr("कक्षा 9", "Class 9")}
-                      </button>
-                    );
-                  })}
-                </div>
+            {/* Compact Single-Row Control Bar: Left Class Drawer + Center Mode Toggle + Right Important Qs */}
+            <div className="flex items-center justify-between gap-1.5 sm:gap-2.5 min-w-0">
+              {/* Left: Class Drawer Trigger */}
+              <button
+                type="button"
+                onClick={() => setShowClassDrawer(true)}
+                className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-950 dark:text-white text-[11px] sm:text-xs font-bold shadow-2xs cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                title={tr("कक्षा बदलें", "Switch Class")}
+              >
+                <span>{tr(`कक्षा ${classLevel}`, `Class ${classLevel}`)}</span>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+              </button>
+
+              {/* Center: Instant vs Test Mode */}
+              <div className="inline-grid grid-cols-2 bg-slate-200/80 dark:bg-slate-800/90 p-0.5 rounded-lg shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setFeedbackStyle("instant")}
+                  className={`px-2 sm:px-3 py-1.5 rounded-md text-[11px] sm:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    feedbackStyle === "instant"
+                      ? "bg-white dark:bg-slate-950 text-slate-950 dark:text-white shadow-xs"
+                      : "text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
+                  }`}
+                >
+                  <span className="sm:hidden">{tr("तुरंत", "Instant")}</span>
+                  <span className="hidden sm:inline">{tr("तुरंत उत्तर", "Instant")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFeedbackStyle("exam")}
+                  className={`px-2 sm:px-3 py-1.5 rounded-md text-[11px] sm:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    feedbackStyle === "exam"
+                      ? "bg-white dark:bg-slate-950 text-slate-950 dark:text-white shadow-xs"
+                      : "text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
+                  }`}
+                >
+                  <span className="sm:hidden">{tr("परीक्षा", "Test")}</span>
+                  <span className="hidden sm:inline">{tr("परीक्षा मोड", "Test Mode")}</span>
+                </button>
               </div>
 
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="hidden sm:inline text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-                  {tr("मोड", "Mode")}
+              {/* Right: Compact Important Qs / Full-100 Premium Toggle */}
+              <button
+                type="button"
+                onClick={() => handleToggleGenuineOnly(!genuineOnly)}
+                aria-pressed={genuineOnly}
+                title={
+                  genuineOnly
+                    ? tr("Important MCQs Only चालू है (फुल 100 मोड के लिए दबाएँ)", "Important MCQs Only active (tap for 100-MCQ mode)")
+                    : tr("Important MCQs Only चुनें", "Switch to Important MCQs Only")
+                }
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-extrabold inline-flex items-center gap-1 sm:gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 border ${
+                  genuineOnly
+                    ? "bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500 hover:from-amber-300 hover:to-yellow-400 text-slate-950 border-amber-300 shadow-sm shadow-amber-500/20"
+                    : "bg-gradient-to-r from-indigo-600 via-violet-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white border-indigo-400/70 shadow-sm shadow-indigo-500/20"
+                }`}
+              >
+                <Crown className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <span className="sm:hidden">
+                  {genuineOnly ? tr("Imp Qs ✓", "Imp Qs ✓") : tr("Imp Qs", "Imp Qs")}
                 </span>
-                <div className="inline-grid grid-cols-2 bg-slate-200/70 dark:bg-slate-800/80 p-0.5 rounded-lg shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setFeedbackStyle("instant")}
-                    className={`px-2.5 sm:px-3 py-1.5 rounded-md text-[11px] sm:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                      feedbackStyle === "instant"
-                        ? "bg-white dark:bg-slate-950 text-slate-950 dark:text-white shadow-xs"
-                        : "text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
-                    }`}
-                  >
-                    <span className="sm:hidden">{tr("तुरंत", "Instant")}</span>
-                    <span className="hidden sm:inline">{tr("तुरंत उत्तर", "Instant Check")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFeedbackStyle("exam")}
-                    className={`px-2.5 sm:px-3 py-1.5 rounded-md text-[11px] sm:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                      feedbackStyle === "exam"
-                        ? "bg-white dark:bg-slate-950 text-slate-950 dark:text-white shadow-xs"
-                        : "text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white"
-                    }`}
-                  >
-                    <span className="sm:hidden">{tr("परीक्षा", "Exam Mode")}</span>
-                    <span className="hidden sm:inline">{tr("परीक्षा मोड", "Exam Mode")}</span>
-                  </button>
-                </div>
-              </div>
+                <span className="hidden sm:inline">
+                  {genuineOnly ? tr("Important Qs ✓", "Important Qs ✓") : tr("Important Qs", "Important Qs")}
+                </span>
+              </button>
             </div>
 
             {/* Compact Focal Anchor: Full-Syllabus Board Mock */}
@@ -1122,19 +1234,33 @@ export const BoardPracticeModal: React.FC<Props> = ({
                     {tr("संपूर्ण पाठ्यक्रम मॉक", "Full-Syllabus Mock")}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>{tr("8 विषय · 100 प्रश्न", "8 Subjects · 100 MCQs")}</span>
+                  <span>
+                    {classLevel <= 5
+                      ? tr("5 विषय · 8-फॉर्मेट अभ्यास", "5 Subjects · Competency Practice")
+                      : tr("8 विषय · 100 प्रश्न", "8 Subjects · 100 MCQs")}
+                  </span>
                 </div>
                 <h3 className="text-sm sm:text-lg font-bold tracking-tight text-white leading-snug truncate mt-0.5">
-                  {tr(
-                    `कक्षा ${classLevel} महा 100-MCQ बोर्ड मॉक`,
-                    `Class ${classLevel} Mega 100-MCQ Board Mock`
-                  )}
+                  {classLevel >= 9
+                    ? tr(
+                        `कक्षा ${classLevel} महा 100-MCQ बोर्ड मॉक`,
+                        `Class ${classLevel} Mega 100-MCQ Board Mock`
+                      )
+                    : tr(
+                        `कक्षा ${classLevel} महा MCQ संपूर्ण मॉक`,
+                        `Class ${classLevel} Mega Full-Syllabus Mock`
+                      )}
                 </h3>
                 <p className="hidden sm:block text-xs text-slate-300 truncate mt-0.5">
-                  {tr(
-                    "भौतिकी, रसायन, जीव विज्ञान, गणित व सामाजिक विज्ञान से संतुलित 100 प्रश्न।",
-                    "Balanced 100-question board mock across Science, Maths & Social Science."
-                  )}
+                  {classLevel <= 5
+                    ? tr(
+                        "हिंदी, अंग्रेजी, गणित, पर्यावरण (EVS) और सामान्य ज्ञान से चुनिंदा प्रश्न।",
+                        "Curated questions across Hindi, English, Maths, EVS & General Knowledge."
+                      )
+                    : tr(
+                        "भौतिकी, रसायन, जीव विज्ञान, गणित व सामाजिक विज्ञान से संतुलित 100 प्रश्न।",
+                        "Balanced 100-question board mock across Science, Maths & Social Science."
+                      )}
                 </p>
               </div>
 
@@ -1190,7 +1316,9 @@ export const BoardPracticeModal: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setProgress((prev) => clearClassWrongQuestions(prev, classLevel));
+                      setProgress((prev) =>
+                        clearClassWrongQuestions(prev, classLevel, boardEdition)
+                      );
                       toast.success(
                         tr("गलत सवालों की सूची साफ़ हो गई।", "Missed questions list cleared.")
                       );
@@ -1210,7 +1338,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
               {/* Category Editorial Underline Tabs + Category Mix Link */}
               <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800">
                 <div className="flex items-center gap-5 overflow-x-auto no-scrollbar">
-                  {BOARD_CATEGORIES.map((cat) => {
+                  {categoriesForClass.map((cat) => {
                     const active = activeCategory === cat.id;
                     return (
                       <button
@@ -1318,7 +1446,15 @@ export const BoardPracticeModal: React.FC<Props> = ({
                               `अध्याय ${String(lesson.chapterNo).padStart(2, "0")}`,
                               `Chapter ${String(lesson.chapterNo).padStart(2, "0")}`
                             )}{" "}
-                            · 100 MCQs
+                            ·{" "}
+                            {genuineOnly
+                              ? genuineCountsByLesson[lesson.id] !== undefined
+                                ? tr(
+                                    `${genuineCountsByLesson[lesson.id]} महत्वपूर्ण MCQs`,
+                                    `${genuineCountsByLesson[lesson.id]} Important MCQs`
+                                  )
+                                : tr("महत्वपूर्ण MCQs", "Important MCQs")
+                              : "100 MCQs"}
                           </span>
                           {masteryPct !== null ? (
                             <span
@@ -1343,6 +1479,15 @@ export const BoardPracticeModal: React.FC<Props> = ({
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">
                           {isHi ? lesson.title : lesson.hindiTitle}
                         </p>
+                        {(() => {
+                          const subMeta = getLessonSubtopics(lesson);
+                          const subList = isHi ? subMeta.hindiSubtopics : subMeta.subtopics;
+                          return subList.length > 0 ? (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 pt-0.5">
+                              {subList.length} {tr("उप-विषय", "Subtopics")} · {subList.slice(0, 2).join(" · ")}
+                            </p>
+                          ) : null;
+                        })()}
                       </div>
 
                       <div className="w-full space-y-2 pt-1">
@@ -1473,7 +1618,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
 
             {/* Question Body */}
             <div className="flex-1 overflow-y-auto px-4 sm:px-7 py-6 space-y-5 bg-white dark:bg-[#0B111E]">
-              {/* Unboxed Subject Meta + Bookmark */}
+              {/* Unboxed Subject · Lesson · Subtopic Meta + Bookmark */}
               <div className="flex items-center justify-between gap-3">
                 <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
                   <span className="font-semibold text-slate-900 dark:text-slate-200">
@@ -1483,6 +1628,16 @@ export const BoardPracticeModal: React.FC<Props> = ({
                   </span>
                   <span className="mx-1.5" aria-hidden="true">·</span>
                   <span>{currentQuestion.lessonTitle}</span>
+                  {(currentQuestion.subtopicHi || currentQuestion.subtopic) && (
+                    <>
+                      <span className="mx-1.5" aria-hidden="true">·</span>
+                      <span className="text-indigo-700 dark:text-indigo-300 font-medium">
+                        {isHi
+                          ? currentQuestion.subtopicHi || currentQuestion.subtopic
+                          : currentQuestion.subtopic}
+                      </span>
+                    </>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -1507,12 +1662,22 @@ export const BoardPracticeModal: React.FC<Props> = ({
                 </button>
               </div>
 
-              {/* Question Prompt */}
-              <div className="text-base sm:text-lg font-bold text-slate-950 dark:text-white leading-relaxed">
-                <span className="text-slate-400 dark:text-slate-500 font-mono tabular-nums mr-2 text-sm sm:text-base">
-                  {String(currentIdx + 1).padStart(2, "0")}.
+              {/* 8-Format Competency Question Prompt */}
+              <div className="space-y-2">
+                <span className="inline-block text-xs font-mono font-bold tabular-nums text-slate-400 dark:text-slate-500">
+                  {tr("प्रश्न", "Question")} {String(currentIdx + 1).padStart(2, "0")}
                 </span>
-                {currentQuestion.question}
+                <CompetencyQuestionBody
+                  question={currentQuestion.question}
+                  questionType={currentQuestion.questionType}
+                  statements={currentQuestion.statements}
+                  assertion={currentQuestion.assertion}
+                  reason={currentQuestion.reason}
+                  matchColumns={currentQuestion.matchColumns}
+                  passage={currentQuestion.passage}
+                  options={currentQuestion.options}
+                  lang={practiceLang}
+                />
               </div>
 
               {/* Options */}
@@ -1888,12 +2053,24 @@ export const BoardPracticeModal: React.FC<Props> = ({
                     return (
                       <div key={q.id} className="p-4 sm:px-5 space-y-1.5 text-xs sm:text-sm">
                         <div className="flex items-start justify-between gap-3">
-                          <p className="font-semibold text-slate-950 dark:text-white leading-snug">
-                            <span className="font-mono tabular-nums mr-1.5 text-slate-400">
-                              {String(idx + 1).padStart(2, "0")}.
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <span className="font-mono tabular-nums text-[11px] font-bold text-slate-400">
+                              Q{String(idx + 1).padStart(2, "0")}
                             </span>
-                            {q.question}
-                          </p>
+                            <CompetencyQuestionBody
+                              question={q.question}
+                              questionType={q.questionType}
+                              statements={q.statements}
+                              assertion={q.assertion}
+                              reason={q.reason}
+                              matchColumns={q.matchColumns}
+                              passage={q.passage}
+                              options={q.options}
+                              subtopic={isHi ? q.subtopicHi || q.subtopic : q.subtopic}
+                              lang={practiceLang}
+                              compact
+                            />
+                          </div>
                           {typeof chosen === "number" ? (
                             isRight ? (
                               <span className="text-emerald-700 dark:text-emerald-400 font-semibold inline-flex items-center gap-1 shrink-0 text-xs">
@@ -2135,6 +2312,81 @@ export const BoardPracticeModal: React.FC<Props> = ({
                 <ArrowLeft className="w-4 h-4" />
                 <span>{tr("दूसरा पाठ / मिक्स टेस्ट चुनें", "Choose Another Lesson or Mix")}</span>
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* Left Slide-Over Class Selection Drawer */}
+        {showClassDrawer && (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex justify-start"
+            onClick={() => setShowClassDrawer(false)}
+          >
+            <div
+              className="w-72 max-w-[85vw] h-full bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col animate-in slide-in-from-left duration-150"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-black text-slate-950 dark:text-white">
+                    {tr("कक्षा चुनें", "Select Class")}
+                  </h4>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {tr("कक्षा 1 से 10 तक कोई भी चुनें", "Choose from Class 1 to 10")}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowClassDrawer(false)}
+                  className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-pointer"
+                  aria-label={tr("बंद करें", "Close")}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
+                {([10, 9, 8, 7, 6, 5, 4, 3, 2, 1] as BoardClassLevel[]).map((cls) => {
+                  const selected = classLevel === cls;
+                  const stageTag =
+                    cls >= 9
+                      ? tr("हाई स्कूल · बोर्ड", "High School")
+                      : cls >= 6
+                      ? tr("मिडिल स्कूल", "Middle School")
+                      : tr("प्राइमरी स्कूल", "Primary");
+                  return (
+                    <button
+                      key={cls}
+                      type="button"
+                      onClick={() => {
+                        setClassLevel(cls);
+                        setShowClassDrawer(false);
+                      }}
+                      className={`w-full px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+                        selected
+                          ? "bg-slate-900 dark:bg-white text-white dark:text-slate-950 border-slate-900 dark:border-white shadow-sm"
+                          : "bg-slate-50/70 dark:bg-slate-800/60 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-900 dark:text-slate-100 border-slate-200 dark:border-slate-700"
+                      }`}
+                    >
+                      <div>
+                        <p className="text-xs font-black">
+                          {tr(`कक्षा ${cls}`, `Class ${cls}`)}
+                        </p>
+                        <p
+                          className={`text-[10px] ${
+                            selected
+                              ? "text-slate-300 dark:text-slate-600"
+                              : "text-slate-500 dark:text-slate-400"
+                          }`}
+                        >
+                          {stageTag}
+                        </p>
+                      </div>
+                      {selected && <Check className="w-4 h-4 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}

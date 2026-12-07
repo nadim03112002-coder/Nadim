@@ -906,8 +906,35 @@ async function executeSingleSyncItem(item: OfflineSyncItem): Promise<void> {
         payload.data || {},
         item.entityCollection || "school"
       );
-      await bridge.sbBridgeSetDocDirect(payload.path, cleanData, { merge: payload.merge !== false });
-      return;
+      try {
+        await withShortTimeout(
+          bridge.sbBridgeSetDocDirect(payload.path, cleanData, { merge: payload.merge !== false }),
+          12000
+        );
+        return;
+      } catch (bridgeErr) {
+        // Extra RTDB direct fallback for valid schools/{schoolId}/{collection}/{docId} records
+        const cleanPathStr = String(payload.path || "")
+          .split("/")
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .join("/");
+        const pathParts = cleanPathStr.split("/");
+        if (
+          rtdb &&
+          pathParts.length === 4 &&
+          pathParts[0] === "schools" &&
+          !/[.#$\[\]]/.test(cleanPathStr)
+        ) {
+          const safeObj: Record<string, any> = {};
+          for (const [k, v] of Object.entries(cleanData || {})) {
+            if (v !== undefined) safeObj[String(k).replace(/[.#$\[\]/]/g, "_")] = v;
+          }
+          await withShortTimeout(rtdbMod.set(rtdbMod.ref(rtdb, cleanPathStr), safeObj), 5000);
+          return;
+        }
+        throw bridgeErr;
+      }
     }
 
     if (type === "BRIDGE_DELETE_DOC") {
@@ -1138,10 +1165,22 @@ export async function flushOfflineSyncQueue(forceIncludeFailed = false): Promise
     return { synced: 0, remaining: memQueue.length };
   }
 
+  // Reset any stale 'syncing' statuses from interrupted previous sessions so items are never stuck
+  let resetAny = false;
+  memQueue = memQueue.map((it) => {
+    if (it.status === "syncing") {
+      resetAny = true;
+      return { ...it, status: "pending" };
+    }
+    return it;
+  });
+  if (resetAny) persistQueue();
+
   const candidates = memQueue.filter((i) =>
     forceIncludeFailed ? i.status === "pending" || i.status === "failed" : i.status === "pending"
   );
   if (candidates.length === 0) {
+    emitSnapshot();
     return { synced: 0, remaining: memQueue.length };
   }
 

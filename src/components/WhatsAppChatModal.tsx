@@ -579,14 +579,20 @@ export const WhatsAppChatModal: React.FC<Props> = ({
     };
   }, [effectiveUserId]);
 
+  const userRef = useRef(user);
+  userRef.current = user;
+  const onUpdateUserRef = useRef(onUpdateUser);
+  onUpdateUserRef.current = onUpdateUser;
+
   // Active in Nsta Messenger: 30 XP per active minute (0 credit) per user mandate
   useEffect(() => {
     if (!effectiveUserId) return;
     const messengerXpTimer = setInterval(() => {
-      const curXp = user?.xp || user?.totalScore || 0;
-      if (onUpdateUser) {
-        onUpdateUser({
-          ...user,
+      const curUser = userRef.current;
+      const curXp = curUser?.xp || curUser?.totalScore || 0;
+      if (onUpdateUserRef.current && curUser) {
+        onUpdateUserRef.current({
+          ...curUser,
           xp: curXp + 30,
           totalScore: curXp + 30,
         });
@@ -597,7 +603,7 @@ export const WhatsAppChatModal: React.FC<Props> = ({
     }, 60000);
 
     return () => clearInterval(messengerXpTimer);
-  }, [effectiveUserId, user, onUpdateUser]);
+  }, [effectiveUserId]);
 
   // Real-time global presence map from RTDB for accurate online status
   const [presenceMap, setPresenceMap] = useState<Record<string, { isOnline: boolean; lastSeen: number }>>({});

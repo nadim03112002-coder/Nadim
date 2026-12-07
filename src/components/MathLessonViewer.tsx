@@ -117,9 +117,12 @@ export const MathLessonViewer: React.FC<Props> = ({
     }
   }, [availableModes, activeMode]);
 
+  const onModeChangeRef = useRef(onModeChange);
+  onModeChangeRef.current = onModeChange;
+
   useEffect(() => {
-    onModeChange?.(activeMode);
-  }, [activeMode, onModeChange]);
+    onModeChangeRef.current?.(activeMode);
+  }, [activeMode]);
 
   // Reading view type: 'SCROLL' (Continuous vertical roll) vs 'FLIP' (Page-by-page next/prev)
   const [viewType, setViewType] = useState<'SCROLL' | 'FLIP'>('SCROLL');

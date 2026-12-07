@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { BrainCircuit, Cpu, FileText, Video, Headphones, CheckCircle, BookOpen, PenTool } from 'lucide-react';
 import { ContentType } from '../types';
 
@@ -20,33 +20,34 @@ const LOADING_STAGES = [
 export const LoadingOverlay: React.FC<Props> = ({ dataReady, onComplete, customMessage, type }) => {
   const [progress, setProgress] = useState(0);
   const [stageIndex, setStageIndex] = useState(0);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+  const dataReadyRef = useRef(dataReady);
+  dataReadyRef.current = dataReady;
 
   useEffect(() => {
-    let interval: any;
+    const newStage = Math.floor((progress / 100) * LOADING_STAGES.length);
+    setStageIndex(Math.min(newStage, LOADING_STAGES.length - 1));
+  }, [progress]);
 
-    if (progress < 100) {
-      const isFinishing = dataReady;
-      const speed = 50;
-
-      interval = setInterval(() => {
-        setProgress((prev) => {
-          if (!isFinishing && prev >= 95) return prev;
-          
-          const newStage = Math.floor((prev / 100) * (LOADING_STAGES.length));
-          setStageIndex(Math.min(newStage, LOADING_STAGES.length - 1));
-          
-          return prev + 1;
-        });
-      }, speed);
-    } else {
-       const timeout = setTimeout(() => {
-           onComplete();
-       }, 500);
-       return () => clearTimeout(timeout);
+  useEffect(() => {
+    if (progress >= 100) {
+      const timeout = setTimeout(() => {
+        onCompleteRef.current();
+      }, 500);
+      return () => clearTimeout(timeout);
     }
 
+    const interval = setInterval(() => {
+      setProgress((prev) => {
+        if (prev >= 100) return prev;
+        if (!dataReadyRef.current && prev >= 95) return prev;
+        return prev + 1;
+      });
+    }, 50);
+
     return () => clearInterval(interval);
-  }, [progress, dataReady, onComplete]);
+  }, [progress >= 100, dataReady]);
 
   // Determine Icon & Color based on Type
   let Icon = BrainCircuit;

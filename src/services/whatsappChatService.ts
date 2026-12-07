@@ -1,13 +1,62 @@
-// ─── WhatsApp-style Realtime Direct & Group Chat Service ───────────────────────────
-import { ref, set, get, update, onValue, push, remove } from 'firebase/database';
-import { doc, setDoc, deleteDoc, collection, getDocs, limit, query, onSnapshot, where } from 'firebase/firestore';
+// ─── WhatsApp-style Realtime Direct & Group Chat Service (Supabase Primary) ────────
+import { ref, set, get, update, onValue, remove } from 'firebase/database';
+import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { rtdb, db } from '../firebase';
+import { supabase } from './supabaseClient';
+import {
+  isSupabaseSchemaReady,
+  sbBatchDeleteDocuments,
+  sbDeleteDocument,
+  sbGetDocument,
+  sbGetUsersPage,
+  sbQueryCollectionWithIds,
+  sbSetDocument,
+  sbSubscribeCollection,
+} from './supabaseDbAdapter';
 import {
   notifyDirectMessageInBackground,
   notifyFriendRequestInBackground,
   notifyFriendAcceptedInBackground,
   notifyGroupMessageInBackground,
 } from '../components/NotificationManager';
+
+function sbSubscribeCollectionMap<T = any>(
+  collectionPath: string,
+  onMap: (rowsMap: Record<string, T>) => void
+): () => void {
+  let disposed = false;
+  let unsub = () => {};
+
+  const loadAndEmit = async () => {
+    if (disposed) return;
+    try {
+      const ready = await isSupabaseSchemaReady();
+      if (!ready || disposed) return;
+      const rows = await sbQueryCollectionWithIds<T>(collectionPath);
+      if (disposed || !Array.isArray(rows)) return;
+      const map: Record<string, T> = {};
+      for (const row of rows) {
+        if (row?.id && row.data !== undefined) {
+          map[row.id] = row.data;
+        }
+      }
+      onMap(map);
+    } catch {}
+  };
+
+  void loadAndEmit();
+  void isSupabaseSchemaReady().then((ready) => {
+    if (disposed || !ready) return;
+    unsub = sbSubscribeCollection(collectionPath, () => {
+      void loadAndEmit();
+    });
+  });
+
+  return () => {
+    disposed = true;
+    try { unsub(); } catch {}
+  };
+}
 
 export interface ChatContact {
   id: string;
@@ -377,12 +426,13 @@ export const sendPrivateMessage = async (
   );
   try {
     await Promise.allSettled(
-      conversationIds.map((conversationId) =>
-        set(ref(rtdb, `chat/whatsapp_direct/${conversationId}/${msgId}`), payload)
-      )
+      conversationIds.map(async (conversationId) => {
+        await sbSetDocument(`chat/whatsapp_direct/${conversationId}/${msgId}`, payload, false).catch(() => false);
+        await set(ref(rtdb, `chat/whatsapp_direct/${conversationId}/${msgId}`), payload).catch(() => {});
+      })
     );
   } catch (err) {
-    console.warn('[WhatsApp] RTDB write error:', err);
+    console.warn('[WhatsApp] Cloud write error:', err);
   }
 
   if (!peerUserId.startsWith('peer_') && myUserId !== peerUserId) {
@@ -454,24 +504,35 @@ export const sendGroupMessage = async (
 
   const payload = cleanPayload(message);
 
-  // 2. Write to RTDB
+  // 2. Write to Supabase (Primary) + RTDB mirror
   try {
-    const msgRef = ref(rtdb, `chat/whatsapp_groups/${groupId}/${msgId}`);
-    await set(msgRef, payload);
+    await sbSetDocument(`chat/whatsapp_groups/${groupId}/${msgId}`, payload, false).catch(() => false);
 
-    // Update group meta last message
-    const metaRef = ref(rtdb, `chat/whatsapp_group_meta/${groupId}`);
-    await update(metaRef, {
+    const existingMeta = await sbGetDocument<any>(`chat/whatsapp_group_meta/${groupId}`).catch(() => null);
+    const metaLastFields = {
       lastMessage: `${myUserName.split(' ')[0]}: ${text.slice(0, 40)}`,
       lastMessageTime: timestamp,
       lastMessageSender: myUserName,
-    }).catch(() => {});
+    };
+    if (existingMeta && typeof existingMeta === 'object') {
+      await sbSetDocument(`chat/whatsapp_group_meta/${groupId}`, { ...existingMeta, ...metaLastFields }, false).catch(() => false);
+    }
+
+    const msgRef = ref(rtdb, `chat/whatsapp_groups/${groupId}/${msgId}`);
+    await set(msgRef, payload).catch(() => {});
+
+    // Update group meta last message in RTDB
+    const metaRef = ref(rtdb, `chat/whatsapp_group_meta/${groupId}`);
+    await update(metaRef, metaLastFields).catch(() => {});
 
     // Notify other group members in background
     try {
-      const metaSnap = await get(metaRef);
-      if (metaSnap.exists()) {
-        const meta = metaSnap.val();
+      let meta = existingMeta;
+      if (!meta) {
+        const metaSnap = await get(metaRef);
+        if (metaSnap.exists()) meta = metaSnap.val();
+      }
+      if (meta) {
         const memberIds = Object.keys(meta.members || {}).filter((id) => id !== myUserId);
         if (memberIds.length > 0) {
           void notifyGroupMessageInBackground({
@@ -489,7 +550,7 @@ export const sendGroupMessage = async (
       }
     } catch (_) {}
   } catch (err) {
-    console.warn('[WhatsApp] RTDB group write fallback:', err);
+    console.warn('[WhatsApp] Group write fallback:', err);
   }
 
   // 3. Firestore completely bypass (Zero Firestore Write - saves 20,000 write quota)
@@ -584,46 +645,59 @@ export const subscribeToDirectMessages = (
 
   const unsubs: Array<() => void> = [];
 
-  // 1. RTDB real-time listeners for every known identity-pair room.
+  // 1. Supabase (Primary) + RTDB listeners for every known identity-pair room.
   conversationIds.forEach((conversationId) => {
+    const unsubSb = sbSubscribeCollectionMap<ChatMessage>(
+      `chat/whatsapp_direct/${conversationId}`,
+      (val) => {
+        remoteBuckets.set(`sb_${conversationId}`, Object.values(val || {}));
+        scheduleMergeAndEmit();
+      }
+    );
+    unsubs.push(unsubSb);
+
     const msgRef = ref(rtdb, `chat/whatsapp_direct/${conversationId}`);
     const unsubRtdb = onValue(
       msgRef,
       (snapshot) => {
         const val = snapshot.val();
         remoteBuckets.set(
-          conversationId,
-          val && typeof val === 'object' ? Object.values(val) as ChatMessage[] : []
+          `rtdb_${conversationId}`,
+          val && typeof val === 'object' ? (Object.values(val) as ChatMessage[]) : []
         );
         scheduleMergeAndEmit();
       },
-      (error) => {
-        console.warn('[WhatsApp] RTDB listen error, using local:', error);
-        remoteBuckets.set(conversationId, []);
+      () => {
+        remoteBuckets.set(`rtdb_${conversationId}`, []);
         scheduleMergeAndEmit();
       }
     );
     unsubs.push(unsubRtdb);
-
   });
 
-  // Deletion metadata stays on the primary room. Avoid multiplying this
-  // secondary listener for every identity alias.
+  // Deletion metadata stays on the primary room.
+  const processDeletedRegistry = (val: Record<string, any> | null | undefined) => {
+    if (val && typeof val === 'object') {
+      let hasNew = false;
+      Object.keys(val).forEach((id) => {
+        if (!isMessageDeletedForEveryone(id)) {
+          addMessageToDeletedForEveryone(id);
+          hasNew = true;
+        }
+      });
+      if (hasNew) scheduleMergeAndEmit();
+    }
+  };
+
+  unsubs.push(
+    sbSubscribeCollectionMap<any>(`chat/whatsapp_direct_deleted/${conversationIds[0]}`, processDeletedRegistry)
+  );
+
   const deletedRef = ref(rtdb, `chat/whatsapp_direct_deleted/${conversationIds[0]}`);
   const unsubDeleted = onValue(
     deletedRef,
     (snapshot) => {
-      const val = snapshot.val();
-      if (val && typeof val === 'object') {
-        let hasNew = false;
-        Object.keys(val).forEach((id) => {
-          if (!isMessageDeletedForEveryone(id)) {
-            addMessageToDeletedForEveryone(id);
-            hasNew = true;
-          }
-        });
-        if (hasNew) scheduleMergeAndEmit();
-      }
+      processDeletedRegistry(snapshot.val());
     },
     () => {}
   );
@@ -692,52 +766,68 @@ export const subscribeToGroupMessages = (
     callback(combined);
   };
 
+  let sbMsgs: ChatMessage[] = [];
+  let rtdbMsgs: ChatMessage[] = [];
+  const emitMergedGroup = () => {
+    const combined = [...sbMsgs, ...rtdbMsgs];
+    if (combined.length > 0) {
+      mergeAndEmit(combined);
+    } else {
+      const freshLocal = getLocalMessages(cacheKey, currentUserId);
+      callback(freshLocal.length > 0 ? freshLocal : getStarterGroupMessages(groupId));
+    }
+  };
+
+  const unsubSb = sbSubscribeCollectionMap<ChatMessage>(`chat/whatsapp_groups/${groupId}`, (val) => {
+    sbMsgs = Object.values(val || {});
+    emitMergedGroup();
+  });
+
   const msgRef = ref(rtdb, `chat/whatsapp_groups/${groupId}`);
   const unsubRtdb = onValue(
     msgRef,
     (snapshot) => {
       const val = snapshot.val();
-      if (val) {
-        const list: ChatMessage[] = Object.values(val);
-        mergeAndEmit(list);
-      } else {
-        const freshLocal = getLocalMessages(cacheKey, currentUserId);
-        callback(freshLocal.length > 0 ? freshLocal : getStarterGroupMessages(groupId));
-      }
+      rtdbMsgs = val && typeof val === 'object' ? (Object.values(val) as ChatMessage[]) : [];
+      emitMergedGroup();
     },
-    (error) => {
-      console.warn('[WhatsApp] RTDB group listen error, using local:', error);
-      const freshLocal = getLocalMessages(cacheKey, currentUserId);
-      callback(freshLocal.length > 0 ? freshLocal : getStarterGroupMessages(groupId));
+    () => {
+      emitMergedGroup();
     }
   );
 
   // Real-time listener for deleted-for-everyone registry in this group
+  const processGroupDeleted = (val: Record<string, any> | null | undefined) => {
+    if (val && typeof val === 'object') {
+      let hasNew = false;
+      Object.keys(val).forEach((id) => {
+        if (!isMessageDeletedForEveryone(id)) {
+          addMessageToDeletedForEveryone(id);
+          hasNew = true;
+        }
+      });
+      if (hasNew) {
+        const freshLocal = getLocalMessages(cacheKey, currentUserId);
+        callback(freshLocal);
+      }
+    }
+  };
+
+  const unsubSbDeleted = sbSubscribeCollectionMap<any>(`chat/whatsapp_group_deleted/${groupId}`, processGroupDeleted);
   const deletedRef = ref(rtdb, `chat/whatsapp_group_deleted/${groupId}`);
   const unsubDeleted = onValue(
     deletedRef,
     (snapshot) => {
-      const val = snapshot.val();
-      if (val && typeof val === 'object') {
-        let hasNew = false;
-        Object.keys(val).forEach((id) => {
-          if (!isMessageDeletedForEveryone(id)) {
-            addMessageToDeletedForEveryone(id);
-            hasNew = true;
-          }
-        });
-        if (hasNew) {
-          const freshLocal = getLocalMessages(cacheKey, currentUserId);
-          callback(freshLocal);
-        }
-      }
+      processGroupDeleted(snapshot.val());
     },
     () => {}
   );
 
   // Firestore listener disabled to ensure 0 Firestore read quota consumption
   return () => {
+    unsubSb();
     unsubRtdb();
+    unsubSbDeleted();
     unsubDeleted();
   };
 };
@@ -773,9 +863,7 @@ export const createWhatsAppGroup = async (
   };
 
   try {
-    await set(ref(rtdb, `chat/whatsapp_group_meta/${groupId}`), newGroup);
-    // Send system announcement message
-    await set(ref(rtdb, `chat/whatsapp_groups/${groupId}/msg_init`), {
+    const initMsg = {
       id: 'msg_init',
       senderId: 'SYSTEM',
       senderName: 'System',
@@ -783,9 +871,13 @@ export const createWhatsAppGroup = async (
       timestamp: Date.now(),
       type: 'SYSTEM',
       status: 'READ',
-    });
+    };
+    await sbSetDocument(`chat/whatsapp_group_meta/${groupId}`, newGroup, false).catch(() => false);
+    await sbSetDocument(`chat/whatsapp_groups/${groupId}/msg_init`, initMsg, false).catch(() => false);
+    await set(ref(rtdb, `chat/whatsapp_group_meta/${groupId}`), newGroup).catch(() => {});
+    await set(ref(rtdb, `chat/whatsapp_groups/${groupId}/msg_init`), initMsg).catch(() => {});
   } catch (e) {
-    console.warn('[Nsta Messenger] Error saving group in RTDB, saving locally:', e);
+    console.warn('[Nsta Messenger] Error saving group in cloud, saving locally:', e);
   }
 
   // Save to local storage list
@@ -806,15 +898,21 @@ export const updateGroupPrivacy = async (
   adminName?: string
 ): Promise<boolean> => {
   const cleanPassword = isPrivate ? (password?.trim() || '') : '';
+  const groups = getLocalGroups();
+  const localTarget = groups.find((g) => g.id === groupId);
   try {
-    const metaRef = ref(rtdb, `chat/whatsapp_group_meta/${groupId}`);
-    await update(metaRef, {
-      isPrivate,
-      password: cleanPassword,
-    });
-    // System announcement
+    const existingMeta =
+      (await sbGetDocument<ChatGroup>(`chat/whatsapp_group_meta/${groupId}`).catch(() => null)) ||
+      localTarget;
+    if (existingMeta) {
+      await sbSetDocument(
+        `chat/whatsapp_group_meta/${groupId}`,
+        { ...existingMeta, isPrivate, password: cleanPassword },
+        false
+      ).catch(() => false);
+    }
     const msgId = `priv_${Date.now()}`;
-    await set(ref(rtdb, `chat/whatsapp_groups/${groupId}/${msgId}`), {
+    const privMsg = {
       id: msgId,
       senderId: 'SYSTEM',
       senderName: 'System',
@@ -822,17 +920,20 @@ export const updateGroupPrivacy = async (
       timestamp: Date.now(),
       type: 'SYSTEM',
       status: 'READ',
-    });
+    };
+    await sbSetDocument(`chat/whatsapp_groups/${groupId}/${msgId}`, privMsg, false).catch(() => false);
+
+    const metaRef = ref(rtdb, `chat/whatsapp_group_meta/${groupId}`);
+    await update(metaRef, { isPrivate, password: cleanPassword }).catch(() => {});
+    await set(ref(rtdb, `chat/whatsapp_groups/${groupId}/${msgId}`), privMsg).catch(() => {});
   } catch (e) {
-    console.warn('[Nsta Messenger] Error updating group privacy in RTDB:', e);
+    console.warn('[Nsta Messenger] Error updating group privacy:', e);
   }
 
   // Update local storage
-  const groups = getLocalGroups();
-  const target = groups.find((g) => g.id === groupId);
-  if (target) {
-    target.isPrivate = isPrivate;
-    target.password = cleanPassword;
+  if (localTarget) {
+    localTarget.isPrivate = isPrivate;
+    localTarget.password = cleanPassword;
     localStorage.setItem('wa_study_groups', JSON.stringify(groups));
   }
   return true;
@@ -850,10 +951,15 @@ export const joinPrivateGroupByPassword = async (
   let target = groups.find((g) => g.id === groupId);
 
   try {
-    const snap = await get(ref(rtdb, `chat/whatsapp_group_meta/${groupId}`));
-    if (snap.exists()) {
-      const val = snap.val();
-      if (val) target = val;
+    const sbMeta = await sbGetDocument<ChatGroup>(`chat/whatsapp_group_meta/${groupId}`).catch(() => null);
+    if (sbMeta) {
+      target = sbMeta;
+    } else {
+      const snap = await get(ref(rtdb, `chat/whatsapp_group_meta/${groupId}`));
+      if (snap.exists()) {
+        const val = snap.val();
+        if (val) target = val;
+      }
     }
   } catch (e) {
     console.warn('[Nsta Messenger] Error fetching group meta for password check:', e);
@@ -884,7 +990,17 @@ export const joinPrivateGroupByPassword = async (
   await joinPublicGroup(groupId, user);
   // Also remove joinRequest if any
   try {
-    await remove(ref(rtdb, `chat/whatsapp_group_meta/${groupId}/joinRequests/${user.id}`));
+    const latestMeta = await sbGetDocument<ChatGroup>(`chat/whatsapp_group_meta/${groupId}`).catch(() => null);
+    if (latestMeta?.joinRequests && latestMeta.joinRequests[user.id]) {
+      const nextJoinRequests = { ...latestMeta.joinRequests };
+      delete nextJoinRequests[user.id];
+      await sbSetDocument(
+        `chat/whatsapp_group_meta/${groupId}`,
+        { ...latestMeta, joinRequests: nextJoinRequests },
+        false
+      ).catch(() => false);
+    }
+    await remove(ref(rtdb, `chat/whatsapp_group_meta/${groupId}/joinRequests/${user.id}`)).catch(() => {});
   } catch {}
 
   return { success: true };
@@ -899,20 +1015,30 @@ export const joinPublicGroup = async (
   groupId: string,
   user: { id: string; name: string; photoURL?: string }
 ): Promise<boolean> => {
+  const groups = getLocalGroups();
+  const localTarget = groups.find((g) => g.id === groupId);
+  const memberPayload = {
+    id: user.id,
+    name: user.name,
+    role: 'MEMBER' as const,
+    joinedAt: Date.now(),
+    photoURL: user.photoURL || '',
+  };
   try {
-    // 1. Update RTDB group members
-    const memberRef = ref(rtdb, `chat/whatsapp_group_meta/${groupId}/members/${user.id}`);
-    await set(memberRef, {
-      id: user.id,
-      name: user.name,
-      role: 'MEMBER',
-      joinedAt: Date.now(),
-      photoURL: user.photoURL || '',
-    });
+    const existingMeta =
+      (await sbGetDocument<ChatGroup>(`chat/whatsapp_group_meta/${groupId}`).catch(() => null)) ||
+      localTarget;
+    if (existingMeta) {
+      const nextMembers = { ...(existingMeta.members || {}), [user.id]: memberPayload };
+      await sbSetDocument(
+        `chat/whatsapp_group_meta/${groupId}`,
+        { ...existingMeta, members: nextMembers, memberCount: Object.keys(nextMembers).length },
+        false
+      ).catch(() => false);
+    }
 
-    // 2. Post system announcement in group
     const msgId = `join_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`;
-    await set(ref(rtdb, `chat/whatsapp_groups/${groupId}/${msgId}`), {
+    const joinMsg = {
       id: msgId,
       senderId: 'SYSTEM',
       senderName: 'System',
@@ -920,19 +1046,23 @@ export const joinPublicGroup = async (
       timestamp: Date.now(),
       type: 'SYSTEM',
       status: 'READ',
-    });
+    };
+    await sbSetDocument(`chat/whatsapp_groups/${groupId}/${msgId}`, joinMsg, false).catch(() => false);
+
+    // Mirror to RTDB
+    const memberRef = ref(rtdb, `chat/whatsapp_group_meta/${groupId}/members/${user.id}`);
+    await set(memberRef, memberPayload).catch(() => {});
+    await set(ref(rtdb, `chat/whatsapp_groups/${groupId}/${msgId}`), joinMsg).catch(() => {});
   } catch (e) {
-    console.warn('[Nsta Messenger] Error joining public group via RTDB:', e);
+    console.warn('[Nsta Messenger] Error joining public group:', e);
   }
 
   // Update local cache
-  const groups = getLocalGroups();
-  const target = groups.find((g) => g.id === groupId);
-  if (target) {
-    target.members = target.members || {};
-    if (!target.members[user.id]) {
-      target.members[user.id] = { id: user.id, name: user.name, role: 'MEMBER', joinedAt: Date.now() };
-      target.memberCount = Object.keys(target.members).length;
+  if (localTarget) {
+    localTarget.members = localTarget.members || {};
+    if (!localTarget.members[user.id]) {
+      localTarget.members[user.id] = { id: user.id, name: user.name, role: 'MEMBER', joinedAt: Date.now() };
+      localTarget.memberCount = Object.keys(localTarget.members).length;
     }
     localStorage.setItem('wa_study_groups', JSON.stringify(groups));
   }
@@ -953,19 +1083,32 @@ export const requestToJoinPrivateGroup = async (
     requestedAt: Date.now(),
   };
 
+  const groups = getLocalGroups();
+  const localTarget = groups.find((g) => g.id === groupId);
+
   try {
+    const existingMeta =
+      (await sbGetDocument<ChatGroup>(`chat/whatsapp_group_meta/${groupId}`).catch(() => null)) ||
+      localTarget;
+    if (existingMeta) {
+      const nextRequests = { ...(existingMeta.joinRequests || {}), [user.id]: reqData };
+      await sbSetDocument(
+        `chat/whatsapp_group_meta/${groupId}`,
+        { ...existingMeta, joinRequests: nextRequests },
+        false
+      ).catch(() => false);
+    }
+
     const reqRef = ref(rtdb, `chat/whatsapp_group_meta/${groupId}/joinRequests/${user.id}`);
-    await set(reqRef, reqData);
+    await set(reqRef, reqData).catch(() => {});
   } catch (e) {
     console.warn('[Nsta Messenger] Error submitting private join request:', e);
   }
 
   // Local cache update
-  const groups = getLocalGroups();
-  const target = groups.find((g) => g.id === groupId);
-  if (target) {
-    target.joinRequests = target.joinRequests || {};
-    target.joinRequests[user.id] = reqData;
+  if (localTarget) {
+    localTarget.joinRequests = localTarget.joinRequests || {};
+    localTarget.joinRequests[user.id] = reqData;
     localStorage.setItem('wa_study_groups', JSON.stringify(groups));
   }
   return true;
@@ -979,24 +1122,32 @@ export const approveJoinGroupRequest = async (
   requestUser: { userId: string; userName: string; userPhoto?: string },
   adminUser: { id: string; name: string }
 ): Promise<boolean> => {
+  const groups = getLocalGroups();
+  const localTarget = groups.find((g) => g.id === groupId);
+  const memberPayload = {
+    id: requestUser.userId,
+    name: requestUser.userName,
+    role: 'MEMBER' as const,
+    joinedAt: Date.now(),
+    photoURL: requestUser.userPhoto || '',
+  };
   try {
-    // Add to members
-    const memberRef = ref(rtdb, `chat/whatsapp_group_meta/${groupId}/members/${requestUser.userId}`);
-    await set(memberRef, {
-      id: requestUser.userId,
-      name: requestUser.userName,
-      role: 'MEMBER',
-      joinedAt: Date.now(),
-      photoURL: requestUser.userPhoto || '',
-    });
+    const existingMeta =
+      (await sbGetDocument<ChatGroup>(`chat/whatsapp_group_meta/${groupId}`).catch(() => null)) ||
+      localTarget;
+    if (existingMeta) {
+      const nextMembers = { ...(existingMeta.members || {}), [requestUser.userId]: memberPayload };
+      const nextRequests = { ...(existingMeta.joinRequests || {}) };
+      delete nextRequests[requestUser.userId];
+      await sbSetDocument(
+        `chat/whatsapp_group_meta/${groupId}`,
+        { ...existingMeta, members: nextMembers, joinRequests: nextRequests, memberCount: Object.keys(nextMembers).length },
+        false
+      ).catch(() => false);
+    }
 
-    // Remove from join requests
-    const reqRef = ref(rtdb, `chat/whatsapp_group_meta/${groupId}/joinRequests/${requestUser.userId}`);
-    await remove(reqRef);
-
-    // Announce approval
     const msgId = `approved_${Date.now()}`;
-    await set(ref(rtdb, `chat/whatsapp_groups/${groupId}/${msgId}`), {
+    const approvedMsg = {
       id: msgId,
       senderId: 'SYSTEM',
       senderName: 'System',
@@ -1004,26 +1155,30 @@ export const approveJoinGroupRequest = async (
       timestamp: Date.now(),
       type: 'SYSTEM',
       status: 'READ',
-    });
+    };
+    await sbSetDocument(`chat/whatsapp_groups/${groupId}/${msgId}`, approvedMsg, false).catch(() => false);
+
+    // Mirror to RTDB
+    await set(ref(rtdb, `chat/whatsapp_group_meta/${groupId}/members/${requestUser.userId}`), memberPayload).catch(() => {});
+    await remove(ref(rtdb, `chat/whatsapp_group_meta/${groupId}/joinRequests/${requestUser.userId}`)).catch(() => {});
+    await set(ref(rtdb, `chat/whatsapp_groups/${groupId}/${msgId}`), approvedMsg).catch(() => {});
   } catch (e) {
     console.warn('[Nsta Messenger] Error approving group request:', e);
   }
 
   // Local storage sync
-  const groups = getLocalGroups();
-  const target = groups.find((g) => g.id === groupId);
-  if (target) {
-    target.members = target.members || {};
-    target.members[requestUser.userId] = {
+  if (localTarget) {
+    localTarget.members = localTarget.members || {};
+    localTarget.members[requestUser.userId] = {
       id: requestUser.userId,
       name: requestUser.userName,
       role: 'MEMBER',
       joinedAt: Date.now(),
     };
-    if (target.joinRequests) {
-      delete target.joinRequests[requestUser.userId];
+    if (localTarget.joinRequests) {
+      delete localTarget.joinRequests[requestUser.userId];
     }
-    target.memberCount = Object.keys(target.members).length;
+    localTarget.memberCount = Object.keys(localTarget.members).length;
     localStorage.setItem('wa_study_groups', JSON.stringify(groups));
   }
   return true;
@@ -1033,17 +1188,30 @@ export const approveJoinGroupRequest = async (
  * Admin declines a join request.
  */
 export const rejectJoinGroupRequest = async (groupId: string, requestUserId: string): Promise<boolean> => {
+  const groups = getLocalGroups();
+  const localTarget = groups.find((g) => g.id === groupId);
   try {
+    const existingMeta =
+      (await sbGetDocument<ChatGroup>(`chat/whatsapp_group_meta/${groupId}`).catch(() => null)) ||
+      localTarget;
+    if (existingMeta?.joinRequests) {
+      const nextRequests = { ...existingMeta.joinRequests };
+      delete nextRequests[requestUserId];
+      await sbSetDocument(
+        `chat/whatsapp_group_meta/${groupId}`,
+        { ...existingMeta, joinRequests: nextRequests },
+        false
+      ).catch(() => false);
+    }
+
     const reqRef = ref(rtdb, `chat/whatsapp_group_meta/${groupId}/joinRequests/${requestUserId}`);
-    await remove(reqRef);
+    await remove(reqRef).catch(() => {});
   } catch (e) {
     console.warn('[Nsta Messenger] Error rejecting group request:', e);
   }
 
-  const groups = getLocalGroups();
-  const target = groups.find((g) => g.id === groupId);
-  if (target && target.joinRequests) {
-    delete target.joinRequests[requestUserId];
+  if (localTarget && localTarget.joinRequests) {
+    delete localTarget.joinRequests[requestUserId];
     localStorage.setItem('wa_study_groups', JSON.stringify(groups));
   }
   return true;
@@ -1058,19 +1226,30 @@ export const addFriendToGroup = async (
   friendUser: { id: string; name: string; photoURL?: string },
   addedByUser: { id: string; name: string }
 ): Promise<boolean> => {
+  const groups = getLocalGroups();
+  const localTarget = groups.find((g) => g.id === groupId);
+  const memberPayload = {
+    id: friendUser.id,
+    name: friendUser.name,
+    role: 'MEMBER' as const,
+    joinedAt: Date.now(),
+    photoURL: friendUser.photoURL || '',
+  };
   try {
-    const memberRef = ref(rtdb, `chat/whatsapp_group_meta/${groupId}/members/${friendUser.id}`);
-    await set(memberRef, {
-      id: friendUser.id,
-      name: friendUser.name,
-      role: 'MEMBER',
-      joinedAt: Date.now(),
-      photoURL: friendUser.photoURL || '',
-    });
+    const existingMeta =
+      (await sbGetDocument<ChatGroup>(`chat/whatsapp_group_meta/${groupId}`).catch(() => null)) ||
+      localTarget;
+    if (existingMeta) {
+      const nextMembers = { ...(existingMeta.members || {}), [friendUser.id]: memberPayload };
+      await sbSetDocument(
+        `chat/whatsapp_group_meta/${groupId}`,
+        { ...existingMeta, members: nextMembers, memberCount: Object.keys(nextMembers).length },
+        false
+      ).catch(() => false);
+    }
 
-    // Group message announcement
     const msgId = `friend_add_${Date.now()}`;
-    await set(ref(rtdb, `chat/whatsapp_groups/${groupId}/${msgId}`), {
+    const addMsg = {
       id: msgId,
       senderId: 'SYSTEM',
       senderName: 'System',
@@ -1078,23 +1257,25 @@ export const addFriendToGroup = async (
       timestamp: Date.now(),
       type: 'SYSTEM',
       status: 'READ',
-    });
+    };
+    await sbSetDocument(`chat/whatsapp_groups/${groupId}/${msgId}`, addMsg, false).catch(() => false);
+
+    await set(ref(rtdb, `chat/whatsapp_group_meta/${groupId}/members/${friendUser.id}`), memberPayload).catch(() => {});
+    await set(ref(rtdb, `chat/whatsapp_groups/${groupId}/${msgId}`), addMsg).catch(() => {});
   } catch (e) {
     console.warn('[Nsta Messenger] Error adding friend to group:', e);
   }
 
   // Update local storage
-  const groups = getLocalGroups();
-  const target = groups.find((g) => g.id === groupId);
-  if (target) {
-    target.members = target.members || {};
-    target.members[friendUser.id] = {
+  if (localTarget) {
+    localTarget.members = localTarget.members || {};
+    localTarget.members[friendUser.id] = {
       id: friendUser.id,
       name: friendUser.name,
       role: 'MEMBER',
       joinedAt: Date.now(),
     };
-    target.memberCount = Object.keys(target.members).length;
+    localTarget.memberCount = Object.keys(localTarget.members).length;
     localStorage.setItem('wa_study_groups', JSON.stringify(groups));
   }
   return true;
@@ -1108,18 +1289,24 @@ export const leaveGroup = async (
   user: { id: string; name: string }
 ): Promise<boolean> => {
   const cleanUid = sanitizeRtdbKey(user.id);
+  const groups = getLocalGroups();
+  const localTarget = groups.find((g) => g.id === groupId);
 
   try {
-    // 1. Remove member from RTDB group meta
-    const memberRef = ref(rtdb, `chat/whatsapp_group_meta/${groupId}/members/${cleanUid}`);
-    await remove(memberRef);
-
-    // Also attempt original id path if different
-    if (cleanUid !== user.id) {
-      await remove(ref(rtdb, `chat/whatsapp_group_meta/${groupId}/members/${user.id}`)).catch(() => {});
+    const existingMeta =
+      (await sbGetDocument<ChatGroup>(`chat/whatsapp_group_meta/${groupId}`).catch(() => null)) ||
+      localTarget;
+    if (existingMeta?.members) {
+      const nextMembers = { ...existingMeta.members };
+      delete nextMembers[user.id];
+      delete nextMembers[cleanUid];
+      await sbSetDocument(
+        `chat/whatsapp_group_meta/${groupId}`,
+        { ...existingMeta, members: nextMembers, memberCount: Math.max(0, Object.keys(nextMembers).length) },
+        false
+      ).catch(() => false);
     }
 
-    // 2. Announce exit in group
     const msgId = `left_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const exitMsg: ChatMessage = {
       id: msgId,
@@ -1130,22 +1317,27 @@ export const leaveGroup = async (
       type: 'SYSTEM',
       status: 'READ',
     };
-    await set(ref(rtdb, `chat/whatsapp_groups/${groupId}/${msgId}`), exitMsg);
+    await sbSetDocument(`chat/whatsapp_groups/${groupId}/${msgId}`, exitMsg, false).catch(() => false);
+
+    // Mirror to RTDB
+    await remove(ref(rtdb, `chat/whatsapp_group_meta/${groupId}/members/${cleanUid}`)).catch(() => {});
+    if (cleanUid !== user.id) {
+      await remove(ref(rtdb, `chat/whatsapp_group_meta/${groupId}/members/${user.id}`)).catch(() => {});
+    }
+    await set(ref(rtdb, `chat/whatsapp_groups/${groupId}/${msgId}`), exitMsg).catch(() => {});
     saveLocalMessage(`group_${groupId}`, exitMsg);
   } catch (e) {
-    console.warn('[Nsta Messenger] Error leaving group in RTDB:', e);
+    console.warn('[Nsta Messenger] Error leaving group:', e);
   }
 
   // 3. Update local groups
-  const groups = getLocalGroups();
-  const target = groups.find((g) => g.id === groupId);
-  if (target) {
-    if (target.members) {
-      delete target.members[user.id];
-      delete target.members[cleanUid];
-      target.memberCount = Math.max(0, Object.keys(target.members).length);
+  if (localTarget) {
+    if (localTarget.members) {
+      delete localTarget.members[user.id];
+      delete localTarget.members[cleanUid];
+      localTarget.memberCount = Math.max(0, Object.keys(localTarget.members).length);
     } else {
-      target.memberCount = Math.max(0, (target.memberCount || 1) - 1);
+      localTarget.memberCount = Math.max(0, (localTarget.memberCount || 1) - 1);
     }
     localStorage.setItem('wa_study_groups', JSON.stringify(groups));
   }
@@ -1158,15 +1350,19 @@ export const leaveGroup = async (
  */
 export const deleteWhatsAppGroup = async (
   groupId: string,
-  user: { id: string; name: string }
+  _user: { id: string; name: string }
 ): Promise<boolean> => {
   try {
-    // 1. Remove group metadata from RTDB
+    await sbDeleteDocument(`chat/whatsapp_group_meta/${groupId}`).catch(() => false);
+    const sbGroupMsgs = await sbQueryCollectionWithIds<any>(`chat/whatsapp_groups/${groupId}`).catch(() => null);
+    if (Array.isArray(sbGroupMsgs) && sbGroupMsgs.length > 0) {
+      await sbBatchDeleteDocuments(sbGroupMsgs.map((r) => `chat/whatsapp_groups/${groupId}/${r.id}`)).catch(() => false);
+    }
+    // Mirror removal in RTDB
     await remove(ref(rtdb, `chat/whatsapp_group_meta/${groupId}`)).catch(() => {});
-    // 2. Remove group messages from RTDB
     await remove(ref(rtdb, `chat/whatsapp_groups/${groupId}`)).catch(() => {});
   } catch (e) {
-    console.warn('[Nsta Messenger] Error deleting group in RTDB:', e);
+    console.warn('[Nsta Messenger] Error deleting group:', e);
   }
 
   // 3. Remove from localStorage
@@ -1217,13 +1413,102 @@ export const formatLastSeen = (ts?: number | string | Date): string => {
   return `${day} ${month} at ${timeStr}`;
 };
 
-/**
- * Update user presence and last seen in Realtime Database and Firestore
- */
+// ── Ephemeral Supabase Realtime Presence (Zero DB Table Writes) ─────────────────
+type PresenceEntry = { isOnline: boolean; lastSeen: number };
+let rtPresenceChannel: any = null;
+let rtPresenceSubscribed = false;
+let rtPresenceTrackedPayload: { userId: string; isOnline: boolean; lastSeen: number } | null = null;
+const rtPresenceLastSeenMemory: Record<string, number> = {};
+const rtPresenceListeners = new Set<(map: Record<string, PresenceEntry>) => void>();
+
+function buildRealtimePresenceMap(): Record<string, PresenceEntry> {
+  const map: Record<string, PresenceEntry> = {};
+  const now = Date.now();
+  // Seed known lastSeen timestamps for offline users
+  for (const [k, ts] of Object.entries(rtPresenceLastSeenMemory)) {
+    map[k] = { isOnline: false, lastSeen: ts };
+  }
+  if (!rtPresenceChannel || typeof rtPresenceChannel.presenceState !== 'function') {
+    return map;
+  }
+  const state = rtPresenceChannel.presenceState() as Record<string, any[]>;
+  for (const entries of Object.values(state || {})) {
+    if (!Array.isArray(entries)) continue;
+    for (const meta of entries) {
+      const uid = meta?.userId ? String(meta.userId) : '';
+      if (!uid) continue;
+      const lastSeen = Number(meta.lastSeen) || now;
+      rtPresenceLastSeenMemory[uid] = Math.max(rtPresenceLastSeenMemory[uid] || 0, lastSeen);
+      map[uid] = {
+        isOnline: meta.isOnline !== false,
+        lastSeen,
+      };
+    }
+  }
+  return map;
+}
+
+function notifyPresenceListeners() {
+  const map = buildRealtimePresenceMap();
+  rtPresenceListeners.forEach((fn) => {
+    try { fn(map); } catch {}
+  });
+}
+
+function ensureRealtimePresenceChannel() {
+  if (!supabase || rtPresenceChannel) return;
+  const ch = supabase.channel('nsta_online_presence_v1');
+  rtPresenceChannel = ch;
+  ch.on('presence', { event: 'sync' }, () => {
+    notifyPresenceListeners();
+  })
+    .on('presence', { event: 'leave' }, ({ leftPresences }: any) => {
+      const now = Date.now();
+      if (Array.isArray(leftPresences)) {
+        leftPresences.forEach((meta: any) => {
+          if (meta?.userId) rtPresenceLastSeenMemory[String(meta.userId)] = now;
+        });
+      }
+      notifyPresenceListeners();
+    })
+    .subscribe(async (status: string) => {
+      if (status === 'SUBSCRIBED') {
+        rtPresenceSubscribed = true;
+        if (rtPresenceTrackedPayload) {
+          try {
+            if (rtPresenceTrackedPayload.isOnline) {
+              await ch.track(rtPresenceTrackedPayload);
+            } else {
+              await ch.untrack();
+            }
+          } catch {}
+        }
+        notifyPresenceListeners();
+      }
+    });
+}
+
 export const updateUserPresence = (userId: string, isOnline: boolean) => {
   if (!userId) return;
   const now = Date.now();
   const cleanId = sanitizeRtdbKey(userId);
+  rtPresenceLastSeenMemory[cleanId] = now;
+
+  if (supabase) {
+    ensureRealtimePresenceChannel();
+    rtPresenceTrackedPayload = { userId: cleanId, isOnline, lastSeen: now };
+    if (rtPresenceChannel && rtPresenceSubscribed) {
+      if (isOnline) {
+        void rtPresenceChannel.track(rtPresenceTrackedPayload).catch(() => {});
+      } else {
+        void rtPresenceChannel.untrack().catch(() => {});
+      }
+    }
+    notifyPresenceListeners();
+    return;
+  }
+
+  // Fallback to RTDB only when Supabase client is unavailable
   try {
     set(ref(rtdb, `chat/presence/${cleanId}`), {
       isOnline,
@@ -1231,22 +1516,10 @@ export const updateUserPresence = (userId: string, isOnline: boolean) => {
       updatedAt: now,
     }).catch(() => {});
   } catch {}
-  try {
-    if (db) {
-      setDoc(
-        doc(db, 'users', userId),
-        {
-          isOnline,
-          lastSeen: now,
-        },
-        { merge: true }
-      ).catch(() => {});
-    }
-  } catch {}
 };
 
 /**
- * Real-time subscription to a contact's presence & last seen status
+ * Real-time subscription to a contact's presence & last seen status (Supabase Realtime Presence)
  */
 export const subscribeToUserPresence = (
   userId: string,
@@ -1254,9 +1527,25 @@ export const subscribeToUserPresence = (
 ): (() => void) => {
   if (!userId) return () => {};
   const cleanId = sanitizeRtdbKey(userId);
+
+  if (supabase) {
+    ensureRealtimePresenceChannel();
+    const listener = (map: Record<string, PresenceEntry>) => {
+      if (map[cleanId]) {
+        callback(map[cleanId]);
+      }
+    };
+    rtPresenceListeners.add(listener);
+    listener(buildRealtimePresenceMap());
+    return () => {
+      rtPresenceListeners.delete(listener);
+    };
+  }
+
+  let unsubRtdb = () => {};
   try {
     const pRef = ref(rtdb, `chat/presence/${cleanId}`);
-    return onValue(
+    unsubRtdb = onValue(
       pRef,
       (snapshot) => {
         const val = snapshot.val();
@@ -1269,20 +1558,35 @@ export const subscribeToUserPresence = (
       },
       () => {}
     );
-  } catch {
-    return () => {};
-  }
+  } catch {}
+
+  return () => {
+    try { unsubRtdb(); } catch {}
+  };
 };
 
 /**
- * Real-time subscription to all active users' presence from RTDB
+ * Real-time subscription to all active users' presence (Supabase Realtime Presence)
  */
 export const subscribeToAllPresence = (
   callback: (presenceMap: Record<string, { isOnline: boolean; lastSeen: number }>) => void
 ): (() => void) => {
+  if (supabase) {
+    ensureRealtimePresenceChannel();
+    const listener = (map: Record<string, PresenceEntry>) => {
+      callback(map);
+    };
+    rtPresenceListeners.add(listener);
+    callback(buildRealtimePresenceMap());
+    return () => {
+      rtPresenceListeners.delete(listener);
+    };
+  }
+
+  let unsubRtdb = () => {};
   try {
     const pRef = ref(rtdb, 'chat/presence');
-    return onValue(
+    unsubRtdb = onValue(
       pRef,
       (snapshot) => {
         const val = snapshot.val();
@@ -1292,7 +1596,6 @@ export const subscribeToAllPresence = (
           Object.entries(val).forEach(([k, v]: [string, any]) => {
             if (v && typeof v === 'object') {
               const lastSeen = v.lastSeen || v.updatedAt || 0;
-              // User is only online if flag is set AND active within last 2 minutes
               const isFresh = (now - lastSeen) < 2 * 60 * 1000;
               map[k] = {
                 isOnline: !!v.isOnline && isFresh,
@@ -1307,13 +1610,15 @@ export const subscribeToAllPresence = (
         callback({});
       }
     );
-  } catch {
-    return () => {};
-  }
+  } catch {}
+
+  return () => {
+    try { unsubRtdb(); } catch {}
+  };
 };
 
 /**
- * Fetch registered students from Firestore / RTDB + seeds
+ * Fetch registered students (Supabase `users` Primary, Firestore/RTDB fallback)
  */
 export const fetchRegisteredStudents = async (myUserId: string): Promise<ChatContact[]> => {
   const result: ChatContact[] = [];
@@ -1330,24 +1635,23 @@ export const fetchRegisteredStudents = async (myUserId: string): Promise<ChatCon
     return ts;
   };
 
-  // 1. Try Firestore `users`
+  // 1. Primary: Supabase `users` table
+  let sbLoaded = false;
   try {
-    if (db) {
-      const q = query(collection(db, 'users'), limit(200));
-      const snap = await getDocs(q);
-      snap.forEach((docSnap) => {
-        const d = docSnap.data() as any;
-        const uid = docSnap.id || d.id || d.uid;
+    const sbUsers = await sbGetUsersPage<any>(300, 0);
+    if (Array.isArray(sbUsers) && sbUsers.length > 0) {
+      sbLoaded = true;
+      sbUsers.forEach((d: any) => {
+        const uid = d?.id || d?.uid;
         const isSelf =
           uid === myUserId ||
-          d.id === myUserId ||
-          d.uid === myUserId ||
-          (d.email && d.email === myUserId);
+          d?.id === myUserId ||
+          d?.uid === myUserId ||
+          (d?.email && d.email === myUserId);
         if (uid && !isSelf && !seenIds.has(uid)) {
           seenIds.add(uid);
           const lastSeenTs = resolveLastSeen(d, uid);
-          // Only truly online if recent activity within 2 minutes and not mock
-          const isReallyOnline = !uid.startsWith('student_') && !!d.isOnline && (Date.now() - lastSeenTs < 2 * 60 * 1000);
+          const isReallyOnline = !String(uid).startsWith('student_') && !!d.isOnline && (Date.now() - lastSeenTs < 2 * 60 * 1000);
           result.push({
             id: uid,
             name: d.name || d.displayName || 'Student',
@@ -1360,7 +1664,7 @@ export const fetchRegisteredStudents = async (myUserId: string): Promise<ChatCon
             subscriptionLevel: d.subscriptionLevel || (d.isPremium ? 'BASIC' : 'FREE'),
             subscriptionTier: d.subscriptionTier || 'FREE',
             isPremium: !!d.isPremium,
-            uid: d.uid || docSnap.id || '',
+            uid: d.uid || uid || '',
             email: d.email || '',
             displayId: d.displayId || '',
             mobile: d.mobile || d.phone || '',
@@ -1368,8 +1672,49 @@ export const fetchRegisteredStudents = async (myUserId: string): Promise<ChatCon
         }
       });
     }
-  } catch (e) {
-    console.warn('[Nsta Messenger] Error fetching Firestore users:', e);
+  } catch {}
+
+  // 2. Fallback: Firestore `users` (only if Supabase unavailable/empty)
+  if (!sbLoaded) {
+    try {
+      if (db) {
+        const q = query(collection(db, 'users'), limit(200));
+        const snap = await getDocs(q);
+        snap.forEach((docSnap) => {
+          const d = docSnap.data() as any;
+          const uid = docSnap.id || d.id || d.uid;
+          const isSelf =
+            uid === myUserId ||
+            d.id === myUserId ||
+            d.uid === myUserId ||
+            (d.email && d.email === myUserId);
+          if (uid && !isSelf && !seenIds.has(uid)) {
+            seenIds.add(uid);
+            const lastSeenTs = resolveLastSeen(d, uid);
+            const isReallyOnline = !uid.startsWith('student_') && !!d.isOnline && (Date.now() - lastSeenTs < 2 * 60 * 1000);
+            result.push({
+              id: uid,
+              name: d.name || d.displayName || 'Student',
+              photoURL: d.photoURL || d.avatarUrl || '',
+              statusText: d.statusText || d.bio || 'Studying on IIC App 📚',
+              isOnline: isReallyOnline,
+              lastSeen: lastSeenTs,
+              classLevel: d.classLevel || d.role || 'Class 10-12',
+              role: d.role || 'STUDENT',
+              subscriptionLevel: d.subscriptionLevel || (d.isPremium ? 'BASIC' : 'FREE'),
+              subscriptionTier: d.subscriptionTier || 'FREE',
+              isPremium: !!d.isPremium,
+              uid: d.uid || docSnap.id || '',
+              email: d.email || '',
+              displayId: d.displayId || '',
+              mobile: d.mobile || d.phone || '',
+            });
+          }
+        });
+      }
+    } catch (e) {
+      console.warn('[Nsta Messenger] Error fetching Firestore users:', e);
+    }
   }
 
   // 2. Also try RTDB `users`
@@ -1493,7 +1838,8 @@ export const sendFriendRequest = async (
   saveLocalSentFriendRequest(fromId, request);
   saveLocalFriendRequest(request);
 
-  // 2. Resilient individual RTDB path writes
+  // 2. Write to Supabase (Primary) + RTDB mirror
+  const sbWrites: Promise<boolean>[] = [];
   const rtdbWrites: Promise<any>[] = [
     set(ref(rtdb, `chat/friend_requests/${cleanTo}/${cleanFrom}`), payload).catch((err) => {
       console.warn('[Nsta Messenger] RTDB write incoming request notice:', err);
@@ -1503,10 +1849,15 @@ export const sendFriendRequest = async (
     }),
   ];
 
+  sbWrites.push(sbSetDocument(`chat/friend_requests/${cleanTo}/${cleanFrom}`, payload, false).catch(() => false));
+  sbWrites.push(sbSetDocument(`chat/friend_requests_sent/${cleanFrom}/${cleanTo}`, payload, false).catch(() => false));
+
   // Distribute across all sender/recipient aliases
   recipientKeys.forEach((rKey) => {
     senderKeys.forEach((sKey) => {
       if (rKey !== cleanTo || sKey !== cleanFrom) {
+        sbWrites.push(sbSetDocument(`chat/friend_requests/${rKey}/${sKey}`, payload, false).catch(() => false));
+        sbWrites.push(sbSetDocument(`chat/friend_requests_sent/${sKey}/${rKey}`, payload, false).catch(() => false));
         rtdbWrites.push(
           set(ref(rtdb, `chat/friend_requests/${rKey}/${sKey}`), payload).catch(() => {})
         );
@@ -1517,20 +1868,7 @@ export const sendFriendRequest = async (
     });
   });
 
-  await Promise.allSettled(rtdbWrites);
-
-  // 3. Firestore dual-sync
-  try {
-    if (db) {
-      await Promise.allSettled([
-        setDoc(doc(db, 'friend_requests', reqId), payload, { merge: true }),
-        setDoc(doc(db, 'users', toId, 'friend_requests_incoming', reqId), payload, { merge: true }),
-        setDoc(doc(db, 'users', fromId, 'friend_requests_sent', reqId), payload, { merge: true }),
-      ]);
-    }
-  } catch (fsErr) {
-    console.warn('[Nsta Messenger] Firestore friend request write notice:', fsErr);
-  }
+  await Promise.allSettled([...sbWrites, ...rtdbWrites]);
 
   // The recipient's app may be closed or the phone may be locked. The
   // foreground listener above cannot run in those states, so ask the server
@@ -1648,7 +1986,9 @@ export const acceptFriendRequest = async (
   const existingFriends = getLocalFriends(myUser.id);
   const isAlreadyFriend = existingFriends.some((f) => isSameUser(f.id, requester.id));
 
-  // 1. Single atomic multi-path update: Adds friends, clears pending requests, posts starter message, notifies sender
+  // 1. Supabase (Primary) + RTDB multi-path update
+  const sbSetTasks: Promise<boolean>[] = [];
+  const sbDelPaths: string[] = [];
   const updates: Record<string, any> = {};
   myKeys.forEach((mKey) => {
     reqKeys.forEach((rKey) => {
@@ -1659,14 +1999,32 @@ export const acceptFriendRequest = async (
       updates[`chat/friend_requests_sent/${rKey}/${mKey}`] = null;
       updates[`chat/friend_requests_sent/${mKey}/${rKey}`] = null;
       updates[`chat/friend_accepted/${rKey}/${mKey}`] = acceptedNotificationForSender;
-      // Authoritative reset: clear any lingering unfriend actions so new friendship is active
       updates[`chat/friend_actions/${mKey}/${rKey}`] = null;
       updates[`chat/friend_actions/${rKey}/${mKey}`] = null;
+
+      sbSetTasks.push(
+        sbSetDocument(`chat/friends/${mKey}/${rKey}`, friendData1, false).catch(() => false),
+        sbSetDocument(`chat/friends/${rKey}/${mKey}`, friendData2, false).catch(() => false),
+        sbSetDocument(`chat/friend_accepted/${rKey}/${mKey}`, acceptedNotificationForSender, false).catch(() => false)
+      );
+      sbDelPaths.push(
+        `chat/friend_requests/${mKey}/${rKey}`,
+        `chat/friend_requests/${rKey}/${mKey}`,
+        `chat/friend_requests_sent/${rKey}/${mKey}`,
+        `chat/friend_requests_sent/${mKey}/${rKey}`,
+        `chat/friend_actions/${mKey}/${rKey}`,
+        `chat/friend_actions/${rKey}/${mKey}`
+      );
     });
   });
   if (!isAlreadyFriend) {
     updates[`chat/whatsapp_direct/${convId}/${starterMsgId}`] = starterMsg;
+    sbSetTasks.push(
+      sbSetDocument(`chat/whatsapp_direct/${convId}/${starterMsgId}`, starterMsg, false).catch(() => false)
+    );
   }
+
+  await Promise.allSettled([sbBatchDeleteDocuments(sbDelPaths), ...sbSetTasks]);
 
   try {
     await update(ref(rtdb), updates);
@@ -1710,34 +2068,6 @@ export const acceptFriendRequest = async (
   clearUnfriendedCache(myUser.id, requester.id);
   clearUnfriendedCache(requester.id, myUser.id);
 
-  // 2. Dual-Sync in Firestore (non-blocking in background)
-  try {
-    if (db) {
-      const reqId1 = `${requester.id}_${myUser.id}`;
-      const reqId2 = `${myUser.id}_${requester.id}`;
-      const cleanReqId1 = `${sanitizeRtdbKey(requester.id)}_${sanitizeRtdbKey(myUser.id)}`;
-      const cleanReqId2 = `${sanitizeRtdbKey(myUser.id)}_${sanitizeRtdbKey(requester.id)}`;
-      Promise.allSettled([
-        setDoc(doc(db, 'whatsapp_direct', convId, 'messages', starterMsgId), starterMsg, { merge: true }),
-        setDoc(doc(db, 'users', requester.id, 'friends', myUser.id), friendData2, { merge: true }),
-        setDoc(doc(db, 'users', myUser.id, 'friends', requester.id), friendData1, { merge: true }),
-        // Delete pending request documents so they disappear completely from requests page
-        deleteDoc(doc(db, 'friend_requests', reqId1)),
-        deleteDoc(doc(db, 'friend_requests', reqId2)),
-        deleteDoc(doc(db, 'friend_requests', cleanReqId1)),
-        deleteDoc(doc(db, 'friend_requests', cleanReqId2)),
-        deleteDoc(doc(db, 'users', requester.id, 'friend_requests_sent', reqId1)),
-        deleteDoc(doc(db, 'users', requester.id, 'friend_requests_sent', cleanReqId1)),
-        deleteDoc(doc(db, 'users', myUser.id, 'friend_requests_incoming', reqId1)),
-        deleteDoc(doc(db, 'users', myUser.id, 'friend_requests_incoming', cleanReqId1)),
-        deleteDoc(doc(db, 'users', myUser.id, 'friend_requests_sent', reqId2)),
-        deleteDoc(doc(db, 'users', myUser.id, 'friend_requests_sent', cleanReqId2)),
-        deleteDoc(doc(db, 'users', requester.id, 'friend_requests_incoming', reqId2)),
-        deleteDoc(doc(db, 'users', requester.id, 'friend_requests_incoming', cleanReqId2)),
-      ]).catch(() => {});
-    }
-  } catch {}
-
   // 3. Local storage instant updates
   saveLocalFriend(myUser.id, friendData1);
   saveLocalFriend(requester.id, friendData2);
@@ -1767,6 +2097,12 @@ export const rejectFriendRequest = async (
   const myKeys = Array.from(new Set([myUserId, cleanMy, ...(extraMyIds || [])].filter(Boolean).map(sanitizeRtdbKey)));
   const reqKeys = Array.from(new Set([requesterId, cleanRequester, ...(extraReqIds || [])].filter(Boolean).map(sanitizeRtdbKey)));
 
+  const sbDelPaths: string[] = [
+    `chat/friend_requests/${cleanMy}/${cleanRequester}`,
+    `chat/friend_requests_sent/${cleanRequester}/${cleanMy}`,
+    `chat/friend_requests/${cleanRequester}/${cleanMy}`,
+    `chat/friend_requests_sent/${cleanMy}/${cleanRequester}`,
+  ];
   const rtdbRemovals: Promise<any>[] = [
     remove(ref(rtdb, `chat/friend_requests/${cleanMy}/${cleanRequester}`)).catch(() => {}),
     remove(ref(rtdb, `chat/friend_requests_sent/${cleanRequester}/${cleanMy}`)).catch(() => {}),
@@ -1776,6 +2112,12 @@ export const rejectFriendRequest = async (
 
   myKeys.forEach((mKey) => {
     reqKeys.forEach((rKey) => {
+      sbDelPaths.push(
+        `chat/friend_requests/${mKey}/${rKey}`,
+        `chat/friend_requests_sent/${rKey}/${mKey}`,
+        `chat/friend_requests/${rKey}/${mKey}`,
+        `chat/friend_requests_sent/${mKey}/${rKey}`
+      );
       rtdbRemovals.push(remove(ref(rtdb, `chat/friend_requests/${mKey}/${rKey}`)).catch(() => {}));
       rtdbRemovals.push(remove(ref(rtdb, `chat/friend_requests_sent/${rKey}/${mKey}`)).catch(() => {}));
       rtdbRemovals.push(remove(ref(rtdb, `chat/friend_requests/${rKey}/${mKey}`)).catch(() => {}));
@@ -1783,28 +2125,7 @@ export const rejectFriendRequest = async (
     });
   });
 
-  await Promise.allSettled(rtdbRemovals);
-
-  try {
-    if (db) {
-      const reqId1 = `${cleanRequester}_${cleanMy}`;
-      const reqId2 = `${cleanMy}_${cleanRequester}`;
-      const rawReqId1 = `${requesterId}_${myUserId}`;
-      const rawReqId2 = `${myUserId}_${requesterId}`;
-      deleteDoc(doc(db, 'friend_requests', reqId1)).catch(() => {});
-      deleteDoc(doc(db, 'friend_requests', reqId2)).catch(() => {});
-      deleteDoc(doc(db, 'friend_requests', rawReqId1)).catch(() => {});
-      deleteDoc(doc(db, 'friend_requests', rawReqId2)).catch(() => {});
-      deleteDoc(doc(db, 'users', myUserId, 'friend_requests_incoming', reqId1)).catch(() => {});
-      deleteDoc(doc(db, 'users', myUserId, 'friend_requests_incoming', rawReqId1)).catch(() => {});
-      deleteDoc(doc(db, 'users', requesterId, 'friend_requests_sent', reqId1)).catch(() => {});
-      deleteDoc(doc(db, 'users', requesterId, 'friend_requests_sent', rawReqId1)).catch(() => {});
-      deleteDoc(doc(db, 'users', myUserId, 'friend_requests_sent', reqId2)).catch(() => {});
-      deleteDoc(doc(db, 'users', myUserId, 'friend_requests_sent', rawReqId2)).catch(() => {});
-      deleteDoc(doc(db, 'users', requesterId, 'friend_requests_incoming', reqId2)).catch(() => {});
-      deleteDoc(doc(db, 'users', requesterId, 'friend_requests_incoming', rawReqId2)).catch(() => {});
-    }
-  } catch {}
+  await Promise.allSettled([sbBatchDeleteDocuments(sbDelPaths), ...rtdbRemovals]);
 
   return true;
 };
@@ -1820,8 +2141,6 @@ export const cancelFriendRequest = async (
 ): Promise<boolean> => {
   const cleanMy = sanitizeRtdbKey(myUserId);
   const cleanTo = sanitizeRtdbKey(toUserId);
-  const reqId = `${cleanMy}_${cleanTo}`;
-  const rawReqId = `${myUserId}_${toUserId}`;
 
   removeLocalFriendRequestsBetween(myUserId, toUserId);
   removeLocalSentFriendRequest(myUserId, toUserId);
@@ -1830,6 +2149,12 @@ export const cancelFriendRequest = async (
   const myKeys = Array.from(new Set([myUserId, cleanMy, ...(extraMyIds || [])].filter(Boolean).map(sanitizeRtdbKey)));
   const toKeys = Array.from(new Set([toUserId, cleanTo, ...(extraToIds || [])].filter(Boolean).map(sanitizeRtdbKey)));
 
+  const sbDelPaths: string[] = [
+    `chat/friend_requests/${cleanTo}/${cleanMy}`,
+    `chat/friend_requests_sent/${cleanMy}/${cleanTo}`,
+    `chat/friend_requests/${cleanMy}/${cleanTo}`,
+    `chat/friend_requests_sent/${cleanTo}/${cleanMy}`,
+  ];
   const rtdbRemovals: Promise<any>[] = [
     remove(ref(rtdb, `chat/friend_requests/${cleanTo}/${cleanMy}`)).catch(() => {}),
     remove(ref(rtdb, `chat/friend_requests_sent/${cleanMy}/${cleanTo}`)).catch(() => {}),
@@ -1839,6 +2164,12 @@ export const cancelFriendRequest = async (
 
   toKeys.forEach((tKey) => {
     myKeys.forEach((mKey) => {
+      sbDelPaths.push(
+        `chat/friend_requests/${tKey}/${mKey}`,
+        `chat/friend_requests_sent/${mKey}/${tKey}`,
+        `chat/friend_requests/${mKey}/${tKey}`,
+        `chat/friend_requests_sent/${tKey}/${mKey}`
+      );
       rtdbRemovals.push(remove(ref(rtdb, `chat/friend_requests/${tKey}/${mKey}`)).catch(() => {}));
       rtdbRemovals.push(remove(ref(rtdb, `chat/friend_requests_sent/${mKey}/${tKey}`)).catch(() => {}));
       rtdbRemovals.push(remove(ref(rtdb, `chat/friend_requests/${mKey}/${tKey}`)).catch(() => {}));
@@ -1846,20 +2177,7 @@ export const cancelFriendRequest = async (
     });
   });
 
-  await Promise.allSettled(rtdbRemovals);
-
-  try {
-    if (db) {
-      deleteDoc(doc(db, 'friend_requests', reqId)).catch(() => {});
-      deleteDoc(doc(db, 'friend_requests', rawReqId)).catch(() => {});
-      deleteDoc(doc(db, 'users', toUserId, 'friend_requests_incoming', reqId)).catch(() => {});
-      deleteDoc(doc(db, 'users', toUserId, 'friend_requests_incoming', rawReqId)).catch(() => {});
-      deleteDoc(doc(db, 'users', myUserId, 'friend_requests_sent', reqId)).catch(() => {});
-      deleteDoc(doc(db, 'users', myUserId, 'friend_requests_sent', rawReqId)).catch(() => {});
-      deleteDoc(doc(db, 'users', myUserId, 'friend_requests_incoming', `${cleanTo}_${cleanMy}`)).catch(() => {});
-      deleteDoc(doc(db, 'users', toUserId, 'friend_requests_sent', `${cleanTo}_${cleanMy}`)).catch(() => {});
-    }
-  } catch {}
+  await Promise.allSettled([sbBatchDeleteDocuments(sbDelPaths), ...rtdbRemovals]);
 
   return true;
 };
@@ -1920,9 +2238,23 @@ export const subscribeToFriendRequests = (
     callback(list);
   };
 
-  // 1. RTDB listeners for each target key
+  // 1. Supabase (Primary) + RTDB listeners for each target key
   targetIds.forEach((targetKey) => {
     try {
+      const sbBucket = new Map<string, FriendRequest>();
+      sourceBuckets.set(`sb_${targetKey}`, sbBucket);
+      const unsubSb = sbSubscribeCollectionMap<any>(`chat/friend_requests/${targetKey}`, (val) => {
+        sourceBuckets.delete('local');
+        sbBucket.clear();
+        Object.values(val || {}).forEach((item: any) => {
+          if (item && item.id && (item.status === 'PENDING' || !item.status)) {
+            sbBucket.set(item.id, { ...item, status: 'PENDING' });
+          }
+        });
+        emit();
+      });
+      unsubs.push(unsubSb);
+
       const bucket = new Map<string, FriendRequest>();
       sourceBuckets.set(`rtdb_${targetKey}`, bucket);
 
@@ -1930,7 +2262,6 @@ export const subscribeToFriendRequests = (
       const unsub = onValue(
         reqRef,
         (snapshot) => {
-          // Live remote data received: clear local seed so it doesn't fight remote state
           sourceBuckets.delete('local');
           bucket.clear();
           const val = snapshot.val();
@@ -1955,35 +2286,6 @@ export const subscribeToFriendRequests = (
       console.warn('[Nsta Messenger] Failed to attach friend requests listener:', e);
     }
   });
-
-  // 2. Cloud Firestore targeted listener for incoming friend requests
-  try {
-    if (db) {
-      const primaryTargetIds = Array.from(new Set([myUserId, ...(extraUserIds || [])].filter(Boolean))).slice(0, 10);
-      primaryTargetIds.forEach((tId) => {
-        try {
-          const fsBucket = new Map<string, FriendRequest>();
-          sourceBuckets.set(`firestore_${tId}`, fsBucket);
-          const fsQuery = query(collection(db, 'friend_requests'), where('toId', '==', tId));
-          const unsubFs = onSnapshot(
-            fsQuery,
-            (snap) => {
-              fsBucket.clear();
-              snap.forEach((docSnap) => {
-                const data = docSnap.data() as FriendRequest;
-                if (data && data.status === 'PENDING') {
-                  fsBucket.set(docSnap.id, { ...data, id: docSnap.id });
-                }
-              });
-              emit();
-            },
-            () => {}
-          );
-          unsubs.push(unsubFs);
-        } catch {}
-      });
-    }
-  } catch {}
 
   return () => {
     unsubs.forEach((u) => {
@@ -2049,9 +2351,23 @@ export const subscribeToSentFriendRequests = (
   // Immediate emit from local cache
   emit();
 
-  // 1. RTDB sent requests listeners
+  // 1. Supabase (Primary) + RTDB sent requests listeners
   targetIds.forEach((targetKey) => {
     try {
+      const sbBucket = new Map<string, FriendRequest>();
+      sourceBuckets.set(`sb_${targetKey}`, sbBucket);
+      const unsubSb = sbSubscribeCollectionMap<any>(`chat/friend_requests_sent/${targetKey}`, (val) => {
+        sourceBuckets.delete('local_sent');
+        sbBucket.clear();
+        Object.values(val || {}).forEach((item: any) => {
+          if (item && item.id && (item.status === 'PENDING' || !item.status)) {
+            sbBucket.set(item.id, item);
+          }
+        });
+        emit();
+      });
+      unsubs.push(unsubSb);
+
       const bucket = new Map<string, FriendRequest>();
       sourceBuckets.set(`rtdb_${targetKey}`, bucket);
 
@@ -2059,7 +2375,6 @@ export const subscribeToSentFriendRequests = (
       const unsub = onValue(
         sentRef,
         (snapshot) => {
-          // Authoritative remote data arrived: remove temporary local bucket
           sourceBuckets.delete('local_sent');
           bucket.clear();
           const val = snapshot.val();
@@ -2079,55 +2394,6 @@ export const subscribeToSentFriendRequests = (
       unsubs.push(unsub);
     } catch {}
   });
-
-  // 2. Firestore redundancy for sent friend requests
-  try {
-    if (db) {
-      const primaryTargetIds = Array.from(new Set([myUserId, ...(extraUserIds || [])].filter(Boolean))).slice(0, 10);
-      primaryTargetIds.forEach((tId) => {
-        try {
-          const fsSubBucket = new Map<string, FriendRequest>();
-          const fsRootBucket = new Map<string, FriendRequest>();
-          sourceBuckets.set(`firestore_sent_sub_${tId}`, fsSubBucket);
-          sourceBuckets.set(`firestore_sent_root_${tId}`, fsRootBucket);
-          // Direct subcollection listener (no composite index required)
-          const unsubSub = onSnapshot(
-            collection(db, 'users', tId, 'friend_requests_sent'),
-            (snap) => {
-              fsSubBucket.clear();
-              snap.forEach((docSnap) => {
-                const data = docSnap.data() as FriendRequest;
-                if (data && (data.status === 'PENDING' || !data.status)) {
-                  fsSubBucket.set(docSnap.id, { ...data, id: docSnap.id });
-                }
-              });
-              emit();
-            },
-            () => {}
-          );
-          unsubs.push(unsubSub);
-
-          // Root collection query
-          const fsQuery = query(collection(db, 'friend_requests'), where('fromId', '==', tId));
-          const unsubFs = onSnapshot(
-            fsQuery,
-            (snap) => {
-              fsRootBucket.clear();
-              snap.forEach((docSnap) => {
-                const data = docSnap.data() as FriendRequest;
-                if (data && (data.status === 'PENDING' || !data.status)) {
-                  fsRootBucket.set(docSnap.id, { ...data, id: docSnap.id });
-                }
-              });
-              emit();
-            },
-            () => {}
-          );
-          unsubs.push(unsubFs);
-        } catch {}
-      });
-    }
-  } catch {}
 
   return () => {
     unsubs.forEach((u) => {
@@ -2204,6 +2470,46 @@ export const subscribeToFriends = (
 
   targetIds.forEach((targetKey) => {
     try {
+      const processFriendsEntries = (bucket: Map<string, ChatContact>, val: any) => {
+        sourceBuckets.delete('local');
+        bucket.clear();
+        if (val && typeof val === 'object') {
+          Object.values(val).forEach((item: any) => {
+            if (item && item.id) {
+              const cleanItemId = sanitizeRtdbKey(item.id);
+              const cleanItemUid = item.uid ? sanitizeRtdbKey(item.uid) : '';
+              if (unfriendedPeers.has(cleanItemId) || (cleanItemUid && unfriendedPeers.has(cleanItemUid))) {
+                void sbDeleteDocument(`chat/friends/${targetKey}/${cleanItemId}`).catch(() => false);
+                remove(ref(rtdb, `chat/friends/${targetKey}/${cleanItemId}`)).catch(() => {});
+                return;
+              }
+              const now = Date.now();
+              const resolvedLastSeen = item.lastSeen || item.lastActiveAt || item.friendedAt || (now - 8 * 60 * 1000);
+              bucket.set(item.id, {
+                id: item.id,
+                name: item.name || 'Friend',
+                photoURL: item.photoURL || '',
+                isOnline: item.isOnline !== undefined ? !!item.isOnline : false,
+                lastSeen: resolvedLastSeen,
+                statusText: item.statusText || 'Friend 🤝 · Available to chat',
+                classLevel: item.classLevel || 'Friend',
+                uid: item.uid || '',
+                email: item.email || '',
+              });
+            }
+          });
+        }
+        emit();
+      };
+
+      const sbBucket = new Map<string, ChatContact>();
+      sourceBuckets.set(`sb_${targetKey}`, sbBucket);
+      unsubs.push(
+        sbSubscribeCollectionMap<any>(`chat/friends/${targetKey}`, (val) => {
+          processFriendsEntries(sbBucket, val);
+        })
+      );
+
       const bucket = new Map<string, ChatContact>();
       sourceBuckets.set(`rtdb_${targetKey}`, bucket);
 
@@ -2211,36 +2517,7 @@ export const subscribeToFriends = (
       const unsub = onValue(
         friendsRef,
         (snapshot) => {
-          sourceBuckets.delete('local');
-          bucket.clear();
-          const val = snapshot.val();
-          if (val && typeof val === 'object') {
-            Object.values(val).forEach((item: any) => {
-              if (item && item.id) {
-                const cleanItemId = sanitizeRtdbKey(item.id);
-                const cleanItemUid = item.uid ? sanitizeRtdbKey(item.uid) : '';
-                if (unfriendedPeers.has(cleanItemId) || (cleanItemUid && unfriendedPeers.has(cleanItemUid))) {
-                  // Current user can delete stale node from their own RTDB friends path
-                  remove(ref(rtdb, `chat/friends/${targetKey}/${cleanItemId}`)).catch(() => {});
-                  return;
-                }
-                const now = Date.now();
-                const resolvedLastSeen = item.lastSeen || item.lastActiveAt || item.friendedAt || (now - 8 * 60 * 1000);
-                bucket.set(item.id, {
-                  id: item.id,
-                  name: item.name || 'Friend',
-                  photoURL: item.photoURL || '',
-                  isOnline: item.isOnline !== undefined ? !!item.isOnline : false,
-                  lastSeen: resolvedLastSeen,
-                  statusText: item.statusText || 'Friend 🤝 · Available to chat',
-                  classLevel: item.classLevel || 'Friend',
-                  uid: item.uid || '',
-                  email: item.email || '',
-                });
-              }
-            });
-          }
-          emit();
+          processFriendsEntries(bucket, snapshot.val());
         },
         () => {
           callback(local);
@@ -2248,10 +2525,7 @@ export const subscribeToFriends = (
       );
       unsubs.push(unsub);
 
-      // Real-time unfriend action listener: When friend unfriends me, remove immediately on this client
-      const actionRef = ref(rtdb, `chat/friend_actions/${targetKey}`);
-      const unsubAction = onValue(actionRef, (snapshot) => {
-        const val = snapshot.val();
+      const processUnfriendActions = (val: any) => {
         if (val && typeof val === 'object') {
           let hasChanges = false;
           Object.entries(val).forEach(([peerKey, act]: [string, any]) => {
@@ -2278,16 +2552,10 @@ export const subscribeToFriends = (
                 myUserId,
                 getLocalFriends(myUserId).filter((f) => !isSameUser(f.id, peerKey) && !isSameUser(f.uid, peerKey) && !isSameUser(f.id, cleanPeer))
               );
-              // Clean up friend entry from my own RTDB path since I have write access to my own targetKey
+              void sbDeleteDocument(`chat/friends/${targetKey}/${peerKey}`).catch(() => false);
+              void sbDeleteDocument(`chat/friends/${targetKey}/${cleanPeer}`).catch(() => false);
               remove(ref(rtdb, `chat/friends/${targetKey}/${peerKey}`)).catch(() => {});
               remove(ref(rtdb, `chat/friends/${targetKey}/${cleanPeer}`)).catch(() => {});
-              // Also clean up from my own Firestore friends subcollection
-              if (db) {
-                deleteDoc(doc(db, 'users', targetKey, 'friends', peerKey)).catch(() => {});
-                deleteDoc(doc(db, 'users', targetKey, 'friends', cleanPeer)).catch(() => {});
-                deleteDoc(doc(db, 'users', myUserId, 'friends', peerKey)).catch(() => {});
-                deleteDoc(doc(db, 'users', myUserId, 'friends', cleanPeer)).catch(() => {});
-              }
               hasChanges = true;
             }
           });
@@ -2295,54 +2563,20 @@ export const subscribeToFriends = (
             emit();
           }
         }
+      };
+
+      unsubs.push(
+        sbSubscribeCollectionMap<any>(`chat/friend_actions/${targetKey}`, processUnfriendActions)
+      );
+
+      // Real-time unfriend action listener in RTDB fallback
+      const actionRef = ref(rtdb, `chat/friend_actions/${targetKey}`);
+      const unsubAction = onValue(actionRef, (snapshot) => {
+        processUnfriendActions(snapshot.val());
       });
       unsubs.push(unsubAction);
     } catch {}
   });
-
-  // Firestore direct friends subcollection: users/{tId}/friends
-  try {
-    if (db) {
-      const primaryTargetIds = Array.from(new Set([myUserId, ...(extraUserIds || [])].filter(Boolean))).slice(0, 10);
-      primaryTargetIds.forEach((tId) => {
-        try {
-          const fsFriendsBucket = new Map<string, ChatContact>();
-          sourceBuckets.set(`firestore_friends_${tId}`, fsFriendsBucket);
-          const unsubFriendsSub = onSnapshot(
-            collection(db, 'users', tId, 'friends'),
-            (snap) => {
-              fsFriendsBucket.clear();
-              snap.forEach((docSnap) => {
-                const data = docSnap.data();
-                if (data && docSnap.id) {
-                  const cleanDocId = sanitizeRtdbKey(docSnap.id);
-                  if (unfriendedPeers.has(cleanDocId) || unfriendedPeers.has(sanitizeRtdbKey(data.uid || ''))) {
-                    // Stale document in my own subcollection - delete it cleanly
-                    deleteDoc(docSnap.ref).catch(() => {});
-                    return;
-                  }
-                  fsFriendsBucket.set(docSnap.id, {
-                    id: docSnap.id,
-                    name: data.name || 'Friend',
-                    photoURL: data.photoURL || '',
-                    isOnline: data.isOnline !== undefined ? !!data.isOnline : false,
-                    lastSeen: data.lastSeen || Date.now(),
-                    statusText: data.statusText || 'Friend 🤝 · Available to chat',
-                    classLevel: data.classLevel || 'Friend',
-                    uid: data.uid || '',
-                    email: data.email || '',
-                  });
-                }
-              });
-              emit();
-            },
-            () => {}
-          );
-          unsubs.push(unsubFriendsSub);
-        } catch {}
-      });
-    }
-  } catch {}
 
   return () => {
     unsubs.forEach((u) => {
@@ -2384,14 +2618,12 @@ export const subscribeToFriendAccepted = (
 
   targetIds.forEach((targetKey) => {
     try {
-      const acceptedRef = ref(rtdb, `chat/friend_accepted/${targetKey}`);
-      const unsub = onValue(acceptedRef, (snapshot) => {
-        const val = snapshot.val();
+      const processAcceptedEntries = (val: any) => {
         if (val && typeof val === 'object') {
           Object.entries(val).forEach(([peerKey, item]: [string, any]) => {
             const eventKey = `${targetKey}_${peerKey}_${item?.acceptedAt || ''}`;
 
-            // Clean up from RTDB right away so this notification is not replayed repeatedly
+            void sbDeleteDocument(`chat/friend_accepted/${targetKey}/${peerKey}`).catch(() => false);
             remove(ref(rtdb, `chat/friend_accepted/${targetKey}/${peerKey}`)).catch(() => {});
 
             if (globalProcessedAcceptedEvents.has(eventKey) || processedEvents.has(eventKey)) {
@@ -2400,7 +2632,7 @@ export const subscribeToFriendAccepted = (
             processedEvents.add(eventKey);
             globalProcessedAcceptedEvents.add(eventKey);
 
-            // Stale check: If acceptedAt is older than 2 minutes, it's an old event from a past session; silently ignore alert
+            // Stale check: If acceptedAt is older than 2 minutes, ignore alert
             const ageMs = Date.now() - (item?.acceptedAt || 0);
             if (item?.acceptedAt && ageMs > 2 * 60 * 1000) {
               return;
@@ -2426,6 +2658,15 @@ export const subscribeToFriendAccepted = (
             }
           });
         }
+      };
+
+      unsubs.push(
+        sbSubscribeCollectionMap<any>(`chat/friend_accepted/${targetKey}`, processAcceptedEntries)
+      );
+
+      const acceptedRef = ref(rtdb, `chat/friend_accepted/${targetKey}`);
+      const unsub = onValue(acceptedRef, (snapshot) => {
+        processAcceptedEntries(snapshot.val());
       });
       unsubs.push(unsub);
     } catch {}
@@ -2605,8 +2846,48 @@ export const unfriendUser = async (myUserId: string, friendId: string, extraMyId
   });
 
   try {
-    // 1. Write an authoritative unfriend event so the peer's client immediately
-    // removes friendship and cancels all active chats and listeners
+    // 1. Write an authoritative unfriend event & remove friendship state in Supabase (Primary)
+    const sbReady = await isSupabaseSchemaReady();
+    if (sbReady) {
+      const sbDeletePaths: string[] = [];
+      const sbActionPromises: Promise<boolean>[] = [];
+      myKeys.forEach((myKey) => {
+        friendKeys.forEach((friendKey) => {
+          sbDeletePaths.push(
+            `chat/friends/${myKey}/${friendKey}`,
+            `chat/friends/${friendKey}/${myKey}`,
+            `chat/friend_requests/${myKey}/${friendKey}`,
+            `chat/friend_requests/${friendKey}/${myKey}`,
+            `chat/friend_requests_sent/${myKey}/${friendKey}`,
+            `chat/friend_requests_sent/${friendKey}/${myKey}`,
+            `chat/friend_accepted/${myKey}/${friendKey}`,
+            `chat/friend_accepted/${friendKey}/${myKey}`,
+            `chat/friend_actions/${myKey}/${friendKey}`
+          );
+          sbActionPromises.push(
+            sbSetDocument(
+              `chat/friend_actions/${friendKey}/${myKey}`,
+              {
+                type: 'UNFRIENDED',
+                unfriendedBy: myUserId,
+                timestamp: Date.now(),
+              },
+              false
+            ).catch(() => false)
+          );
+        });
+      });
+      await Promise.allSettled([
+        sbBatchDeleteDocuments(sbDeletePaths),
+        ...sbActionPromises,
+      ]);
+    }
+  } catch (e) {
+    console.warn('[Nsta Messenger] Error unfriending user in Supabase:', e);
+  }
+
+  try {
+    // 2. Mirror unfriend event in RTDB in background for legacy listeners
     const actionUpdates: Record<string, any> = {};
     myKeys.forEach((myKey) => {
       friendKeys.forEach((friendKey) => {
@@ -2627,7 +2908,6 @@ export const unfriendUser = async (myUserId: string, friendId: string, extraMyId
       });
     });
     await update(ref(rtdb), actionUpdates).catch(async () => {
-      // Fallback for strict individual user node rules
       for (const myKey of myKeys) {
         for (const friendKey of friendKeys) {
           await remove(ref(rtdb, `chat/friends/${myKey}/${friendKey}`)).catch(() => {});
@@ -2642,7 +2922,6 @@ export const unfriendUser = async (myUserId: string, friendId: string, extraMyId
       }
     });
 
-    // Also attempt removing the friend's node directly if rules permit
     friendKeys.forEach((friendKey) => {
       myKeys.forEach((myKey) => {
         remove(ref(rtdb, `chat/friends/${friendKey}/${myKey}`)).catch(() => {});
@@ -2650,32 +2929,6 @@ export const unfriendUser = async (myUserId: string, friendId: string, extraMyId
     });
   } catch (e) {
     console.warn('[Nsta Messenger] Error unfriending user in RTDB:', e);
-  }
-
-  // Remove both Firestore sources too. Accepted requests and friends
-  // subcollections were previously left behind and rebuilt the friend on
-  // refresh even after RTDB was cleared.
-  try {
-    if (db) {
-      const firestoreDeletes: Promise<unknown>[] = [];
-      for (const myIdentityId of [myUserId]) {
-        for (const friendIdentityId of friendIdentityIds) {
-          firestoreDeletes.push(
-            deleteDoc(doc(db, 'users', myIdentityId, 'friends', friendIdentityId)),
-            deleteDoc(doc(db, 'users', friendIdentityId, 'friends', myIdentityId)),
-            deleteDoc(doc(db, 'friend_requests', `${myIdentityId}_${friendIdentityId}`)),
-            deleteDoc(doc(db, 'friend_requests', `${friendIdentityId}_${myIdentityId}`)),
-            deleteDoc(doc(db, 'users', myIdentityId, 'friend_requests_incoming', `${friendIdentityId}_${myIdentityId}`)),
-            deleteDoc(doc(db, 'users', myIdentityId, 'friend_requests_sent', `${myIdentityId}_${friendIdentityId}`)),
-            deleteDoc(doc(db, 'users', friendIdentityId, 'friend_requests_incoming', `${myIdentityId}_${friendIdentityId}`)),
-            deleteDoc(doc(db, 'users', friendIdentityId, 'friend_requests_sent', `${friendIdentityId}_${myIdentityId}`)),
-          );
-        }
-      }
-      await Promise.allSettled(firestoreDeletes);
-    }
-  } catch (e) {
-    console.warn('[Nsta Messenger] Error clearing Firestore friendship state:', e);
   }
 
   // 3. Remove from every local alias cache, including the peer cache when it
@@ -2723,14 +2976,13 @@ export const blockUser = async (
   };
 
   try {
-    await set(ref(rtdb, `chat/blocked_users/${cleanMy}/${cleanTarget}`), blockData);
-    // Also record reverse block so the target user knows they are blocked and cannot message
-    await set(ref(rtdb, `chat/blocked_by/${cleanTarget}/${cleanMy}`), {
-      blockedBy: myUserId,
-      blockedAt: Date.now(),
-    });
+    const reverseBlock = { blockedBy: myUserId, blockedAt: Date.now() };
+    await sbSetDocument(`chat/blocked_users/${cleanMy}/${cleanTarget}`, blockData, false).catch(() => false);
+    await sbSetDocument(`chat/blocked_by/${cleanTarget}/${cleanMy}`, reverseBlock, false).catch(() => false);
+    await set(ref(rtdb, `chat/blocked_users/${cleanMy}/${cleanTarget}`), blockData).catch(() => {});
+    await set(ref(rtdb, `chat/blocked_by/${cleanTarget}/${cleanMy}`), reverseBlock).catch(() => {});
   } catch (e) {
-    console.warn('[Nsta Messenger] Error saving block to RTDB:', e);
+    console.warn('[Nsta Messenger] Error saving block:', e);
   }
 
   // Save to local storage
@@ -2762,14 +3014,20 @@ export const unblockUser = async (myUserId: string, targetUserId: string): Promi
   const cleanTarget = sanitizeRtdbKey(targetUserId);
 
   try {
-    await remove(ref(rtdb, `chat/blocked_users/${cleanMy}/${cleanTarget}`));
+    await sbBatchDeleteDocuments([
+      `chat/blocked_users/${cleanMy}/${cleanTarget}`,
+      `chat/blocked_by/${cleanTarget}/${cleanMy}`,
+      `chat/blocked_users/${myUserId}/${targetUserId}`,
+      `chat/blocked_by/${targetUserId}/${myUserId}`,
+    ]).catch(() => false);
+    await remove(ref(rtdb, `chat/blocked_users/${cleanMy}/${cleanTarget}`)).catch(() => {});
     await remove(ref(rtdb, `chat/blocked_by/${cleanTarget}/${cleanMy}`)).catch(() => {});
     if (cleanMy !== myUserId || cleanTarget !== targetUserId) {
       await remove(ref(rtdb, `chat/blocked_users/${myUserId}/${targetUserId}`)).catch(() => {});
       await remove(ref(rtdb, `chat/blocked_by/${targetUserId}/${myUserId}`)).catch(() => {});
     }
   } catch (e) {
-    console.warn('[Nsta Messenger] Error unblocking in RTDB:', e);
+    console.warn('[Nsta Messenger] Error unblocking:', e);
   }
 
   const currentBlocked = getLocalBlockedUsers(myUserId).filter((b) => b.id !== targetUserId);
@@ -2800,27 +3058,43 @@ export const subscribeToBlockedUsers = (
   const local = getLocalBlockedUsers(myUserId);
   callback(local);
 
+  let sbMap: Record<string, any> = {};
+  let rtdbMap: Record<string, any> = {};
+  const emitBlocked = () => {
+    const merged = { ...rtdbMap, ...sbMap };
+    const list = Object.values(merged) as { id: string; name: string; blockedAt: number }[];
+    if (list.length > 0) {
+      try {
+        localStorage.setItem(`nsta_blocked_${myUserId}`, JSON.stringify(list));
+      } catch {}
+      callback(list);
+    } else {
+      callback(local.length > 0 ? local : []);
+    }
+  };
+
+  const unsubSb = sbSubscribeCollectionMap<any>(`chat/blocked_users/${cleanMy}`, (rows) => {
+    sbMap = rows || {};
+    emitBlocked();
+  });
+
   const blockRef = ref(rtdb, `chat/blocked_users/${cleanMy}`);
-  const unsub = onValue(
+  const unsubRtdb = onValue(
     blockRef,
     (snapshot) => {
       const val = snapshot.val();
-      if (val) {
-        const list = Object.values(val) as { id: string; name: string; blockedAt: number }[];
-        try {
-          localStorage.setItem(`nsta_blocked_${myUserId}`, JSON.stringify(list));
-        } catch {}
-        callback(list);
-      } else {
-        callback(local.length > 0 ? local : []);
-      }
+      rtdbMap = val && typeof val === 'object' ? val : {};
+      emitBlocked();
     },
     () => {
       callback(local);
     }
   );
 
-  return unsub;
+  return () => {
+    unsubSb();
+    unsubRtdb();
+  };
 };
 
 /**
@@ -2832,23 +3106,34 @@ export const subscribeToBlockedByList = (
 ): (() => void) => {
   if (!myUserId) return () => {};
   const cleanMy = sanitizeRtdbKey(myUserId);
+  let sbKeys: string[] = [];
+  let rtdbKeys: string[] = [];
+  const emitBlockedBy = () => {
+    callback(Array.from(new Set([...sbKeys, ...rtdbKeys])));
+  };
+
+  const unsubSb = sbSubscribeCollectionMap<any>(`chat/blocked_by/${cleanMy}`, (rows) => {
+    sbKeys = rows ? Object.keys(rows) : [];
+    emitBlockedBy();
+  });
+
   const blockByRef = ref(rtdb, `chat/blocked_by/${cleanMy}`);
-  const unsub = onValue(
+  const unsubRtdb = onValue(
     blockByRef,
     (snapshot) => {
       const val = snapshot.val();
-      if (val && typeof val === 'object') {
-        callback(Object.keys(val));
-      } else {
-        callback([]);
-      }
+      rtdbKeys = val && typeof val === 'object' ? Object.keys(val) : [];
+      emitBlockedBy();
     },
     () => {
       callback([]);
     }
   );
 
-  return unsub;
+  return () => {
+    unsubSb();
+    unsubRtdb();
+  };
 };
 
 /**
@@ -2890,15 +3175,27 @@ export const reactToChatMessage = async (
   });
   setLocalMessages(cacheKey, updated);
 
-  const path = isGroup
-    ? `chat/whatsapp_groups/${contextId}/${msgId}/reactions/${userId}`
-    : `chat/whatsapp_direct/${contextId}/${msgId}/reactions/${userId}`;
+  const msgDocPath = isGroup
+    ? `chat/whatsapp_groups/${contextId}/${msgId}`
+    : `chat/whatsapp_direct/${contextId}/${msgId}`;
+  const path = `${msgDocPath}/reactions/${userId}`;
 
   try {
+    const existingMsg =
+      (await sbGetDocument<ChatMessage>(msgDocPath).catch(() => null)) || target;
+    if (existingMsg) {
+      const reactions = { ...(existingMsg.reactions || {}) };
+      if (nextEmoji) {
+        reactions[userId] = nextEmoji;
+      } else {
+        delete reactions[userId];
+      }
+      await sbSetDocument(msgDocPath, { ...existingMsg, reactions }, false).catch(() => false);
+    }
     if (nextEmoji) {
-      await set(ref(rtdb, path), nextEmoji);
+      await set(ref(rtdb, path), nextEmoji).catch(() => {});
     } else {
-      await remove(ref(rtdb, path));
+      await remove(ref(rtdb, path)).catch(() => {});
     }
   } catch (e) {
     console.warn('[WhatsApp] Reaction error:', e);
@@ -3030,7 +3327,8 @@ function triggerPeerReply(convId: string, peerId: string, userText: string, stud
   };
 
   try {
-    set(ref(rtdb, `chat/whatsapp_direct/${convId}/${replyMsg.id}`), replyMsg);
+    sbSetDocument(`chat/whatsapp_direct/${convId}/${replyMsg.id}`, replyMsg, false).catch(() => false);
+    set(ref(rtdb, `chat/whatsapp_direct/${convId}/${replyMsg.id}`), replyMsg).catch(() => {});
   } catch {}
   saveLocalMessage(`dm_${convId}`, replyMsg);
 }
@@ -3075,13 +3373,32 @@ export const deleteChatMessage = async (
     const updated = localList.filter((m) => m.id !== msgId);
     setLocalMessages(cacheKey, updated, userId);
 
-    // 3. Sync deletedFor flag to RTDB
+    // 3. Sync deletedFor flag to Supabase (Primary) + RTDB
     try {
-      const path = isGroup
-        ? `chat/whatsapp_groups/${contextId}/${msgId}/deletedFor`
-        : `chat/whatsapp_direct/${contextId}/${msgId}/deletedFor`;
+      const msgDocPath = isGroup
+        ? `chat/whatsapp_groups/${contextId}/${msgId}`
+        : `chat/whatsapp_direct/${contextId}/${msgId}`;
+      const path = `${msgDocPath}/deletedFor`;
       const cleanUser = sanitizeRtdbKey(userId);
-      await set(ref(rtdb, `${path}/${cleanUser}`), true);
+      const existingMsg = await sbGetDocument<any>(msgDocPath).catch(() => null);
+      if (existingMsg) {
+        const nextDeletedFor =
+          Array.isArray(existingMsg.deletedFor)
+            ? Array.from(new Set([...existingMsg.deletedFor, cleanUser, userId, ...(allUserAliases || [])].filter(Boolean)))
+            : {
+                ...(existingMsg.deletedFor || {}),
+                [cleanUser]: true,
+                ...(cleanUser !== userId ? { [userId]: true } : {}),
+              };
+        if (!Array.isArray(nextDeletedFor) && allUserAliases) {
+          for (const alias of allUserAliases) {
+            const ca = sanitizeRtdbKey(alias);
+            if (ca) nextDeletedFor[ca] = true;
+          }
+        }
+        await sbSetDocument(msgDocPath, { ...existingMsg, deletedFor: nextDeletedFor }, false).catch(() => false);
+      }
+      await set(ref(rtdb, `${path}/${cleanUser}`), true).catch(() => {});
       if (cleanUser !== userId) {
         await set(ref(rtdb, `${path}/${userId}`), true).catch(() => {});
       }
@@ -3127,17 +3444,17 @@ export const deleteChatMessage = async (
       ? `chat/whatsapp_group_deleted/${contextId}/${msgId}`
       : `chat/whatsapp_direct_deleted/${contextId}/${msgId}`;
 
-    // 3. Write to RTDB deleted registry so any connected or offline client catches it immediately
+    // 3. Write to Supabase + RTDB deleted registry
     try {
-      await set(ref(rtdb, deletedRegistryPath), {
-        deletedAt: Date.now(),
-        deletedBy: userId,
-      });
+      const regPayload = { deletedAt: Date.now(), deletedBy: userId };
+      await sbSetDocument(deletedRegistryPath, regPayload, false).catch(() => false);
+      await sbSetDocument(msgPath, tombstone, true).catch(() => false);
+      await set(ref(rtdb, deletedRegistryPath), regPayload).catch(() => {});
     } catch (e) {
-      console.warn('[WhatsApp] RTDB deleted registry error:', e);
+      console.warn('[WhatsApp] Deleted registry error:', e);
     }
 
-    // 4. Update RTDB message node with tombstone (broadcasts to all active subscribers)
+    // 4. Update RTDB message node with tombstone
     try {
       await update(ref(rtdb, msgPath), tombstone);
     } catch (e) {
@@ -3147,8 +3464,6 @@ export const deleteChatMessage = async (
         console.warn('[WhatsApp] RTDB tombstone fallback:', err);
       }
     }
-
-    // 5. RTDB + Local tombstone is sufficient (Bypassing Firestore to save write quota)
   }
 };
 
@@ -3199,14 +3514,27 @@ export const markMessagesAsRead = async (
     setLocalMessages(cacheKey, updated);
   }
 
-  // Update RTDB for direct chats: ONLY mark messages from the peer recipient
+  // Update Supabase + RTDB for direct chats: ONLY mark messages from the peer recipient
   if (!isGroup) {
     try {
       const unreadFromPeer = localList.filter(
         (m) => m && m.senderId && !isSameUser(m.senderId, myUserId) && (m.status !== 'READ' || !m.readByRecipient)
       );
       for (const m of unreadFromPeer.slice(-15)) {
-        update(ref(rtdb, `chat/whatsapp_direct/${contextId}/${m.id}`), {
+        const msgPath = `chat/whatsapp_direct/${contextId}/${m.id}`;
+        void sbSetDocument(
+          msgPath,
+          {
+            ...m,
+            status: 'READ',
+            seen: true,
+            readAt: m.readAt || now,
+            readByRecipient: true,
+            readBy: { ...(m.readBy || {}), [cleanMyUser]: now },
+          },
+          false
+        ).catch(() => false);
+        update(ref(rtdb, msgPath), {
           status: 'READ',
           seen: true,
           readAt: now,
@@ -3216,13 +3544,22 @@ export const markMessagesAsRead = async (
       }
     } catch {}
   } else {
-    // Update RTDB for group chats: ONLY record readBy for this user, NEVER overwrite whole status
+    // Update Supabase + RTDB for group chats: ONLY record readBy for this user
     try {
       const unreadGroup = localList.filter(
         (m) => m && m.senderId && !isSameUser(m.senderId, myUserId) && (!m.readBy || !m.readBy[cleanMyUser])
       );
       for (const m of unreadGroup.slice(-15)) {
-        update(ref(rtdb, `chat/whatsapp_groups/${contextId}/${m.id}`), {
+        const msgPath = `chat/whatsapp_groups/${contextId}/${m.id}`;
+        void sbSetDocument(
+          msgPath,
+          {
+            ...m,
+            readBy: { ...(m.readBy || {}), [cleanMyUser]: now },
+          },
+          false
+        ).catch(() => false);
+        update(ref(rtdb, msgPath), {
           [`readBy/${cleanMyUser}`]: now,
         }).catch(() => {});
       }
@@ -3320,26 +3657,43 @@ export const toggleSaveChatMessage = async (
     localStorage.setItem(localKey, JSON.stringify(savedList));
   } catch {}
 
-  // 3. Sync to RTDB
+  // 3. Sync to Supabase (Primary) + RTDB
   try {
     const cleanUser = sanitizeRtdbKey(userId);
     const basePath = isGroup
       ? `chat/whatsapp_groups/${contextId}/${msgId}`
       : `chat/whatsapp_direct/${contextId}/${msgId}`;
 
+    const existingMsg = (await sbGetDocument<ChatMessage>(basePath).catch(() => null)) || target;
+    if (existingMsg) {
+      const nextSavedBy = { ...(existingMsg.savedBy || {}) };
+      if (nextSaved) {
+        nextSavedBy[cleanUser] = true;
+      } else {
+        delete nextSavedBy[cleanUser];
+        delete nextSavedBy[userId];
+      }
+      const hasAny = Object.values(nextSavedBy).some(Boolean);
+      await sbSetDocument(
+        basePath,
+        { ...existingMsg, savedBy: nextSavedBy, isSaved: nextSaved || hasAny },
+        false
+      ).catch(() => false);
+    }
+
     if (nextSaved) {
-      await set(ref(rtdb, `${basePath}/savedBy/${cleanUser}`), true);
-      await set(ref(rtdb, `${basePath}/isSaved`), true);
+      await set(ref(rtdb, `${basePath}/savedBy/${cleanUser}`), true).catch(() => {});
+      await set(ref(rtdb, `${basePath}/isSaved`), true).catch(() => {});
     } else {
-      await remove(ref(rtdb, `${basePath}/savedBy/${cleanUser}`));
+      await remove(ref(rtdb, `${basePath}/savedBy/${cleanUser}`)).catch(() => {});
       const snap = await get(ref(rtdb, `${basePath}/savedBy`));
       const val = snap.val();
       if (!val || Object.keys(val).length === 0) {
-        await set(ref(rtdb, `${basePath}/isSaved`), false);
+        await set(ref(rtdb, `${basePath}/isSaved`), false).catch(() => {});
       }
     }
   } catch (e) {
-    console.warn('[WhatsApp] toggleSaveChatMessage RTDB error:', e);
+    console.warn('[WhatsApp] toggleSaveChatMessage error:', e);
   }
 
   return nextSaved;
@@ -3422,13 +3776,14 @@ export const clearSeenVanishMessages = (
 
   setLocalMessages(cacheKey, kept);
 
-  // In RTDB, clean up unsaved seen messages so they don't reappear
+  // In Supabase + RTDB, clean up unsaved seen messages so they don't reappear
   try {
     localList.forEach((m) => {
       if (!isMessageSaved(m, currentUserId) && m.senderId !== currentUserId && m.status === 'READ') {
         const msgPath = isGroup
           ? `chat/whatsapp_groups/${contextId}/${m.id}`
           : `chat/whatsapp_direct/${contextId}/${m.id}`;
+        void sbDeleteDocument(msgPath).catch(() => false);
         remove(ref(rtdb, msgPath)).catch(() => {});
       }
     });
@@ -3720,10 +4075,12 @@ export const postUserStatus = async (params: {
   } catch {}
 
   try {
+    const statusPayload = cleanPayload(item);
+    await sbSetDocument(`chat/whatsapp_status/${statusId}`, statusPayload, false).catch(() => false);
     const statusRef = ref(rtdb, `chat/whatsapp_status/${statusId}`);
-    await set(statusRef, cleanPayload(item));
+    await set(statusRef, statusPayload).catch(() => {});
   } catch (err) {
-    console.warn('[WhatsApp Status] RTDB write error:', err);
+    console.warn('[WhatsApp Status] Cloud write error:', err);
   }
 
   return item;
@@ -3743,39 +4100,48 @@ export const subscribeToStatuses = (callback: (statuses: UserStatusItem[]) => vo
 
   callback(loadLocal());
 
+  let sbRows: Record<string, any> = {};
+  let rtdbRows: Record<string, any> = {};
+
+  const emitMergedStatuses = () => {
+    const map = new Map<string, UserStatusItem>();
+    loadLocal().forEach((s) => map.set(s.id, s));
+    Object.entries({ ...rtdbRows, ...sbRows }).forEach(([id, data]: [string, any]) => {
+      if (data && data.mediaUrl) {
+        map.set(id, { id, ...data });
+      }
+    });
+    const list = Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
+    try {
+      localStorage.setItem(LOCAL_STATUS_KEY, JSON.stringify(list.slice(0, 100)));
+    } catch {}
+    callback(list);
+  };
+
+  const unsubSb = sbSubscribeCollectionMap<any>('chat/whatsapp_status', (rows) => {
+    sbRows = rows || {};
+    emitMergedStatuses();
+  });
+
+  let unsubRtdb = () => {};
   try {
     const statusRef = ref(rtdb, 'chat/whatsapp_status');
-    const unsub = onValue(
+    unsubRtdb = onValue(
       statusRef,
       (snap) => {
-        const map = new Map<string, UserStatusItem>();
-        loadLocal().forEach((s) => map.set(s.id, s));
-        if (snap.exists()) {
-          const val = snap.val();
-          Object.entries(val).forEach(([id, data]: [string, any]) => {
-            if (data && data.mediaUrl) {
-              map.set(id, { id, ...data });
-            }
-          });
-        }
-        const list = Array.from(map.values()).sort((a, b) => b.createdAt - a.createdAt);
-        try {
-          localStorage.setItem(LOCAL_STATUS_KEY, JSON.stringify(list.slice(0, 100)));
-        } catch {}
-        callback(list);
+        rtdbRows = snap.exists() ? snap.val() || {} : {};
+        emitMergedStatuses();
       },
       () => {
         callback(loadLocal());
       }
     );
+  } catch {}
 
-    return () => unsub();
-  } catch {
-    // Messenger should remain usable with cached/local statuses even when the
-    // Realtime Database listener cannot be created (offline or misconfigured).
-    callback(loadLocal());
-    return () => {};
-  }
+  return () => {
+    unsubSb();
+    unsubRtdb();
+  };
 };
 
 export const deleteUserStatus = async (statusId: string): Promise<void> => {
@@ -3787,15 +4153,26 @@ export const deleteUserStatus = async (statusId: string): Promise<void> => {
     }
   } catch {}
   try {
-    await remove(ref(rtdb, `chat/whatsapp_status/${statusId}`));
+    await sbDeleteDocument(`chat/whatsapp_status/${statusId}`).catch(() => false);
+    await remove(ref(rtdb, `chat/whatsapp_status/${statusId}`)).catch(() => {});
   } catch {}
 };
 
 export const markStatusViewed = async (statusId: string, viewerId: string): Promise<void> => {
   if (!statusId || !viewerId) return;
+  const cleanViewer = sanitizeRtdbKey(viewerId);
+  const now = Date.now();
   try {
-    const viewRef = ref(rtdb, `chat/whatsapp_status/${statusId}/views/${sanitizeRtdbKey(viewerId)}`);
-    await set(viewRef, Date.now());
+    const existing = await sbGetDocument<UserStatusItem>(`chat/whatsapp_status/${statusId}`).catch(() => null);
+    if (existing) {
+      await sbSetDocument(
+        `chat/whatsapp_status/${statusId}`,
+        { ...existing, views: { ...(existing.views || {}), [cleanViewer]: now } },
+        false
+      ).catch(() => false);
+    }
+    const viewRef = ref(rtdb, `chat/whatsapp_status/${statusId}/views/${cleanViewer}`);
+    await set(viewRef, now).catch(() => {});
   } catch {}
 };
 

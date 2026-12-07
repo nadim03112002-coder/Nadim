@@ -157,12 +157,26 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       const feeHist = (getLocalFees(schoolId) || []).filter(
         (f) => isDemoSess || !isDemoRecord(f)
       );
-      const curMonthFees = feeHist.filter(
-        (f) =>
-          f.month === currentMonthStr() &&
-          (!f.sessionId || matchesSess(f.sessionId)) &&
-          (!classId || isStudentInClass(f, classId, className))
-      );
+      const isNonMonthlyReceipt = (f: MonthlyFee) =>
+        Boolean(f?.cancelled) ||
+        f?.feeType === "admission" ||
+        f?.receiptCategory === "admission" ||
+        f?.feeType === "store_fee_sync" ||
+        f?.receiptCategory === "store_fee_sync";
+      const curMonthFeeMap = new Map<string, MonthlyFee>();
+      feeHist.forEach((f) => {
+        if (
+          !f?.studentId ||
+          isNonMonthlyReceipt(f) ||
+          f.month !== currentMonthStr() ||
+          (f.sessionId && !matchesSess(f.sessionId)) ||
+          (classId && !isStudentInClass(f, classId, className))
+        ) {
+          return;
+        }
+        curMonthFeeMap.set(f.studentId, f);
+      });
+      const curMonthFees = Array.from(curMonthFeeMap.values());
       const accs = getLocalAccountants(schoolId) || [];
       return {
         hasCache: stsFiltered.length > 0 || curMonthFees.length > 0 || clsAll.length > 0,
@@ -551,7 +565,20 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       return entitySessionId === sessionId;
     };
 
-    const sts = allStudents.filter(student => matchesSession(student.sessionId));
+    const rawSessionStudents = allStudents.filter(student => matchesSession(student.sessionId));
+    const stsMap = new Map<string, SchoolStudent>();
+    rawSessionStudents.forEach(student => {
+      if (!student?.id) return;
+      const existingSt = stsMap.get(student.id);
+      if (!existingSt) {
+        stsMap.set(student.id, student);
+      } else {
+        const prevTs = Date.parse((existingSt as any).updatedAt || existingSt.createdAt || "") || 0;
+        const nextTs = Date.parse((student as any).updatedAt || student.createdAt || "") || 0;
+        stsMap.set(student.id, nextTs >= prevTs ? { ...existingSt, ...student } : { ...student, ...existingSt });
+      }
+    });
+    const sts = Array.from(stsMap.values());
 
     let cleanAllFeeData = allFeeData || [];
     if (!isDemoSession) {
@@ -886,7 +913,12 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
         deferredAdmissionHeadsAmount,
       } as MonthlyFee;
     });
-    setFees(allFees);
+    const uniqueFeesMap = new Map<string, MonthlyFee>();
+    allFees.forEach(feeItem => {
+      if (feeItem?.studentId) uniqueFeesMap.set(feeItem.studentId, feeItem);
+    });
+    const dedupedAllFees = Array.from(uniqueFeesMap.values());
+    setFees(dedupedAllFees);
     setLoading(false);
     if (!isSilent) {
       setSelectedReceiptIds([]);
@@ -894,7 +926,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     }
     const currentMonth = currentMonthStr();
     if (month <= currentMonth) {
-      const newBills = allFees.filter(fee => {
+      const newBills = dedupedAllFees.filter(fee => {
         if (fee.paid) return false;
         const stored = feeMap.get(fee.studentId);
         if (!stored) return true;
@@ -3696,7 +3728,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
               onApprovedReceipt={(approvedFee) => {
                 setFees((prev) => {
                   const next = prev.filter(
-                    (f) => !(f.studentId === approvedFee.studentId && f.month === approvedFee.month)
+                    (f) => f.studentId !== approvedFee.studentId
                   );
                   return [approvedFee, ...next];
                 });
@@ -3885,8 +3917,8 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                 </div>
               </div>
 
-              {/* Action Buttons for Printing & Downloading Dues */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {/* Action Buttons for Printing Dues */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   onClick={() => printReceipts(unpaidFees, "4in1")}
@@ -3906,22 +3938,6 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                 >
                   <Printer className="w-3.5 h-3.5 shrink-0" />
                   <span>Print Selected ({selectedDueSlipIds.length})</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={downloadingBulkPdf}
-                  onClick={() => downloadBulkDpsPdf(
-                    selectedDueSlipIds.length > 0
-                      ? unpaidFees.filter(fee => selectedDueSlipIds.includes(fee.studentId))
-                      : unpaidFees,
-                    "Due_Demand_Slips"
-                  )}
-                  className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-semibold flex items-center justify-center gap-1.5 text-xs sm:text-sm whitespace-nowrap transition-colors cursor-pointer"
-                  title="Bulk Fee Demand Slips PDF download karein (Siblings merged)"
-                >
-                  {downloadingBulkPdf ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
-                  <span>Download Bulk PDF</span>
                 </button>
               </div>
 
@@ -3959,7 +3975,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                           const arrItem = Number(fee.arrearsAmount || 0);
 
                           return (
-                            <tr key={fee.studentId ? `unpaid-${fee.studentId}` : `unpaid-${fee.rollNo || idx}-${idx}`} className={idx % 2 === 0 ? "bg-white dark:bg-slate-900" : "bg-slate-50/70 dark:bg-slate-900/50"}>
+                            <tr key={`unpaid-${fee.studentId || fee.rollNo || "row"}-${fee.id || idx}`} className={idx % 2 === 0 ? "bg-white dark:bg-slate-900" : "bg-slate-50/70 dark:bg-slate-900/50"}>
                               <td className="p-2 border-r border-slate-200 dark:border-slate-800 font-mono text-slate-500">{fee.rollNo}</td>
                               <td className="p-2 border-r border-slate-200 dark:border-slate-800 font-semibold text-slate-900 dark:text-white">
                                 {fee.studentName}
@@ -4091,7 +4107,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                   </button>
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2">
                 <button
                   type="button"
                   onClick={() => printDpsReceipts(paidFees.filter(fee => selectedReceiptIds.includes(fee.studentId)), "4in1")}
@@ -4102,21 +4118,12 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                   <Printer className="w-4 h-4 shrink-0" />
                   <span>Print 4-in-1 A4 Receipts ({selectedReceiptIds.length})</span>
                 </button>
-                <button
-                  type="button"
-                  disabled={!selectedReceiptIds.length || downloadingBulkPdf}
-                  onClick={() => downloadBulkDpsPdf(paidFees.filter(fee => selectedReceiptIds.includes(fee.studentId)), "Paid_Receipts")}
-                  className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-100 disabled:text-slate-500 disabled:border disabled:border-slate-200 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 text-white rounded-xl font-semibold flex items-center justify-center gap-2 text-xs whitespace-nowrap transition-colors cursor-pointer disabled:cursor-not-allowed"
-                >
-                  {downloadingBulkPdf ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
-                  <span>Download Bulk Paid PDF</span>
-                </button>
               </div>
             </div>
           )}
 
           {!classId && fees.length > 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
                 onClick={() => printDpsReceipts(fees.filter(f => f.paid), "4in1")}
@@ -4125,15 +4132,6 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
               >
                 <Printer className="w-4 h-4 shrink-0" />
                 <span>Print All 4-in-1 A4 Receipts ({buildMergedBatchDpsList(fees.filter(f => f.paid)).length} {bulkFamilyMerge ? "Family" : "Paid"})</span>
-              </button>
-              <button
-                type="button"
-                disabled={downloadingBulkPdf}
-                onClick={() => downloadBulkDpsPdf(fees.filter(f => f.paid), "All_Paid_Receipts")}
-                className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-semibold flex items-center justify-center gap-2 text-xs whitespace-nowrap transition-colors cursor-pointer shadow-xs"
-              >
-                {downloadingBulkPdf ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
-                <span>Download All Paid PDF ({bulkFamilyMerge ? "Family Merged" : "Individual"})</span>
               </button>
             </div>
           )}
@@ -4279,7 +4277,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
 
               return (
                 <div
-                  key={fee.studentId ? `fee-${fee.studentId}` : `fee-${fee.rollNo || idx}-${idx}`}
+                  key={`fee-${fee.studentId || fee.rollNo || "row"}-${fee.id || idx}`}
                   className={`p-3.5 sm:px-5 sm:py-4 transition-colors ${
                     isFullPaid ? "bg-emerald-50/20 dark:bg-emerald-950/10" : "hover:bg-slate-50/60 dark:hover:bg-slate-800/30"
                   }`}

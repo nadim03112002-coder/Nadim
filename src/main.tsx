@@ -87,8 +87,10 @@ class RootErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState
       const lastReload = Number(sessionStorage.getItem(reloadKey) || 0);
       if (Date.now() - lastReload > 8000) {
         sessionStorage.setItem(reloadKey, String(Date.now()));
-        console.warn('[RootErrorBoundary] Detected stale dev module mismatch, performing clean reload...');
-        window.location.reload();
+        console.warn('[RootErrorBoundary] Detected stale dev module mismatch, clearing SW module cache and reloading...');
+        void clearStaleDevModuleCaches().finally(() => {
+          window.location.reload();
+        });
       }
     }
   }
@@ -167,6 +169,54 @@ class RootErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState
   }
 }
 
+async function clearStaleDevModuleCaches(): Promise<void> {
+  try {
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      const keys = await window.caches.keys();
+      await Promise.all(
+        keys.map(async (key) => {
+          if (key === 'nsta-assets-v2' || key === 'nsta-pages-v2' || key === 'nsta-shell-v2') {
+            await window.caches.delete(key);
+            return;
+          }
+          if (!key.startsWith('nsta-')) return;
+          try {
+            const cache = await window.caches.open(key);
+            const reqs = await cache.keys();
+            await Promise.all(
+              reqs
+                .filter((req) => {
+                  try {
+                    const p = new URL(req.url).pathname;
+                    return (
+                      p.startsWith('/src/') ||
+                      p.startsWith('/@') ||
+                      p.startsWith('/node_modules/') ||
+                      p.includes('/.vite/')
+                    );
+                  } catch {
+                    return false;
+                  }
+                })
+                .map((req) => cache.delete(req))
+            );
+          } catch {}
+        })
+      );
+    }
+  } catch {}
+  try {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.allSettled(regs.map((r) => r.update()));
+    }
+  } catch {}
+}
+
+if (typeof window !== 'undefined' && import.meta.env.DEV) {
+  void clearStaleDevModuleCaches();
+}
+
 const rootElement = document.getElementById('root');
 if (rootElement) {
   const root = ReactDOM.createRoot(rootElement);
@@ -185,6 +235,7 @@ if (rootElement) {
       navigator.serviceWorker
         .register('/sw.js', { scope: '/', updateViaCache: 'none' })
         .then((registration) => {
+          void registration.update().catch(() => {});
           // If an updated worker is waiting, activate it smoothly
           if (registration.waiting) {
             registration.waiting.postMessage({ type: 'SKIP_WAITING' });

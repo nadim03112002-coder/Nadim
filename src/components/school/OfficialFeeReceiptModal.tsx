@@ -578,22 +578,6 @@ export const OfficialFeeReceiptModal: React.FC<Props> = ({
               <span className="hidden sm:inline">Print</span>
             </button>
 
-            {/* 3. Download */}
-            <button
-              type="button"
-              onClick={handleDownloadPdf}
-              disabled={isDownloadingPdf}
-              className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white text-xs font-black rounded-xl shadow-xs transition cursor-pointer disabled:opacity-50"
-              title="Download PDF"
-            >
-              {isDownloadingPdf ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Download className="w-3.5 h-3.5 text-white" />
-              )}
-              <span className="hidden sm:inline">PDF</span>
-            </button>
-
             {/* Close */}
             <button
               type="button"

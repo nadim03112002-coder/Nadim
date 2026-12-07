@@ -113,7 +113,7 @@ export const PtmSchedulerModal: React.FC<Props> = ({
   useEffect(() => {
     if (!isOpen || !school?.id) return;
     let active = true;
-    loadSchoolSubcollection<PtmEvent>(school.id, "ptm_events").then((cloudEvents) => {
+    loadSchoolSubcollection<PtmEvent>(school.id, "ptm_events", ptmStorageKey).then((cloudEvents) => {
       if (active && cloudEvents.length > 0) {
         setEvents(cloudEvents);
         setSelectedEventId((prev) => cloudEvents.some((e) => e.id === prev) ? prev : cloudEvents[0].id);

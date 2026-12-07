@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import {
   X,
   Camera,
@@ -109,6 +109,9 @@ interface RecentCheckIn {
   confidence: number;
 }
 
+const EMPTY_STUDENTS: SchoolStudent[] = [];
+const EMPTY_TEACHERS: SchoolTeacher[] = [];
+
 export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> = ({
   isOpen,
   onClose,
@@ -116,8 +119,8 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
   schoolName = "School Campus",
   classId,
   className,
-  students = [],
-  teachers = [],
+  students = EMPTY_STUDENTS,
+  teachers = EMPTY_TEACHERS,
   teacherId = "teacher",
   onAttendanceUpdated,
   initialTestMode = false,
@@ -366,17 +369,34 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
   const bgEnrollTimerRef = useRef<NodeJS.Timeout | null>(null);
   const isModalActiveRef = useRef<boolean>(false);
   isModalActiveRef.current = Boolean(isOpen && hasFaceAccess);
+  const studentsRef = useRef(students);
+  studentsRef.current = students;
+  const teachersRef = useRef(teachers);
+  teachersRef.current = teachers;
+  const rosterSig = useMemo(
+    () =>
+      `${(students || []).length}:${(teachers || []).length}:${(students || [])
+        .slice(0, 5)
+        .map((s) => s?.id || "")
+        .join(",")}:${(teachers || [])
+        .slice(0, 5)
+        .map((t) => t?.id || "")
+        .join(",")}`,
+    [students, teachers]
+  );
 
   // Load Enrolled Descriptors from IndexedDB & Auto-Enroll Roster (safe for 100+ students, cancellable)
   const loadDescriptors = useCallback(async (silent = false) => {
     if (!silent) setLoadingDescriptors(true);
     try {
+      const currentStudents = studentsRef.current || [];
+      const currentTeachers = teachersRef.current || [];
       let map = await getSchoolFaceDescriptors(schoolId);
       const rosterById = new Map<string, any>();
-      for (const s of students || []) {
+      for (const s of currentStudents) {
         if (s?.id) rosterById.set(s.id, s);
       }
-      for (const t of teachers || []) {
+      for (const t of currentTeachers) {
         if (t?.id) rosterById.set(t.id, t);
       }
       const filteredMap: Record<string, FaceDescriptorRecord> = {};
@@ -403,8 +423,8 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
 
           const deletedFaceIds = getDeletedFaceIds(schoolId || "default_school");
 
-          if (students && students.length > 0) {
-            const toEnroll = students.filter(
+          if (currentStudents.length > 0) {
+            const toEnroll = currentStudents.filter(
               (st) =>
                 st &&
                 isActiveRosterPerson(st) &&
@@ -451,8 +471,8 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
             }
           }
 
-          if (teachers && teachers.length > 0 && isModalActiveRef.current) {
-            const teachersToEnroll = teachers.filter(
+          if (currentTeachers.length > 0 && isModalActiveRef.current) {
+            const teachersToEnroll = currentTeachers.filter(
               (t) =>
                 t &&
                 isActiveRosterPerson(t) &&
@@ -496,7 +516,8 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
       console.warn("Error loading face descriptors:", e);
       if (!silent) setLoadingDescriptors(false);
     }
-  }, [schoolId, students, teachers, classId, className]);
+  }, [schoolId, rosterSig, classId, className]);
+
 
   // Initial model warm-up + periodic 10-minute cloud descriptor sync for 2+ hour kiosk runs
   useEffect(() => {

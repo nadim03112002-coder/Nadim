@@ -1,10 +1,10 @@
 // @ts-nocheck
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { toast } from "sonner";
 import {
   ArrowLeft, Save, Trash2, Edit3, Video, FileText, Music,
   CheckCircle2, AlertCircle, Sparkles, Plus, Search, Filter,
-  BookOpen, Crown, Lock, ChevronDown, ChevronUp, ExternalLink, HelpCircle
+  BookOpen, Crown, Lock, ChevronDown, ChevronUp, ExternalLink, HelpCircle, Layers, Copy
 } from "lucide-react";
 import { SchoolMcqEditor } from "./SchoolMcqEditor";
 import { DirectUploadButton } from "../DirectUploadButton";
@@ -18,6 +18,26 @@ import {
 } from "../../school-firebase";
 import { saveLucentEntryDirect, deleteLucentEntry, saveMcqLesson, fetchMcqLesson } from "../../firebase";
 import { ADMIN_WHATSAPP_NUMBER } from "../../constants";
+import {
+  addCustomSubjectForClass,
+  getCustomSubjectsForClass,
+  getDefaultCurriculumStubsForClass,
+  loadDefaultCurriculumNotesForClass,
+  buildDefaultSubjectLessonPlansForSubject,
+  normalizeSchoolClassNumber,
+  SCHOOL_CUSTOM_SUBJECTS_EVENT,
+} from "../../data/schoolDefaultCurriculum";
+import { getClasses, getSubjects, saveSubject } from "../../school-firebase";
+import type { SchoolClass, SchoolSubject } from "../../school-types";
+import {
+  type SubjectLessonPlan,
+  SYLLABUS_LOG_EVENT,
+  loadCurriculumLessons,
+  saveCurriculumLessons,
+  normalizeKeyText,
+  buildMergedLessonsForClassSubject,
+  upsertLessonInSavedList,
+} from "../../utils/schoolSyllabusLogEngine";
 
 const syncClassNotesMcqsToRevisionHub = async (entry: LucentNoteEntry, subjectName?: string) => {
   if (!entry || !entry.lessonTitle || !entry.lessonTitle.trim()) return;
@@ -223,52 +243,74 @@ export const DEFAULT_SUBJECTS_BY_CLASS: Record<string, { id: string; name: strin
     { id: "sanskrit", name: "Sanskrit / Urdu" },
   ],
   "6": [
-    { id: "science", name: "Science (विज्ञान)" },
-    { id: "mathematics", name: "Mathematics (गणित)" },
-    { id: "social_science", name: "Social Science (सामाजिक विज्ञान)" },
-    { id: "hindi", name: "Hindi (हिंदी)" },
-    { id: "english", name: "English (अंग्रेजी)" },
-    { id: "sanskrit", name: "Sanskrit (संस्कृत)" },
-  ],
-  "7": [
-    { id: "science", name: "Science (विज्ञान)" },
-    { id: "mathematics", name: "Mathematics (गणित)" },
-    { id: "social_science", name: "Social Science (सामाजिक विज्ञान)" },
-    { id: "hindi", name: "Hindi (हिंदी)" },
-    { id: "english", name: "English (अंग्रेजी)" },
-    { id: "sanskrit", name: "Sanskrit (संस्कृत)" },
-  ],
-  "8": [
-    { id: "science", name: "Science (विज्ञान)" },
-    { id: "mathematics", name: "Mathematics (गणित)" },
-    { id: "social_science", name: "Social Science (सामाजिक विज्ञान)" },
-    { id: "hindi", name: "Hindi (हिंदी)" },
-    { id: "english", name: "English (अंग्रेजी)" },
-    { id: "sanskrit", name: "Sanskrit (संस्कृत)" },
-  ],
-  "9": [
-    { id: "science", name: "Science (विज्ञान)" },
-    { id: "mathematics", name: "Mathematics (गणित)" },
-    { id: "social_science", name: "Social Science (सामाजिक विज्ञान)" },
-    { id: "hindi", name: "Hindi (हिंदी)" },
-    { id: "english", name: "English (अंग्रेजी)" },
-    { id: "sanskrit", name: "Sanskrit (संस्कृत)" },
-    { id: "information_technology", name: "Information Tech (IT)" },
-  ],
-  "10": [
-    { id: "science", name: "Science (विज्ञान)" },
-    { id: "mathematics", name: "Mathematics (गणित)" },
-    { id: "social_science", name: "Social Science (सामाजिक विज्ञान)" },
-    { id: "hindi", name: "Hindi (हिंदी)" },
-    { id: "english", name: "English (अंग्रेजी)" },
-    { id: "sanskrit", name: "Sanskrit (संस्कृत)" },
     { id: "physics", name: "Physics (भौतिकी)" },
     { id: "chemistry", name: "Chemistry (रसायन)" },
     { id: "biology", name: "Biology (जीवविज्ञान)" },
+    { id: "mathematics", name: "Mathematics (गणित)" },
     { id: "history", name: "History (इतिहास)" },
     { id: "geography", name: "Geography (भूगोल)" },
-    { id: "civics", name: "Civics (नागरिक शास्त्र)" },
+    { id: "polity", name: "Civics / Polity (नागरिक शास्त्र)" },
     { id: "economics", name: "Economics (अर्थशास्त्र)" },
+    { id: "hindi", name: "Hindi (हिंदी)" },
+    { id: "english", name: "English (अंग्रेजी)" },
+    { id: "sanskrit", name: "Sanskrit (संस्कृत)" },
+    { id: "computer", name: "Computer / IT" },
+  ],
+  "7": [
+    { id: "physics", name: "Physics (भौतिकी)" },
+    { id: "chemistry", name: "Chemistry (रसायन)" },
+    { id: "biology", name: "Biology (जीवविज्ञान)" },
+    { id: "mathematics", name: "Mathematics (गणित)" },
+    { id: "history", name: "History (इतिहास)" },
+    { id: "geography", name: "Geography (भूगोल)" },
+    { id: "polity", name: "Civics / Polity (नागरिक शास्त्र)" },
+    { id: "economics", name: "Economics (अर्थशास्त्र)" },
+    { id: "hindi", name: "Hindi (हिंदी)" },
+    { id: "english", name: "English (अंग्रेजी)" },
+    { id: "sanskrit", name: "Sanskrit (संस्कृत)" },
+    { id: "computer", name: "Computer / IT" },
+  ],
+  "8": [
+    { id: "physics", name: "Physics (भौतिकी)" },
+    { id: "chemistry", name: "Chemistry (रसायन)" },
+    { id: "biology", name: "Biology (जीवविज्ञान)" },
+    { id: "mathematics", name: "Mathematics (गणित)" },
+    { id: "history", name: "History (इतिहास)" },
+    { id: "geography", name: "Geography (भूगोल)" },
+    { id: "polity", name: "Civics / Polity (नागरिक शास्त्र)" },
+    { id: "economics", name: "Economics (अर्थशास्त्र)" },
+    { id: "hindi", name: "Hindi (हिंदी)" },
+    { id: "english", name: "English (अंग्रेजी)" },
+    { id: "sanskrit", name: "Sanskrit (संस्कृत)" },
+    { id: "computer", name: "Computer / IT" },
+  ],
+  "9": [
+    { id: "physics", name: "Physics (भौतिकी)" },
+    { id: "chemistry", name: "Chemistry (रसायन)" },
+    { id: "biology", name: "Biology (जीवविज्ञान)" },
+    { id: "mathematics", name: "Mathematics (गणित)" },
+    { id: "history", name: "History (इतिहास)" },
+    { id: "geography", name: "Geography (भूगोल)" },
+    { id: "polity", name: "Civics / Polity (नागरिक शास्त्र)" },
+    { id: "economics", name: "Economics (अर्थशास्त्र)" },
+    { id: "hindi", name: "Hindi (हिंदी)" },
+    { id: "english", name: "English (अंग्रेजी)" },
+    { id: "sanskrit", name: "Sanskrit (संस्कृत)" },
+    { id: "information_technology", name: "Computer / IT" },
+  ],
+  "10": [
+    { id: "physics", name: "Physics (भौतिकी)" },
+    { id: "chemistry", name: "Chemistry (रसायन)" },
+    { id: "biology", name: "Biology (जीवविज्ञान)" },
+    { id: "mathematics", name: "Mathematics (गणित)" },
+    { id: "history", name: "History (इतिहास)" },
+    { id: "geography", name: "Geography (भूगोल)" },
+    { id: "polity", name: "Civics / Polity (नागरिक शास्त्र)" },
+    { id: "economics", name: "Economics (अर्थशास्त्र)" },
+    { id: "hindi", name: "Hindi (हिंदी)" },
+    { id: "english", name: "English (अंग्रेजी)" },
+    { id: "sanskrit", name: "Sanskrit (संस्कृत)" },
+    { id: "information_technology", name: "Computer / IT" },
   ],
   "11": [
     { id: "physics", name: "Physics (भौतिक विज्ञान)" },
@@ -322,13 +364,148 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
 
   // Active form state
   const [selectedClass, setSelectedClass] = useState<string>("6");
-  const subjectOptions = DEFAULT_SUBJECTS_BY_CLASS[selectedClass] || DEFAULT_SUBJECTS_BY_CLASS["6"];
-  const [selectedSubject, setSelectedSubject] = useState<string>(subjectOptions[0]?.id || "science");
+  const [customSubjects, setCustomSubjects] = useState<string[]>(() =>
+    getCustomSubjectsForClass(schoolId, "6")
+  );
+  const [showAddSubjectBox, setShowAddSubjectBox] = useState(false);
+  const [newSubjectName, setNewSubjectName] = useState("");
+
+  // Default Class 1-10 NCERT/SCERT Catalog Browser state
+  const [showDefaultCatalog, setShowDefaultCatalog] = useState(false);
+  const [catalogBoard, setCatalogBoard] = useState<"cbse" | "bseb">("cbse");
+  const [catalogSubjectFilter, setCatalogSubjectFilter] = useState<string>("ALL");
+  const [catalogSearch, setCatalogSearch] = useState<string>("");
+  const [loadingDefaultLessonId, setLoadingDefaultLessonId] = useState<string | null>(null);
+
+  // Master School Curriculum Sync (Subjects & Lessons -> Lesson -> Topic -> Subtopics[])
+  const [schoolClasses, setSchoolClasses] = useState<SchoolClass[]>([]);
+  const [schoolSubjects, setSchoolSubjects] = useState<SchoolSubject[]>([]);
+  const [masterLessons, setMasterLessons] = useState<SubjectLessonPlan[]>([]);
+  const [selectedMasterLessonId, setSelectedMasterLessonId] = useState<string>("");
+  const [selectedMasterTopicId, setSelectedMasterTopicId] = useState<string>("");
+  const [activeSubtopicPageIdx, setActiveSubtopicPageIdx] = useState<number>(0);
+  const [quickMasterSubtopicText, setQuickMasterSubtopicText] = useState<string>("");
+  const [quickMasterTopicText, setQuickMasterTopicText] = useState<string>("");
+  const [quickMasterLessonText, setQuickMasterLessonText] = useState<string>("");
+  const [showQuickAddLessonBox, setShowQuickAddLessonBox] = useState<boolean>(false);
+  const [showQuickAddTopicBox, setShowQuickAddTopicBox] = useState<boolean>(false);
+  const [seedingMasterLessons, setSeedingMasterLessons] = useState<boolean>(false);
+
+  const loadMasterTree = async () => {
+    if (!isSchoolMode || !schoolId) return;
+    try {
+      const [clsList, subList, lesList] = await Promise.all([
+        getClasses(schoolId).catch(() => []),
+        getSubjects(schoolId).catch(() => []),
+        loadCurriculumLessons(schoolId).catch(() => []),
+      ]);
+      setSchoolClasses(Array.isArray(clsList) ? clsList : []);
+      setSchoolSubjects(Array.isArray(subList) ? subList : []);
+      setMasterLessons(Array.isArray(lesList) ? lesList : []);
+    } catch {}
+  };
+
+  useEffect(() => {
+    void loadMasterTree();
+    const onSyllabusUpdate = () => {
+      void loadMasterTree();
+    };
+    window.addEventListener(SYLLABUS_LOG_EVENT, onSyllabusUpdate);
+    return () => window.removeEventListener(SYLLABUS_LOG_EVENT, onSyllabusUpdate);
+  }, [schoolId, isSchoolMode]);
+
+  const matchedSchoolClass = useMemo(() => {
+    const normSel = normalizeSchoolClassNumber(selectedClass).toLowerCase();
+    return (
+      schoolClasses.find(
+        (c) =>
+          normalizeSchoolClassNumber(c.name).toLowerCase() === normSel ||
+          normalizeKeyText(c.name) === normalizeKeyText(selectedClass)
+      ) || null
+    );
+  }, [schoolClasses, selectedClass]);
+
+  const subjectOptions = useMemo(() => {
+    const base = DEFAULT_SUBJECTS_BY_CLASS[selectedClass] || DEFAULT_SUBJECTS_BY_CLASS["6"];
+    const seenIds = new Set<string>();
+    const seenNames = new Set<string>();
+    const out: { id: string; name: string; isCustom?: boolean; fromMaster?: boolean }[] = [];
+
+    const cleanBaseWord = (s: string) =>
+      String(s || "")
+        .replace(/\(.*?\)/g, "")
+        .trim()
+        .toLowerCase();
+
+    // 1. Prioritize subjects added in Subjects & Lessons for this class
+    const classMasterSubjects = schoolSubjects.filter((s) => {
+      if (matchedSchoolClass && s.classId === matchedSchoolClass.id) return true;
+      return (
+        normalizeSchoolClassNumber(s.className).toLowerCase() ===
+        normalizeSchoolClassNumber(selectedClass).toLowerCase()
+      );
+    });
+
+    for (const ms of classMasterSubjects) {
+      const nm = String(ms.name || "").trim();
+      if (!nm) continue;
+      const key = nm.toLowerCase();
+      if (!seenIds.has(key) && !seenNames.has(cleanBaseWord(nm))) {
+        // Match against canonical base id if one exists (e.g. "Physics" -> "physics")
+        const baseMatch = base.find(
+          (b) => b.id.toLowerCase() === key || cleanBaseWord(b.name) === cleanBaseWord(nm)
+        );
+        const id = baseMatch ? baseMatch.id : nm;
+        seenIds.add(id.toLowerCase());
+        seenNames.add(cleanBaseWord(nm));
+        out.push({ id, name: baseMatch ? baseMatch.name : nm, fromMaster: true });
+      }
+    }
+
+    // 2. Class standard defaults (Phy/Chem/Bio & Hist/Geo/Civics/Econ separate)
+    for (const b of base) {
+      const bw = cleanBaseWord(b.name);
+      if (!seenIds.has(b.id.toLowerCase()) && !seenNames.has(bw)) {
+        seenIds.add(b.id.toLowerCase());
+        seenNames.add(bw);
+        out.push(b);
+      }
+    }
+
+    // 3. Custom subjects added locally
+    for (const cSub of customSubjects) {
+      const clean = cSub.trim();
+      if (!clean) continue;
+      const bw = cleanBaseWord(clean);
+      if (!seenIds.has(clean.toLowerCase()) && !seenNames.has(bw)) {
+        seenIds.add(clean.toLowerCase());
+        seenNames.add(bw);
+        out.push({ id: clean, name: `${clean} (Custom)`, isCustom: true });
+      }
+    }
+
+    // 4. Historical subjects already saved on notesList
+    for (const note of notesList) {
+      if (String(note.classLevel || "") !== String(selectedClass)) continue;
+      const subj = String(note.subject || "").trim();
+      if (!subj) continue;
+      const bw = cleanBaseWord(subj);
+      if (!seenIds.has(subj.toLowerCase()) && !seenNames.has(bw)) {
+        seenIds.add(subj.toLowerCase());
+        seenNames.add(bw);
+        out.push({ id: subj, name: subj, isCustom: true });
+      }
+    }
+
+    return out;
+  }, [selectedClass, customSubjects, notesList, schoolSubjects, matchedSchoolClass]);
+
+  const [selectedSubject, setSelectedSubject] = useState<string>(subjectOptions[0]?.id || "physics");
   const [board, setBoard] = useState<string>(""); // Only for Super Admin
   const [bookName, setBookName] = useState<string>("");
   const [lessonTitle, setLessonTitle] = useState<string>("");
   const [pages, setPages] = useState<LucentNotePage[]>([
-    { id: Date.now().toString(), pageNo: "1", content: "", chunkNotes: "", htmlNotes: "", mcqs: [] }
+    { id: Date.now().toString(), pageNo: "1", subtopic: "", topicName: "", content: "", chunkNotes: "", htmlNotes: "", mcqs: [] }
   ]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -344,13 +521,503 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
   // Media preview modal
   const [mediaModalEntry, setMediaModalEntry] = useState<LucentNoteEntry | null>(null);
 
+  // Sync custom subjects when class changes or storage event fires
+  useEffect(() => {
+    setCustomSubjects(getCustomSubjectsForClass(schoolId, selectedClass));
+    const onCustomSubjUpdate = () => {
+      setCustomSubjects(getCustomSubjectsForClass(schoolId, selectedClass));
+    };
+    window.addEventListener(SCHOOL_CUSTOM_SUBJECTS_EVENT, onCustomSubjUpdate);
+    return () => window.removeEventListener(SCHOOL_CUSTOM_SUBJECTS_EVENT, onCustomSubjUpdate);
+  }, [schoolId, selectedClass]);
+
   // Keep subject in sync when class changes
   useEffect(() => {
-    const valid = DEFAULT_SUBJECTS_BY_CLASS[selectedClass] || [];
-    if (!valid.some(s => s.id === selectedSubject)) {
-      setSelectedSubject(valid[0]?.id || "science");
+    const valid = subjectOptions;
+    if (valid.length > 0 && !valid.some((s) => s.id === selectedSubject)) {
+      setSelectedSubject(valid[0].id);
     }
-  }, [selectedClass]);
+  }, [selectedClass, subjectOptions]);
+
+  // Matching Master Lessons (Live merged: NCERT/SCERT defaults + School Custom from Classes & Sections / Notes Manager)
+  const matchingMasterLessons = useMemo(() => {
+    const selOpt = subjectOptions.find((o) => o.id === selectedSubject);
+    const subjLabel = String(selOpt?.name || selectedSubject || "").trim();
+    const matchedSubjRecord = schoolSubjects.find(
+      (s) =>
+        (!matchedSchoolClass || s.classId === matchedSchoolClass.id) &&
+        normalizeKeyText(s.name) === normalizeKeyText(subjLabel.replace(/\(.*?\)/g, ""))
+    );
+
+    return buildMergedLessonsForClassSubject({
+      schoolId: schoolId || "default",
+      classId: matchedSchoolClass?.id || selectedClass,
+      className: matchedSchoolClass?.name || (/^(Nursery|LKG|UKG)$/i.test(selectedClass) ? selectedClass : `Class ${selectedClass}`),
+      subjectId: matchedSubjRecord?.id,
+      subjectName: subjLabel || selectedSubject,
+      savedLessons: masterLessons,
+      board: catalogBoard,
+    });
+  }, [masterLessons, matchedSchoolClass, selectedClass, selectedSubject, subjectOptions, schoolSubjects, schoolId, catalogBoard]);
+
+  const activeMasterLesson = useMemo(
+    () => matchingMasterLessons.find((l) => l.id === selectedMasterLessonId) || null,
+    [matchingMasterLessons, selectedMasterLessonId]
+  );
+
+  const activeMasterTopics = useMemo(
+    () => (activeMasterLesson ? activeMasterLesson.topics || [] : []),
+    [activeMasterLesson]
+  );
+
+  const activeMasterTopic = useMemo(
+    () => activeMasterTopics.find((t) => t.id === selectedMasterTopicId) || null,
+    [activeMasterTopics, selectedMasterTopicId]
+  );
+
+  // Sync pages automatically to the selected Master Lesson + Topic's Subtopics!
+  const applyMasterTopicToPages = (
+    lesson: SubjectLessonPlan,
+    topic: SubjectLessonPlan["topics"][number] | null
+  ) => {
+    setLessonTitle(lesson.title);
+    // Check if there's already an existing saved School Note for this Lesson + Topic
+    const existingSaved = notesList.find(
+      (n) =>
+        (!isSchoolMode || n.schoolId === schoolId) &&
+        String(n.classLevel || "") === String(selectedClass) &&
+        ((n.lessonId && n.lessonId === lesson.id && (!topic || n.topicId === topic.id)) ||
+          (normalizeKeyText(n.lessonTitle) === normalizeKeyText(lesson.title) &&
+            (!topic || normalizeKeyText((n as any).topicTitle) === normalizeKeyText(topic.title))))
+    );
+
+    const masterSubtopics = topic && Array.isArray(topic.subtopics) && topic.subtopics.length > 0
+      ? topic.subtopics
+      : [];
+
+    if (existingSaved) {
+      setEditingId(existingSaved.id);
+      setBookName(existingSaved.bookName || "");
+      const existingPages = Array.isArray(existingSaved.pages) ? existingSaved.pages : [];
+      if (masterSubtopics.length > 0) {
+        const mergedPages: LucentNotePage[] = masterSubtopics.map((sub, idx) => {
+          const matchedPg = existingPages.find(
+            (ep: any) =>
+              (ep.subtopicId && ep.subtopicId === sub.id) ||
+              normalizeKeyText(ep.subtopic || ep.topicName || ep.title) === normalizeKeyText(sub.title)
+          );
+          if (matchedPg) {
+            return {
+              ...matchedPg,
+              pageNo: String(idx + 1),
+              subtopicId: sub.id,
+              subtopic: sub.title,
+              topicName: sub.title,
+              title: sub.title,
+            };
+          }
+          return {
+            id: `pg_${sub.id}`,
+            pageNo: String(idx + 1),
+            subtopicId: sub.id,
+            subtopic: sub.title,
+            topicName: sub.title,
+            title: sub.title,
+            content: "",
+            chunkNotes: "",
+            htmlNotes: "",
+            mcqs: [],
+          };
+        });
+        setPages(mergedPages);
+      } else {
+        setPages(
+          existingPages.length > 0
+            ? existingPages
+            : [
+                {
+                  id: `pg_${topic?.id || Date.now()}`,
+                  pageNo: "1",
+                  subtopic: topic?.title || lesson.title,
+                  topicName: topic?.title || lesson.title,
+                  title: topic?.title || lesson.title,
+                  content: "",
+                  chunkNotes: "",
+                  htmlNotes: "",
+                  mcqs: [],
+                },
+              ]
+        );
+      }
+      setActiveSubtopicPageIdx(0);
+      return;
+    }
+
+    // Fresh note for this Master Lesson & Topic
+    setEditingId(null);
+    if (masterSubtopics.length > 0) {
+      const subPages: LucentNotePage[] = masterSubtopics.map((sub, idx) => ({
+        id: `pg_${sub.id}_${idx}`,
+        pageNo: String(idx + 1),
+        subtopicId: sub.id,
+        subtopic: sub.title,
+        topicName: sub.title,
+        title: sub.title,
+        content: "",
+        chunkNotes: "",
+        htmlNotes: "",
+        mcqs: [],
+      }));
+      setPages(subPages);
+    } else {
+      const fallbackTitle = topic?.title || lesson.title;
+      setPages([
+        {
+          id: `pg_${topic?.id || Date.now()}`,
+          pageNo: "1",
+          subtopic: fallbackTitle,
+          topicName: fallbackTitle,
+          title: fallbackTitle,
+          content: "",
+          chunkNotes: "",
+          htmlNotes: "",
+          mcqs: [],
+        },
+      ]);
+    }
+    setActiveSubtopicPageIdx(0);
+  };
+
+  // Auto-pick first matching Master Lesson & Topic when Class or Subject changes, AND live-sync newly added Topics/Subtopics from Classes & Sections!
+  useEffect(() => {
+    if (!isSchoolMode) return;
+    if (matchingMasterLessons.length === 0) {
+      setSelectedMasterLessonId("");
+      setSelectedMasterTopicId("");
+      return;
+    }
+    const existingLes = matchingMasterLessons.find((l) => l.id === selectedMasterLessonId);
+    if (!existingLes) {
+      const firstLes = matchingMasterLessons[0];
+      setSelectedMasterLessonId(firstLes.id);
+      const firstTopic = firstLes.topics?.[0] || null;
+      setSelectedMasterTopicId(firstTopic?.id || "");
+      if (!editingId) {
+        applyMasterTopicToPages(firstLes, firstTopic);
+      }
+      return;
+    }
+    // Selected lesson exists: ensure selected topic is valid (e.g. if first topic was just added in Classes & Sections)
+    const topics = existingLes.topics || [];
+    const matchedTopic = topics.find((t) => t.id === selectedMasterTopicId) || topics[0] || null;
+    if (matchedTopic && matchedTopic.id !== selectedMasterTopicId) {
+      setSelectedMasterTopicId(matchedTopic.id);
+      applyMasterTopicToPages(existingLes, matchedTopic);
+      return;
+    }
+    // Live-merge any newly added subtopics from Classes & Sections into current pages without wiping unsaved edits!
+    if (matchedTopic && Array.isArray(matchedTopic.subtopics) && matchedTopic.subtopics.length > 0) {
+      setPages((prevPages) => {
+        const missingSubs = matchedTopic.subtopics!.filter(
+          (sub) =>
+            !prevPages.some(
+              (p: any) =>
+                (p.subtopicId && p.subtopicId === sub.id) ||
+                normalizeKeyText(p.subtopic || p.topicName || p.title) === normalizeKeyText(sub.title)
+            )
+        );
+        if (missingSubs.length === 0) return prevPages;
+        const appended: LucentNotePage[] = missingSubs.map((sub, idx) => ({
+          id: `pg_${sub.id}`,
+          pageNo: String(prevPages.length + idx + 1),
+          subtopicId: sub.id,
+          subtopic: sub.title,
+          topicName: sub.title,
+          title: sub.title,
+          content: "",
+          chunkNotes: "",
+          htmlNotes: "",
+          mcqs: [],
+        }));
+        return [...prevPages, ...appended];
+      });
+    }
+  }, [isSchoolMode, matchingMasterLessons, selectedClass, selectedSubject, selectedMasterLessonId, selectedMasterTopicId]);
+
+  // Seed Default NCERT/SCERT Lessons + Subtopics directly into Master Subjects & Lessons
+  const handleQuickSeedMasterLessons = async () => {
+    if (!schoolId) return;
+    const selOpt = subjectOptions.find((o) => o.id === selectedSubject);
+    const subjLabel = selOpt?.name || selectedSubject;
+    const seeds = buildDefaultSubjectLessonPlansForSubject(selectedClass, subjLabel, catalogBoard);
+    if (seeds.length === 0) {
+      toast.info("Is class/subject ke liye default NCERT chapters uplabdh nahi hain — kripya Subjects & Lessons se manual add karein.");
+      return;
+    }
+    setSeedingMasterLessons(true);
+    try {
+      const now = new Date().toISOString();
+      const existingTitleSet = new Set(matchingMasterLessons.map((l) => normalizeKeyText(l.title)));
+      const additions: SubjectLessonPlan[] = [];
+      seeds.forEach((seed, idx) => {
+        if (existingTitleSet.has(normalizeKeyText(seed.title))) return;
+        additions.push({
+          id: `les_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          schoolId,
+          classId: matchedSchoolClass?.id || selectedClass,
+          className: matchedSchoolClass?.name || selectedClass,
+          subjectName: subjLabel.replace(/\(.*?\)/g, "").trim(),
+          lessonNumber: seed.lessonNumber || idx + 1,
+          title: seed.title,
+          topics: seed.topics,
+          createdAt: now,
+          updatedAt: now,
+        });
+      });
+      if (additions.length === 0) {
+        toast.info("Default lessons pehle se add hain.");
+        return;
+      }
+      const nextAll = [...masterLessons, ...additions];
+      setMasterLessons(nextAll);
+      await saveCurriculumLessons(schoolId, nextAll);
+      setSelectedMasterLessonId(additions[0].id);
+      const firstTop = additions[0].topics?.[0] || null;
+      setSelectedMasterTopicId(firstTop?.id || "");
+      applyMasterTopicToPages(additions[0], firstTop);
+      toast.success(`${additions.length} Lessons aur unke Subtopics Master Syllabus me add ho gaye!`);
+    } finally {
+      setSeedingMasterLessons(false);
+    }
+  };
+
+  // Add a Subtopic straight into the Master Topic from Notes Manager (keeps Classes & Sections, Homework & Pacing synced live)
+  const handleQuickAddSubtopicToMasterTopic = async () => {
+    if (!schoolId || !activeMasterLesson || !activeMasterTopic) return;
+    const title = quickMasterSubtopicText.trim();
+    if (!title) {
+      toast.error("Subtopic ka naam likhein");
+      return;
+    }
+    const newSub = {
+      id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      order: (activeMasterTopic.subtopics?.length || 0) + 1,
+    };
+    const nextLessons = upsertLessonInSavedList(masterLessons, activeMasterLesson, (les) => ({
+      ...les,
+      topics: (les.topics || []).map((t) =>
+        t.id === activeMasterTopic.id
+          ? { ...t, subtopics: [...(t.subtopics || []), newSub] }
+          : t
+      ),
+      updatedAt: new Date().toISOString(),
+    }));
+    setMasterLessons(nextLessons);
+    await saveCurriculumLessons(schoolId, nextLessons);
+    setPages((prev) => [
+      ...prev,
+      {
+        id: `pg_${newSub.id}`,
+        pageNo: String(prev.length + 1),
+        subtopicId: newSub.id,
+        subtopic: newSub.title,
+        topicName: newSub.title,
+        title: newSub.title,
+        content: "",
+        chunkNotes: "",
+        htmlNotes: "",
+        mcqs: [],
+      },
+    ]);
+    setActiveSubtopicPageIdx(pages.length);
+    setQuickMasterSubtopicText("");
+    toast.success(`Subtopic "${title}" Classes & Sections aur Notes Manager dono me live sync ho gaya!`);
+  };
+
+  // Add a Topic straight into the active Lesson from Notes Manager (live-synced with Classes & Sections)
+  const handleQuickAddTopicToMasterLesson = async () => {
+    if (!schoolId || !activeMasterLesson) return;
+    const title = quickMasterTopicText.trim();
+    if (!title) {
+      toast.error("Topic ka naam likhein");
+      return;
+    }
+    const newTopic = {
+      id: `top_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      order: (activeMasterLesson.topics?.length || 0) + 1,
+      subtopics: [],
+    };
+    const nextLessons = upsertLessonInSavedList(masterLessons, activeMasterLesson, (les) => ({
+      ...les,
+      topics: [...(les.topics || []), newTopic],
+      updatedAt: new Date().toISOString(),
+    }));
+    setMasterLessons(nextLessons);
+    await saveCurriculumLessons(schoolId, nextLessons);
+    setSelectedMasterTopicId(newTopic.id);
+    setQuickMasterTopicText("");
+    setShowQuickAddTopicBox(false);
+    toast.success(`Topic "${title}" live add ho gaya (Classes & Sections me bhi dikhega)!`);
+  };
+
+  // Add a Custom School Lesson straight from Notes Manager (live-synced with Classes & Sections, Homework, Pacing & Online Test)
+  const handleQuickAddLessonToMaster = async () => {
+    if (!schoolId) return;
+    const title = quickMasterLessonText.trim();
+    if (!title) {
+      toast.error("Lesson ka naam likhein");
+      return;
+    }
+    const selOpt = subjectOptions.find((o) => o.id === selectedSubject);
+    const subjLabel = String(selOpt?.name || selectedSubject).replace(/\(.*?\)/g, "").trim();
+    const now = new Date().toISOString();
+    const nextNum =
+      matchingMasterLessons.length > 0
+        ? Math.max(...matchingMasterLessons.map((l) => l.lessonNumber || 0)) + 1
+        : 1;
+    const defaultTopicId = `top_${Date.now()}_1`;
+    const newLesson: SubjectLessonPlan = {
+      id: `les_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      schoolId,
+      classId: matchedSchoolClass?.id || selectedClass,
+      className: matchedSchoolClass?.name || (/^(Nursery|LKG|UKG)$/i.test(selectedClass) ? selectedClass : `Class ${selectedClass}`),
+      subjectName: subjLabel || selectedSubject,
+      lessonNumber: nextNum,
+      title,
+      topics: [
+        {
+          id: defaultTopicId,
+          title: "Core Topics",
+          order: 1,
+          subtopics: [],
+        },
+      ],
+      source: "school_custom",
+      createdAt: now,
+      updatedAt: now,
+    };
+    const nextAll = [...masterLessons, newLesson];
+    setMasterLessons(nextAll);
+    await saveCurriculumLessons(schoolId, nextAll);
+    setSelectedMasterLessonId(newLesson.id);
+    setSelectedMasterTopicId(defaultTopicId);
+    applyMasterTopicToPages(newLesson, newLesson.topics[0]);
+    setQuickMasterLessonText("");
+    setShowQuickAddLessonBox(false);
+    toast.success(`School Lesson "${title}" Classes & Sections aur Notes Manager dono me live add ho gaya!`);
+  };
+
+  const handleAddCustomSubject = async () => {
+    const clean = newSubjectName.trim();
+    if (!clean) {
+      toast.error("Naya Subject name likhein (e.g. Computer, Moral Science, GK).");
+      return;
+    }
+    const updated = addCustomSubjectForClass(schoolId, selectedClass, clean);
+    setCustomSubjects(updated);
+    // Also persist to School Master Subjects so Classes & Sections, Routine & Homework see it immediately!
+    if (isSchoolMode && schoolId && matchedSchoolClass) {
+      const alreadyInMaster = schoolSubjects.some(
+        (s) =>
+          s.classId === matchedSchoolClass.id &&
+          normalizeKeyText(s.name) === normalizeKeyText(clean)
+      );
+      if (!alreadyInMaster) {
+        const newSubRec: SchoolSubject = {
+          id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          schoolId,
+          classId: matchedSchoolClass.id,
+          className: matchedSchoolClass.name,
+          name: clean,
+          createdAt: new Date().toISOString(),
+        };
+        try {
+          await saveSubject(newSubRec);
+          setSchoolSubjects((prev) => [...prev, newSubRec]);
+        } catch {}
+      }
+    }
+    setSelectedSubject(clean);
+    setNewSubjectName("");
+    setShowAddSubjectBox(false);
+    toast.success(`Subject "${clean}" Class ${selectedClass} me live add ho gaya (Classes & Sections me bhi synced)!`);
+  };
+
+  // Default Class 1-10 Catalog stubs for quick browse
+  const defaultCatalogLessons = useMemo(() => {
+    const num = Number(selectedClass);
+    if (!Number.isInteger(num) || num < 1 || num > 10) return [];
+    const stubs = getDefaultCurriculumStubsForClass(selectedClass, catalogBoard);
+    const q = catalogSearch.trim().toLowerCase();
+    return stubs.filter((item) => {
+      const subMatch =
+        catalogSubjectFilter === "ALL" ||
+        String(item.subjectId || "").toLowerCase() === catalogSubjectFilter.toLowerCase() ||
+        String(item.subject || "").toLowerCase().includes(catalogSubjectFilter.toLowerCase());
+      if (!subMatch) return false;
+      if (!q) return true;
+      const inTitle = (item.lessonTitle || "").toLowerCase().includes(q);
+      const inSub = (item.subtopics || []).some((s: string) => s.toLowerCase().includes(q));
+      return inTitle || inSub;
+    });
+  }, [selectedClass, catalogBoard, catalogSubjectFilter, catalogSearch]);
+
+  const handleCloneDefaultLesson = async (stub: LucentNoteEntry) => {
+    setLoadingDefaultLessonId(stub.id);
+    try {
+      const fullList = await loadDefaultCurriculumNotesForClass(selectedClass, catalogBoard, {
+        genuineOnly: false,
+      });
+      const fullEntry =
+        fullList.find(
+          (item) =>
+            item.id === stub.id ||
+            (stub.defaultLessonId && item.defaultLessonId === stub.defaultLessonId)
+        ) || stub;
+
+      const targetSubjId = String(fullEntry.subjectId || "").trim();
+      if (targetSubjId && subjectOptions.some((o) => o.id === targetSubjId)) {
+        setSelectedSubject(targetSubjId);
+      } else if (fullEntry.subject) {
+        const matched = subjectOptions.find(
+          (o) => o.name.toLowerCase().includes(fullEntry.subject.toLowerCase().split(" ")[0])
+        );
+        if (matched) setSelectedSubject(matched.id);
+      }
+
+      setEditingId(null);
+      setBookName(fullEntry.bookName || (catalogBoard === "bseb" ? "SCERT Bihar Board" : "NCERT"));
+      setLessonTitle(fullEntry.lessonTitle || "");
+      const clonedPages: LucentNotePage[] = (fullEntry.pages || []).map((pg: any, idx: number) => {
+        const subTitle = pg.subtopic || pg.topicName || pg.title || `Subtopic ${idx + 1}`;
+        return {
+          id: `clone_pg_${Date.now()}_${idx}`,
+          pageNo: String(pg.pageNo || idx + 1),
+          subtopic: subTitle,
+          topicName: subTitle,
+          title: subTitle,
+          content: pg.chunkNotes || pg.content || "",
+          chunkNotes: pg.chunkNotes || pg.content || "",
+          htmlNotes: pg.htmlNotes || formatSamsungNotesToHtml(pg.chunkNotes || ""),
+          mcqs: Array.isArray(pg.mcqs) ? pg.mcqs : [],
+        };
+      });
+      setPages(
+        clonedPages.length > 0
+          ? clonedPages
+          : [{ id: Date.now().toString(), pageNo: "1", subtopic: "", topicName: "", content: "", chunkNotes: "", htmlNotes: "", mcqs: [] }]
+      );
+      setActiveSubtopicPageIdx(0);
+      setShowDefaultCatalog(false);
+      toast.success(`"${fullEntry.lessonTitle}" (${clonedPages.length} subtopics) editor me load ho gaya! Edit karke Save karein.`);
+    } catch (err: any) {
+      toast.error(err?.message || "Default chapter load karne me samasya aayi.");
+    } finally {
+      setLoadingDefaultLessonId(null);
+    }
+  };
 
   // Subscribe to real-time school notes when in school mode
   useEffect(() => {
@@ -369,45 +1036,76 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
     setEditingId(null);
     setBookName("");
     setBoard("");
-    setLessonTitle("");
-    setPages([{ id: Date.now().toString(), pageNo: "1", content: "", chunkNotes: "", htmlNotes: "", mcqs: [] }]);
+    setActiveSubtopicPageIdx(0);
+    if (activeMasterLesson) {
+      applyMasterTopicToPages(activeMasterLesson, activeMasterTopic);
+    } else {
+      setLessonTitle("");
+      setPages([{ id: Date.now().toString(), pageNo: "1", subtopic: "", topicName: "", content: "", chunkNotes: "", htmlNotes: "", mcqs: [] }]);
+    }
   };
 
   // Save handler
   const handleSave = async () => {
-    if (!lessonTitle.trim()) {
-      toast.error("Chapter / Lesson title daalein.");
+    const effectiveLessonTitle = (activeMasterLesson?.title || lessonTitle || "").trim();
+    if (!effectiveLessonTitle) {
+      toast.error("Pehle Subjects & Lessons se Lesson chunein ya Chapter title daalein.");
       return;
     }
 
-    const processedPages = pages.map(p => {
+    const processedPages = pages.map((p, idx) => {
+      const subName = String((p as any).subtopic || (p as any).topicName || (p as any).title || "").trim();
+      const normalizedMcqs = (p.mcqs || []).map((m: any) => ({
+        ...m,
+        subtopic: subName || `Subtopic ${idx + 1}`,
+        topic:
+          m.topic && String(m.topic).trim().toLowerCase() !== "general"
+            ? String(m.topic).trim()
+            : subName || activeMasterTopic?.title || `Subtopic ${idx + 1}`,
+        topicTitle: activeMasterTopic?.title || undefined,
+        lessonTitle: effectiveLessonTitle,
+      }));
       if (isSchoolMode) {
         const plain = (p.chunkNotes || p.content || "").trim();
         const html = p.htmlNotes?.trim() || formatSamsungNotesToHtml(plain);
         return {
           ...p,
+          subtopic: subName || undefined,
+          topicName: subName || undefined,
+          title: subName || undefined,
+          topicTitle: activeMasterTopic?.title || undefined,
+          mcqs: normalizedMcqs,
           chunkNotes: plain,
           content: plain,
           htmlNotes: html,
         };
       }
-      return p;
+      return {
+        ...p,
+        subtopic: subName || undefined,
+        topicName: subName || undefined,
+        title: subName || undefined,
+        mcqs: normalizedMcqs,
+      };
     });
 
     const validPages = processedPages.filter(p =>
-      p.pageNo.trim() &&
+      String(p.pageNo || "").trim() &&
       (p.chunkNotes?.trim() || p.htmlNotes?.trim() || (p.mcqs && p.mcqs.length > 0) ||
-       (p as any).videoUrl?.trim() || (p as any).pdfUrl?.trim() || (p as any).audioUrl?.trim())
+       (p as any).videoUrl?.trim() || (p as any).pdfUrl?.trim() || (p as any).audioUrl?.trim() || (p as any).subtopic?.trim())
     );
     if (validPages.length === 0) {
-      toast.error("Kam se kam ek page ke notes, media ya MCQ add karein.");
+      toast.error("Kam se kam ek subtopic/page ke notes, media ya MCQ add karein.");
       return;
     }
 
     setIsSaving(true);
-    const titleTrimmed = lessonTitle.trim();
+    const titleTrimmed = effectiveLessonTitle;
     const classLabel = CLASS_OPTIONS.find(t => t.id === selectedClass)?.label || (/^(Nursery|LKG|UKG)/i.test(selectedClass) ? selectedClass : `Class ${selectedClass}`);
     const subjLabel = subjectOptions.find(o => o.id === selectedSubject)?.name || selectedSubject;
+    const derivedSubtopics = validPages
+      .map((p: any, idx: number) => p.subtopic || p.topicName || p.title || `Subtopic ${idx + 1}`)
+      .filter(Boolean);
 
     try {
       const entryId = editingId || (isSchoolMode ? `sch_${schoolId}_${Date.now()}` : Date.now().toString());
@@ -416,15 +1114,21 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
       const newEntry: LucentNoteEntry = {
         id: entryId,
         subject: selectedSubject,
+        subjectName: subjLabel,
         bookName: bookName.trim() || undefined,
         classLevel: selectedClass,
         // Board is ONLY saved if Super Admin set it; School entries have no board lock
         board: isSuperAdmin ? (board || undefined) : undefined,
+        lessonId: activeMasterLesson?.id || undefined,
         lessonTitle: titleTrimmed,
+        topicId: activeMasterTopic?.id || undefined,
+        topicTitle: activeMasterTopic?.title || undefined,
+        subtopics: derivedSubtopics,
         pages: validPages,
         schoolId: isSchoolMode ? schoolId : undefined,
         schoolName: isSchoolMode ? (schoolName || "School") : undefined,
         createdRole: isSchoolMode ? "SCHOOL_ADMIN" : "SUPERADMIN",
+        isSchoolCustom: isSchoolMode,
         updatedAt: nowIso,
         createdAt: editingId ? (notesList.find(n => n.id === editingId)?.createdAt || nowIso) : nowIso,
       };
@@ -460,7 +1164,7 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
       const msg = editingId ? `✏️ Updated: ${classLabel} — ${titleTrimmed}` : `✅ Saved: ${classLabel} — ${titleTrimmed}`;
       setSuccessToast(msg);
       setTimeout(() => setSuccessToast(null), 4000);
-      handleResetForm();
+      setEditingId(entryId);
     } catch (err: any) {
       toast.error(`Save error: ${err?.message || "Failed to save"}`);
     } finally {
@@ -511,19 +1215,19 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
   // If in school mode and school does NOT have Elite plan, show upgrade wall
   if (isSchoolMode && !isElite) {
     return (
-      <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-200 animate-in slide-in-from-right max-w-4xl mx-auto">
-        <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-100">
+      <div className="w-full min-w-0 max-w-4xl mx-auto bg-white p-3.5 sm:p-6 rounded-2xl sm:rounded-3xl shadow-sm border border-slate-200 animate-in slide-in-from-right overflow-x-hidden">
+        <div className="flex items-center gap-2.5 sm:gap-3 mb-5 pb-3.5 sm:pb-4 border-b border-slate-100 min-w-0">
           {onBack && (
-            <button onClick={onBack} className="bg-slate-100 p-2 rounded-full hover:bg-slate-200">
+            <button onClick={onBack} className="bg-slate-100 p-2 rounded-full hover:bg-slate-200 shrink-0 cursor-pointer">
               <ArrowLeft size={20} />
             </button>
           )}
-          <div className="flex-1">
-            <h3 className="text-xl font-black text-slate-800 flex items-center gap-2">
-              <Crown className="text-amber-500" size={24} />
-              Class 1-12 Notes Manager
+          <div className="flex-1 min-w-0">
+            <h3 className="text-lg sm:text-xl font-black text-slate-800 flex items-center gap-2 flex-wrap leading-tight">
+              <Crown className="text-amber-500 shrink-0" size={22} />
+              <span>Class 1-12 Notes Manager</span>
             </h3>
-            <p className="text-xs text-slate-500 font-medium">{schoolName || "School"} Curriculum & Content Desk</p>
+            <p className="text-xs text-slate-500 font-medium break-words">{schoolName || "School"} Curriculum & Content Desk</p>
           </div>
         </div>
 
@@ -595,32 +1299,32 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
   }
 
   return (
-    <div className="bg-white p-4 rounded-3xl shadow-sm border border-slate-200 animate-in slide-in-from-right max-w-5xl mx-auto">
+    <div className="w-full min-w-0 max-w-5xl mx-auto bg-white p-3 sm:p-5 rounded-2xl sm:rounded-3xl shadow-sm border border-slate-200 animate-in slide-in-from-right overflow-x-hidden">
       {/* Toast Notification */}
       {successToast && (
-        <div className="fixed top-5 right-5 z-50 bg-emerald-600 text-white px-4 py-3 rounded-2xl shadow-xl font-bold text-sm flex items-center gap-2 animate-in fade-in slide-in-from-top-2">
-          <CheckCircle2 size={18} />
-          <span>{successToast}</span>
+        <div className="fixed top-4 left-3 right-3 sm:left-auto sm:right-5 sm:max-w-md z-50 bg-emerald-600 text-white px-4 py-3 rounded-2xl shadow-xl font-bold text-xs sm:text-sm flex items-center gap-2 animate-in fade-in slide-in-from-top-2">
+          <CheckCircle2 size={18} className="shrink-0" />
+          <span className="min-w-0 break-words">{successToast}</span>
         </div>
       )}
 
       {/* Header */}
-      <div className="flex items-center gap-3 mb-5 pb-4 border-b border-green-100">
+      <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 mb-4 sm:mb-5 pb-3 sm:pb-4 border-b border-green-100 min-w-0 flex-wrap sm:flex-nowrap">
         {onBack && (
-          <button onClick={onBack} className="bg-slate-100 p-2 rounded-full hover:bg-slate-200 cursor-pointer">
+          <button onClick={onBack} className="bg-slate-100 p-2 rounded-full hover:bg-slate-200 cursor-pointer shrink-0">
             <ArrowLeft size={20} />
           </button>
         )}
         <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-xl font-black text-green-800">Class 1-12 Notes Manager</h3>
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <h3 className="text-lg sm:text-xl font-black text-green-800 leading-tight">Class 1-12 Notes Manager</h3>
             {isSchoolMode && (
-              <span className="px-2.5 py-0.5 bg-green-100 text-green-800 border border-green-300 rounded-full text-[10px] font-black uppercase">
+              <span className="inline-flex items-center max-w-full px-2.5 py-0.5 bg-green-100 text-green-800 border border-green-300 rounded-full text-[10px] font-black uppercase truncate">
                 🏫 {schoolName || "School"} Custom Curriculum
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500 font-medium">
+          <p className="text-xs text-slate-500 font-medium mt-0.5 break-words">
             {isSchoolMode
               ? `${schoolName || 'School'} curriculum notes — Class 1 se 12 tak ka custom content add karein`
               : "School curriculum notes — Class 1 se 12 tak ka content add karein"}
@@ -629,7 +1333,7 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
         {editingId && (
           <button
             onClick={handleResetForm}
-            className="flex items-center gap-1 bg-amber-100 text-amber-700 border border-amber-300 px-3 py-1.5 rounded-lg text-xs font-black hover:bg-amber-200 cursor-pointer"
+            className="flex items-center gap-1 bg-amber-100 text-amber-700 border border-amber-300 px-3 py-1.5 rounded-lg text-xs font-black hover:bg-amber-200 cursor-pointer shrink-0"
           >
             ✕ Cancel Edit
           </button>
@@ -638,43 +1342,188 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
 
       {editingId && (
         <div className="bg-amber-50 border border-amber-300 rounded-xl px-3 py-2 text-xs font-bold text-amber-800 flex items-center gap-2 mb-3">
-          <span className="text-base">✏️</span> Edit Mode — changes save karne par purana entry replace ho jayega
+          <span className="text-base shrink-0">✏️</span>
+          <span className="min-w-0 break-words">Edit Mode — changes save karne par purana entry replace ho jayega</span>
         </div>
       )}
 
-      <div className="space-y-4">
+      <div className="space-y-4 min-w-0 w-full">
         {/* Banner */}
-        <div className="bg-green-50 border border-green-200 rounded-xl p-3 text-xs text-green-800">
+        <div className="bg-green-50 border border-green-200 rounded-xl p-3 text-xs text-green-800 leading-relaxed break-words">
           <strong>Class Notes Mode:</strong> Class 1 se 12 tak subject-wise, chapter-wise notes yahan add karein. Students ko direct Samsung Notes style clean reader aur calm voiceover milega.
         </div>
 
-        {/* Class + Subject Row */}
-        <div className="grid grid-cols-2 gap-3">
-          <div>
+        {/* Class + Subject Row + Custom Subject Add */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+          <div className="min-w-0">
             <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">🎓 Class</label>
             <select
               value={selectedClass}
               onChange={(e) => setSelectedClass(e.target.value)}
-              className="w-full p-2 border border-green-300 rounded-lg text-sm outline-none focus:border-green-500 bg-white font-bold"
+              className="w-full min-w-0 max-w-full p-2 border border-green-300 rounded-lg text-sm outline-none focus:border-green-500 bg-white font-bold"
             >
               {CLASS_OPTIONS.map((t) => (
                 <option key={t.id} value={t.id}>{t.label}</option>
               ))}
             </select>
           </div>
-          <div>
-            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">📗 Subject</label>
+          <div className="min-w-0">
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="text-[10px] font-bold text-slate-500 uppercase">📗 Subject</label>
+              <button
+                type="button"
+                onClick={() => setShowAddSubjectBox((v) => !v)}
+                className="text-[10px] font-black text-emerald-700 hover:text-emerald-900 flex items-center gap-0.5 cursor-pointer shrink-0"
+              >
+                <Plus size={11} /> {showAddSubjectBox ? "Band Karein" : "Naya Subject"}
+              </button>
+            </div>
             <select
               value={selectedSubject}
               onChange={(e) => setSelectedSubject(e.target.value)}
-              className="w-full p-2 border border-slate-200 rounded-lg text-sm outline-none focus:border-green-500 bg-white"
+              className="w-full min-w-0 max-w-full p-2 border border-slate-200 rounded-lg text-sm outline-none focus:border-green-500 bg-white"
             >
               {subjectOptions.map((opt) => (
                 <option key={opt.id} value={opt.id}>{opt.name}</option>
               ))}
             </select>
+            {showAddSubjectBox && (
+              <div className="mt-2 flex items-center gap-1.5 min-w-0">
+                <input
+                  type="text"
+                  value={newSubjectName}
+                  onChange={(e) => setNewSubjectName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddCustomSubject();
+                    }
+                  }}
+                  placeholder="e.g. Computer, GK, Moral Science..."
+                  className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-emerald-300 rounded-lg outline-none focus:border-emerald-500 bg-white"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomSubject}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black rounded-lg cursor-pointer shrink-0"
+                >
+                  Add
+                </button>
+              </div>
+            )}
           </div>
         </div>
+
+        {/* Default Class 1-10 NCERT / SCERT Catalog Browser */}
+        {Number(selectedClass) >= 1 && Number(selectedClass) <= 10 && (
+          <div className="border border-indigo-200 rounded-2xl bg-indigo-50/50 overflow-hidden min-w-0 w-full">
+            <button
+              type="button"
+              onClick={() => setShowDefaultCatalog((v) => !v)}
+              className="w-full min-w-0 px-3 sm:px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-indigo-50 transition cursor-pointer"
+            >
+              <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1 overflow-hidden">
+                <BookOpen size={15} className="text-indigo-600 shrink-0 mt-0.5 sm:mt-0" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-black text-indigo-950 leading-snug break-words sm:truncate">
+                    Default Class {selectedClass} NCERT / SCERT Syllabus ({defaultCatalogLessons.length} Lessons)
+                  </p>
+                  <p className="text-[10px] text-indigo-700 leading-snug line-clamp-2 sm:truncate">
+                    Pahle se bhare Lessons, Subtopics aur 8-format MCQs dekhein ya &quot;Customize&quot; karke apne school ka version banayein
+                  </p>
+                </div>
+              </div>
+              {showDefaultCatalog ? (
+                <ChevronUp size={16} className="text-indigo-600 shrink-0" />
+              ) : (
+                <ChevronDown size={16} className="text-indigo-600 shrink-0" />
+              )}
+            </button>
+
+            {showDefaultCatalog && (
+              <div className="px-3 sm:px-3.5 pb-3.5 pt-2 border-t border-indigo-200/70 space-y-2.5 bg-white/80 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap min-w-0">
+                  <div className="flex items-center rounded-lg border border-indigo-200 bg-white p-0.5 text-[11px] font-bold shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setCatalogBoard("cbse")}
+                      className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                        catalogBoard === "cbse" ? "bg-indigo-600 text-white" : "text-slate-600"
+                      }`}
+                    >
+                      CBSE / NCERT
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCatalogBoard("bseb")}
+                      className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                        catalogBoard === "bseb" ? "bg-amber-600 text-white" : "text-slate-600"
+                      }`}
+                    >
+                      BSEB / SCERT
+                    </button>
+                  </div>
+
+                  <select
+                    value={catalogSubjectFilter}
+                    onChange={(e) => setCatalogSubjectFilter(e.target.value)}
+                    className="w-full sm:w-auto min-w-0 max-w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-bold text-slate-700 bg-white outline-none"
+                  >
+                    <option value="ALL">Sab Subjects</option>
+                    {subjectOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>{opt.name}</option>
+                    ))}
+                  </select>
+
+                  <div className="relative flex-1 min-w-0 w-full sm:min-w-[140px]">
+                    <Search size={12} className="absolute left-2.5 top-2.5 text-slate-400" />
+                    <input
+                      type="text"
+                      value={catalogSearch}
+                      onChange={(e) => setCatalogSearch(e.target.value)}
+                      placeholder="Lesson ya Subtopic khojein..."
+                      className="w-full min-w-0 pl-7 pr-2.5 py-1.5 border border-slate-200 rounded-lg text-xs outline-none focus:border-indigo-400 bg-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1 min-w-0">
+                  {defaultCatalogLessons.length === 0 ? (
+                    <p className="text-xs text-slate-400 py-4 text-center">
+                      Is filter ke liye koi default lesson nahi mila.
+                    </p>
+                  ) : (
+                    defaultCatalogLessons.map((stub) => (
+                      <div
+                        key={stub.id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 bg-white hover:border-indigo-300 transition min-w-0"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-black text-slate-800 break-words sm:truncate">
+                            {stub.lessonTitle}
+                          </p>
+                          <p className="text-[10px] text-slate-500 mt-0.5 break-words sm:truncate">
+                            {stub.subject} · {stub.pages?.length || 0} Subtopics: {(stub.subtopics || []).slice(0, 3).join(", ")}
+                            {(stub.subtopics?.length || 0) > 3 ? "…" : ""}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={loadingDefaultLessonId === stub.id}
+                          onClick={() => handleCloneDefaultLesson(stub)}
+                          className="w-full sm:w-auto justify-center px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[10px] font-black flex items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          <Copy size={11} />
+                          {loadingDefaultLessonId === stub.id ? "Loading..." : "Customize / Edit"}
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Board Selector: ONLY shown for Super Admin, completely omitted for School ERP */}
         {isSuperAdmin && (
@@ -714,14 +1563,14 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
         )}
 
         {/* Book Name */}
-        <div>
+        <div className="min-w-0">
           <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">📚 Book Name (Optional)</label>
           <input
             type="text"
             list="class-book-name-list"
             value={bookName}
             onChange={(e) => setBookName(e.target.value)}
-            className="w-full p-2 border border-slate-200 rounded-lg text-sm outline-none focus:border-green-500"
+            className="w-full min-w-0 p-2 border border-slate-200 rounded-lg text-sm outline-none focus:border-green-500"
             placeholder="e.g. NCERT, RD Sharma, Lakhmir Singh, School Syllabus..."
           />
           <datalist id="class-book-name-list">
@@ -735,53 +1584,368 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
           <p className="text-[10px] text-green-700 mt-1">Khaali chhodne par default class reader mein jayega.</p>
         </div>
 
-        {/* Chapter / Lesson Title */}
-        <div>
-          <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">📖 Chapter / Lesson Title *</label>
-          <input
-            type="text"
-            value={lessonTitle}
-            onChange={(e) => setLessonTitle(e.target.value)}
-            className="w-full p-2 border border-slate-200 rounded-lg text-sm outline-none focus:border-green-500 font-medium"
-            placeholder="e.g. Chapter 1: Cell Structure, Chapter 5: Gravitation..."
-          />
-        </div>
+        {/* Connected Lesson & Topic Selectors from Subjects & Lessons (School Mode) */}
+        {isSchoolMode ? (
+          <div className="p-3 sm:p-3.5 rounded-2xl bg-emerald-50/50 border border-emerald-200 space-y-3 min-w-0 w-full">
+            <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-black text-emerald-900 break-words">
+                  🔗 Connected to Subjects &amp; Lessons ({matchingMasterLessons.length} Lessons found)
+                </p>
+                <p className="text-[10px] text-emerald-700 leading-snug break-words mt-0.5">
+                  Class, Subject, Lesson aur Topic chunein — uske sabhi Subtopics alag-alag Page ke roop me neeche khul jayenge!
+                </p>
+              </div>
+              {matchingMasterLessons.length === 0 && (
+                <button
+                  type="button"
+                  disabled={seedingMasterLessons}
+                  onClick={handleQuickSeedMasterLessons}
+                  className="w-full sm:w-auto px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-black cursor-pointer shrink-0 text-center"
+                >
+                  {seedingMasterLessons ? "Importing..." : "📚 Auto-Load NCERT Lessons & Subtopics"}
+                </button>
+              )}
+            </div>
 
-        {/* Pages Section */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <label className="text-[10px] font-bold text-slate-500 uppercase">📄 Pages ({pages.length})</label>
-            <button
-              type="button"
-              onClick={() => setPages(prev => [
-                ...prev,
-                { id: Date.now().toString(), pageNo: String(prev.length + 1), content: "", chunkNotes: "", htmlNotes: "", mcqs: [] }
-              ])}
-              className="text-[10px] font-black text-green-600 bg-green-50 border border-green-200 px-2.5 py-1 rounded-lg hover:bg-green-100 cursor-pointer"
-            >
-              + Page Add Karein
-            </button>
+            {matchingMasterLessons.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-[10px] font-bold text-slate-600 uppercase">
+                      📖 Lesson (NCERT + School Live) *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickAddLessonBox((v) => !v)}
+                      className="text-[10px] font-black text-emerald-700 hover:text-emerald-900 cursor-pointer shrink-0"
+                    >
+                      {showQuickAddLessonBox ? "Band Karein" : "+ Naya Lesson"}
+                    </button>
+                  </div>
+                  <select
+                    value={selectedMasterLessonId}
+                    onChange={(e) => {
+                      const nextLes = matchingMasterLessons.find((l) => l.id === e.target.value) || null;
+                      setSelectedMasterLessonId(e.target.value);
+                      const firstTopic = nextLes?.topics?.[0] || null;
+                      setSelectedMasterTopicId(firstTopic?.id || "");
+                      if (nextLes) applyMasterTopicToPages(nextLes, firstTopic);
+                    }}
+                    className="w-full min-w-0 max-w-full p-2 border border-emerald-300 rounded-lg text-sm font-bold bg-white text-slate-900 outline-none focus:border-emerald-600"
+                  >
+                    {matchingMasterLessons.map((les) => (
+                      <option key={les.id} value={les.id}>
+                        L-{les.lessonNumber}: {les.title} ({les.source === "ncert_default" && les.isVirtualDefault ? "NCERT" : "School"} · {les.topics?.length || 0} Topics)
+                      </option>
+                    ))}
+                  </select>
+                  {showQuickAddLessonBox && (
+                    <div className="mt-2 flex items-center gap-1.5 min-w-0">
+                      <input
+                        type="text"
+                        value={quickMasterLessonText}
+                        onChange={(e) => setQuickMasterLessonText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void handleQuickAddLessonToMaster();
+                          }
+                        }}
+                        placeholder="School ka naya Lesson naam likhein..."
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-emerald-300 rounded-lg bg-white text-slate-900 outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleQuickAddLessonToMaster()}
+                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black rounded-lg cursor-pointer shrink-0"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-[10px] font-bold text-slate-600 uppercase">
+                      🏷️ Topic Chunein *
+                    </label>
+                    {activeMasterLesson && (
+                      <button
+                        type="button"
+                        onClick={() => setShowQuickAddTopicBox((v) => !v)}
+                        className="text-[10px] font-black text-emerald-700 hover:text-emerald-900 cursor-pointer shrink-0"
+                      >
+                        {showQuickAddTopicBox ? "Band Karein" : "+ Naya Topic"}
+                      </button>
+                    )}
+                  </div>
+                  {activeMasterTopics.length > 0 ? (
+                    <select
+                      value={selectedMasterTopicId}
+                      onChange={(e) => {
+                        const nextTop = activeMasterTopics.find((t) => t.id === e.target.value) || null;
+                        setSelectedMasterTopicId(e.target.value);
+                        if (activeMasterLesson) applyMasterTopicToPages(activeMasterLesson, nextTop);
+                      }}
+                      className="w-full min-w-0 max-w-full p-2 border border-emerald-300 rounded-lg text-sm font-bold bg-white text-slate-900 outline-none focus:border-emerald-600"
+                    >
+                      {activeMasterTopics.map((top, tIdx) => (
+                        <option key={top.id} value={top.id}>
+                          {tIdx + 1}. {top.title} ({top.subtopics?.length || 0} Subtopics)
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
+                      Is Lesson me koi Topic nahi hai — upar &quot;+ Naya Topic&quot; se turant add karein.
+                    </div>
+                  )}
+                  {showQuickAddTopicBox && activeMasterLesson && (
+                    <div className="mt-2 flex items-center gap-1.5 min-w-0">
+                      <input
+                        type="text"
+                        value={quickMasterTopicText}
+                        onChange={(e) => setQuickMasterTopicText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void handleQuickAddTopicToMasterLesson();
+                          }
+                        }}
+                        placeholder="Naya Topic naam likhein..."
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-emerald-300 rounded-lg bg-white text-slate-900 outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleQuickAddTopicToMasterLesson()}
+                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black rounded-lg cursor-pointer shrink-0"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="min-w-0 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[10px] font-bold text-slate-500 uppercase leading-snug break-words">
+                    📖 Lesson Title (Naya School Lesson add karein — Classes &amp; Sections me auto-sync hoga)
+                  </label>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={lessonTitle}
+                    onChange={(e) => setLessonTitle(e.target.value)}
+                    className="flex-1 min-w-0 p-2 border border-slate-200 bg-white rounded-lg text-sm outline-none focus:border-green-500 font-medium"
+                    placeholder="e.g. Chapter 1: Reflection of Light"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!lessonTitle.trim()) {
+                        toast.error("Pehle Lesson ka naam likhein");
+                        return;
+                      }
+                      setQuickMasterLessonText(lessonTitle.trim());
+                      void (async () => {
+                        const selOpt = subjectOptions.find((o) => o.id === selectedSubject);
+                        const subjLabel = String(selOpt?.name || selectedSubject).replace(/\(.*?\)/g, "").trim();
+                        const now = new Date().toISOString();
+                        const defaultTopicId = `top_${Date.now()}_1`;
+                        const newLesson: SubjectLessonPlan = {
+                          id: `les_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                          schoolId: schoolId || "default",
+                          classId: matchedSchoolClass?.id || selectedClass,
+                          className: matchedSchoolClass?.name || (/^(Nursery|LKG|UKG)$/i.test(selectedClass) ? selectedClass : `Class ${selectedClass}`),
+                          subjectName: subjLabel || selectedSubject,
+                          lessonNumber: 1,
+                          title: lessonTitle.trim(),
+                          topics: [{ id: defaultTopicId, title: "Core Topics", order: 1, subtopics: [] }],
+                          source: "school_custom",
+                          createdAt: now,
+                          updatedAt: now,
+                        };
+                        const nextAll = [...masterLessons, newLesson];
+                        setMasterLessons(nextAll);
+                        if (schoolId) await saveCurriculumLessons(schoolId, nextAll);
+                        setSelectedMasterLessonId(newLesson.id);
+                        setSelectedMasterTopicId(defaultTopicId);
+                        applyMasterTopicToPages(newLesson, newLesson.topics[0]);
+                        toast.success(`Lesson "${newLesson.title}" Master Syllabus me add ho gaya!`);
+                      })();
+                    }}
+                    className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shrink-0 cursor-pointer"
+                  >
+                    + Sync Lesson
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Quick sync add Subtopic directly into Master Topic */}
+            {activeMasterLesson && activeMasterTopic && (
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1 min-w-0">
+                <input
+                  type="text"
+                  value={quickMasterSubtopicText}
+                  onChange={(e) => setQuickMasterSubtopicText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleQuickAddSubtopicToMasterTopic();
+                    }
+                  }}
+                  placeholder={`"${activeMasterTopic.title}" me naya Subtopic Page jodein...`}
+                  className="flex-1 min-w-0 w-full px-2.5 py-1.5 text-xs border border-emerald-200 rounded-lg bg-white text-slate-800 outline-none focus:border-emerald-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleQuickAddSubtopicToMasterTopic()}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shrink-0 cursor-pointer w-full sm:w-auto text-center"
+                >
+                  + Subtopic Page
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="min-w-0">
+            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">📖 Chapter / Lesson Title *</label>
+            <input
+              type="text"
+              value={lessonTitle}
+              onChange={(e) => setLessonTitle(e.target.value)}
+              className="w-full min-w-0 p-2 border border-slate-200 rounded-lg text-sm outline-none focus:border-green-500 font-medium"
+              placeholder="e.g. Chapter 1: Cell Structure, Chapter 5: Gravitation..."
+            />
+          </div>
+        )}
+
+        {/* Subtopics as Dedicated Pages */}
+        <div className="space-y-2.5 min-w-0 w-full">
+          <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
+            <label className="text-[10px] font-bold text-slate-500 uppercase flex items-center gap-1.5 min-w-0">
+              <Layers size={12} className="text-green-700 shrink-0" />
+              <span className="break-words">
+                Subtopic Pages ({pages.length}) {activeMasterTopic ? `· Topic: ${activeMasterTopic.title}` : ""}
+              </span>
+            </label>
+            {(!isSchoolMode || !activeMasterTopic) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPages(prev => [
+                    ...prev,
+                    {
+                      id: Date.now().toString(),
+                      pageNo: String(prev.length + 1),
+                      subtopic: `Subtopic ${prev.length + 1}`,
+                      topicName: `Subtopic ${prev.length + 1}`,
+                      title: `Subtopic ${prev.length + 1}`,
+                      content: "",
+                      chunkNotes: "",
+                      htmlNotes: "",
+                      mcqs: []
+                    }
+                  ]);
+                  setActiveSubtopicPageIdx(pages.length);
+                }}
+                className="text-[10px] font-black text-green-700 bg-green-50 border border-green-200 px-2.5 py-1 rounded-lg hover:bg-green-100 cursor-pointer flex items-center gap-1 shrink-0"
+              >
+                <Plus size={11} /> + Subtopic / Page Jodein
+              </button>
+            )}
           </div>
 
-          <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
-            {pages.map((pg, pgIdx) => (
-              <div key={pg.id} className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5 relative">
-                {pages.length > 1 && (
+          {/* Dedicated Page Tabs — 1 Page per Subtopic */}
+          {pages.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 w-full max-w-full min-w-0">
+              {pages.map((p, i) => {
+                const isSelected = activeSubtopicPageIdx === i;
+                const hasContent = Boolean(
+                  p.chunkNotes?.trim() ||
+                    p.htmlNotes?.trim() ||
+                    (p.mcqs && p.mcqs.length > 0) ||
+                    (p as any).pdfUrl ||
+                    (p as any).videoUrl ||
+                    (p as any).audioUrl
+                );
+                return (
+                  <button
+                    key={p.id || i}
+                    type="button"
+                    onClick={() => setActiveSubtopicPageIdx(i)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-black whitespace-nowrap shrink-0 cursor-pointer transition border max-w-[240px] truncate ${
+                      isSelected
+                        ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
+                        : hasContent
+                        ? "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                        : "bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200"
+                    }`}
+                  >
+                    Page {i + 1}: {(p as any).subtopic || (p as any).topicName || `Subtopic ${i + 1}`}
+                    {Array.isArray(p.mcqs) && p.mcqs.length > 0 ? ` (${p.mcqs.length} Q)` : ""}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="space-y-3 min-w-0 w-full">
+            {pages.map((pg, pgIdx) => {
+              if (pgIdx !== Math.min(activeSubtopicPageIdx, Math.max(0, pages.length - 1))) {
+                return null;
+              }
+              return (
+              <div
+                key={pg.id}
+                id={`curr-pg-${pg.id || pgIdx}`}
+                className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 sm:p-3 space-y-2.5 relative min-w-0 w-full"
+              >
+                {pages.length > 1 && (!isSchoolMode || !activeMasterTopic) && (
                   <button
                     type="button"
                     onClick={() => {
                       const u = [...pages];
                       u.splice(pgIdx, 1);
                       setPages(u);
+                      setActiveSubtopicPageIdx(Math.max(0, pgIdx - 1));
                     }}
                     className="absolute top-2 right-2 p-1 text-red-400 hover:text-red-600 rounded cursor-pointer"
+                    title="Delete Subtopic / Page"
                   >
                     <Trash2 size={13} />
                   </button>
                 )}
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
+                <div className="grid grid-cols-2 sm:grid-cols-12 gap-2 pr-6 min-w-0">
+                  <div className="col-span-2 sm:col-span-6 min-w-0">
+                    <label className="text-[9px] font-bold text-emerald-700 uppercase block mb-1">
+                      Subtopic Title (Topic Name)
+                    </label>
+                    <input
+                      type="text"
+                      value={(pg as any).subtopic || (pg as any).topicName || (pg as any).title || ""}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const u = [...pages];
+                        u[pgIdx] = {
+                          ...u[pgIdx],
+                          subtopic: val,
+                          topicName: val,
+                          title: val,
+                        };
+                        setPages(u);
+                      }}
+                      className="w-full p-1.5 border border-emerald-200 bg-white rounded text-xs font-bold text-slate-800 outline-none focus:border-green-500"
+                      placeholder={`e.g. Introduction / Key Formula (Subtopic ${pgIdx + 1})`}
+                    />
+                  </div>
+                  <div className="col-span-1 sm:col-span-3 min-w-0">
                     <label className="text-[9px] font-bold text-slate-500 uppercase block mb-1">Page No.</label>
                     <input
                       type="text"
@@ -791,11 +1955,11 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
                         u[pgIdx] = { ...u[pgIdx], pageNo: e.target.value };
                         setPages(u);
                       }}
-                      className="w-full p-1.5 border border-slate-200 rounded text-sm outline-none focus:border-green-500"
+                      className="w-full min-w-0 p-1.5 border border-slate-200 rounded text-sm outline-none focus:border-green-500 bg-white"
                       placeholder="1"
                     />
                   </div>
-                  <div>
+                  <div className="col-span-1 sm:col-span-3 min-w-0">
                     <label className="text-[9px] font-bold text-slate-500 uppercase block mb-1">Date</label>
                     <input
                       type="date"
@@ -805,18 +1969,18 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
                         u[pgIdx] = { ...u[pgIdx], date: e.target.value };
                         setPages(u);
                       }}
-                      className="w-full p-1.5 border border-slate-200 rounded text-xs outline-none focus:border-green-500"
+                      className="w-full min-w-0 p-1.5 border border-slate-200 rounded text-xs outline-none focus:border-green-500 bg-white"
                     />
                   </div>
                 </div>
 
                 {isSchoolMode ? (
                   /* Professional Notebook Editor (Samsung Notes / Gemini Format) - NO RAW HTML */
-                  <div className="bg-emerald-50/60 border border-emerald-200 rounded-xl p-3 space-y-2">
-                    <div className="flex items-center justify-between flex-wrap gap-2">
-                      <label className="text-[10px] font-black text-emerald-800 uppercase flex items-center gap-1.5">
-                        <Sparkles size={13} className="text-emerald-600" />
-                        <span>Professional Notebook Notes (Samsung Notes / Gemini Format)</span>
+                  <div className="bg-emerald-50/60 border border-emerald-200 rounded-xl p-2.5 sm:p-3 space-y-2 min-w-0 w-full overflow-hidden">
+                    <div className="flex items-center justify-between flex-wrap gap-2 min-w-0">
+                      <label className="text-[10px] font-black text-emerald-800 uppercase flex items-center gap-1.5 min-w-0">
+                        <Sparkles size={13} className="text-emerald-600 shrink-0" />
+                        <span className="break-words">Professional Notebook Notes (Samsung Notes / Gemini Format)</span>
                       </label>
                       <div className="flex items-center gap-1">
                         <button
@@ -977,12 +2141,12 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
                 )}
 
                 {/* Media Links */}
-                <div className="bg-rose-50 border border-rose-200 rounded-lg p-2.5 space-y-2">
+                <div className="bg-rose-50 border border-rose-200 rounded-lg p-2.5 space-y-2 min-w-0 w-full">
                   <p className="text-[9px] font-black text-rose-700 uppercase">
                     🎬 Media (Direct App se Upload karein ya Link daalein)
                   </p>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
                       <label className="text-[9px] font-bold text-slate-600 uppercase block">
                         ▶ Video (App Upload ya Link)
                       </label>
@@ -998,8 +2162,8 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
                       />
                     </div>
                   </div>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
                       <label className="text-[9px] font-bold text-slate-600 uppercase block">
                         🎵 Audio (App Upload ya Link)
                       </label>
@@ -1015,8 +2179,8 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
                       />
                     </div>
                   </div>
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2 flex-wrap min-w-0">
                       <label className="text-[9px] font-bold text-slate-600 uppercase block">
                         📄 PDF (App Upload ya Link)
                       </label>
@@ -1037,8 +2201,8 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
                   </p>
                 </div>
 
-                {/* MCQs per page */}
-                <div className="border-t border-slate-200 pt-2">
+                {/* MCQs per subtopic / page */}
+                <div className="border-t border-slate-200 pt-2 min-w-0">
                   <SchoolMcqEditor
                     value={(pg.mcqs || []) as any[]}
                     onChange={(mcqs) => {
@@ -1046,11 +2210,13 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
                       updated[pgIdx] = { ...updated[pgIdx], mcqs };
                       setPages(updated);
                     }}
+                    defaultTopic={(pg as any).subtopic || (pg as any).topicName || lessonTitle || "General"}
                     accent="green"
                   />
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -1067,10 +2233,10 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
         </button>
 
         {/* History of recently added class notes */}
-        <div className="mt-4 pt-4 border-t border-slate-200">
+        <div className="mt-4 pt-4 border-t border-slate-200 min-w-0">
           {/* Filters Row */}
-          <div className="flex gap-2 mb-3 flex-wrap items-end">
-            <div className="flex-1 min-w-[100px]">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 mb-3 items-end min-w-0">
+            <div className="min-w-0 sm:flex-1 sm:min-w-[100px]">
               <label className="text-[9px] font-bold text-slate-500 uppercase block mb-1">Class</label>
               <select
                 value={filterClass}
@@ -1078,7 +2244,7 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
                   setFilterClass(e.target.value);
                   setFilterSubject("ALL");
                 }}
-                className="w-full p-1.5 border border-green-200 rounded-lg text-xs outline-none focus:border-green-500 bg-white font-bold"
+                className="w-full min-w-0 max-w-full p-1.5 border border-green-200 rounded-lg text-xs outline-none focus:border-green-500 bg-white font-bold"
               >
                 <option value="ALL">All Classes</option>
                 {CLASS_OPTIONS.map((c) => (
@@ -1087,12 +2253,12 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
               </select>
             </div>
             {uniqueSubjects.length > 0 && (
-              <div className="flex-1 min-w-[100px]">
+              <div className="min-w-0 sm:flex-1 sm:min-w-[100px]">
                 <label className="text-[9px] font-bold text-slate-500 uppercase block mb-1">Subject</label>
                 <select
                   value={filterSubject}
                   onChange={(e) => setFilterSubject(e.target.value)}
-                  className="w-full p-1.5 border border-green-200 rounded-lg text-xs outline-none focus:border-green-500 bg-white font-bold"
+                  className="w-full min-w-0 max-w-full p-1.5 border border-green-200 rounded-lg text-xs outline-none focus:border-green-500 bg-white font-bold"
                 >
                   <option value="ALL">All Subjects</option>
                   {uniqueSubjects.map((sub: string) => (
@@ -1102,12 +2268,12 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
               </div>
             )}
             {uniqueBooks.length > 0 && (
-              <div className="flex-1 min-w-[100px]">
+              <div className="min-w-0 sm:flex-1 sm:min-w-[100px]">
                 <label className="text-[9px] font-bold text-slate-500 uppercase block mb-1">📚 Book</label>
                 <select
                   value={filterBook}
                   onChange={(e) => setFilterBook(e.target.value)}
-                  className="w-full p-1.5 border border-green-200 rounded-lg text-xs outline-none focus:border-green-500 bg-white"
+                  className="w-full min-w-0 max-w-full p-1.5 border border-green-200 rounded-lg text-xs outline-none focus:border-green-500 bg-white"
                 >
                   <option value="ALL">All Books</option>
                   {uniqueBooks.map((bk: string) => (
@@ -1123,18 +2289,18 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
                   setFilterSubject("ALL");
                   setFilterBook("ALL");
                 }}
-                className="px-2 py-1.5 text-[10px] font-bold text-slate-500 hover:text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg border border-slate-200 shrink-0 cursor-pointer"
+                className="px-2.5 py-1.5 text-[10px] font-bold text-slate-500 hover:text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg border border-slate-200 shrink-0 cursor-pointer w-fit"
               >
                 ✕ Clear
               </button>
             )}
           </div>
 
-          <p className="text-[10px] font-black text-slate-500 uppercase mb-2">
+          <p className="text-[10px] font-black text-slate-500 uppercase mb-2 break-words">
             {isSchoolMode ? `${schoolName || 'School'} Notes History` : "Class Notes History"} ({displayedNotes.length})
           </p>
 
-          <div className="space-y-2 max-h-[350px] overflow-y-auto">
+          <div className="space-y-2 max-h-[350px] overflow-y-auto min-w-0">
             {displayedNotes.length === 0 ? (
               <p className="text-xs text-slate-400 text-center py-6 bg-slate-50 rounded-xl border border-slate-100">
                 Koi notes nahi mili is filter se.
@@ -1143,15 +2309,15 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
               displayedNotes.map((entry: LucentNoteEntry) => (
                 <div
                   key={entry.id}
-                  className={`border rounded-xl p-3 flex items-start justify-between gap-3 ${
+                  className={`border rounded-xl p-2.5 sm:p-3 flex items-start justify-between gap-2 sm:gap-3 min-w-0 ${
                     editingId === entry.id
                       ? "bg-amber-50 border-amber-300"
                       : "bg-green-50 border-green-100"
                   }`}
                 >
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <p className="text-xs font-black text-slate-800 truncate">{entry.lessonTitle}</p>
+                    <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                      <p className="text-xs font-black text-slate-800 break-words sm:truncate">{entry.lessonTitle}</p>
                       {editingId === entry.id && (
                         <span className="text-[9px] font-black bg-amber-400 text-white px-1.5 py-0.5 rounded-full shrink-0">
                           ✏️ Editing
@@ -1159,9 +2325,14 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
                       )}
                     </div>
                     <p className="text-[10px] text-slate-500 mt-0.5">
-                      Class {entry.classLevel} • {entry.subject} {entry.bookName ? `• ${entry.bookName}` : ""} • {entry.pages?.length || 0} page(s)
-                      {entry.schoolName ? ` • 🏫 ${entry.schoolName}` : ""}
+                      Class {entry.classLevel} · {entry.subject} {entry.bookName ? `· ${entry.bookName}` : ""} · {entry.pages?.length || 0} subtopic/page(s)
+                      {entry.schoolName ? ` · 🏫 ${entry.schoolName}` : ""}
                     </p>
+                    {Array.isArray((entry as any).subtopics) && (entry as any).subtopics.length > 0 && (
+                      <p className="text-[10px] text-emerald-700 mt-0.5 truncate">
+                        Subtopics: {(entry as any).subtopics.join(" · ")}
+                      </p>
+                    )}
                     <p className="text-[9px] text-slate-400">
                       {(entry as any).updatedAt
                         ? `Updated: ${new Date((entry as any).updatedAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}`
@@ -1183,15 +2354,22 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
                       onClick={() => {
                         setEditingId(entry.id);
                         setSelectedClass(entry.classLevel || "6");
-                        setSelectedSubject(entry.subject || "science");
+                        setSelectedSubject(entry.subject || "physics");
                         setBoard((entry as any).board || "");
                         setBookName(entry.bookName || "");
                         setLessonTitle(entry.lessonTitle || "");
+                        if ((entry as any).lessonId) {
+                          setSelectedMasterLessonId((entry as any).lessonId);
+                        }
+                        if ((entry as any).topicId) {
+                          setSelectedMasterTopicId((entry as any).topicId);
+                        }
                         setPages(
                           entry.pages && entry.pages.length > 0
                             ? entry.pages
                             : [{ id: Date.now().toString(), pageNo: "1", content: "", chunkNotes: "", htmlNotes: "", mcqs: [] }]
                         );
+                        setActiveSubtopicPageIdx(0);
                         window.scrollTo({ top: 0, behavior: "smooth" });
                       }}
                       className="p-1.5 text-amber-500 hover:text-amber-700 hover:bg-amber-50 rounded-lg cursor-pointer"

@@ -103,7 +103,7 @@ export default defineConfig(async ({ command }) => {
       minifyWhitespace: isBuild,
     },
     optimizeDeps: {
-      entries: ['index.html', 'src/main.tsx', 'src/App.tsx'],
+      entries: ['index.html', 'src/main.tsx', 'src/App.tsx', 'src/components/**/*.{ts,tsx}'],
       holdUntilCrawlEnd: true,
       exclude: [
         '@vladmandic/face-api',
@@ -117,6 +117,7 @@ export default defineConfig(async ({ command }) => {
         'react-dom/client',
         'react/jsx-runtime',
         'react/jsx-dev-runtime',
+        'scheduler',
         'lucide-react',
         'firebase/app',
         'firebase/auth',

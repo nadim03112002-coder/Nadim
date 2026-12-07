@@ -49,11 +49,15 @@ const MONTH_NAMES = [
   { key: "03", name: "March" },
 ];
 
+const EMPTY_CLASSES: SchoolClass[] = [];
+const EMPTY_TEACHERS: SchoolTeacher[] = [];
+const EMPTY_SUBJECTS: SchoolSubject[] = [];
+
 export const ClassroomVideoArchive: React.FC<Props> = ({
   school,
-  classes = [],
-  teachers = [],
-  subjects = [],
+  classes = EMPTY_CLASSES,
+  teachers = EMPTY_TEACHERS,
+  subjects = EMPTY_SUBJECTS,
   activeSession,
   currentUserRole = "ADMIN",
   currentTeacherName = "Teacher",

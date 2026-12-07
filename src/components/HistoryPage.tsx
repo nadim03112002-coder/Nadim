@@ -393,7 +393,7 @@ export const HistoryPage: React.FC<Props> = ({ user, onUpdateUser, settings, ini
       try {
           if (log.type === 'PDF' || log.type === 'NOTES') {
               // Attempt to fetch full notes from DB
-              const chapterData = await getChapterData('nst_chapter_content', log.itemId);
+              const chapterData = (await getChapterData(log.itemId)) || (await getChapterData(`nst_content_${log.itemId}`));
               if (chapterData && chapterData.notesHtml) {
                   await saveOfflineItem({
                       id: `note_${log.itemId}_${Date.now()}`,

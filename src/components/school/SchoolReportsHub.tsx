@@ -62,14 +62,23 @@ export const SchoolReportsHub: React.FC<Props> = ({
     getLocalExams(school.id)
   );
 
+  const feesRef = useRef(fees);
+  feesRef.current = fees;
+  const feesSig = fees && fees.length > 0
+    ? `${fees.length}:${fees[0]?.studentId || ""}_${fees[0]?.month || ""}:${fees[fees.length - 1]?.studentId || ""}_${fees[fees.length - 1]?.month || ""}`
+    : "0";
+
   useEffect(() => {
     let active = true;
     const loadReportsData = async () => {
       if (!school?.id) return;
       setLoadingData(true);
       try {
+        const currentFees = feesRef.current;
         const [loadedFees, loadedExams] = await Promise.all([
-          fees && fees.length > 0 ? Promise.resolve(fees) : getSchoolFeeHistory(school.id).catch(() => getLocalFees(school.id)),
+          currentFees && currentFees.length > 0
+            ? Promise.resolve(currentFees)
+            : getSchoolFeeHistory(school.id).catch(() => getLocalFees(school.id)),
           getExams(school.id).catch(() => getLocalExams(school.id)),
         ]);
 
@@ -101,7 +110,7 @@ export const SchoolReportsHub: React.FC<Props> = ({
     return () => {
       active = false;
     };
-  }, [school?.id, fees]);
+  }, [school?.id, feesSig]);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -329,14 +338,6 @@ export const SchoolReportsHub: React.FC<Props> = ({
             <ChevronLeft className="w-4 h-4" /> School Dashboard
           </button>
           <div className="flex items-center gap-2">
-            <button
-              onClick={handleDownloadPdf}
-              disabled={downloadingPdf}
-              className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg text-xs font-black flex items-center gap-1.5 shadow cursor-pointer"
-            >
-              {downloadingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-              <span>{downloadingPdf ? "Saving PDF..." : "Download PDF"}</span>
-            </button>
             <button
               onClick={handlePrint}
               className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-black flex items-center gap-1.5 shadow cursor-pointer"

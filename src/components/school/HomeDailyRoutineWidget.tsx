@@ -24,7 +24,10 @@ import {
   loadDailyRoutineForDay,
   loadCurriculumLessons,
   loadDailyTeachingLogs,
+  buildMergedLessonsForClassSubject,
   computeLessonPacingStats,
+  classesMatch,
+  subjectsMatch,
   normalizeKeyText,
 } from "../../utils/schoolSyllabusLogEngine";
 import {
@@ -107,20 +110,18 @@ export const HomeDailyRoutineWidget: React.FC<Props> = ({
     return () => window.removeEventListener(SYLLABUS_LOG_EVENT, handler);
   }, [schoolId, selectedDay]);
 
-  const { subjectSummaries } = useMemo(
-    () => computeLessonPacingStats(lessons, logs),
-    [lessons, logs]
-  );
-
-  // Lookup running lesson & % for a given (classId/className, subjectName)
+  // Lookup running lesson & % for a given (classId/className, subjectName) using unified NCERT + School Custom lessons
   const getRunningLessonInfo = (classId: string, className: string, subjectName: string) => {
-    const matched = subjectSummaries.find(
-      (s) =>
-        (s.classId === classId ||
-          normalizeKeyText(s.className) === normalizeKeyText(className)) &&
-        normalizeKeyText(s.subjectName) === normalizeKeyText(subjectName)
-    );
-    return matched || null;
+    const mergedForSlot = buildMergedLessonsForClassSubject({
+      schoolId,
+      classId,
+      className,
+      subjectName,
+      savedLessons: lessons,
+    });
+    if (mergedForSlot.length === 0) return null;
+    const { subjectSummaries } = computeLessonPacingStats(mergedForSlot, logs);
+    return subjectSummaries[0] || null;
   };
 
   // Lookup today's logs for a specific period slot
@@ -128,9 +129,8 @@ export const HomeDailyRoutineWidget: React.FC<Props> = ({
     return logs.filter(
       (l) =>
         l.date === selectedDate &&
-        (l.classId === slot.classId ||
-          normalizeKeyText(l.className) === normalizeKeyText(slot.className)) &&
-        normalizeKeyText(l.subjectName) === normalizeKeyText(slot.subjectName)
+        classesMatch(l.classId, l.className, slot.classId, slot.className) &&
+        subjectsMatch(l.subjectName, slot.subjectName)
     );
   };
 

@@ -2758,15 +2758,6 @@ export const StaffHRMManager: React.FC<Props> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => handleDownloadSlipPdf(activeSlipPerson?.name)}
-                  disabled={!activeSlipPerson || downloadingSlipPdf}
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow cursor-pointer"
-                >
-                  {downloadingSlipPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                  <span>{downloadingSlipPdf ? "Saving..." : "Download PDF"}</span>
-                </button>
-                <button
-                  type="button"
                   onClick={() => handlePrintSlip(activeSlipPerson?.name)}
                   disabled={!activeSlipPerson}
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow cursor-pointer"

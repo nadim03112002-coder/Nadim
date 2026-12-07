@@ -15,10 +15,41 @@ import { sendSchoolPushNotification } from "../../utils/schoolPushClient";
 import { getDemoSchoolDataset } from "./demoDataStore";
 import { loadSchoolSubcollection, syncSchoolSubcollection } from "../../utils/schoolCloudSync";
 import { shouldUseDemoForSchool } from "../../school-firebase";
-import { PeriodTeachingLogModal } from "./PeriodTeachingLogModal";
+import { PeriodTeachingLogModal, type PeriodTeachingLogPrefill } from "./PeriodTeachingLogModal";
 import { StudentDatewiseNotesView } from "./StudentDatewiseNotesView";
+import { DEFAULT_SUBJECTS_BY_CLASS } from "./ClassCurriculumNotesManager";
 import { PenTool } from "lucide-react";
 import { resolveTelegramUrl, handleTelegramImageError } from "../../services/telegramStorageService";
+import {
+  type DailyRoutineSlotItem,
+  type SubjectLessonPlan,
+  type DailyTeachingLog,
+  SYLLABUS_LOG_EVENT,
+  getTodayIsoDate,
+  getDayNameFromIso,
+  loadDailyRoutineForDay,
+  loadCurriculumLessons,
+  loadDailyTeachingLogs,
+  buildMergedLessonsForClassSubject,
+  computeLessonPacingStats,
+  classesMatch,
+  subjectsMatch,
+} from "../../utils/schoolSyllabusLogEngine";
+
+const toSortableTime = (val: unknown): number => {
+  if (!val) return 0;
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string") {
+    const parsed = Date.parse(val);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof val === "object" && val !== null) {
+    const obj = val as { seconds?: number; toMillis?: () => number };
+    if (typeof obj.toMillis === "function") return obj.toMillis();
+    if (typeof obj.seconds === "number") return obj.seconds * 1000;
+  }
+  return 0;
+};
 
 interface Props {
   school: School;
@@ -43,6 +74,9 @@ export const HomeworkManager: React.FC<Props> = ({
   currentTeacherName = "Teacher",
   onBack
 }) => {
+  const safeClasses = useMemo(() => (Array.isArray(classes) ? classes : []), [classes]);
+  const safeSubjects = useMemo(() => (Array.isArray(subjects) ? subjects : []), [subjects]);
+
   // Persistence key
   const storageKey = useMemo(() => `nst_school_homework_${school?.id || "default"}`, [school?.id]);
   const subStorageKey = useMemo(() => `nst_school_hw_submissions_${school?.id || "default"}`, [school?.id]);
@@ -51,7 +85,10 @@ export const HomeworkManager: React.FC<Props> = ({
   const [homeworkList, setHomeworkList] = useState<DailyHomework[]>(() => {
     try {
       const saved = localStorage.getItem(storageKey);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
     } catch (err) {
       console.warn("[HomeworkManager] Failed reading homework cache:", err);
     }
@@ -60,8 +97,8 @@ export const HomeworkManager: React.FC<Props> = ({
         {
           id: "hw-demo-1",
           schoolId: school?.id || "",
-          classId: classes[0]?.id || "cls-1",
-          className: classes[0]?.name || "Class 10",
+          classId: safeClasses[0]?.id || "cls-1",
+          className: safeClasses[0]?.name || "Class 10",
           section: "A",
           subjectName: "Mathematics",
           teacherId: currentTeacherId || "tch-1",
@@ -76,8 +113,8 @@ export const HomeworkManager: React.FC<Props> = ({
         {
           id: "hw-demo-2",
           schoolId: school?.id || "",
-          classId: classes[0]?.id || "cls-1",
-          className: classes[0]?.name || "Class 10",
+          classId: safeClasses[0]?.id || "cls-1",
+          className: safeClasses[0]?.name || "Class 10",
           section: "A",
           subjectName: "Science (Physics)",
           teacherId: currentTeacherId || "tch-2",
@@ -98,7 +135,10 @@ export const HomeworkManager: React.FC<Props> = ({
   const [submissions, setSubmissions] = useState<HomeworkSubmission[]>(() => {
     try {
       const saved = localStorage.getItem(subStorageKey);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
     } catch (err) {
       console.warn("[HomeworkManager] Failed reading submissions cache:", err);
     }
@@ -125,32 +165,77 @@ export const HomeworkManager: React.FC<Props> = ({
   const [confirmDeleteHwId, setConfirmDeleteHwId] = useState<string | null>(null);
   const [hwTab, setHwTab] = useState<"notes_topics" | "classic_hw">("notes_topics");
   const [showTeachingModal, setShowTeachingModal] = useState(false);
-  const [teachingModalMode, setTeachingModalMode] = useState<"lesson_teaching" | "exercise">("lesson_teaching");
+  const [teachingModalPrefill, setTeachingModalPrefill] = useState<PeriodTeachingLogPrefill | null>(null);
+
+  // Today's Routine + Unified Curriculum Ecosystem State (for Routine-First Homework Flow)
+  const todayIso = useMemo(() => getTodayIsoDate(), []);
+  const todayDayName = useMemo(() => getDayNameFromIso(todayIso), [todayIso]);
+  const [todayRoutineSlots, setTodayRoutineSlots] = useState<DailyRoutineSlotItem[]>([]);
+  const [savedLessons, setSavedLessons] = useState<SubjectLessonPlan[]>([]);
+  const [teachingLogs, setTeachingLogs] = useState<DailyTeachingLog[]>([]);
+  const [loadingRoutine, setLoadingRoutine] = useState(false);
+
+  const loadRoutineEcosystem = React.useCallback(async () => {
+    if (!school?.id) return;
+    setLoadingRoutine(true);
+    try {
+      const [slots, ls, lg] = await Promise.all([
+        currentRole === "STUDENT"
+          ? Promise.resolve([])
+          : loadDailyRoutineForDay(
+              school.id,
+              safeClasses,
+              todayDayName,
+              currentRole === "TEACHER"
+                ? { teacherId: currentTeacherId, teacherName: currentTeacherName }
+                : null
+            ),
+        loadCurriculumLessons(school.id),
+        loadDailyTeachingLogs(school.id),
+      ]);
+      setTodayRoutineSlots(Array.isArray(slots) ? slots : []);
+      setSavedLessons(Array.isArray(ls) ? ls : []);
+      setTeachingLogs(Array.isArray(lg) ? lg : []);
+    } catch (err) {
+      console.warn("[HomeworkManager] Routine ecosystem load error:", err);
+    } finally {
+      setLoadingRoutine(false);
+    }
+  }, [school?.id, safeClasses, todayDayName, currentRole, currentTeacherId, currentTeacherName]);
+
+  useEffect(() => {
+    void loadRoutineEcosystem();
+    const handler = () => {
+      void loadRoutineEcosystem();
+    };
+    window.addEventListener(SYLLABUS_LOG_EVENT, handler);
+    return () => window.removeEventListener(SYLLABUS_LOG_EVENT, handler);
+  }, [loadRoutineEcosystem]);
 
   useEffect(() => {
     if (!school?.id) return;
     let active = true;
     loadSchoolSubcollection<DailyHomework>(school.id, "daily_homework", storageKey)
       .then((cloud) => {
-        if (active && cloud.length > 0) setHomeworkList(cloud);
+        if (active && Array.isArray(cloud) && cloud.length > 0) setHomeworkList(cloud);
       })
       .catch((err) => console.warn("[HomeworkManager] Cloud homework load failed:", err));
     loadSchoolSubcollection<HomeworkSubmission>(school.id, "homework_submissions", subStorageKey)
       .then((cloudSubs) => {
-        if (active && cloudSubs.length > 0) setSubmissions(cloudSubs);
+        if (active && Array.isArray(cloudSubs) && cloudSubs.length > 0) setSubmissions(cloudSubs);
       })
       .catch((err) => console.warn("[HomeworkManager] Cloud submissions load failed:", err));
     return () => { active = false; };
   }, [school?.id, storageKey, subStorageKey]);
 
   // Filters
-  const initialClass = currentStudent?.classId || (classes[0]?.id || "ALL");
+  const initialClass = currentStudent?.classId || (safeClasses[0]?.id || "ALL");
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>(initialClass);
   const [selectedSubjectFilter, setSelectedSubjectFilter] = useState<string>("ALL");
   const [showAddForm, setShowAddForm] = useState(false);
 
   // New Homework Form State
-  const [formClassId, setFormClassId] = useState(classes[0]?.id || "");
+  const [formClassId, setFormClassId] = useState(safeClasses[0]?.id || "");
   const [formSubjectName, setFormSubjectName] = useState("");
   const [formTitle, setFormTitle] = useState("");
   const [formDescription, setFormDescription] = useState("");
@@ -160,6 +245,87 @@ export const HomeworkManager: React.FC<Props> = ({
   });
   const [formAttachmentUrl, setFormAttachmentUrl] = useState("");
 
+  useEffect(() => {
+    if (!formClassId && safeClasses[0]?.id) {
+      setFormClassId(safeClasses[0].id);
+    }
+  }, [formClassId, safeClasses]);
+
+  // Unified subjects & merged lessons for the Quick Homework form
+  const formSelectedClass = useMemo(
+    () => safeClasses.find((c) => c.id === formClassId) || safeClasses[0] || null,
+    [safeClasses, formClassId]
+  );
+
+  const formAvailableSubjects = useMemo(() => {
+    const set = new Set<string>();
+    safeSubjects
+      .filter((s) => !formClassId || s.classId === formClassId)
+      .forEach((s) => {
+        if (s?.name) set.add(s.name);
+      });
+    const rawClass = String(formSelectedClass?.name || "").trim();
+    const clsKey = /nursery/i.test(rawClass)
+      ? "Nursery"
+      : /l\.?k\.?g|kg[\s-]?1/i.test(rawClass)
+      ? "LKG"
+      : /u\.?k\.?g|kg[\s-]?2/i.test(rawClass)
+      ? "UKG"
+      : (rawClass.match(/\d+/)?.[0] || "");
+    if (clsKey && DEFAULT_SUBJECTS_BY_CLASS[clsKey]) {
+      DEFAULT_SUBJECTS_BY_CLASS[clsKey].forEach((s) => {
+        if (s?.name) set.add(s.name);
+      });
+    }
+    return Array.from(set);
+  }, [safeSubjects, formClassId, formSelectedClass]);
+
+  const formMergedLessons = useMemo(() => {
+    if (!school?.id || !formSelectedClass || !formSubjectName.trim()) return [];
+    return buildMergedLessonsForClassSubject({
+      schoolId: school.id,
+      classId: formSelectedClass.id,
+      className: formSelectedClass.name,
+      subjectName: formSubjectName.trim(),
+      savedLessons,
+    });
+  }, [school?.id, formSelectedClass, formSubjectName, savedLessons]);
+
+  const openTeachingModal = (
+    mode: "lesson_teaching" | "exercise",
+    slot?: DailyRoutineSlotItem | null
+  ) => {
+    if (slot) {
+      setTeachingModalPrefill({
+        classId: slot.classId,
+        className: slot.className,
+        section: slot.section,
+        subjectName: slot.subjectName,
+        periodNumber: slot.periodNumber,
+        periodLabel: slot.periodLabel,
+        periodTime:
+          slot.startTime && slot.endTime ? `${slot.startTime}–${slot.endTime}` : "",
+        teacherId: slot.teacherId || currentTeacherId,
+        teacherName:
+          currentRole === "TEACHER"
+            ? currentTeacherName || slot.teacherName
+            : slot.teacherName,
+        date: todayIso,
+        initialMode: mode,
+      });
+    } else {
+      setTeachingModalPrefill({
+        classId: safeClasses[0]?.id,
+        className: safeClasses[0]?.name,
+        teacherId: currentTeacherId,
+        teacherName: currentTeacherName,
+        date: todayIso,
+        initialMode: mode,
+      });
+    }
+    setShowTeachingModal(true);
+  };
+
   // Student submission state
   const [submittingHwId, setSubmittingHwId] = useState<string | null>(null);
   const [submissionText, setSubmissionText] = useState("");
@@ -167,30 +333,38 @@ export const HomeworkManager: React.FC<Props> = ({
 
   // Filtered Homework list
   const filteredHomework = useMemo(() => {
-    return homeworkList.filter(item => {
-      if (currentRole === "STUDENT" && currentStudent) {
-        if (currentStudent.classId && item.classId !== currentStudent.classId) return false;
-      } else if (selectedClassFilter !== "ALL" && item.classId !== selectedClassFilter) {
-        return false;
-      }
-      if (selectedSubjectFilter !== "ALL" && item.subjectName !== selectedSubjectFilter) {
-        return false;
-      }
-      return true;
-    }).sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+    const safeList = Array.isArray(homeworkList) ? homeworkList : [];
+    return safeList
+      .filter((item) => {
+        if (!item) return false;
+        if (currentRole === "STUDENT" && currentStudent) {
+          if (currentStudent.classId && item.classId !== currentStudent.classId) return false;
+        } else if (selectedClassFilter !== "ALL" && item.classId !== selectedClassFilter) {
+          return false;
+        }
+        if (selectedSubjectFilter !== "ALL" && item.subjectName !== selectedSubjectFilter) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => toSortableTime(b.createdAt) - toSortableTime(a.createdAt));
   }, [homeworkList, currentRole, currentStudent, selectedClassFilter, selectedSubjectFilter]);
 
   // Add Homework Handler
   const handleCreateHomework = () => {
-    if (!formTitle.trim() || !formClassId) {
-      toast.error("Kripya Class aur Homework Title enter karein.");
+    if (!formTitle.trim()) {
+      toast.error("Kripya Homework Title enter karein.");
       return;
     }
 
-    const cls = classes.find(c => c.id === formClassId) || classes[0];
+    const cls = safeClasses.find((c) => c.id === formClassId) || safeClasses[0] || {
+      id: formClassId || "general",
+      name: "General Class",
+      section: "A",
+    };
     const newHw: DailyHomework = {
       id: `hw-${Date.now()}`,
-      schoolId: school.id,
+      schoolId: school?.id || "",
       classId: cls.id,
       className: cls.name,
       section: cls.section || "A",
@@ -206,7 +380,7 @@ export const HomeworkManager: React.FC<Props> = ({
       createdAt: new Date().toISOString()
     };
 
-    const nextList = [newHw, ...homeworkList];
+    const nextList = [newHw, ...(Array.isArray(homeworkList) ? homeworkList : [])];
     setHomeworkList(nextList);
     void syncSchoolSubcollection(school?.id, "daily_homework", nextList);
     setShowAddForm(false);
@@ -325,21 +499,15 @@ export const HomeworkManager: React.FC<Props> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={() => {
-                  setTeachingModalMode("lesson_teaching");
-                  setShowTeachingModal(true);
-                }}
+                onClick={() => openTeachingModal("lesson_teaching", null)}
                 className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white text-xs font-black flex items-center gap-1.5 shadow-md transition active:scale-95 cursor-pointer"
               >
                 <BookOpen className="w-4 h-4" />
-                <span>+ Teach Topics &amp; Pics</span>
+                <span>+ Extra / Manual Class</span>
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setTeachingModalMode("exercise");
-                  setShowTeachingModal(true);
-                }}
+                onClick={() => openTeachingModal("exercise", null)}
                 className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white text-xs font-black flex items-center gap-1.5 shadow-md transition active:scale-95 cursor-pointer"
               >
                 <PenTool className="w-4 h-4" />
@@ -349,7 +517,7 @@ export const HomeworkManager: React.FC<Props> = ({
                 type="button"
                 onClick={() => {
                   setHwTab("classic_hw");
-                  setShowAddForm(p => !p);
+                  setShowAddForm((p) => !p);
                 }}
                 className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-black flex items-center gap-1.5 transition active:scale-95 cursor-pointer border border-white/20"
               >
@@ -362,12 +530,154 @@ export const HomeworkManager: React.FC<Props> = ({
       </div>
 
       <div className="max-w-5xl mx-auto p-4 sm:p-6 space-y-4">
+        {/* ROUTINE-FIRST TEACHER STRIP: Auto-loads Today's Scheduled Periods with Lesson 1 -> Lesson N Progression */}
+        {(currentRole === "ADMIN" || currentRole === "TEACHER") && (
+          <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs overflow-hidden">
+            <div className="px-4 py-3 bg-slate-50/90 dark:bg-slate-800/90 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <h2 className="text-sm font-black text-slate-900 dark:text-white">
+                    {currentRole === "TEACHER"
+                      ? `Aaj Ka Mera Routine (${todayDayName})`
+                      : `Aaj Ka School Routine (${todayDayName})`}
+                  </h2>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Routine ke period par tap karein — us class &amp; subject ka Lesson 1 (ya running lesson) apne aap khul jayega.
+                </p>
+              </div>
+              <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                {todayRoutineSlots.length} {todayRoutineSlots.length === 1 ? "Period" : "Periods"} Today
+              </span>
+            </div>
+
+            <div className="p-3.5">
+              {loadingRoutine ? (
+                <p className="text-xs text-slate-400 text-center py-4">Aaj ka routine load ho raha hai...</p>
+              ) : todayRoutineSlots.length === 0 ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-dashed border-slate-300 dark:border-slate-700">
+                  <div className="text-xs text-slate-600 dark:text-slate-300">
+                    <p className="font-bold text-slate-800 dark:text-white">
+                      {todayDayName} ke liye koi routine period set nahi mila.
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Timetable me period add karein ya "+ Extra / Manual Class" se seedha class &amp; subject choose karke topics mark karein.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openTeachingModal("lesson_teaching", null)}
+                    className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black shrink-0 cursor-pointer"
+                  >
+                    + Manual Class Log
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {todayRoutineSlots.map((slot) => {
+                    const mergedForSlot = buildMergedLessonsForClassSubject({
+                      schoolId: school?.id || "",
+                      classId: slot.classId,
+                      className: slot.className,
+                      subjectName: slot.subjectName,
+                      savedLessons,
+                    });
+                    const { lessonStats } = computeLessonPacingStats(mergedForSlot, teachingLogs);
+                    const activeStat =
+                      lessonStats.find((s) => s.status === "RUNNING") ||
+                      lessonStats.find((s) => s.status === "NOT_STARTED") ||
+                      lessonStats[lessonStats.length - 1];
+                    const loggedToday = teachingLogs.some(
+                      (l) =>
+                        l.date === todayIso &&
+                        classesMatch(l.classId, l.className, slot.classId, slot.className) &&
+                        subjectsMatch(l.subjectName, slot.subjectName)
+                    );
+                    const lessonLine = activeStat
+                      ? activeStat.status === "COMPLETED"
+                        ? `Completed: L-${activeStat.lesson.lessonNumber} (${activeStat.percentComplete}%)`
+                        : activeStat.status === "RUNNING"
+                        ? `Running: L-${activeStat.lesson.lessonNumber} ${activeStat.lesson.title}`
+                        : `Start: L-${activeStat.lesson.lessonNumber} ${activeStat.lesson.title}`
+                      : "Start: Lesson 1";
+                    const pct = activeStat?.percentComplete || 0;
+
+                    return (
+                      <div
+                        key={slot.id}
+                        className={`rounded-xl border p-3 flex flex-col justify-between gap-2.5 transition ${
+                          slot.isLiveNow
+                            ? "border-emerald-400 dark:border-emerald-600 bg-emerald-50/50 dark:bg-emerald-950/20"
+                            : "border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/50 hover:border-indigo-400"
+                        }`}
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-black text-indigo-700 dark:text-indigo-300 tabular-nums">
+                              Period {slot.periodNumber}
+                              {slot.startTime ? ` · ${slot.startTime}${slot.endTime ? `–${slot.endTime}` : ""}` : ""}
+                            </span>
+                            {loggedToday ? (
+                              <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1">
+                                <CheckCircle2 className="w-3 h-3" />
+                                Done Today
+                              </span>
+                            ) : slot.isLiveNow ? (
+                              <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                                ● Live
+                              </span>
+                            ) : null}
+                          </div>
+
+                          <p className="text-sm font-black text-slate-900 dark:text-white truncate">
+                            {slot.className}
+                            {slot.section ? ` (${slot.section})` : ""} · {slot.subjectName}
+                          </p>
+
+                          <div className="flex items-center justify-between gap-2 text-[11px] bg-white dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700">
+                            <span className="text-slate-700 dark:text-slate-200 font-semibold truncate">
+                              {lessonLine}
+                            </span>
+                            <span className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 shrink-0 tabular-nums">
+                              {pct}%
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openTeachingModal("lesson_teaching", slot)}
+                            className="py-1.5 px-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-black flex items-center justify-center gap-1 cursor-pointer transition"
+                          >
+                            <BookOpen className="w-3 h-3" />
+                            <span>Teach &amp; Mark</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openTeachingModal("exercise", slot)}
+                            className="py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black flex items-center justify-center gap-1 cursor-pointer transition"
+                          >
+                            <PenTool className="w-3 h-3" />
+                            <span>Exercise</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Mode Switcher Tabs: Date-Wise Lesson Notes & Exercise Pics vs Classic Homework */}
-        <div className="flex items-center gap-2 bg-white dark:bg-slate-800 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700 w-fit">
+        <div className="flex items-center gap-2 bg-white dark:bg-slate-800 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700 w-fit max-w-full overflow-x-auto">
           <button
             type="button"
             onClick={() => setHwTab("notes_topics")}
-            className={`px-3.5 py-2 rounded-xl text-xs font-black transition cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-black transition cursor-pointer whitespace-nowrap ${
               hwTab === "notes_topics"
                 ? "bg-indigo-600 text-white shadow-sm"
                 : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
@@ -378,7 +688,7 @@ export const HomeworkManager: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setHwTab("classic_hw")}
-            className={`px-3.5 py-2 rounded-xl text-xs font-black transition cursor-pointer ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-black transition cursor-pointer whitespace-nowrap ${
               hwTab === "classic_hw"
                 ? "bg-purple-600 text-white shadow-sm"
                 : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
@@ -403,20 +713,17 @@ export const HomeworkManager: React.FC<Props> = ({
           isOpen={showTeachingModal}
           onClose={() => setShowTeachingModal(false)}
           schoolId={school?.id || ""}
-          classes={classes}
-          subjects={subjects}
-          prefill={{
-            initialMode: teachingModalMode,
-            teacherId: currentTeacherId,
-            teacherName: currentTeacherName,
-          }}
+          classes={safeClasses}
+          subjects={safeSubjects}
+          prefill={teachingModalPrefill}
           defaultTeacherId={currentTeacherId}
           defaultTeacherName={currentTeacherName}
           onSaved={() => {
+            void loadRoutineEcosystem();
             if (school?.id) {
               loadSchoolSubcollection<DailyHomework>(school.id, "daily_homework", storageKey)
                 .then((cloud) => {
-                  if (cloud.length > 0) setHomeworkList(cloud);
+                  if (Array.isArray(cloud) && cloud.length > 0) setHomeworkList(cloud);
                 })
                 .catch(() => {});
             }
@@ -447,10 +754,10 @@ export const HomeworkManager: React.FC<Props> = ({
                 </label>
                 <select
                   value={formClassId}
-                  onChange={e => setFormClassId(e.target.value)}
+                  onChange={(e) => setFormClassId(e.target.value)}
                   className="w-full px-3 py-2 border rounded-xl dark:border-slate-600 dark:bg-slate-700 text-sm font-bold text-slate-800 dark:text-white"
                 >
-                  {classes.map(c => (
+                  {safeClasses.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name} {c.section ? `(${c.section})` : ""}
                     </option>
@@ -464,11 +771,17 @@ export const HomeworkManager: React.FC<Props> = ({
                 </label>
                 <input
                   type="text"
+                  list="hw-unified-subject-list"
                   value={formSubjectName}
-                  onChange={e => setFormSubjectName(e.target.value)}
+                  onChange={(e) => setFormSubjectName(e.target.value)}
                   placeholder="e.g. Mathematics, Hindi, Science"
                   className="w-full px-3 py-2 border rounded-xl dark:border-slate-600 dark:bg-slate-700 text-sm font-bold text-slate-800 dark:text-white"
                 />
+                <datalist id="hw-unified-subject-list">
+                  {formAvailableSubjects.map((sName) => (
+                    <option key={sName} value={sName} />
+                  ))}
+                </datalist>
               </div>
 
               <div>
@@ -478,11 +791,36 @@ export const HomeworkManager: React.FC<Props> = ({
                 <input
                   type="date"
                   value={formDueDate}
-                  onChange={e => setFormDueDate(e.target.value)}
+                  onChange={(e) => setFormDueDate(e.target.value)}
                   className="w-full px-3 py-2 border rounded-xl dark:border-slate-600 dark:bg-slate-700 text-sm font-bold text-slate-800 dark:text-white"
                 />
               </div>
             </div>
+
+            {formMergedLessons.length > 0 && (
+              <div>
+                <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                  Pick from Unified Syllabus (Optional — NCERT / School Custom)
+                </label>
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    const picked = formMergedLessons.find((l) => l.id === e.target.value);
+                    if (picked) {
+                      setFormTitle(`L-${picked.lessonNumber}: ${picked.title}`);
+                    }
+                  }}
+                  className="w-full px-3 py-2 border rounded-xl dark:border-slate-600 dark:bg-slate-700 text-xs font-bold text-slate-800 dark:text-white"
+                >
+                  <option value="">-- Lesson / Chapter chunein --</option>
+                  {formMergedLessons.map((les) => (
+                    <option key={les.id} value={les.id}>
+                      L-{les.lessonNumber}: {les.title} ({les.source === "school_custom" ? "School Custom" : "NCERT/SCERT"})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div>
               <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
@@ -491,7 +829,7 @@ export const HomeworkManager: React.FC<Props> = ({
               <input
                 type="text"
                 value={formTitle}
-                onChange={e => setFormTitle(e.target.value)}
+                onChange={(e) => setFormTitle(e.target.value)}
                 placeholder="e.g. Chapter 5: Periodic Classification - Questions 1 to 5"
                 className="w-full px-3 py-2.5 border rounded-xl dark:border-slate-600 dark:bg-slate-700 text-sm font-bold text-slate-800 dark:text-white"
               />
@@ -608,10 +946,12 @@ export const HomeworkManager: React.FC<Props> = ({
         ) : (
           <div className="space-y-3.5">
             {filteredHomework.map((hw) => {
-              const mySub = submissions.find(
-                s => s.homeworkId === hw.id && (currentStudent ? s.studentId === currentStudent.id : true)
+              const mySub = (Array.isArray(submissions) ? submissions : []).find(
+                (s) => s.homeworkId === hw.id && (currentStudent ? s.studentId === currentStudent.id : true)
               );
-              const isOverdue = new Date(hw.dueDate) < new Date(new Date().toISOString().split("T")[0]);
+              const dueTime = hw?.dueDate ? Date.parse(String(hw.dueDate)) : NaN;
+              const todayMidnight = Date.parse(new Date().toISOString().split("T")[0]);
+              const isOverdue = !Number.isNaN(dueTime) && dueTime < todayMidnight;
 
               return (
                 <div

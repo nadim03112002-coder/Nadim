@@ -951,15 +951,6 @@ export const DocumentVerificationView: React.FC<Props> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={handleDownloadVerifiedPdf}
-              disabled={downloadingPdf}
-              className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-bold text-xs sm:text-sm px-4 py-2 rounded-xl shadow-lg transition active:scale-95 cursor-pointer"
-            >
-              {downloadingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-              <span>{downloadingPdf ? "Saving..." : "Download PDF"}</span>
-            </button>
-            <button
-              type="button"
               onClick={handlePrintVerified}
               className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm px-4 py-2 rounded-xl shadow-lg transition active:scale-95 cursor-pointer"
             >

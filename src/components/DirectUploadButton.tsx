@@ -159,8 +159,8 @@ export const DirectUploadButton: React.FC<DirectUploadButtonProps> = (props) => 
   const isDirectVideo = !!(currentUrl && /\.(mp4|webm|mov|m4v|mkv)(\?.*)?$/i.test(currentUrl));
 
   return (
-    <div className={`flex flex-col gap-1.5 ${iconOnly ? 'w-auto' : 'w-full'} ${className}`}>
-      <div className="flex items-center gap-1.5 flex-wrap">
+    <div className={`flex flex-col gap-1.5 min-w-0 max-w-full ${iconOnly ? 'w-auto' : 'w-full'} ${className}`}>
+      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
         <input
           ref={fileInputRef}
           type="file"
@@ -231,7 +231,7 @@ export const DirectUploadButton: React.FC<DirectUploadButtonProps> = (props) => 
 
       {/* ── Link Input Field (YouTube / Web URL / Drive Link) ── */}
       {showLinkInput && (
-        <div className="w-full flex items-center gap-1.5 mt-0.5">
+        <div className="w-full min-w-0 flex items-center gap-1.5 mt-0.5">
           <input
             type="text"
             value={currentUrl || ''}
@@ -246,7 +246,7 @@ export const DirectUploadButton: React.FC<DirectUploadButtonProps> = (props) => 
                 ? '🔗 Google Drive PDF ya document link paste karein...'
                 : '🔗 Media URL paste karein...')
             }
-            className="flex-1 text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-medium"
+            className="flex-1 min-w-0 text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-medium"
           />
           {currentUrl && (
             <button
@@ -266,17 +266,17 @@ export const DirectUploadButton: React.FC<DirectUploadButtonProps> = (props) => 
 
       {/* ── Player Detection Indicator (YouTube Player vs Modern In-App Player) ── */}
       {kind === 'video' && currentUrl && (
-        <div className="flex items-center gap-1.5 text-[10px] font-bold mt-0.5">
+        <div className="flex items-center flex-wrap gap-1.5 text-[10px] font-bold mt-0.5 min-w-0">
           {isYouTube ? (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-50 text-red-700 border border-red-200">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-50 text-red-700 border border-red-200 break-words">
               🔴 <b>YouTube Link:</b> Ye video <b>YouTube Video Player</b> me chalegi
             </span>
           ) : isTelegram || isDirectVideo ? (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 break-words">
               ⚡ <b>Telegram / Direct Video:</b> Ye video <b>Modern NSTA Player</b> me chalegi
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 break-words">
               🌐 <b>Web Video Link:</b> In-App Player me chalegi
             </span>
           )}

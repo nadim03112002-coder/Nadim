@@ -208,15 +208,6 @@ export const AdminIdCardModal: React.FC<Props> = ({
               </button>
               <button
                 type="button"
-                onClick={handleDownloadPdf}
-                disabled={downloadingPdf}
-                className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-black text-xs flex items-center gap-1.5 transition active:scale-95 shadow-md cursor-pointer"
-              >
-                {downloadingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                <span>{downloadingPdf ? "Saving..." : "Download PDF"}</span>
-              </button>
-              <button
-                type="button"
                 onClick={handlePrint}
                 className="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs flex items-center gap-1.5 transition active:scale-95 shadow-md shadow-indigo-600/20 cursor-pointer"
               >

@@ -10,6 +10,8 @@ import { renderMathInHtml } from '../utils/mathUtils';
 import { hapticLight, hapticMedium, hapticStrong } from '../utils/haptic';
 import McqQuestionDisplay from './McqQuestionDisplay';
 import { getSkipDurationSeconds, getQuestionTimerDurationSeconds, formatDurationLabel, SkipEntry } from '../utils/officialMcqBank';
+import { rotateScreen } from '../utils/displayPrefs';
+import { tryEarnScore } from '../utils/scoreSystem';
 
 const EMPTY_MCQ_QUESTION: any = {};
 
@@ -45,8 +47,11 @@ export interface UnifiedMcqPracticeProps {
   settings?: any;
 }
 
+const EMPTY_QUESTIONS: any[] = [];
+const EMPTY_NUM_RECORD: Record<number, any> = {};
+
 export const UnifiedMcqPracticeView: React.FC<UnifiedMcqPracticeProps> = ({
-  questions = [],
+  questions = EMPTY_QUESTIONS,
   title,
   subtitle,
   subject,
@@ -55,8 +60,8 @@ export const UnifiedMcqPracticeView: React.FC<UnifiedMcqPracticeProps> = ({
   onTimeUpdate,
   externalPaletteOpen,
   onTogglePalette,
-  initialAnswers = {},
-  initialSubmitted = {},
+  initialAnswers = EMPTY_NUM_RECORD,
+  initialSubmitted = EMPTY_NUM_RECORD,
   onBack,
   onAnswer,
   onSubmit,
@@ -202,6 +207,11 @@ export const UnifiedMcqPracticeView: React.FC<UnifiedMcqPracticeProps> = ({
     }
   }, [initialAnswers]);
 
+  const onTimeUpdateRef = useRef(onTimeUpdate);
+  onTimeUpdateRef.current = onTimeUpdate;
+  const userRef = useRef(user);
+  userRef.current = user;
+
   // Timer: count elapsed seconds
   useEffect(() => {
     if (isFinished) {
@@ -212,20 +222,21 @@ export const UnifiedMcqPracticeView: React.FC<UnifiedMcqPracticeProps> = ({
       timeElapsedRef.current += 1;
       const next = timeElapsedRef.current;
       setTimeElapsed(next);
-      if (onTimeUpdate) {
-        try { onTimeUpdate(next); } catch (_) {}
+      if (onTimeUpdateRef.current) {
+        try { onTimeUpdateRef.current(next); } catch (_) {}
       }
+      const curUser = userRef.current;
       // Active in MCQ Practice: 30 XP per active minute (0 credit) per user mandate
-      if (next > 0 && next % 60 === 0 && user?.id) {
+      if (next > 0 && next % 60 === 0 && curUser?.id) {
         try {
-          tryEarnScore(user.id, 30, user.subscriptionLevel, user.isPremium, 0, 'MCQ_ACTIVE_TIME', undefined, undefined, 'MCQ Practice Active Minute');
+          tryEarnScore(curUser.id, 30, curUser.subscriptionLevel, curUser.isPremium, 0, 'MCQ_ACTIVE_TIME', undefined, undefined, 'MCQ Practice Active Minute');
         } catch (_) {}
       }
     }, 1000);
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [isFinished, onTimeUpdate, user?.id, user?.subscriptionLevel, user?.isPremium]);
+  }, [isFinished, user?.id]);
 
   // Format time mm:ss
   const formatTime = (seconds: number) => {

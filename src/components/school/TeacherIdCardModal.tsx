@@ -210,15 +210,6 @@ export const TeacherIdCardModal: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              onClick={handleDownloadPdf}
-              disabled={downloadingPdf}
-              className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-60 text-white font-black text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition cursor-pointer"
-            >
-              {downloadingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-              <span>{downloadingPdf ? "Saving PDF..." : "Download PDF"}</span>
-            </button>
-            <button
-              type="button"
               onClick={handlePrint}
               className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition cursor-pointer"
             >
@@ -562,15 +553,6 @@ export const TeacherIdCardModal: React.FC<Props> = ({
               className="px-4 py-2.5 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs transition cursor-pointer"
             >
               Close
-            </button>
-            <button
-              type="button"
-              onClick={handleDownloadPdf}
-              disabled={downloadingPdf}
-              className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-black text-xs flex items-center gap-1.5 shadow-md transition active:scale-95 cursor-pointer"
-            >
-              {downloadingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-              <span>{downloadingPdf ? "Generating PDF..." : "Download Official PDF"}</span>
             </button>
             <button
               type="button"

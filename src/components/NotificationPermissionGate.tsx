@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Bell,
   CheckCircle2,
@@ -137,6 +137,9 @@ export const NotificationPermissionGate: React.FC<Props> = ({ userId, onUnlocked
     return () => window.removeEventListener('nst_system_settings_updated', handleSettingsUpdated);
   }, []);
 
+  const onUnlockedRef = useRef(onUnlocked);
+  onUnlockedRef.current = onUnlocked;
+
   useEffect(() => {
     // 1. Detect if Notification API is supported
     if (typeof window === 'undefined' || !('Notification' in window)) {
@@ -149,8 +152,8 @@ export const NotificationPermissionGate: React.FC<Props> = ({ userId, onUnlocked
 
     if (currentPerm === 'granted') {
       subscribeUserToPush(userId).catch(() => {});
-      if (isHeadsUpVerified && onUnlocked) {
-        onUnlocked();
+      if (isHeadsUpVerified && onUnlockedRef.current) {
+        onUnlockedRef.current();
       }
     }
 
@@ -176,7 +179,7 @@ export const NotificationPermissionGate: React.FC<Props> = ({ userId, onUnlocked
       window.removeEventListener('open-popup-settings-guide', handleReopen);
       window.removeEventListener('request-notification-permission', handleReopen);
     };
-  }, [userId, onUnlocked, isHeadsUpVerified]);
+  }, [userId, isHeadsUpVerified]);
 
   // Handle 1-Click Allow Button
   const handleAllowClick = async () => {

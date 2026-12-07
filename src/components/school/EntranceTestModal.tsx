@@ -1239,22 +1239,8 @@ export const EntranceTestModal: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* PDF + Next Action Row */}
+              {/* Next Action Row */}
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <button
-                  type="button"
-                  disabled={downloadingPdf}
-                  onClick={() => handleDownloadResultPdf("full")}
-                  className="px-4 py-2.5 rounded-xl bg-white text-slate-950 hover:bg-slate-100 font-bold text-xs sm:text-sm flex items-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
-                >
-                  {downloadingPdf ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Download className="w-4 h-4" />
-                  )}
-                  <span>Download Question + Answer Key (2-Part PDF)</span>
-                </button>
-
                 {isClassLimitReached ? (
                   <button
                     type="button"

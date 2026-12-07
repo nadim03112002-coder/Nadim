@@ -36,7 +36,8 @@ import {
   loadCachedSchoolTheme,
   persistSchoolThemeCache,
 } from "../../utils/schoolThemeEngine";
-import { COMMON_BOOK_PRESETS } from "../../constants/bookPresets";
+import { COMMON_BOOK_PRESETS, PRESET_BOOK_BUNDLES } from "../../constants/bookPresets";
+import { LanguageToggleButton } from "./LanguageToggleButton";
 const AttendanceManager = lazyWithRetry(() => import("./AttendanceManager").then(m => ({ default: m.AttendanceManager })), "Attendance Manager");
 const MarksManager = lazyWithRetry(() => import("./MarksManager").then(m => ({ default: m.MarksManager })), "Marks Manager");
 const SmartClass = lazyWithRetry(() => import("./SmartClass").then(m => ({ default: m.SmartClass })), "Smart Class");
@@ -75,6 +76,7 @@ const AdmissionFormPrintModal = lazyWithRetry(() => import("./AdmissionFormPrint
 const StudentIdCardModal = lazyWithRetry(() => import("./StudentIdCardModal").then(m => ({ default: m.StudentIdCardModal })), "Student ID Card");
 import { getSavedSchoolLogo } from "./feeReceiptUtils";
 const ClassCurriculumNotesManager = lazyWithRetry(() => import("./ClassCurriculumNotesManager").then(m => ({ default: m.ClassCurriculumNotesManager })), "Curriculum Notes");
+const LessonTopicManagerPanel = lazyWithRetry(() => import("./LessonTopicManagerPanel").then(m => ({ default: m.LessonTopicManagerPanel })), "Lesson Topics");
 import {
   isSchoolEliteCurriculum,
   hasFaceAttendanceAccess,
@@ -1062,6 +1064,10 @@ export const TeacherPanel: React.FC<Props> = ({
   const scopedClassNames = useMemo(
     () => new Set(scopedClasses.map((c) => String(c.name || "").trim().toLowerCase())),
     [scopedClasses]
+  );
+  const fallbackSingleTeacherList = useMemo(
+    () => [{ id: teacherId, name: teacherName, schoolId } as any],
+    [teacherId, teacherName, schoolId]
   );
 
   useEffect(() => {
@@ -2578,7 +2584,7 @@ export const TeacherPanel: React.FC<Props> = ({
           school={school!}
           classes={classes}
           subjects={allSubjects}
-          teachers={[{ id: teacherId, name: teacherName, schoolId } as any]}
+          teachers={fallbackSingleTeacherList}
           activeSession={activeSession}
           isTeacher={true}
           currentTeacherId={teacherId}
@@ -2595,7 +2601,7 @@ export const TeacherPanel: React.FC<Props> = ({
             school={school!}
             classes={classes}
             subjects={allSubjects}
-            teachers={[{ id: teacherId, name: teacherName, schoolId } as any]}
+            teachers={fallbackSingleTeacherList}
             activeSession={activeSession}
             currentUserRole="TEACHER"
             currentTeacherName={teacherName}
@@ -2651,47 +2657,53 @@ export const TeacherPanel: React.FC<Props> = ({
     // 7. Homework Manager
     if (view === "homework") {
       return (
-        <HomeworkManager
-          school={school!}
-          classes={classes}
-          subjects={allSubjects}
-          teachers={[{ id: teacherId, name: teacherName, schoolId } as any]}
-          currentRole="TEACHER"
-          currentTeacherId={teacherId}
-          currentTeacherName={teacherName}
-          onBack={() => setView("dashboard")}
-        />
+        <LazyPanelBoundary title="Daily Homework">
+          <HomeworkManager
+            school={school!}
+            classes={classes}
+            subjects={allSubjects}
+            teachers={fallbackSingleTeacherList}
+            currentRole="TEACHER"
+            currentTeacherId={teacherId}
+            currentTeacherName={teacherName}
+            onBack={() => setView("dashboard")}
+          />
+        </LazyPanelBoundary>
       );
     }
 
     // 8. Library Manager
     if (view === "library") {
       return (
-        <LibraryManager
-          school={school!}
-          students={allStudents}
-          teachers={[{ id: teacherId, name: teacherName, schoolId } as any]}
-          classes={classes}
-          isAdmin={true}
-          currentTeacherId={teacherId}
-          onBack={() => setView("dashboard")}
-        />
+        <LazyPanelBoundary title="Library Manager">
+          <LibraryManager
+            school={school!}
+            students={allStudents}
+            teachers={fallbackSingleTeacherList}
+            classes={classes}
+            isAdmin={true}
+            currentTeacherId={teacherId}
+            onBack={() => setView("dashboard")}
+          />
+        </LazyPanelBoundary>
       );
     }
 
     // 9. Parent Queries Helpdesk
     if (view === "parent_queries") {
       return (
-        <ParentTeacherQueryManager
-          school={school!}
-          students={allStudents}
-          teachers={[{ id: teacherId, name: teacherName, schoolId } as any]}
-          classes={classes}
-          currentUserRole="TEACHER"
-          currentUserName={teacherName}
-          currentUserId={teacherId}
-          onBack={() => setView("dashboard")}
-        />
+        <LazyPanelBoundary title="Parent Queries">
+          <ParentTeacherQueryManager
+            school={school!}
+            students={allStudents}
+            teachers={fallbackSingleTeacherList}
+            classes={classes}
+            currentUserRole="TEACHER"
+            currentUserName={teacherName}
+            currentUserId={teacherId}
+            onBack={() => setView("dashboard")}
+          />
+        </LazyPanelBoundary>
       );
     }
 
@@ -2710,7 +2722,7 @@ export const TeacherPanel: React.FC<Props> = ({
               school={school!}
               classes={classes}
               students={allStudents}
-              teachers={[{ id: teacherId, name: teacherName, schoolId } as any]}
+              teachers={fallbackSingleTeacherList}
               currentUserId={teacherId}
               currentUserName={teacherName}
               currentUserRole="TEACHER"
@@ -3513,6 +3525,25 @@ export const TeacherPanel: React.FC<Props> = ({
                 </button>
               </div>
 
+              <div className="space-y-2 pb-1">
+                <p className="text-[11px] font-bold text-slate-500">1-Click Subject Packs (Separate Phy/Chem/Bio &amp; Hist/Geo/Civics):</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {PRESET_BOOK_BUNDLES.slice(0, 4).map((b, bIdx) => (
+                    <button
+                      key={bIdx}
+                      type="button"
+                      onClick={() =>
+                        setSelectedBooksQueue((prev) => Array.from(new Set([...prev, ...b.books])))
+                      }
+                      className="text-left p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50 hover:border-emerald-400 text-xs cursor-pointer"
+                    >
+                      <p className="font-bold text-slate-800 dark:text-slate-100">{b.label}</p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">{b.desc}</p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="flex flex-wrap gap-1.5">
                 {COMMON_BOOK_PRESETS.map((p) => {
                   const isQueued = selectedBooksQueue.includes(p.name);
@@ -3560,63 +3591,43 @@ export const TeacherPanel: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Subjects List */}
-          <div className="space-y-2.5">
+          {/* Subjects List with Master Lesson -> Topic -> Subtopic Hierarchy */}
+          <div className="space-y-3">
             {subjects.map((sub) => (
-              <div
-                key={sub.id}
-                className="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-200/80 dark:border-slate-700 flex items-center justify-between gap-3"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-300 font-black text-sm flex items-center justify-center shrink-0 border border-purple-200/50">
-                    <Book className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="font-bold text-slate-900 dark:text-white text-base truncate">{sub.name}</p>
-                    <span className="text-xs text-emerald-600 dark:text-emerald-400 font-bold">✓ Enrolled Book</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedSubject(sub);
-                      setView("lessons");
+              <div key={sub.id} className="space-y-1">
+                <Suspense fallback={null}>
+                  <LessonTopicManagerPanel
+                    schoolId={schoolId}
+                    selectedClass={activeClass}
+                    subject={sub}
+                    onDeleteSubject={() => {
+                      if (confirmDeleteSubjectId === sub.id) {
+                        void handleDeleteSubject(sub);
+                      } else {
+                        setConfirmDeleteSubjectId(sub.id);
+                      }
                     }}
-                    className="px-3 py-1.5 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 text-blue-600 dark:text-blue-300 rounded-xl text-xs font-black flex items-center gap-1.5 transition cursor-pointer"
-                  >
-                    <BookOpen className="w-3.5 h-3.5" />
-                    <span>Lessons / Chapters</span>
-                  </button>
-                  {confirmDeleteSubjectId === sub.id ? (
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSubject(sub)}
-                        className="px-2.5 py-1 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black cursor-pointer"
-                      >
-                        Delete
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteSubjectId(null)}
-                        className="px-2 py-1 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
+                  />
+                </Suspense>
+                {confirmDeleteSubjectId === sub.id && (
+                  <div className="flex items-center justify-end gap-2 px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs">
+                    <span className="font-bold text-rose-700 dark:text-rose-200">Delete &quot;{sub.name}&quot;?</span>
                     <button
                       type="button"
-                      onClick={() => setConfirmDeleteSubjectId(sub.id)}
-                      className="p-2 text-slate-400 hover:text-rose-500 rounded-xl transition cursor-pointer"
-                      title="Delete Book"
+                      onClick={() => handleDeleteSubject(sub)}
+                      className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-black cursor-pointer"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      Confirm Delete
                     </button>
-                  )}
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteSubjectId(null)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X, RotateCw, Volume2, Sparkles, Compass, Shield, Zap } from 'lucide-react';
 import { Pedro3DMascot, PedroMascotPose, PedroColorScheme } from './Pedro3DMascot';
@@ -32,15 +32,18 @@ export const Pedro3DViewerModal: React.FC<Pedro3DViewerModalProps> = ({
   const effectiveLevel = PedroEngine.getEffectiveLevel(user);
   const robotName = 'Pedro';
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   // Keyboard escape listener
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   // Sync colorScheme with storage
   const handleColorChange = (scheme: PedroColorScheme) => {

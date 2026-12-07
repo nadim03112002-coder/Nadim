@@ -1933,7 +1933,7 @@ async function startServer() {
   app.get(["/sw.js", "/firebase-messaging-sw.js"], (req, res) => {
     res.setHeader("Content-Type", "application/javascript");
     res.setHeader("Service-Worker-Allowed", "/");
-    res.setHeader("Cache-Control", "public, max-age=0, must-revalidate");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
     const isFcmLegacy = req.path.endsWith("firebase-messaging-sw.js");
     const requestedFile = isFcmLegacy ? "firebase-messaging-sw.js" : "sw.js";
     // In production, always prefer the VitePWA Workbox-compiled dist/sw.js (with full offline precache manifest)

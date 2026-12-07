@@ -68,7 +68,10 @@ export const StudentDatewiseNotesView: React.FC<Props> = ({
     setLoading(true);
     try {
       const all = await loadDailyTeachingLogs(schoolId);
-      setLogs(all);
+      setLogs(Array.isArray(all) ? all : []);
+    } catch (err) {
+      console.warn("[StudentDatewiseNotesView] Failed loading logs:", err);
+      setLogs([]);
     } finally {
       setLoading(false);
     }
@@ -84,8 +87,9 @@ export const StudentDatewiseNotesView: React.FC<Props> = ({
   }, [schoolId]);
 
   const classLogs = useMemo(() => {
-    return logs
+    return (Array.isArray(logs) ? logs : [])
       .filter((l) => {
+        if (!l) return false;
         if (!classId && !className) return true;
         const idMatch = Boolean(classId && l.classId === classId);
         const nameMatch = Boolean(
@@ -96,7 +100,7 @@ export const StudentDatewiseNotesView: React.FC<Props> = ({
         );
         return idMatch || nameMatch;
       })
-      .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
   }, [logs, classId, className]);
 
   const availableSubjects = useMemo(() => {
@@ -337,20 +341,29 @@ export const StudentDatewiseNotesView: React.FC<Props> = ({
                         </p>
                       </div>
 
-                      {/* Taught Topics */}
-                      {lg.selectedTopicTitles && lg.selectedTopicTitles.length > 0 && (
-                        <div className="space-y-1">
+                      {/* Taught Topics & Subtopics */}
+                      {((Array.isArray(lg.selectedTopicTitles) && lg.selectedTopicTitles.length > 0) ||
+                        (Array.isArray(lg.selectedSubtopicTitles) && lg.selectedSubtopicTitles.length > 0)) && (
+                        <div className="space-y-1.5">
                           <p className={`text-[10px] font-black uppercase tracking-wide ${subText}`}>
-                            Topics Taught:
+                            Topics &amp; Subtopics Taught:
                           </p>
                           <div className="flex flex-wrap gap-1.5">
-                            {lg.selectedTopicTitles.map((t, idx) => (
+                            {(Array.isArray(lg.selectedTopicTitles) ? lg.selectedTopicTitles : []).map((t, idx) => (
                               <span
-                                key={idx}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/25 text-[11px] font-bold"
+                                key={`t-${idx}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 text-[11px] font-bold"
                               >
                                 <CheckCircle2 className="w-3 h-3 shrink-0" />
                                 <span>{t}</span>
+                              </span>
+                            ))}
+                            {(Array.isArray(lg.selectedSubtopicTitles) ? lg.selectedSubtopicTitles : []).map((st, idx) => (
+                              <span
+                                key={`st-${idx}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25 text-[10px] font-semibold"
+                              >
+                                <span>• {st}</span>
                               </span>
                             ))}
                           </div>

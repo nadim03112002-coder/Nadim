@@ -98,6 +98,7 @@ const NoticeBoardManager = lazyWithRetry(() => import("./NoticeBoardManager").th
 const AnnualActivityPlanManager = lazyWithRetry(() => import("./AnnualActivityPlanManager").then(m => ({ default: m.AnnualActivityPlanManager })), "Annual Activity Plan");
 const StaffHRMManager = lazyWithRetry(loadStaffHRMManager, "Staff HRM Manager");
 const SchoolReportsHub = lazyWithRetry(loadSchoolReportsHub, "School Reports Hub");
+const EMPTY_REPORTS_FEES: any[] = [];
 const PublicSchoolWebsite = lazyWithRetry(loadPublicSchoolWebsite, "Public School Website");
 const SchoolWebsiteCms = lazyWithRetry(loadSchoolWebsiteCms, "School Website CMS");
 const OnlineAdmissionManager = lazyWithRetry(loadOnlineAdmissionManager, "Online Admission Manager");
@@ -155,8 +156,11 @@ import {
   Youtube, Check, Menu, BarChart3, PieChart, Camera, Share2, Film, CheckCheck, RefreshCw, Upload, ExternalLink, Filter, Send, RotateCw, RotateCcw, Bus, Sliders,
   Sun, Moon, Palette,
   Cake, Gift,
-  Smartphone, Laptop, Monitor, Compass, CalendarClock, CalendarDays, PhoneCall, Radio, Receipt
+  Smartphone, Laptop, Monitor, Compass, CalendarClock, CalendarDays, PhoneCall, Radio, Receipt,
+  Cloud, CloudUpload, CloudOff
 } from "lucide-react";
+import { useOfflineSync } from "../../hooks/useOfflineSync";
+import { OfflineSyncDrawerModal } from "../GlobalOfflineSyncBar";
 const SchoolStore = lazyWithRetry(() => import("./SchoolStore").then(m => ({ default: m.SchoolStore })), "School Store");
 const SchoolPlanView = lazyWithRetry(() => import("./SchoolPlanView").then(m => ({ default: m.SchoolPlanView })), "School Plan");
 const ClassQrCodeModal = lazyWithRetry(() => import("./ClassQrCodeModal").then(m => ({ default: m.ClassQrCodeModal })), "Class QR");
@@ -1521,6 +1525,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   const [feeCallFollowUps, setFeeCallFollowUps] = useState<FeeCallFollowUpRecord[]>([]);
   const [inquiries, setInquiries] = useState<SchoolPublicInquiry[]>([]);
   const [attendanceTick, setAttendanceTick] = useState(0);
+  const offlineSync = useOfflineSync();
+  const [showSyncDrawer, setShowSyncDrawer] = useState(false);
+  useBackHandler(showSyncDrawer, () => setShowSyncDrawer(false), 20);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(() =>
     schoolId ? getPendingFeeFollowUpSyncCount(schoolId) : 0
   );
@@ -2028,11 +2035,12 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     if (!schoolId || syncingPending) return;
     setSyncingPending(true);
     try {
-      const res = await syncPendingFeeCallFollowUps(schoolId);
-      setPendingSyncCount(res.remaining);
-      if (res.synced > 0) {
-        toast.success(`${res.synced} pending offline call updates cloud me sync ho gaye.`);
-      } else if (res.remaining > 0) {
+      const synced = await syncPendingFeeCallFollowUps(schoolId);
+      const remaining = getPendingFeeFollowUpSyncCount(schoolId);
+      setPendingSyncCount(remaining);
+      if (synced > 0) {
+        toast.success(`${synced} pending offline call updates cloud me sync ho gaye.`);
+      } else if (remaining > 0) {
         toast.info("Internet ya cloud connection check karein.");
       } else {
         toast.success("Sabhi call records up-to-date hain.");
@@ -4922,6 +4930,77 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <span className="hidden md:inline">Walkie</span>
               {!hasEliteWalkieAccess(school) && <Lock className="w-3 h-3 shrink-0" />}
             </button>
+
+            {/* Home Page Top-Bar Cloud Sync Button */}
+            {view === "dashboard" && (() => {
+              const cloudPendingTotal =
+                pendingSyncCount + offlineSync.pendingCount + offlineSync.failedCount;
+              const isCloudSyncing = offlineSync.isSyncing || syncingPending;
+              const isCloudOnline = offlineSync.isOnline && isOnline;
+              const hasFailed = offlineSync.failedCount > 0;
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowHeaderSettingsMenu(false);
+                    setShowSyncDrawer(true);
+                    if (isCloudOnline && cloudPendingTotal > 0 && !isCloudSyncing) {
+                      if (hasFailed) offlineSync.retryFailed();
+                      void offlineSync.syncNow(true);
+                      if (pendingSyncCount > 0) void handleSyncPendingFromDigest();
+                    }
+                  }}
+                  className={`relative shrink-0 inline-flex items-center justify-center min-w-[36px] min-h-[36px] p-1.5 rounded-xl border transition cursor-pointer active:scale-95 ${
+                    isCloudSyncing
+                      ? "bg-indigo-600 text-white border-indigo-500"
+                      : !isCloudOnline
+                      ? isWhite
+                        ? "bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-300"
+                        : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/35"
+                      : hasFailed
+                      ? isWhite
+                        ? "bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-300"
+                        : "bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/35"
+                      : cloudPendingTotal > 0
+                      ? isWhite
+                        ? "bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-300"
+                        : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/35"
+                      : isWhite
+                      ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200"
+                      : "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30"
+                  }`}
+                  title={
+                    isCloudSyncing
+                      ? "Cloud sync chal raha hai..."
+                      : !isCloudOnline
+                      ? "Offline Mode — Net aate hi auto sync hoga"
+                      : cloudPendingTotal > 0
+                      ? `${cloudPendingTotal} pending cloud sync — click to sync & view`
+                      : "Cloud Synced — Sabhi data safe hai"
+                  }
+                  aria-label="Cloud Sync Status"
+                >
+                  {isCloudSyncing ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : !isCloudOnline || hasFailed ? (
+                    <CloudOff className="w-4 h-4" />
+                  ) : cloudPendingTotal > 0 ? (
+                    <CloudUpload className="w-4 h-4" />
+                  ) : (
+                    <Cloud className="w-4 h-4" />
+                  )}
+                  {cloudPendingTotal > 0 && (
+                    <span
+                      className={`absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-white text-[9px] font-bold flex items-center justify-center shadow ring-2 ring-white dark:ring-slate-900 tabular-nums ${
+                        hasFailed ? "bg-rose-600" : isCloudSyncing ? "bg-indigo-700" : "bg-amber-600"
+                      }`}
+                    >
+                      {cloudPendingTotal > 9 ? "9+" : cloudPendingTotal}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
 
             {/* Notification Icon Button (1-Tap Direct Class Fee Alert & Broadcast Page) */}
             <button
@@ -9075,6 +9154,15 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           />
         )}
 
+        {/* Offline Data & Cloud Sync Drawer (Opened from Home Top-Bar Cloud Button) */}
+        <OfflineSyncDrawerModal
+          isOpen={showSyncDrawer}
+          onClose={() => setShowSyncDrawer(false)}
+          extraPendingCount={pendingSyncCount}
+          extraSyncing={syncingPending}
+          onSyncExtra={handleSyncPendingFromDigest}
+        />
+
         {/* School Brand & Website Theme Studio Modal */}
         {school && showThemeStudioModal && (
           <SchoolThemeStudioModal
@@ -12499,7 +12587,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           classes={classes}
           students={students}
           teachers={teachers}
-          fees={[]}
+          fees={EMPTY_REPORTS_FEES}
           onBack={() => setView("dashboard")}
         />
       </LazyPanelBoundary>

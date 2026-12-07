@@ -745,37 +745,13 @@ export const SchoolWelcomeModal: React.FC<Props> = ({
     }
   };
 
-  const handleDownloadWelcomePdf = async () => {
-    if (downloadingPdf) return;
+  const handlePrintWelcomeLetter = () => {
     const el = printLetterRef.current;
     if (!el) {
       toast.error("Welcome Letter preview ready nahi hai.");
       return;
     }
-    setDownloadingPdf(true);
-    const toastId = toast.loading("Official Welcome Letter PDF तैयार हो रहा है...");
-    try {
-      const ok = await exportElementToPdf(el, {
-        filename: `Welcome_Letter_${studentName}_${admNo}`,
-        format: "a4",
-        orientation: "portrait",
-        widthPx: 794,
-        pageMode: "fit_single",
-        scale: 2,
-      });
-      if (ok) {
-        toast.success("Official Welcome Letter PDF डाउनलोड हो गया!", { id: toastId });
-      } else {
-        printElementInIframe(el, `Welcome Letter - ${studentName}`, "", "portrait");
-        toast.dismiss(toastId);
-      }
-    } catch (err) {
-      console.warn("Welcome Letter PDF fallback:", err);
-      printElementInIframe(el, `Welcome Letter - ${studentName}`, "", "portrait");
-      toast.dismiss(toastId);
-    } finally {
-      setDownloadingPdf(false);
-    }
+    printElementInIframe(el, `Welcome Letter - ${studentName}`, "", "portrait");
   };
 
   const handleOpenOrVerifyIdCard = () => {
@@ -1146,16 +1122,15 @@ export const SchoolWelcomeModal: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Direct Download & Document Actions Bar */}
+          {/* Print & ID Card Actions Bar */}
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              disabled={downloadingPdf}
-              onClick={handleDownloadWelcomePdf}
-              className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow transition cursor-pointer whitespace-nowrap disabled:opacity-60"
+              onClick={handlePrintWelcomeLetter}
+              className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow transition cursor-pointer whitespace-nowrap"
             >
-              {downloadingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
-              <span>Welcome Letter PDF</span>
+              <Printer className="w-4 h-4" />
+              <span>Welcome Letter Print</span>
             </button>
 
             <button
@@ -1164,7 +1139,7 @@ export const SchoolWelcomeModal: React.FC<Props> = ({
               className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow transition cursor-pointer whitespace-nowrap"
             >
               <IdCard className="w-4 h-4" />
-              <span>ID Card डाउनलोड</span>
+              <span>ID Card देखें / Print</span>
             </button>
           </div>
         </div>

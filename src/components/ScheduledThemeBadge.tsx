@@ -56,12 +56,15 @@ function useCountdown(targetISO: string | null): { label: string; secs: number }
 // ─── Theme Start Toast — fires once when upcoming → active ─────────────────────
 function ThemeStartToast({ theme, onDone }: { theme: ScheduledTheme; onDone: () => void }) {
   const [visible, setVisible] = useState(false);
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
+
   useEffect(() => {
     const t1 = setTimeout(() => setVisible(true), 50);
     const t2 = setTimeout(() => { setVisible(false); }, 3200);
-    const t3 = setTimeout(onDone, 3700);
+    const t3 = setTimeout(() => onDoneRef.current(), 3700);
     return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); };
-  }, [onDone]);
+  }, []);
 
   return (
     <div

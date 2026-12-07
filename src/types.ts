@@ -394,7 +394,20 @@ export interface DiamondSubscriptionPlan {
   [key: string]: any;
 }
 
-export type MCQQuestionType = 'single_choice' | 'multiple_choice' | 'match_column' | 'assertion_reason' | string;
+export type MCQQuestionType =
+  | 'DIRECT_MCQ'
+  | 'MULTI_STATEMENT'
+  | 'ASSERTION_REASON'
+  | 'MATCH_COLUMN'
+  | 'CHRONOLOGICAL'
+  | 'DATA_SUFFICIENCY'
+  | 'CASE_STUDY'
+  | 'NEGATIVE_NOT'
+  | 'single_choice'
+  | 'multiple_choice'
+  | 'match_column'
+  | 'assertion_reason'
+  | string;
 
 export interface MatchColumnRow {
   leftKey?: string;
@@ -405,6 +418,8 @@ export interface MatchColumnRow {
 }
 
 export interface MatchColumnData {
+  list1Title?: string;
+  list2Title?: string;
   rows?: MatchColumnRow[];
   correctPairs?: Record<string, string>;
   [key: string]: any;

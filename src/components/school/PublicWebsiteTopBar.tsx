@@ -62,10 +62,13 @@ const NAV_ITEMS: {
   { id: "contact", label: "Contact" },
 ];
 
+const EMPTY_SCHOOLS: School[] = [];
+const EMPTY_SESSIONS: SchoolSession[] = [];
+
 export const PublicWebsiteTopBar: React.FC<Props> = ({
   school,
-  schools = [],
-  sessions = [],
+  schools = EMPTY_SCHOOLS,
+  sessions = EMPTY_SESSIONS,
   activeSection,
   isAuthenticated = false,
   portalButtonLabel = "Switch to Student Portal",

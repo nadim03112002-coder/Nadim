@@ -927,8 +927,104 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
 
   return (
     <div className="space-y-5">
-      {/* Header Bar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 space-y-3">
+      {showCustomBulkModal ? (
+        <BulkQuestionUploadModal
+          isOpen={showCustomBulkModal}
+          variant="page"
+          backLabel="Custom & Bulk"
+          onClose={() => setShowCustomBulkModal(false)}
+          schoolId={schoolId}
+          defaultClass={qClass}
+          defaultExamCategory={qExamCategory}
+          allowAddToPaper={true}
+          defaultSessionOnly={true}
+          onQuestionsSaved={(saved, _, wasSaved, importedMeta) => {
+            if (wasSaved === false) {
+              if (saved.length === 0) return;
+              const firstCls = importedMeta?.classLevel ?? saved[0].classLevel;
+              const sameClassQs = saved.filter((q) => Number(q.classLevel) === firstCls);
+              const catMeta = EXAM_CATEGORY_OPTIONS.find(
+                (o) => o.value === (importedMeta?.examCategory || saved[0].examCategory || qExamCategory)
+              );
+              const marksMap: Record<string, number> = {};
+              sameClassQs.forEach((q) => {
+                if (q.marks) marksMap[q.id] = q.marks;
+              });
+              const resolvedTitle =
+                importedMeta?.examTitle || catMeta?.title || "School Examination";
+              const resolvedDuration = importedMeta?.durationMinutes || (firstCls <= 3 ? 60 : 90);
+
+              setBuilderPreset({
+                key: Date.now(),
+                classLevel: firstCls,
+                paperTitle: resolvedTitle,
+                durationMinutes: resolvedDuration,
+                questionIds: sameClassQs.map((q) => q.id),
+                marksById: marksMap,
+                extraQuestions: sameClassQs.map((q) => ({ ...q, isTempSessionOnly: true })),
+                importedMeta,
+              });
+              setActiveTab("builder");
+
+              if (importedMeta?.autoPrintMode && sameClassQs.length > 0) {
+                try {
+                  const nextObj = sameClassQs.filter((q) => q.questionKind !== "SUBJECTIVE");
+                  const nextSubj = sameClassQs.filter((q) => q.questionKind === "SUBJECTIVE");
+                  const buildInput = {
+                    school,
+                    classLevel: firstCls,
+                    paperTitle: resolvedTitle,
+                    examName: resolvedTitle,
+                    sessionLabel: importedMeta.sessionLabel || "2026-27",
+                    subjectLabel: importedMeta.subjectLabel,
+                    fullMarksOverride: importedMeta.maximumMarks,
+                    generalInstructions: importedMeta.generalInstructions,
+                    cbseRulesMode: importedMeta.cbseRulesMode || "auto",
+                    customBoardRulesHi: importedMeta.customBoardRulesHi,
+                    customBoardRulesEn: importedMeta.customBoardRulesEn,
+                    printOrientation: importedMeta.printOrientation || "portrait",
+                    durationMinutes: resolvedDuration,
+                    objectiveQuestions: nextObj,
+                    subjectiveQuestions: nextSubj,
+                    fontSizePx: firstCls <= 0 ? 10.0 : 9.5,
+                    twoColObjective: false,
+                    twoColSubjective: false,
+                    showWritingLines: firstCls <= 0,
+                    mode: importedMeta.autoPrintMode,
+                  } as const;
+                  const bundle = buildCustomPaperHtmlBundle(buildInput);
+                  setPrintPreviewData({
+                    title: `${resolvedTitle} · ${formatEntranceClassLabel(firstCls)}`,
+                    pagesHtml: bundle.pagesHtml,
+                    fullCss: bundle.fullCss,
+                    docTitle: bundle.docTitle,
+                    orientation: bundle.orientation,
+                    mode: importedMeta.autoPrintMode,
+                    isMixed: true,
+                    customDownloadFn: () => downloadCustomEntrancePaperPdf(buildInput),
+                  });
+                  mountAndPrintA4Sync(
+                    bundle.pagesHtml,
+                    bundle.fullCss,
+                    bundle.docTitle,
+                    bundle.orientation
+                  );
+                } catch (err: any) {
+                  toast.error("A4 Print में त्रुटि: " + (err?.message || "पुनः प्रयास करें"));
+                }
+              }
+              return;
+            }
+            setCustomQuestions((prev) => {
+              const seen = new Set(saved.map((q) => q.id));
+              return [...saved, ...prev.filter((q) => !seen.has(q.id))];
+            });
+          }}
+        />
+      ) : (
+        <>
+          {/* Header Bar */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 space-y-3">
         <div className="flex items-start justify-between gap-2.5">
           <div className="flex items-start gap-2.5 min-w-0 flex-1">
             {onBack && (
@@ -2568,97 +2664,8 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
         </div>
       )}
 
-      <BulkQuestionUploadModal
-        isOpen={showCustomBulkModal}
-        onClose={() => setShowCustomBulkModal(false)}
-        schoolId={schoolId}
-        defaultClass={qClass}
-        defaultExamCategory={qExamCategory}
-        allowAddToPaper={true}
-        defaultSessionOnly={true}
-        onQuestionsSaved={(saved, _, wasSaved, importedMeta) => {
-          if (wasSaved === false) {
-            if (saved.length === 0) return;
-            const firstCls = importedMeta?.classLevel ?? saved[0].classLevel;
-            const sameClassQs = saved.filter((q) => Number(q.classLevel) === firstCls);
-            const catMeta = EXAM_CATEGORY_OPTIONS.find(
-              (o) => o.value === (importedMeta?.examCategory || saved[0].examCategory || qExamCategory)
-            );
-            const marksMap: Record<string, number> = {};
-            sameClassQs.forEach((q) => {
-              if (q.marks) marksMap[q.id] = q.marks;
-            });
-            const resolvedTitle =
-              importedMeta?.examTitle || catMeta?.title || "School Examination";
-            const resolvedDuration = importedMeta?.durationMinutes || (firstCls <= 3 ? 60 : 90);
-
-            setBuilderPreset({
-              key: Date.now(),
-              classLevel: firstCls,
-              paperTitle: resolvedTitle,
-              durationMinutes: resolvedDuration,
-              questionIds: sameClassQs.map((q) => q.id),
-              marksById: marksMap,
-              extraQuestions: sameClassQs.map((q) => ({ ...q, isTempSessionOnly: true })),
-              importedMeta,
-            });
-            setActiveTab("builder");
-
-            if (importedMeta?.autoPrintMode && sameClassQs.length > 0) {
-              try {
-                const nextObj = sameClassQs.filter((q) => q.questionKind !== "SUBJECTIVE");
-                const nextSubj = sameClassQs.filter((q) => q.questionKind === "SUBJECTIVE");
-                const buildInput = {
-                  school,
-                  classLevel: firstCls,
-                  paperTitle: resolvedTitle,
-                  examName: resolvedTitle,
-                  sessionLabel: importedMeta.sessionLabel || "2026-27",
-                  subjectLabel: importedMeta.subjectLabel,
-                  fullMarksOverride: importedMeta.maximumMarks,
-                  generalInstructions: importedMeta.generalInstructions,
-                  cbseRulesMode: importedMeta.cbseRulesMode || "auto",
-                  customBoardRulesHi: importedMeta.customBoardRulesHi,
-                  customBoardRulesEn: importedMeta.customBoardRulesEn,
-                  printOrientation: importedMeta.printOrientation || "portrait",
-                  durationMinutes: resolvedDuration,
-                  objectiveQuestions: nextObj,
-                  subjectiveQuestions: nextSubj,
-                  fontSizePx: firstCls <= 0 ? 10.0 : 9.5,
-                  twoColObjective: false,
-                  twoColSubjective: false,
-                  showWritingLines: firstCls <= 0,
-                  mode: importedMeta.autoPrintMode,
-                } as const;
-                const bundle = buildCustomPaperHtmlBundle(buildInput);
-                setPrintPreviewData({
-                  title: `${resolvedTitle} · ${formatEntranceClassLabel(firstCls)}`,
-                  pagesHtml: bundle.pagesHtml,
-                  fullCss: bundle.fullCss,
-                  docTitle: bundle.docTitle,
-                  orientation: bundle.orientation,
-                  mode: importedMeta.autoPrintMode,
-                  isMixed: true,
-                  customDownloadFn: () => downloadCustomEntrancePaperPdf(buildInput),
-                });
-                mountAndPrintA4Sync(
-                  bundle.pagesHtml,
-                  bundle.fullCss,
-                  bundle.docTitle,
-                  bundle.orientation
-                );
-              } catch (err: any) {
-                toast.error("A4 Print में त्रुटि: " + (err?.message || "पुनः प्रयास करें"));
-              }
-            }
-            return;
-          }
-          setCustomQuestions((prev) => {
-            const seen = new Set(saved.map((q) => q.id));
-            return [...saved, ...prev.filter((q) => !seen.has(q.id))];
-          });
-        }}
-      />
+        </>
+      )}
 
       <A4PrintPreviewOverlay
         isOpen={Boolean(printPreviewData)}
@@ -2668,34 +2675,6 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
         docTitle={printPreviewData?.docTitle || "Question_Paper_A4"}
         orientation={printPreviewData?.orientation || "portrait"}
         onClose={() => setPrintPreviewData(null)}
-        onDownloadPdfFallback={
-          printPreviewData
-            ? () =>
-                printPreviewData.customDownloadFn
-                  ? printPreviewData.customDownloadFn()
-                  : printPreviewData.isMixed
-                  ? downloadCustomEntrancePaperPdf({
-                      school,
-                      classLevel: paperClass,
-                      paperTitle: `Offline Entrance Assessment (${mixedOfflinePaper.setId})`,
-                      examName: `Admission Entrance Assessment · ${mixedOfflinePaper.setId}`,
-                      sessionLabel: "2026-27",
-                      durationMinutes: mixedOfflinePaper.durationMinutes,
-                      objectiveQuestions: mixedOfflinePaper.objectiveQuestions,
-                      subjectiveQuestions: mixedOfflinePaper.subjectiveQuestions,
-                      fontSizePx: mixedFontSizePx,
-                      twoColObjective: false,
-                      twoColSubjective: false,
-                      showWritingLines: mixedShowLines,
-                      mode: printPreviewData.mode,
-                    })
-                  : downloadEntrancePaperPdf({
-                      school,
-                      paper: previewPaper,
-                      mode: printPreviewData.mode,
-                    })
-            : undefined
-        }
       />
     </div>
   );

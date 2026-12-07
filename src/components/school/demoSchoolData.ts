@@ -15,6 +15,8 @@ import {
   saveSchoolHoliday,
   saveAttendance,
   generateId,
+  getSchool,
+  updateSchool,
 } from "../../school-firebase";
 import type {
   ExamEntry,

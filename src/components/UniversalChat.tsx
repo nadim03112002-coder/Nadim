@@ -114,14 +114,20 @@ export const UniversalChat: React.FC<Props> = ({ user, onClose, isAdmin, targetU
         }
     }, [initialMcqDraft]);
 
+    const userRef = useRef(user);
+    userRef.current = user;
+    const onUpdateUserRef = useRef(onUpdateUser);
+    onUpdateUserRef.current = onUpdateUser;
+
     // Active in Community: 30 XP per active minute (0 credit) per user mandate
     useEffect(() => {
         if (!user?.id) return;
         const communityXpTimer = setInterval(() => {
-            const curXp = user?.xp || user?.totalScore || 0;
-            if (onUpdateUser) {
-                onUpdateUser({
-                    ...user,
+            const curUser = userRef.current;
+            const curXp = curUser?.xp || curUser?.totalScore || 0;
+            if (onUpdateUserRef.current && curUser) {
+                onUpdateUserRef.current({
+                    ...curUser,
                     xp: curXp + 30,
                     totalScore: curXp + 30,
                 });
@@ -132,7 +138,7 @@ export const UniversalChat: React.FC<Props> = ({ user, onClose, isAdmin, targetU
         }, 60000);
 
         return () => clearInterval(communityXpTimer);
-    }, [user?.id, user, onUpdateUser]);
+    }, [user?.id]);
     const [showMcqLeaderboard, setShowMcqLeaderboard] = useState(true);
     const [isAdminOnly, setIsAdminOnly] = useState(false);
     const [selectedUserProfile, setSelectedUserProfile] = useState<{name: string; id: string; role: string} | null>(null);

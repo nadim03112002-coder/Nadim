@@ -43,6 +43,8 @@ export interface GroupStudyMcqQuestion {
   explanation?: string;
   subject?: string;
   topic?: string;
+  topicTitle?: string;
+  subtopic?: string;
   chapterTitle?: string;
   // ── Competition Exam Objective Question Types & Diagrams ──
   questionType?: any;

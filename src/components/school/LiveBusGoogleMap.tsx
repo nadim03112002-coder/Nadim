@@ -1033,7 +1033,7 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
 
       {/* Pin-Picker Mode Banner (Admin) */}
       {pinPickLabel && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[450] px-4 py-2 rounded-2xl bg-amber-500 text-slate-950 font-black text-xs shadow-2xl border-2 border-white flex items-center gap-2 whitespace-nowrap max-w-[92%] truncate">
+        <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-[450] px-4 py-2 rounded-2xl bg-amber-500 text-slate-950 font-black text-xs shadow-2xl border-2 border-white flex items-center gap-2 whitespace-nowrap max-w-[92%] truncate">
           <LocateFixed size={15} className="shrink-0 animate-pulse" />
           <span className="truncate">
             मैप पर टैप करें: "{pinPickLabel}" की लोकेशन सेट करने के लिए
@@ -1651,6 +1651,8 @@ interface GoogleViewportProps {
   onFallbackToLeaflet: () => void;
 }
 
+const EMPTY_STOPPED_LABELS: Record<string, string> = {};
+
 const GoogleMapViewportInner: React.FC<GoogleViewportProps> = ({
   busesWithCoords,
   selectedBus,
@@ -1665,7 +1667,7 @@ const GoogleMapViewportInner: React.FC<GoogleViewportProps> = ({
   onPickLocation,
   showOpenInMapsButton,
   connectBusToHome,
-  stoppedLabelByBusId = {},
+  stoppedLabelByBusId = EMPTY_STOPPED_LABELS,
   focusPoint = null,
   onFallbackToLeaflet,
 }) => {
@@ -1674,6 +1676,8 @@ const GoogleMapViewportInner: React.FC<GoogleViewportProps> = ({
   const [followSelected, setFollowSelected] = useState<boolean>(true);
   const [fitTrigger, setFitTrigger] = useState<number>(0);
   const [openInfoBusId, setOpenInfoBusId] = useState<string | null>(null);
+  const onFallbackToLeafletRef = useRef(onFallbackToLeaflet);
+  onFallbackToLeafletRef.current = onFallbackToLeaflet;
 
   useEffect(() => {
     if (
@@ -1683,9 +1687,9 @@ const GoogleMapViewportInner: React.FC<GoogleViewportProps> = ({
       if (apiStatus === APILoadingStatus.AUTH_FAILURE) {
         window.dispatchEvent(new CustomEvent("gmp-quota-exceeded"));
       }
-      onFallbackToLeaflet();
+      onFallbackToLeafletRef.current();
     }
-  }, [apiStatus, onFallbackToLeaflet]);
+  }, [apiStatus]);
 
   const handleSelectMarker = useCallback(
     (busId: string) => {
@@ -1732,7 +1736,11 @@ const GoogleMapViewportInner: React.FC<GoogleViewportProps> = ({
         mapTypeControl={false}
         fullscreenControl={false}
         internalUsageAttributionIds={["gmp_mcp_codeassist_v1_aistudio"]}
-        style={{ width: "100%", height: "100%" }}
+        style={{
+          width: "100%",
+          height: "100%",
+          cursor: pinPickLabel ? "crosshair" : undefined,
+        }}
         onDragstart={() => setFollowSelected(false)}
         onClick={(ev) => {
           if (pinPickLabel && onPickLocation && ev.detail?.latLng) {
@@ -1762,6 +1770,15 @@ const GoogleMapViewportInner: React.FC<GoogleViewportProps> = ({
           focusPoint={focusPoint}
         />
       </GoogleMap>
+
+      {pinPickLabel && (
+        <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-2xl bg-amber-500 text-slate-950 font-black text-xs shadow-2xl border-2 border-white flex items-center gap-2 whitespace-nowrap max-w-[92%] truncate">
+          <LocateFixed size={15} className="shrink-0 animate-pulse" />
+          <span className="truncate">
+            मैप पर टैप करें: "{pinPickLabel}" की लोकेशन सेट करने के लिए
+          </span>
+        </div>
+      )}
 
       {/* Top-Right Controls */}
       <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1.5">

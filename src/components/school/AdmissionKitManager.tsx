@@ -134,10 +134,13 @@ interface KitReceiptSnapshot {
   collectedBy: string;
 }
 
+const EMPTY_STUDENTS: SchoolStudent[] = [];
+const EMPTY_CLASSES: SchoolClass[] = [];
+
 export const AdmissionKitManager: React.FC<Props> = ({
   school,
-  students = [],
-  classes = [],
+  students = EMPTY_STUDENTS,
+  classes = EMPTY_CLASSES,
   sessionId,
   actorName = "Admin",
   isAdmin = true,
@@ -593,6 +596,8 @@ export const AdmissionKitManager: React.FC<Props> = ({
     }
   }, [sortedClasses, rateSelectedClassId]);
 
+  const rateInitSigRef = useRef<string>("");
+
   useEffect(() => {
     const init: Record<string, Record<string, number>> = {};
     ADMISSION_KIT_ITEMS.forEach((kit) => {
@@ -603,6 +608,9 @@ export const AdmissionKitManager: React.FC<Props> = ({
         init[kit.headKey][cls.id] = resolved > 0 ? resolved : kit.defaultFallbackRate;
       });
     });
+    const nextSig = JSON.stringify(init);
+    if (rateInitSigRef.current === nextSig) return;
+    rateInitSigRef.current = nextSig;
     setRateDraft(init);
   }, [sortedClasses, liveSchool]);
 

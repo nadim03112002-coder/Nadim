@@ -2459,7 +2459,7 @@ export const RevisionHubV2: React.FC<Props> = (props) => {
                 }));
                 const emptyPie = pieData.length === 0;
 
-                const PieLabel = ({ cx: pcx, cy: pcy, midAngle, innerRadius, outerRadius, percent, name, value }: any) => {
+                const renderPerfPieLabel = ({ cx: pcx, cy: pcy, midAngle, innerRadius, outerRadius, percent, value }: any) => {
                   if (percent < 0.06) return null;
                   const RADIAN = Math.PI / 180;
                   const radius = innerRadius + (outerRadius - innerRadius) * 0.55;
@@ -2491,7 +2491,7 @@ export const RevisionHubV2: React.FC<Props> = (props) => {
                               paddingAngle={emptyPie ? 0 : 3}
                               cornerRadius={5}
                               labelLine={false}
-                              label={emptyPie ? undefined : PieLabel}
+                              label={emptyPie ? undefined : renderPerfPieLabel}
                               onClick={(entry) => {
                                 if (!emptyPie && entry?.payload?.key) {
                                   setPerfFilter((f: string) => f === entry.payload.key ? 'all' : entry.payload.key);

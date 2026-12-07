@@ -681,14 +681,16 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   // Keep selected class IDs synced whenever deduplicated classes change or school switches
   useEffect(() => {
     if (sortedClasses.length === 0) return;
-    if (!calcClassId || !sortedClasses.some((c) => c.id === calcClassId)) {
-      setCalcClassId(sortedClasses[0].id);
+    const firstId = sortedClasses[0]?.id || "";
+    const firstName = sortedClasses[0]?.name || "";
+    if (firstId && (!calcClassId || !sortedClasses.some((c) => c.id === calcClassId))) {
+      setCalcClassId(firstId);
     }
-    if (!inquiryClass || !sortedClasses.some((c) => c.name === inquiryClass)) {
-      setInquiryClass(sortedClasses[0].name);
+    if (firstName && (!inquiryClass || !sortedClasses.some((c) => c.name === inquiryClass))) {
+      setInquiryClass(firstName);
     }
-    if (!nstaVisitorClass) {
-      setNstaVisitorClass(sortedClasses[0].name);
+    if (firstName && !nstaVisitorClass) {
+      setNstaVisitorClass(firstName);
     }
   }, [sortedClasses, calcClassId, inquiryClass, nstaVisitorClass]);
 
@@ -2730,7 +2732,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                         className="w-3.5 h-3.5 shrink-0"
                         style={{ color: isLightWebsite ? webTheme.primaryColor : webTheme.accentColor }}
                       />
-                      <span className="truncate">100-MCQ Lab</span>
+                      <span className="truncate">6th–10th Quiz</span>
                     </button>
 
                     {hasCustomNativeApkConfigured(school) ? (
@@ -2977,9 +2979,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
           {/* COMPLETE ADMISSION PACKAGE & CLASS-WISE FEE BREAKDOWN SHOWCASE (Always visible with or without discount) */}
             <section
               id="admission-offer-showcase"
-              ref={(el) => {
-                offerSectionRef.current = el;
-              }}
+              ref={offerSectionRef}
               className="max-w-6xl mx-auto px-4 space-y-6 scroll-mt-20"
             >
               {/* Section Editorial Header */}
@@ -4047,7 +4047,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                     </button>
                   </div>
 
-                  {/* Feature 6: Free Class 9 & 10 Lesson-Wise & 100-MCQ Mix Practice */}
+                  {/* Feature 6: Free Class 6 to 10 Lesson-Wise & 100-MCQ Mix Practice */}
                   <div className="bg-gradient-to-br from-indigo-50/90 via-white to-amber-50/70 dark:from-[#0E172E] dark:via-[#0B1324] dark:to-[#111C33] border border-indigo-200 dark:border-indigo-800/80 rounded-2xl p-5 flex flex-col justify-between gap-4">
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between">
@@ -4055,10 +4055,10 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                         <span className="font-mono text-[11px] font-bold text-indigo-500 dark:text-amber-300">06 · FREE</span>
                       </div>
                       <h4 className="text-base font-bold text-slate-950 dark:text-white">
-                        Class 9 &amp; 10 Board 100-MCQ Practice Lab
+                        6th–10th Quiz · CBSE &amp; BSEB Prep
                       </h4>
                       <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                        Physics, Chemistry, Biology, Maths, History, Geography, Polity &amp; Economics ke har lesson se 100 MCQs aur 100-MCQ Mega Mix — instant answer, explanation aur Galat Sawal revision ke saath.
+                        Class 6 se 10 CBSE aur BSEB taiyari janchne ke liye Physics, Chemistry, Biology, Maths, History, Geography, Polity &amp; Economics ke lesson-wise MCQ Pro aur Mega Mix quizzes — instant answer, explanation aur Galat Sawal revision ke saath.
                       </p>
                     </div>
                     <button
@@ -4067,7 +4067,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                       className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer self-start"
                     >
                       <PlayCircle className="w-3.5 h-3.5" />
-                      <span>Start Free 100-MCQ Practice</span>
+                      <span>Start 6th–10th Quiz</span>
                     </button>
                   </div>
                 </div>

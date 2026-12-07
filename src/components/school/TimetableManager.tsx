@@ -6,7 +6,7 @@ import {
   Download, Loader2,
   Save, AlertTriangle, CheckCircle2, ChevronLeft, Sparkles, Filter,
   Building2, ArrowRight, Youtube, Video, Check, Layers, UserCheck,
-  Award, GraduationCap, Settings, X
+  Award, GraduationCap, Settings, X, FileJson, Upload, Copy
 } from "lucide-react";
 import { printElementInIframe } from "./AdmissionFormPrintModal";
 import { exportElementToPdf } from "../../utils/universalPdfExport";
@@ -26,6 +26,12 @@ import {
   shouldUseDemoForSchool
 } from "../../school-firebase";
 import { loadSchoolSettingBlob, saveSchoolSettingBlob } from "../../utils/schoolCloudSync";
+import { SYLLABUS_LOG_EVENT } from "../../utils/schoolSyllabusLogEngine";
+import {
+  parseRoutineJson,
+  buildSampleRoutineJson,
+  buildExportRoutineJson,
+} from "../../utils/routineJsonParser";
 import { YouTubeLectureModal } from "./YouTubeLectureModal";
 import { ClassroomVideoArchive } from "./ClassroomVideoArchive";
 import { getDemoSchoolDataset } from "./demoDataStore";
@@ -82,13 +88,21 @@ export const TimetableManager: React.FC<Props> = ({
 }) => {
   // ── 1. Live Teacher Roster (Guaranteed to load all registered school teachers) ──
   const [liveTeachers, setLiveTeachers] = useState<SchoolTeacher[]>(teachers);
+  const teachersRef = useRef(teachers);
+  teachersRef.current = teachers;
+  const teachersSig = useMemo(
+    () => (teachers || []).map((t) => `${t?.id || ""}:${t?.name || ""}`).join("|"),
+    [teachers]
+  );
 
   useEffect(() => {
-    if (teachers && teachers.length > 1) {
+    const propTeachers = teachersRef.current;
+    if (propTeachers && propTeachers.length > 1) {
       setLiveTeachers((prev) =>
-        prev === teachers || (prev.length === teachers.length && prev.every((t, i) => t === teachers[i]))
+        prev === propTeachers ||
+        (prev.length === propTeachers.length && prev.every((t, i) => t?.id === propTeachers[i]?.id && t?.name === propTeachers[i]?.name))
           ? prev
-          : teachers
+          : propTeachers
       );
       return;
     }
@@ -99,7 +113,7 @@ export const TimetableManager: React.FC<Props> = ({
       }
     });
     return () => unsub();
-  }, [school?.id, teachers]);
+  }, [school?.id, teachersSig]);
 
   // Default selected class
   const initialClassId = studentClassId || (classes[0]?.id || "");
@@ -152,6 +166,12 @@ export const TimetableManager: React.FC<Props> = ({
   }, [periodSlots, periodSlotsKey, school?.id]);
 
   const [showPeriodManagerModal, setShowPeriodManagerModal] = useState(false);
+
+  // JSON Routine Import / Export Modal State
+  const [showJsonImportModal, setShowJsonImportModal] = useState(false);
+  const [jsonInputText, setJsonInputText] = useState("");
+  const [jsonImportMode, setJsonImportMode] = useState<"merge" | "replace">("merge");
+  const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Edit Modal State
   const [editingPeriod, setEditingPeriod] = useState<{
@@ -227,6 +247,7 @@ export const TimetableManager: React.FC<Props> = ({
   useEffect(() => {
     if (!isCloudHydratedRef.current) return;
     saveSchoolSettingBlob(school?.id, "timetable_schedules", storageKey, allTimetables);
+    window.dispatchEvent(new Event(SYLLABUS_LOG_EVENT));
   }, [allTimetables, storageKey, school?.id]);
 
   // Current class resolution
@@ -482,6 +503,228 @@ export const TimetableManager: React.FC<Props> = ({
       [activeScheduleKey]: newClassSchedule,
       ...(selectedSection === "A" ? { [selectedClass.id]: newClassSchedule } : {})
     }));
+  };
+
+  // ── JSON Routine Import / Export Live Preview & Handlers ──
+  const jsonParsePreview = useMemo(() => {
+    if (!showJsonImportModal || !jsonInputText.trim()) return null;
+    return parseRoutineJson({
+      rawJson: jsonInputText,
+      classes,
+      teachers: liveTeachers,
+      periodSlots,
+      selectedClass,
+      selectedSection,
+      selectedDay,
+      existingCustomSections: customSections,
+    });
+  }, [
+    showJsonImportModal,
+    jsonInputText,
+    classes,
+    liveTeachers,
+    periodSlots,
+    selectedClass,
+    selectedSection,
+    selectedDay,
+    customSections,
+  ]);
+
+  const handleLoadSampleJson = () => {
+    const sample = buildSampleRoutineJson({
+      selectedClass,
+      selectedSection,
+      classSubjects,
+      teachers: liveTeachers,
+      periodSlots,
+    });
+    setJsonInputText(sample);
+    toast.success(`Sample JSON (${selectedClass?.name || "Class"} - Sec ${selectedSection || "A"}) load ho gaya!`);
+  };
+
+  const handleCopyJsonText = async () => {
+    const textToCopy =
+      jsonInputText.trim() ||
+      buildSampleRoutineJson({
+        selectedClass,
+        selectedSection,
+        classSubjects,
+        teachers: liveTeachers,
+        periodSlots,
+      });
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      toast.success("Routine JSON clipboard me copy ho gaya!");
+    } catch {
+      toast.error("Copy nahi ho paya — manually select karke copy karein.");
+    }
+  };
+
+  const handleLoadExistingJsonToEditor = (scope: "current" | "all") => {
+    const exported = buildExportRoutineJson({
+      scope,
+      classes,
+      selectedClass,
+      selectedSection,
+      allTimetables,
+      periodSlots,
+    });
+    setJsonInputText(exported);
+    toast.success(
+      scope === "all"
+        ? "Poore school ka current routine editor me load ho gaya."
+        : `${selectedClass?.name || "Class"} - Sec ${selectedSection || "A"} ka routine editor me load ho gaya.`
+    );
+  };
+
+  const handleDownloadRoutineJson = (scope: "current" | "all") => {
+    const exported = buildExportRoutineJson({
+      scope,
+      classes,
+      selectedClass,
+      selectedSection,
+      allTimetables,
+      periodSlots,
+    });
+    const blob = new Blob([exported], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const slug =
+      scope === "all"
+        ? "school-all-routines"
+        : `${(selectedClass?.name || "class").toLowerCase().replace(/[^a-z0-9]+/g, "-")}-sec-${(selectedSection || "A").toLowerCase()}`;
+    a.href = url;
+    a.download = `${slug}-routine.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success("Routine JSON file download ho gayi!");
+  };
+
+  const handleJsonFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === "string" ? reader.result : "";
+      setJsonInputText(content);
+      toast.success(`"${file.name}" load ho gaya — preview check karke Import karein.`);
+    };
+    reader.onerror = () => {
+      toast.error("File read karne me error aayi.");
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  };
+
+  const handleApplyJsonImport = () => {
+    const result = parseRoutineJson({
+      rawJson: jsonInputText,
+      classes,
+      teachers: liveTeachers,
+      periodSlots,
+      selectedClass,
+      selectedSection,
+      selectedDay,
+      existingCustomSections: customSections,
+    });
+
+    if (!result.ok) {
+      toast.error(result.error || "Valid Routine JSON dalein.");
+      return;
+    }
+
+    // 1. Update or auto-extend periodSlots if needed
+    let nextSlots = result.importedPeriodSlots ? [...result.importedPeriodSlots] : [...periodSlots];
+    if (result.maxPeriodNumber > nextSlots.length) {
+      for (let p = nextSlots.length + 1; p <= result.maxPeriodNumber; p++) {
+        // Try to pick startTime/endTime from any imported period matching p
+        let foundStart = "08:30";
+        let foundEnd = "09:15";
+        outer: for (const entry of result.entries) {
+          for (const dayList of Object.values(entry.days)) {
+            const match = dayList.find((item) => item.periodNumber === p);
+            if (match) {
+              foundStart = match.startTime || foundStart;
+              foundEnd = match.endTime || foundEnd;
+              break outer;
+            }
+          }
+        }
+        nextSlots.push({
+          periodNumber: p,
+          label: `Period ${p}`,
+          startTime: foundStart,
+          endTime: foundEnd,
+        });
+      }
+    }
+    if (result.importedPeriodSlots || nextSlots.length !== periodSlots.length) {
+      setPeriodSlots(nextSlots);
+      saveSchoolSettingBlob(school?.id, "timetable_period_slots", periodSlotsKey, nextSlots);
+    }
+
+    // 2. Register any newly introduced sections
+    let sectionsChanged = false;
+    const nextSections: Record<string, string[]> = { ...customSections };
+    result.entries.forEach((entry) => {
+      if (entry.isNewSection) {
+        const cur = nextSections[entry.className] || [];
+        if (!cur.includes(entry.section)) {
+          nextSections[entry.className] = [...cur, entry.section].sort();
+          sectionsChanged = true;
+        }
+      }
+    });
+    if (sectionsChanged) {
+      setCustomSections(nextSections);
+      saveSchoolSettingBlob(school?.id, "timetable_sections", sectionsStorageKey, nextSections);
+    }
+
+    // 3. Merge or replace into allTimetables (with Section A backward-compat mirror)
+    const nextTimetables: Record<string, Record<string, TimetablePeriod[]>> = { ...allTimetables };
+
+    result.entries.forEach((entry) => {
+      const existingClassSched =
+        jsonImportMode === "merge"
+          ? { ...(nextTimetables[entry.scheduleKey] || (entry.section === "A" ? nextTimetables[entry.classId] : {}) || {}) }
+          : {};
+
+      Object.entries(entry.days).forEach(([day, incomingPeriods]) => {
+        if (jsonImportMode === "merge" && Array.isArray(existingClassSched[day])) {
+          const byNum = new Map<number, TimetablePeriod>();
+          existingClassSched[day].forEach((p) => byNum.set(p.periodNumber, p));
+          incomingPeriods.forEach((p) => byNum.set(p.periodNumber, p));
+          existingClassSched[day] = Array.from(byNum.values()).sort((a, b) => a.periodNumber - b.periodNumber);
+        } else {
+          existingClassSched[day] = incomingPeriods;
+        }
+      });
+
+      nextTimetables[entry.scheduleKey] = existingClassSched;
+      if (entry.section === "A") {
+        nextTimetables[entry.classId] = existingClassSched;
+      }
+    });
+
+    setAllTimetables(nextTimetables);
+    isCloudHydratedRef.current = true;
+    saveSchoolSettingBlob(school?.id, "timetable_schedules", storageKey, nextTimetables);
+    window.dispatchEvent(new Event(SYLLABUS_LOG_EVENT));
+
+    // Focus the first imported class/section so user immediately sees their imported routine
+    const first = result.entries[0];
+    if (first) {
+      setSelectedClassId(first.classId);
+      setSelectedSection(first.section);
+    }
+
+    setShowJsonImportModal(false);
+    setJsonInputText("");
+    toast.success(
+      `Routine JSON save ho gaya! ${result.totalClasses} Class · ${result.totalPeriods} Periods live sync ho chuke hain.`
+    );
   };
 
   // Open edit modal for a period
@@ -874,18 +1117,8 @@ export const TimetableManager: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Download PDF & Print Buttons */}
+            {/* Print Button */}
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleDownloadPdf}
-                disabled={downloadingPdf}
-                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-black flex items-center gap-1.5 transition cursor-pointer active:scale-95 shadow-sm"
-                title="Download A4 PDF"
-              >
-                {downloadingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-                <span>{downloadingPdf ? "Saving..." : "PDF"}</span>
-              </button>
               <button
                 type="button"
                 onClick={handlePrint}
@@ -951,13 +1184,24 @@ export const TimetableManager: React.FC<Props> = ({
               </button>
             </div>
 
-            {/* Quick Actions (Auto-Fill & Manage Periods) */}
+            {/* Quick Actions (JSON Import, Auto-Fill & Manage Periods) */}
             <div className="flex items-center gap-2 flex-wrap">
               {(isAdmin || isTeacher) && viewMode !== "archive" && (
                 <button
                   type="button"
+                  onClick={() => setShowJsonImportModal(true)}
+                  className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-md transition cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
+                  title="JSON format me routine add, import ya export karein"
+                >
+                  <FileJson className="w-4 h-4" />
+                  <span>JSON Import</span>
+                </button>
+              )}
+              {(isAdmin || isTeacher) && viewMode !== "archive" && (
+                <button
+                  type="button"
                   onClick={handleAutoPopulate}
-                  className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs font-black flex items-center gap-1.5 shadow-md transition cursor-pointer active:scale-95"
+                  className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs font-black flex items-center gap-1.5 shadow-md transition cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
                 >
                   <Sparkles className="w-4 h-4" />
                   <span>Auto-Fill Routine</span>
@@ -967,11 +1211,11 @@ export const TimetableManager: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setShowPeriodManagerModal(true)}
-                  className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black flex items-center gap-1.5 shadow-md transition cursor-pointer active:scale-95"
+                  className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black flex items-center gap-1.5 shadow-md transition cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
                   title="Periods kam/jyada karein, naya period jodein ya delete karein"
                 >
                   <Settings className="w-4 h-4 text-indigo-200" />
-                  <span>⚙️ Manage Periods ({periodSlots.length})</span>
+                  <span>Manage Periods ({periodSlots.length})</span>
                 </button>
               )}
             </div>
@@ -2284,6 +2528,252 @@ export const TimetableManager: React.FC<Props> = ({
                 className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs shadow-md transition cursor-pointer active:scale-95"
               >
                 Done / Save Settings (सहेजें)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── JSON ROUTINE IMPORT / EXPORT MODAL ── */}
+      {showJsonImportModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setShowJsonImportModal(false)}
+        >
+          <div
+            className="w-full max-w-3xl bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl flex flex-col max-h-[90vh] overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <FileJson className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>JSON Routine Import &amp; Export</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Single class ya poore school ka routine JSON paste karein ya .json file upload karein — Daily Routine aur Daily Homework turant sync honge.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowJsonImportModal(false)}
+                className="p-2 rounded-lg text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer shrink-0"
+                aria-label="Close modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-5 overflow-y-auto space-y-4 flex-1">
+              {/* Quick Toolbar */}
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <input
+                    ref={jsonFileInputRef}
+                    type="file"
+                    accept=".json,application/json,text/plain"
+                    onChange={handleJsonFileSelected}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => jsonFileInputRef.current?.click()}
+                    className="px-3 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Upload .json File</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLoadSampleJson}
+                    className="px-3 py-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Load Sample JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyJsonText}
+                    className="px-3 py-2 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copy JSON</span>
+                  </button>
+                </div>
+
+                {/* Export / Edit Current Controls */}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => handleLoadExistingJsonToEditor("current")}
+                    className="px-3 py-2 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Edit Current Class JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadRoutineJson("all")}
+                    className="px-3 py-2 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export School JSON</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Import Mode Switcher + Format Hint */}
+              <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
+                <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setJsonImportMode("merge")}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                      jsonImportMode === "merge"
+                        ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
+                        : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    Merge with Existing
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setJsonImportMode("replace")}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                      jsonImportMode === "replace"
+                        ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
+                        : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+                    }`}
+                  >
+                    Replace Matched Classes
+                  </button>
+                </div>
+
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Active target: <span className="font-semibold text-slate-700 dark:text-slate-200">{selectedClass?.name || "Class"} · Sec {selectedSection || "A"}</span>
+                </div>
+              </div>
+
+              {/* JSON Editor Textarea */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                  <span>Routine JSON paste karein (Multi-Class, Day-wise, &quot;All&quot; days, ya Flat Array sab supported hai)</span>
+                  {jsonInputText.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setJsonInputText("")}
+                      className="text-slate-500 hover:text-red-600 dark:hover:text-red-400 font-medium cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  value={jsonInputText}
+                  onChange={(e) => setJsonInputText(e.target.value)}
+                  rows={12}
+                  spellCheck={false}
+                  placeholder={`{\n  "routines": [\n    {\n      "className": "${selectedClass?.name || "Class 10"}",\n      "section": "${selectedSection || "A"}",\n      "days": {\n        "Monday": [\n          { "period": 1, "subject": "Mathematics", "teacher": "Ramesh Sir", "room": "101" }\n        ]\n      }\n    }\n  ]\n}`}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 p-3.5 text-xs font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500 resize-y"
+                />
+              </div>
+
+              {/* Live Validation & Summary Preview */}
+              {jsonParsePreview && (
+                <div
+                  className={`rounded-xl border p-3.5 space-y-2.5 ${
+                    jsonParsePreview.ok
+                      ? "bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70"
+                      : "bg-red-50/80 dark:bg-red-950/30 border-red-200 dark:border-red-800/70"
+                  }`}
+                >
+                  {jsonParsePreview.ok ? (
+                    <>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 text-xs font-bold">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>Valid Routine JSON — Ready to Import</span>
+                        </div>
+                        <div className="text-xs font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+                          {jsonParsePreview.totalClasses} {jsonParsePreview.totalClasses === 1 ? "Class" : "Classes"} · {jsonParsePreview.totalDays} Days · {jsonParsePreview.totalPeriods} Periods
+                        </div>
+                      </div>
+
+                      <div className="divide-y divide-emerald-200/70 dark:divide-emerald-800/50 text-xs">
+                        {jsonParsePreview.entries.map((entry) => (
+                          <div key={entry.scheduleKey} className="py-1.5 flex items-center justify-between gap-3 flex-wrap">
+                            <div className="font-semibold text-slate-900 dark:text-slate-100">
+                              {entry.className} — Section {entry.section}
+                              {entry.isNewSection && (
+                                <span className="ml-2 text-emerald-700 dark:text-emerald-400 font-medium">· New Section</span>
+                              )}
+                            </div>
+                            <div className="text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+                              {entry.dayCount} days · {entry.periodCount} periods
+                              {entry.matchedTeachersCount > 0 ? ` · ${entry.matchedTeachersCount} teacher links` : ""}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {jsonParsePreview.importedPeriodSlots && (
+                        <div className="text-xs text-emerald-700 dark:text-emerald-300">
+                          Period timings update honge ({jsonParsePreview.importedPeriodSlots.length} period slots detected).
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="flex items-start gap-2 text-red-700 dark:text-red-300 text-xs font-medium">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{jsonParsePreview.error}</span>
+                    </div>
+                  )}
+
+                  {jsonParsePreview.warnings.length > 0 && jsonParsePreview.ok && (
+                    <div className="pt-2 border-t border-amber-200/80 dark:border-amber-800/60 space-y-1">
+                      {jsonParsePreview.warnings.map((w, idx) => (
+                        <div key={idx} className="flex items-start gap-1.5 text-xs text-amber-800 dark:text-amber-300">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span>{w}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Compact Supported Format Guide */}
+              <div className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed border-t border-slate-100 dark:border-slate-800 pt-3">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">Supported shortcuts:</span>{" "}
+                Days me <span className="font-mono text-slate-700 dark:text-slate-300">Monday–Saturday</span>, <span className="font-mono text-slate-700 dark:text-slate-300">Mon–Sat</span>, ya poora hafta ek saath bharne ke liye <span className="font-mono text-slate-700 dark:text-slate-300">&quot;All&quot;</span> use kar sakte hain. Teacher name school ke registered teachers se auto-match ho jayega.
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0 bg-slate-50/70 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => setShowJsonImportModal(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleApplyJsonImport}
+                disabled={!jsonParsePreview?.ok}
+                className={`px-5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap ${
+                  jsonParsePreview?.ok
+                    ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm cursor-pointer active:scale-95"
+                    : "bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed"
+                }`}
+              >
+                <Save className="w-4 h-4" />
+                <span>
+                  {jsonParsePreview?.ok
+                    ? `Import & Save (${jsonParsePreview.totalPeriods} Periods)`
+                    : "Import & Save Routine"}
+                </span>
               </button>
             </div>
           </div>

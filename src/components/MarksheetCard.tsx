@@ -663,7 +663,7 @@ export const MarksheetCard: React.FC<Props> = ({
         await navigator.share({ title: "Result", text });
       } catch (e) {}
     } else {
-      handleDownloadMarksheet();
+      await downloadAsPDF("marksheet-style-1", `Marksheet_${user.name}`);
       window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank");
     }
   };

@@ -7,9 +7,13 @@ import { enqueueOfflineSyncItem, isNetworkOfflineImmediate } from "./services/of
 
 let cachedClass10FakeLessons: any[] | null = null;
 import {
+  isSupabaseSchemaReady,
   sbGetDocument,
   sbSetDocument,
   sbDeleteDocument,
+  sbQueryCollection,
+  sbQueryCollectionWithIds,
+  sbSubscribeCollection,
   sbSubscribeDocument,
   sbGetUser,
   sbSaveUser,
@@ -2978,11 +2982,16 @@ export const saveChapterData = async (key: string, data: any, _historyMeta?: { u
     await storage.setItem(key, sanitizedData);
     try { _memCachePut(key, sanitizedData); } catch {}
 
-    // 3. Cloud Sync (Supabase primary + RTDB/Firestore mirror)
+    // 3. Cloud Sync (Supabase primary + RTDB mirror; Firestore only as fallback if Supabase fails)
     const promises: Promise<any>[] = [];
-    promises.push(sbSetDocument(`content_data/${key}`, sanitizedData, false));
+    promises.push(
+      sbSetDocument(`content_data/${key}`, sanitizedData, false).then((sbOk) => {
+        if (!sbOk && db) {
+          return setDoc(doc(db, "content_data", key), sanitizedData);
+        }
+      })
+    );
     promises.push(set(ref(rtdb, `content_data/${key}`), sanitizedData));
-    promises.push(setDoc(doc(db, "content_data", key), sanitizedData));
     // ── Backup mirror: RTDB __backup__/content_data/{key} — never deleted ────
     promises.push(set(ref(rtdb, `__backup__/content_data/${key}`), sanitizedData));
 
@@ -3211,13 +3220,21 @@ const _backgroundRefreshInFlight = new Set<string>();
 const _backgroundRefreshChapter = (key: string) => {
     if (_backgroundRefreshInFlight.has(key)) return;
     _backgroundRefreshInFlight.add(key);
-    get(ref(rtdb, `content_data/${key}`))
-      .then(snap => {
-        if (snap.exists()) {
-            const data = snap.val();
-            _memCachePut(key, data);
-            storage.setItem(key, data).catch(() => {});
+    sbGetDocument<any>(`content_data/${key}`)
+      .then((sbData) => {
+        if (sbData && typeof sbData === 'object') {
+            _memCachePut(key, sbData);
+            storage.setItem(key, sbData).catch(() => {});
+            return;
         }
+        return get(ref(rtdb, `content_data/${key}`)).then((snap) => {
+            if (snap.exists()) {
+                const data = snap.val();
+                _memCachePut(key, data);
+                storage.setItem(key, data).catch(() => {});
+                sbSetDocument(`content_data/${key}`, data, false).catch(() => {});
+            }
+        });
       })
       .catch(() => {})
       .finally(() => { _backgroundRefreshInFlight.delete(key); });
@@ -3288,18 +3305,59 @@ export const getApiUsage = async () => {
 };
 
 export const subscribeToDrafts = (callback: (drafts: any[]) => void) => {
-    const q = query(collection(db, "content_data"), where("isDraft", "==", true));
-    return onSnapshot(
-        q,
-        (snapshot) => {
-            const items = snapshot.docs.map(doc => ({ ...doc.data(), key: doc.id }));
-            callback(items);
-        },
-        (err) => {
-            console.warn('[firebase] subscribeToDrafts error:', err?.code || err);
-            callback([]);
+    let disposed = false;
+    let unsubSb = () => {};
+    let unsubFs = () => {};
+
+    const loadSbDrafts = async (): Promise<boolean> => {
+        try {
+            const ready = await isSupabaseSchemaReady();
+            if (!ready || disposed) return false;
+            const rows = await sbQueryCollectionWithIds<any>('content_data');
+            if (disposed || !Array.isArray(rows)) return false;
+            const drafts = rows
+                .filter((row) => row?.data?.isDraft === true)
+                .map((row) => ({ ...row.data, key: row.id }));
+            callback(drafts);
+            return true;
+        } catch {
+            return false;
         }
-    );
+    };
+
+    void (async () => {
+        const loaded = await loadSbDrafts();
+        if (disposed) return;
+        if (loaded) {
+            unsubSb = sbSubscribeCollection('content_data', () => {
+                void loadSbDrafts();
+            });
+            return;
+        }
+
+        if (!db) {
+            callback([]);
+            return;
+        }
+        const q = query(collection(db, "content_data"), where("isDraft", "==", true));
+        unsubFs = onSnapshot(
+            q,
+            (snapshot) => {
+                const items = snapshot.docs.map(doc => ({ ...doc.data(), key: doc.id }));
+                callback(items);
+            },
+            (err) => {
+                console.warn('[firebase] subscribeToDrafts error:', err?.code || err);
+                callback([]);
+            }
+        );
+    })();
+
+    return () => {
+        disposed = true;
+        try { unsubSb(); } catch {}
+        try { unsubFs(); } catch {}
+    };
 };
 
 export const saveTestResult = async (userId: string, attempt: any) => {
@@ -3333,34 +3391,53 @@ export const saveTestResult = async (userId: string, attempt: any) => {
     }
 
     let anySaved = false;
+    let sbSaved = false;
 
-    // 2. Mirror to Realtime Database
+    const lastPerfPayload = {
+        testId: testIdentifier,
+        score: attempt?.score ?? attempt?.correctCount ?? 0,
+        total: attempt?.totalQuestions ?? attempt?.total ?? 0,
+        testName: attempt?.testName || attempt?.chapterTitle || attempt?.title || 'Revision MCQ',
+        topic: attempt?.topic || attempt?.chapterTitle || 'MCQ Practice',
+        date: attempt?.date || new Date().toISOString(),
+        timestamp: Date.now(),
+    };
+
+    // 2. Primary write to Supabase
+    try {
+        sbSaved = await withQuickTimeout(
+            sbSetDocument(`users/${userId}/test_results/${docId}`, sanitizedAttempt, false),
+            3000
+        );
+        if (sbSaved) {
+            anySaved = true;
+            sbSetDocument(`users/${userId}/lastMcqPerformance`, lastPerfPayload, false).catch(() => {});
+        }
+    } catch (e) {
+        console.warn("[IIC] Supabase saveTestResult failed:", e);
+    }
+
+    // 3. Lightweight mirror to Realtime Database (used by legacy analytics readers)
     try {
         if (rtdb) {
             await withQuickTimeout(update(ref(rtdb, `users/${userId}/test_results/${docId}`), sanitizedAttempt), 2500);
             anySaved = true;
-            await withQuickTimeout(update(ref(rtdb, `users/${userId}/lastMcqPerformance`), {
-                testId: testIdentifier,
-                score: attempt?.score ?? attempt?.correctCount ?? 0,
-                total: attempt?.totalQuestions ?? attempt?.total ?? 0,
-                testName: attempt?.testName || attempt?.chapterTitle || attempt?.title || 'Revision MCQ',
-                topic: attempt?.topic || attempt?.chapterTitle || 'MCQ Practice',
-                date: attempt?.date || new Date().toISOString(),
-                timestamp: Date.now(),
-            }), 2000).catch(() => {});
+            await withQuickTimeout(update(ref(rtdb, `users/${userId}/lastMcqPerformance`), lastPerfPayload), 2000).catch(() => {});
         }
     } catch (e) {
         console.warn("[IIC] RTDB saveTestResult mirror failed:", e);
     }
 
-    // 3. Write to Firestore in independent try-catch
-    try {
-        if (db) {
-            await withQuickTimeout(setDoc(doc(db, "users", userId, "test_results", docId), sanitizedAttempt), 3000);
-            anySaved = true;
+    // 4. Fallback to Firestore only if Supabase write failed
+    if (!sbSaved) {
+        try {
+            if (db) {
+                await withQuickTimeout(setDoc(doc(db, "users", userId, "test_results", docId), sanitizedAttempt), 3000);
+                anySaved = true;
+            }
+        } catch (e) {
+            console.warn("[IIC] Firestore saveTestResult fallback failed:", e);
         }
-    } catch (e) {
-        console.warn("[IIC] Firestore saveTestResult failed:", e);
     }
 
     if (!anySaved) {
@@ -3398,32 +3475,51 @@ export const saveUserHistory = async (userId: string, historyItem: any) => {
     }
 
     let anySaved = false;
+    let sbSaved = false;
 
-    // 2. Realtime Database mirror
+    const lastHistoryPayload = {
+        id: docId,
+        title: historyItem?.title || historyItem?.name || historyItem?.chapterTitle || 'Revision Practice',
+        type: historyItem?.type || 'revision',
+        date: historyItem?.date || new Date().toISOString(),
+        timestamp: Date.now(),
+    };
+
+    // 2. Primary write to Supabase
+    try {
+        sbSaved = await withQuickTimeout(
+            sbSetDocument(`users/${userId}/history/${docId}`, sanitized, false),
+            3000
+        );
+        if (sbSaved) {
+            anySaved = true;
+            sbSetDocument(`users/${userId}/lastHistoryItem`, lastHistoryPayload, false).catch(() => {});
+        }
+    } catch (e) {
+        console.warn("[IIC] Supabase saveUserHistory failed:", e);
+    }
+
+    // 3. Realtime Database mirror
     try {
         if (rtdb) {
             await withQuickTimeout(update(ref(rtdb, `users/${userId}/history/${docId}`), sanitized), 2500);
             anySaved = true;
-            await withQuickTimeout(update(ref(rtdb, `users/${userId}/lastHistoryItem`), {
-                id: docId,
-                title: historyItem?.title || historyItem?.name || historyItem?.chapterTitle || 'Revision Practice',
-                type: historyItem?.type || 'revision',
-                date: historyItem?.date || new Date().toISOString(),
-                timestamp: Date.now(),
-            }), 2000).catch(() => {});
+            await withQuickTimeout(update(ref(rtdb, `users/${userId}/lastHistoryItem`), lastHistoryPayload), 2000).catch(() => {});
         }
     } catch (e) {
         console.warn("[IIC] RTDB saveUserHistory mirror failed:", e);
     }
 
-    // 3. Save to subcollection "history" under the user in Firestore
-    try {
-        if (db) {
-            await withQuickTimeout(setDoc(doc(db, "users", userId, "history", docId), sanitized), 3000);
-            anySaved = true;
+    // 4. Fallback to Firestore only if Supabase write failed
+    if (!sbSaved) {
+        try {
+            if (db) {
+                await withQuickTimeout(setDoc(doc(db, "users", userId, "history", docId), sanitized), 3000);
+                anySaved = true;
+            }
+        } catch (e) {
+            console.warn("[IIC] Firestore saveUserHistory fallback failed:", e);
         }
-    } catch (e) {
-        console.warn("[IIC] Firestore saveUserHistory failed:", e);
     }
 
     if (!anySaved) {
@@ -3432,12 +3528,23 @@ export const saveUserHistory = async (userId: string, historyItem: any) => {
 };
 
 export const getUserSavedNotes = async (userId: string) => {
-    if (!userId || userId === 'guest' || !auth?.currentUser) return [];
+    if (!userId || userId === 'guest') return [];
+    try {
+        const sbItems = await sbQueryCollection<any>(`users/${userId}/history`);
+        if (Array.isArray(sbItems) && sbItems.length > 0) {
+            return sbItems;
+        }
+    } catch {}
+    if (!auth?.currentUser) return [];
     try {
         const q = query(collection(db, "users", userId, "history"));
         const snapshot = await getDocs(q);
         if (!snapshot.empty) {
-            return snapshot.docs.map(doc => doc.data());
+            const items = snapshot.docs.map(doc => doc.data());
+            snapshot.docs.slice(0, 50).forEach((d) => {
+                sbSetDocument(`users/${userId}/history/${d.id}`, d.data(), false).catch(() => {});
+            });
+            return items;
         }
         return [];
     } catch(e: any) {
@@ -3462,9 +3569,20 @@ export const updateUserStatus = async (userId: string, time?: number, activity?:
         // Update RTDB for real-time listeners
         update(userRef, payload).catch(() => {});
 
-        // Also update Firestore users document so Admin Dashboard and Nsta Manager see lastActiveTime
-        const docRef = doc(db, 'users', userId);
-        setDoc(docRef, payload, { merge: true }).catch(() => {});
+        // Primary: Supabase users row (fallback to Firestore only if Supabase fails)
+        sbSaveUser({ ...payload, id: userId }, true)
+          .then((ok) => {
+            if (!ok && db) {
+              const docRef = doc(db, 'users', userId);
+              setDoc(docRef, payload, { merge: true }).catch(() => {});
+            }
+          })
+          .catch(() => {
+            if (db) {
+              const docRef = doc(db, 'users', userId);
+              setDoc(docRef, payload, { merge: true }).catch(() => {});
+            }
+          });
     } catch (error: any) {
         const msg = String(error?.message || error || '');
         if (msg.includes('PERMISSION_DENIED') || msg.includes('Permission denied')) {

@@ -2,9 +2,9 @@
  * Handles offline app-shell caching, runtime asset caching, background Web Push & Firebase Messaging.
  * Guarantees offline app opening and Android WebAPK app attribution (SCHOOL+ name and logo).
  */
-const SHELL_CACHE = 'nsta-shell-v2';
-const PAGE_CACHE = 'nsta-pages-v2';
-const ASSET_CACHE = 'nsta-assets-v2';
+const SHELL_CACHE = 'nsta-shell-v3';
+const PAGE_CACHE = 'nsta-pages-v3';
+const ASSET_CACHE = 'nsta-assets-v3';
 const CORE_SHELL_URLS = [
   '/',
   '/manifest.webmanifest',
@@ -15,6 +15,15 @@ const CORE_SHELL_URLS = [
   '/branding/nsta-logo.png',
   '/branding/schoolplus-splash-logo.png',
 ];
+
+function isViteDevRequestPath(pathname) {
+  return (
+    pathname.startsWith('/src/') ||
+    pathname.startsWith('/@') ||
+    pathname.startsWith('/node_modules/') ||
+    pathname.includes('/.vite/')
+  );
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -45,6 +54,23 @@ self.addEventListener('activate', (event) => {
             .map((key) => caches.delete(key))
         )
       )
+      .then(async () => {
+        try {
+          const assetCache = await caches.open(ASSET_CACHE);
+          const reqs = await assetCache.keys();
+          await Promise.all(
+            reqs
+              .filter((req) => {
+                try {
+                  return isViteDevRequestPath(new URL(req.url).pathname);
+                } catch (_) {
+                  return false;
+                }
+              })
+              .map((req) => assetCache.delete(req))
+          );
+        } catch (_) {}
+      })
       .then(() => self.clients.claim())
   );
 });
@@ -95,6 +121,17 @@ self.addEventListener('fetch', (event) => {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
   const isSameOrigin = url.origin === self.location.origin;
+
+  // Never intercept or cache Vite dev server modules / dependencies — avoids mismatched ?v= React chunks
+  if (
+    isSameOrigin &&
+    (isViteDevRequestPath(url.pathname) ||
+      url.searchParams.has('t') ||
+      url.searchParams.has('import') ||
+      url.searchParams.has('direct'))
+  ) {
+    return;
+  }
 
   // 1. SPA Navigation requests: NetworkFirst (3.5s timeout) -> cached page -> cached root shell
   if (
@@ -176,17 +213,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 4. Same-origin static assets, Vite dev/prod modules, branding & images
+  // 4. Same-origin production assets, branding & images (never Vite dev /src/, /@, /node_modules/)
   const isCacheableAsset =
     isSameOrigin &&
     !url.pathname.startsWith('/api/') &&
+    !isViteDevRequestPath(url.pathname) &&
     (url.pathname.startsWith('/assets/') ||
       url.pathname.startsWith('/icons/') ||
       url.pathname.startsWith('/branding/') ||
-      url.pathname.startsWith('/src/') ||
-      url.pathname.startsWith('/@') ||
-      url.pathname.startsWith('/node_modules/.vite/') ||
-      /\.(js|mjs|css|png|jpe?g|webp|svg|woff2?|ico)$/i.test(url.pathname));
+      /\.(css|png|jpe?g|webp|svg|woff2?|ico)$/i.test(url.pathname));
 
   if (isCacheableAsset) {
     event.respondWith(

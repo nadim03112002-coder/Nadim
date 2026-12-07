@@ -13,7 +13,8 @@ import {
   onSnapshot as fsOnSnapshot,
   writeBatch as fsWriteBatch,
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { ref as rtdbRef, set as rtdbSet, update as rtdbUpdate, remove as rtdbRemove } from 'firebase/database';
+import { db, rtdb } from '../firebase';
 import { authFetch, getFirebaseIdToken } from '../utils/authFetch';
 import {
   applyPendingBridgeCollectionOverlay,
@@ -305,11 +306,29 @@ const pickNewerRecord = (a: any, b: any): any => {
   return { ...a, ...b };
 };
 
-const withBridgeTimeout = <T>(p: Promise<T>, ms = 2800): Promise<T> =>
+const withBridgeTimeout = <T>(p: Promise<T>, ms = 7500): Promise<T> =>
   Promise.race([
     p,
     new Promise<T>((_, reject) => setTimeout(() => reject(new Error('bridge timeout')), ms)),
   ]);
+
+const isRtdbSafePath = (p: string): boolean => {
+  const clean = cleanPath(p);
+  return Boolean(clean) && clean.startsWith('schools/') && !/[.#$\[\]]/.test(clean);
+};
+
+const sanitizeForRtdbWrite = (val: any): any => {
+  if (val === undefined) return null;
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map((item) => sanitizeForRtdbWrite(item));
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (v === undefined) continue;
+    const safeKey = String(k).replace(/[.#$\[\]/]/g, '_');
+    if (safeKey) out[safeKey] = sanitizeForRtdbWrite(v);
+  }
+  return out;
+};
 
 const isSchoolSyncEligiblePath = (p: string): boolean => {
   const clean = cleanPath(p);
@@ -842,45 +861,63 @@ export async function sbBridgeSetDocDirect(
       ? { ...data, updatedAt: new Date().toISOString() }
       : data;
 
-  let sbOk = false;
-  if (await isSupabaseSchemaReady()) {
+  // Use merged local mirror when available so Supabase upsert can skip a redundant GET round-trip
+  const localMerged = merge ? bridgeDocMem.get(p) : null;
+  const sbPayload =
+    localMerged && typeof localMerged === 'object' ? { ...localMerged, ...payload } : payload;
+  const skipPreRead = Boolean(localMerged && typeof localMerged === 'object');
+
+  const sbTask = (async (): Promise<boolean> => {
+    if (!(await isSupabaseSchemaReady())) return false;
     if (parts.length === 2 && parts[0] === 'schools') {
-      sbOk = await sbSaveSchool(parts[1], payload, merge);
-    } else if (parts.length === 2 && parts[0] === 'users') {
-      sbOk = await sbSaveUser({ ...payload, id: parts[1] }, merge);
-    } else {
-      sbOk = await sbSetDocument(p, payload, merge);
+      return sbSaveSchool(parts[1], payload, merge);
     }
-  }
+    if (parts.length === 2 && parts[0] === 'users') {
+      return sbSaveUser({ ...payload, id: parts[1] }, merge);
+    }
+    return sbSetDocument(p, sbPayload, merge, skipPreRead);
+  })().catch(() => false);
 
-  // If browser anon RLS blocked Supabase write, persist via authenticated server route (writes Supabase service-role + RTDB)
-  let serverOk = false;
-  if (!sbOk && isSchoolSyncEligiblePath(p)) {
-    serverOk = await serverSchoolKvSync({
-      op: merge ? 'merge' : 'set',
-      path: p,
-      schoolId: parts[1],
-      data: payload,
-    });
-  }
+  const serverTask = isSchoolSyncEligiblePath(p)
+    ? serverSchoolKvSync({
+        op: merge ? 'merge' : 'set',
+        path: p,
+        schoolId: parts[1],
+        data: payload,
+      }).catch(() => false)
+    : Promise.resolve(false);
 
-  let fsOk = false;
   let fsErr: any = null;
-  if (db) {
-    if (sbOk || serverOk) {
-      void fsSetDoc(fsDoc(db, p), payload, opts ? opts : {}).catch(() => {});
-    } else {
-      try {
-        await withBridgeTimeout(fsSetDoc(fsDoc(db, p), payload, opts ? opts : {}), 3000);
-        fsOk = true;
-      } catch (err) {
-        fsErr = err;
-      }
-    }
-  }
+  const fsTask = db
+    ? withBridgeTimeout(fsSetDoc(fsDoc(db, p), payload, opts ? opts : {}), 7500)
+        .then(() => true)
+        .catch((err) => {
+          fsErr = err;
+          return false;
+        })
+    : Promise.resolve(false);
 
-  if (!sbOk && !serverOk && !fsOk) {
-    throw fsErr || new Error('Cloud write unavailable while offline');
+  // Firebase RTDB fallback for school subcollections (matches school-firebase direct RTDB writes)
+  let rtdbErr: any = null;
+  const canUseRtdbDirect = Boolean(rtdb && isRtdbSafePath(p) && parts.length === 4);
+  const rtdbTask = canUseRtdbDirect
+    ? withBridgeTimeout(
+        merge
+          ? rtdbUpdate(rtdbRef(rtdb!, p), sanitizeForRtdbWrite(payload))
+          : rtdbSet(rtdbRef(rtdb!, p), sanitizeForRtdbWrite(payload)),
+        5500
+      )
+        .then(() => true)
+        .catch((err) => {
+          rtdbErr = err;
+          return false;
+        })
+    : Promise.resolve(false);
+
+  const [sbOk, serverOk, fsOk, rtdbOk] = await Promise.all([sbTask, serverTask, fsTask, rtdbTask]);
+
+  if (!sbOk && !serverOk && !fsOk && !rtdbOk) {
+    throw fsErr || rtdbErr || new Error('Cloud write unavailable while offline');
   }
 }
 
@@ -944,38 +981,46 @@ export async function sbBridgeDeleteDocDirect(rawPath: string): Promise<void> {
   const parts = p.split('/');
   recordDeletedPath(p);
 
-  let sbOk = false;
-  if (await isSupabaseSchemaReady()) {
+  const sbTask = (async (): Promise<boolean> => {
+    if (!(await isSupabaseSchemaReady())) return false;
     if (parts.length === 2 && parts[0] === 'schools') {
-      sbOk = await sbDeleteSchool(parts[1]);
-    } else if (parts.length === 2 && parts[0] === 'users') {
-      sbOk = await sbDeleteUser(parts[1]);
-    } else {
-      sbOk = await sbDeleteDocument(p);
+      return sbDeleteSchool(parts[1]);
     }
-  }
+    if (parts.length === 2 && parts[0] === 'users') {
+      return sbDeleteUser(parts[1]);
+    }
+    return sbDeleteDocument(p);
+  })().catch(() => false);
 
-  let serverOk = false;
-  if (!sbOk && isSchoolSyncEligiblePath(p) && parts.length === 4) {
-    serverOk = await serverSchoolKvSync({
-      op: 'delete',
-      path: p,
-      schoolId: parts[1],
-    });
-  }
+  const serverTask =
+    isSchoolSyncEligiblePath(p) && parts.length === 4
+      ? serverSchoolKvSync({
+          op: 'delete',
+          path: p,
+          schoolId: parts[1],
+        }).catch(() => false)
+      : Promise.resolve(false);
 
-  let fsOk = false;
   let fsErr: any = null;
-  if (db) {
-    try {
-      await withBridgeTimeout(fsDeleteDoc(fsDoc(db, p)), 3000);
-      fsOk = true;
-    } catch (err) {
-      fsErr = err;
-    }
-  }
+  const fsTask = db
+    ? withBridgeTimeout(fsDeleteDoc(fsDoc(db, p)), 7500)
+        .then(() => true)
+        .catch((err) => {
+          fsErr = err;
+          return false;
+        })
+    : Promise.resolve(false);
 
-  if (!sbOk && !serverOk && !fsOk) {
+  const canUseRtdbDirect = Boolean(rtdb && isRtdbSafePath(p) && parts.length === 4);
+  const rtdbTask = canUseRtdbDirect
+    ? withBridgeTimeout(rtdbRemove(rtdbRef(rtdb!, p)), 5500)
+        .then(() => true)
+        .catch(() => false)
+    : Promise.resolve(false);
+
+  const [sbOk, serverOk, fsOk, rtdbOk] = await Promise.all([sbTask, serverTask, fsTask, rtdbTask]);
+
+  if (!sbOk && !serverOk && !fsOk && !rtdbOk) {
     throw fsErr || new Error('Cloud delete unavailable while offline');
   }
 }

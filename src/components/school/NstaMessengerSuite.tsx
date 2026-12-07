@@ -357,6 +357,11 @@ function generateVoiceWavBlob(durationSec: number = 3, freq: number = 380): Blob
   return new Blob([buffer], { type: "audio/wav" });
 }
 
+const EMPTY_CLASSES: SchoolClass[] = [];
+const EMPTY_TEACHERS: SchoolTeacher[] = [];
+const EMPTY_STUDENTS: SchoolStudent[] = [];
+const EMPTY_FEES: MonthlyFee[] = [];
+
 export const NstaMessengerSuite: React.FC<Props> = ({
   school,
   currentUserRole = "STUDENT",
@@ -365,10 +370,10 @@ export const NstaMessengerSuite: React.FC<Props> = ({
   currentUserName,
   student,
   teacher,
-  classes = [],
-  teachers = [],
-  students = [],
-  fees = [],
+  classes = EMPTY_CLASSES,
+  teachers = EMPTY_TEACHERS,
+  students = EMPTY_STUDENTS,
+  fees = EMPTY_FEES,
   initialTeacherId = null,
   onClearInitialTeacher,
   initialThread = null,
@@ -742,13 +747,18 @@ export const NstaMessengerSuite: React.FC<Props> = ({
   const [showChatMoreMenu, setShowChatMoreMenu] = useState<boolean>(false);
   const [teacherSearchQuery, setTeacherSearchQuery] = useState<string>("");
 
+  const onClearInitialTeacherRef = useRef(onClearInitialTeacher);
+  onClearInitialTeacherRef.current = onClearInitialTeacher;
+  const onClearInitialThreadRef = useRef(onClearInitialThread);
+  onClearInitialThreadRef.current = onClearInitialThread;
+
   useEffect(() => {
     if (initialTeacherId) {
       setActiveTab("teacher");
       setSelectedTeacherId(initialTeacherId);
       setIsTeacherChatOpen(true);
       setMobileView("chat");
-      onClearInitialTeacher?.();
+      onClearInitialTeacherRef.current?.();
     }
   }, [initialTeacherId]);
 
@@ -756,7 +766,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
     if (initialThread) {
       setActiveTab(initialThread);
       setMobileView("chat");
-      onClearInitialThread?.();
+      onClearInitialThreadRef.current?.();
     }
   }, [initialThread]);
   const websiteDeskVisitors = useMemo(() => {
@@ -6586,7 +6596,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
                               </button>
                             )}
 
-                            {/* Action Buttons: View Welcome Card, PDF & ID Card */}
+                            {/* Action Buttons: View Welcome Card & ID Card */}
                             <div className="space-y-1.5">
                               <button
                                 type="button"
@@ -6597,24 +6607,14 @@ export const NstaMessengerSuite: React.FC<Props> = ({
                                 <span>स्वागत पत्र, QR व हिस्ट्री देखें</span>
                               </button>
 
-                              <div className="grid grid-cols-2 gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => triggerWelcomePdfDownload(enrichedWd)}
-                                  className="min-h-[38px] py-1.5 px-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-white/15 text-slate-100 font-bold text-[11px] flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-                                >
-                                  <FileText className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                                  <span>Welcome PDF</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openWelcomeStudentIdCard(enrichedWd)}
-                                  className="min-h-[38px] py-1.5 px-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-white/15 text-slate-100 font-bold text-[11px] flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
-                                >
-                                  <Download className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                                  <span>ID Card</span>
-                                </button>
-                              </div>
+                              <button
+                                type="button"
+                                onClick={() => openWelcomeStudentIdCard(enrichedWd)}
+                                className="w-full min-h-[38px] py-1.5 px-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-white/15 text-slate-100 font-bold text-[11px] flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                              >
+                                <UserCheck className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                                <span>ID Card देखें / Print</span>
+                              </button>
                             </div>
                           </div>
                         );

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   CheckCircle2,
   FileSpreadsheet,
   FileText,
@@ -90,6 +91,8 @@ interface Props {
   defaultExamCategory?: ExamCategoryType;
   allowAddToPaper?: boolean;
   defaultSessionOnly?: boolean;
+  variant?: "page" | "modal";
+  backLabel?: string;
   onQuestionsSaved: (
     saved: EntranceTestQuestion[],
     alsoAddToPaper: boolean,
@@ -1131,6 +1134,8 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
   defaultExamCategory = "PA1",
   allowAddToPaper = false,
   defaultSessionOnly = false,
+  variant = "page",
+  backLabel = "Back",
   onQuestionsSaved,
 }) => {
   const [examCategory, setExamCategory] = useState<ExamCategoryType>(defaultExamCategory);
@@ -1154,6 +1159,7 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
   const [printOrientation, setPrintOrientation] = useState<PaperPrintOrientation>("portrait");
   const [saving, setSaving] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pageRootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -1164,7 +1170,12 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
     setReplaceCurrentPaper(true);
     setCbseRulesMode("auto");
     setPrintOrientation("portrait");
-  }, [isOpen, defaultClass, defaultExamCategory, allowAddToPaper, defaultSessionOnly]);
+    if (variant === "page") {
+      requestAnimationFrame(() => {
+        pageRootRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
+      });
+    }
+  }, [isOpen, defaultClass, defaultExamCategory, allowAddToPaper, defaultSessionOnly, variant]);
 
   const subjectOptions = useMemo(() => {
     const bp = getClassTestBlueprint(classLevel).quotas.map((q) => q.subject);
@@ -1414,40 +1425,68 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
     }
   };
 
+  const isModalMode = variant === "modal";
+
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden">
+    <div
+      ref={pageRootRef}
+      className={
+        isModalMode
+          ? "fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-2 sm:p-5"
+          : "w-full min-w-0 max-w-5xl mx-auto pb-8 animate-in fade-in duration-200"
+      }
+    >
+      <div
+        className={
+          isModalMode
+            ? "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden"
+            : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm w-full min-w-0 flex flex-col overflow-x-hidden"
+        }
+      >
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50 dark:bg-slate-950">
-          <div>
-            <h3 className="text-sm sm:text-base font-bold text-slate-950 dark:text-white flex items-center gap-2">
-              <Upload className="w-4 h-4 text-sky-600" />
-              <span>JSON / File / Bulk Question Import (Nursery to Class 10)</span>
-            </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              JSON, .TXT, .CSV फ़ाइल या Paste से प्रश्न जोड़ें — Print-Only मोड में प्रश्न App में सेव नहीं होंगे, सीधे प्रिंट पेपर में आएँगे।
-            </p>
+        <div className="px-3.5 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-start sm:items-center justify-between gap-2.5 bg-slate-50 dark:bg-slate-950 min-w-0">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-10 px-2.5 sm:px-3 shrink-0 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer transition-colors"
+              aria-label={`Back to ${backLabel}`}
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">{backLabel}</span>
+            </button>
+            <div className="min-w-0 flex-1">
+              <h3 className="text-sm sm:text-base font-bold text-slate-950 dark:text-white flex items-center gap-2 leading-snug">
+                <Upload className="w-4 h-4 text-sky-600 shrink-0 hidden sm:inline" />
+                <span className="break-words">JSON / File / Bulk Question Import (Nursery to Class 10)</span>
+              </h3>
+              <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 mt-0.5 leading-snug break-words">
+                JSON, .TXT, .CSV फ़ाइल या Paste से प्रश्न जोड़ें — Print-Only मोड में प्रश्न App में सेव नहीं होंगे, सीधे प्रिंट पेपर में आएँगे।
+              </p>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
-            aria-label="Close modal"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {isModalMode && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500 cursor-pointer shrink-0"
+              aria-label="Close modal"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Target Exam / Class / Subject Selectors */}
-        <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end bg-white dark:bg-slate-900">
-          <div className="sm:col-span-3">
+        <div className="px-3.5 sm:px-5 py-3 border-b border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end bg-white dark:bg-slate-900 min-w-0">
+          <div className="col-span-1 sm:col-span-3 min-w-0">
             <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
               Exam Tag
             </label>
             <select
               value={examCategory}
               onChange={(e) => setExamCategory(e.target.value as ExamCategoryType)}
-              className="w-full px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold"
+              className="w-full min-w-0 h-10 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-900 dark:text-white"
             >
               {EXAM_CATEGORY_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -1457,14 +1496,14 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
             </select>
           </div>
 
-          <div className="sm:col-span-2">
+          <div className="col-span-1 sm:col-span-2 min-w-0">
             <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
               Class (Nur–10)
             </label>
             <select
               value={classLevel}
               onChange={(e) => setClassLevel(Number(e.target.value) as EntranceClassNumber)}
-              className="w-full px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold"
+              className="w-full min-w-0 h-10 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-900 dark:text-white"
             >
               {CLASSES.map((c) => (
                 <option key={c} value={c}>
@@ -1474,14 +1513,14 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
             </select>
           </div>
 
-          <div className="sm:col-span-3">
+          <div className="col-span-2 sm:col-span-3 min-w-0">
             <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
               Subject
             </label>
             <select
               value={subject}
               onChange={(e) => setSubject(e.target.value as EntranceTestSubject)}
-              className="w-full px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold"
+              className="w-full min-w-0 h-10 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-900 dark:text-white"
             >
               {subjectOptions.map((sub) => (
                 <option key={sub} value={sub}>
@@ -1491,44 +1530,90 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
             </select>
           </div>
 
-          <div className="sm:col-span-4 flex items-center gap-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-lg border border-slate-200 dark:border-slate-800">
+          <div className="col-span-2 sm:col-span-4 min-w-0 flex items-center gap-1 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
             <button
               type="button"
               onClick={() => setEntryMode("paste")}
-              className={`flex-1 py-1.5 px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+              className={`flex-1 min-h-[36px] py-1.5 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
                 entryMode === "paste"
                   ? "bg-sky-600 text-white shadow-xs"
                   : "text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
               }`}
             >
-              <FileText className="w-3.5 h-3.5" />
+              <FileText className="w-3.5 h-3.5 shrink-0" />
               <span>Paste / File Upload</span>
             </button>
             <button
               type="button"
               onClick={() => setEntryMode("grid")}
-              className={`flex-1 py-1.5 px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+              className={`flex-1 min-h-[36px] py-1.5 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
                 entryMode === "grid"
                   ? "bg-sky-600 text-white shadow-xs"
                   : "text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800"
               }`}
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
               <span>Quick Batch Grid</span>
             </button>
           </div>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className={`${isModalMode ? "flex-1 overflow-y-auto" : ""} p-3.5 sm:p-5 space-y-4 min-w-0`}>
           {entryMode === "paste" ? (
             <>
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-bold text-slate-700 dark:text-slate-200">
-                      Parse As:
-                    </span>
+              <div className="space-y-3 min-w-0">
+                {/* Prominent Upload File + Sample Templates Strip (clearly visible on mobile!) */}
+                <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json,.txt,.csv,application/json,text/plain,text/csv"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 cursor-pointer shadow-sm whitespace-nowrap transition-colors"
+                  >
+                    <Upload className="w-4 h-4 shrink-0" />
+                    <span>Upload .JSON / .TXT / .CSV File</span>
+                  </button>
+
+                  <div className="grid grid-cols-2 sm:flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRawText(SAMPLE_JSON_TEMPLATE);
+                        const res = parseBulkTextToDrafts(SAMPLE_JSON_TEMPLATE, pasteForceKind);
+                        setParsedRows(res.drafts);
+                        setSaveToBank(false);
+                        setAlsoAddToPaper(true);
+                      }}
+                      className="min-h-[40px] px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-xs font-bold cursor-pointer whitespace-nowrap hover:bg-sky-100/70"
+                    >
+                      Sample JSON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRawText(SAMPLE_BULK_TEMPLATE);
+                        setParsedRows(parseBulkTextToDrafts(SAMPLE_BULK_TEMPLATE, pasteForceKind).drafts);
+                      }}
+                      className="min-h-[40px] px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-bold cursor-pointer whitespace-nowrap hover:bg-amber-100/70"
+                    >
+                      Sample Text
+                    </button>
+                  </div>
+                </div>
+
+                {/* Parse As Format Switch */}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 text-xs min-w-0">
+                  <span className="font-bold text-slate-700 dark:text-slate-200 shrink-0">
+                    Parse As:
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                     {(
                       [
                         { id: "AUTO", label: "Auto Detect (Obj + Subj)" },
@@ -1540,56 +1625,15 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
                         key={m.id}
                         type="button"
                         onClick={() => setPasteForceKind(m.id)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer whitespace-nowrap ${
+                        className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap border transition-colors ${
                           pasteForceKind === m.id
-                            ? "bg-slate-900 dark:bg-amber-400 text-white dark:text-slate-950"
-                            : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                            ? "bg-sky-700 text-white border-sky-700 shadow-xs"
+                            : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700"
                         }`}
                       >
                         {m.label}
                       </button>
                     ))}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".json,.txt,.csv,application/json,text/plain,text/csv"
-                      onChange={handleFileUpload}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>Upload .JSON / .TXT / .CSV</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRawText(SAMPLE_JSON_TEMPLATE);
-                        const res = parseBulkTextToDrafts(SAMPLE_JSON_TEMPLATE, pasteForceKind);
-                        setParsedRows(res.drafts);
-                        setSaveToBank(false);
-                        setAlsoAddToPaper(true);
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-xs font-bold cursor-pointer whitespace-nowrap"
-                    >
-                      Sample JSON
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRawText(SAMPLE_BULK_TEMPLATE);
-                        setParsedRows(parseBulkTextToDrafts(SAMPLE_BULK_TEMPLATE, pasteForceKind).drafts);
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-bold cursor-pointer whitespace-nowrap"
-                    >
-                      Sample Text
-                    </button>
                   </div>
                 </div>
 
@@ -1598,17 +1642,17 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
                   value={rawText}
                   onChange={(e) => setRawText(e.target.value)}
                   placeholder={`यहाँ JSON, CSV या प्रश्नों का टेक्स्ट पेस्ट करें (JSON / File अपलोड करने पर App में Save नहीं होगा, सीधे Print Paper में लोड होगा)...\n\nJSON Example:\n[{"question":"What is 2+2?","options":["3","4","5","6"],"correctIndex":1}]\n\nText Example:\n1. Define Photosynthesis. [3M]\nOR: Write two uses of plants.\nAns: Green plants prepare food using sunlight...`}
-                  className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono leading-relaxed"
+                  className="w-full min-w-0 min-h-[160px] p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
 
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-[11px] text-slate-500">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
                     Supports <strong>.JSON</strong>, numbered text + <code>OR:</code> choice, <code>[2M]</code>/<code>[3M]</code>, and CSV/pipe lines.
                   </span>
                   <button
                     type="button"
                     onClick={handleParseText}
-                    className="px-4 py-2 rounded-lg bg-[#070D19] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                    className="w-full sm:w-auto min-h-[42px] px-4 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
                   >
                     Parse Questions ({parsedRows.length} Loaded)
                   </button>
@@ -1616,7 +1660,7 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
               </div>
 
               {detectedMeta && (
-                <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-2 text-xs text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-2 text-xs text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
                   <span className="font-bold">Exam Metadata Auto-Detected:</span>
                   {detectedMeta.examTitle && <span>{detectedMeta.examTitle}</span>}
                   {detectedMeta.classLevel !== undefined && (
@@ -1632,8 +1676,8 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
               )}
 
               {parsedRows.length > 0 && (
-                <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
-                  <div className="flex items-center justify-between">
+                <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800 min-w-0">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">
                       Parsed Preview — Review & Edit Before Loading ({parsedRows.length} Qs)
                     </h4>
@@ -1783,20 +1827,20 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
               )}
             </>
           ) : (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
+            <div className="space-y-3 min-w-0">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0">
                 <p className="text-xs text-slate-600 dark:text-slate-300">
                   हर लाइन में सीधे प्रश्न टाइप करें — PA-1, PA-2, Half Yearly या Final Year के लिए तेज़ एंट्री।
                 </p>
-                <div className="flex items-center gap-1.5">
+                <div className="grid grid-cols-2 sm:flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() =>
                       setGridRows((prev) => [...prev, makeEmptyRow("OBJECTIVE", prev.length + 1)])
                     }
-                    className="px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
                     <span>+ Objective Row</span>
                   </button>
                   <button
@@ -1804,9 +1848,9 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
                     onClick={() =>
                       setGridRows((prev) => [...prev, makeEmptyRow("SUBJECTIVE", prev.length + 1)])
                     }
-                    className="px-2.5 py-1.5 rounded-lg bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800 text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
                     <span>+ Subjective Row</span>
                   </button>
                 </div>
@@ -1929,11 +1973,11 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white cursor-pointer">
+        {/* Footer / Print & Save Options */}
+        <div className="px-3.5 sm:px-5 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-3.5 min-w-0">
+          <div className="space-y-2.5 min-w-0">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-x-4 sm:gap-y-2">
+              <label className="inline-flex items-center gap-2.5 min-h-[34px] text-xs font-bold text-slate-900 dark:text-white cursor-pointer">
                 <input
                   type="checkbox"
                   checked={!saveToBank}
@@ -1942,53 +1986,55 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
                     setSaveToBank(!nextPrintOnly);
                     if (nextPrintOnly) setAlsoAddToPaper(true);
                   }}
-                  className="rounded accent-amber-600"
+                  className="w-4 h-4 rounded accent-amber-600 shrink-0"
                 />
                 <span>Print-Only (App में Save NAHI होगा)</span>
               </label>
 
               {(alsoAddToPaper || !saveToBank) && (
-                <label className="inline-flex items-center gap-2 text-xs font-bold text-sky-800 dark:text-sky-300 cursor-pointer">
+                <label className="inline-flex items-center gap-2.5 min-h-[34px] text-xs font-bold text-sky-800 dark:text-sky-300 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={replaceCurrentPaper}
                     onChange={(e) => setReplaceCurrentPaper(e.target.checked)}
-                    className="rounded accent-sky-600"
+                    className="w-4 h-4 rounded accent-sky-600 shrink-0"
                   />
                   <span>Replace Current Paper (सिर्फ यही प्रश्न पेपर में रखें)</span>
                 </label>
               )}
 
               {!saveToBank && (
-                <label className="inline-flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-300 cursor-pointer">
+                <label className="inline-flex items-center gap-2.5 min-h-[34px] text-xs font-bold text-emerald-800 dark:text-emerald-300 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={includeAnswerKeyOnPrint}
                     onChange={(e) => setIncludeAnswerKeyOnPrint(e.target.checked)}
-                    className="rounded accent-emerald-600"
+                    className="w-4 h-4 rounded accent-emerald-600 shrink-0"
                   />
                   <span>Answer Key भी साथ प्रिंट करें</span>
                 </label>
               )}
 
               {saveToBank && allowAddToPaper && (
-                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
+                <label className="inline-flex items-center gap-2.5 min-h-[34px] text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={alsoAddToPaper}
                     onChange={(e) => setAlsoAddToPaper(e.target.checked)}
-                    className="rounded accent-emerald-600"
+                    className="w-4 h-4 rounded accent-emerald-600 shrink-0"
                   />
                   <span>Also add to active Paper</span>
                 </label>
               )}
+            </div>
 
-              <div className="inline-flex items-center gap-1.5 text-xs">
-                <span className="font-bold text-slate-600 dark:text-slate-300">CBSE Rules:</span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap gap-2.5 min-w-0">
+              <div className="flex items-center justify-between sm:justify-start gap-2 text-xs min-w-0">
+                <span className="font-bold text-slate-600 dark:text-slate-300 shrink-0">CBSE Rules:</span>
                 <select
                   value={cbseRulesMode}
                   onChange={(e) => setCbseRulesMode(e.target.value as CbseBoardRulesMode)}
-                  className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-[11px] font-bold text-slate-800 dark:text-slate-100"
+                  className="flex-1 sm:flex-initial min-w-0 h-9 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100"
                 >
                   <option value="auto">Auto (Smart)</option>
                   <option value="hi">हिंदी केवल</option>
@@ -1998,19 +2044,20 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
                 </select>
               </div>
 
-              <div className="inline-flex items-center gap-1.5 text-xs">
-                <span className="font-bold text-slate-600 dark:text-slate-300">Print Mode:</span>
+              <div className="flex items-center justify-between sm:justify-start gap-2 text-xs min-w-0">
+                <span className="font-bold text-slate-600 dark:text-slate-300 shrink-0">Print Mode:</span>
                 <select
                   value={printOrientation}
                   onChange={(e) => setPrintOrientation(e.target.value as PaperPrintOrientation)}
-                  className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-[11px] font-bold text-slate-800 dark:text-slate-100"
+                  className="flex-1 sm:flex-initial min-w-0 h-9 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-100"
                 >
                   <option value="portrait">Portrait (A4)</option>
                   <option value="landscape_booklet">Landscape 2-Up / Booklet (1 Sheet)</option>
                 </select>
               </div>
             </div>
-            <div className="text-[11px] text-slate-500 tabular-nums">
+
+            <div className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums break-words">
               {saveToBank ? (
                 <span>App Question Bank में Save होगा · </span>
               ) : (
@@ -2024,13 +2071,13 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 justify-end">
+          <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 sm:justify-end pt-1 min-w-0">
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer whitespace-nowrap"
+              className="order-last sm:order-first w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer whitespace-nowrap"
             >
-              Cancel
+              {isModalMode ? "Cancel" : `← Back to ${backLabel}`}
             </button>
 
             {!saveToBank ? (
@@ -2043,7 +2090,7 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
                       !(entryMode === "paste" && rawText.trim().length > 0))
                   }
                   onClick={() => void handleSaveAll()}
-                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-xs"
+                  className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-xs"
                 >
                   {saving ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -2066,7 +2113,7 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
                   onClick={() =>
                     void handleSaveAll(includeAnswerKeyOnPrint ? "full" : "questions_only")
                   }
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-sm"
+                  className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-sm"
                 >
                   {saving ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -2089,7 +2136,7 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
                     !(entryMode === "paste" && rawText.trim().length > 0))
                 }
                 onClick={() => void handleSaveAll()}
-                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-sm"
+                className="w-full sm:w-auto min-h-[44px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-sm"
               >
                 {saving ? (
                   <Loader2 className="w-4 h-4 animate-spin" />

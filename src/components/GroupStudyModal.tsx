@@ -61,11 +61,9 @@ import {
   History,
   FileText,
   ArrowLeft,
-  Edit3,
 } from 'lucide-react';
 import { StudyRoomQrModal } from './StudyRoomQrModal';
 import { QrScannerModal } from './QrScannerModal';
-import { SchoolMcqEditor, type SchoolMcqEditorItem } from './school/SchoolMcqEditor';
 
 const FaWhatsapp = ({ size = 14, className = "" }: { size?: number; className?: string }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" className={className}>
@@ -183,6 +181,16 @@ import {
 import { getSavedSchoolQuestionPapers } from '../utils/entranceTestEngine';
 import { getCuratedQuestionsForClass } from '../data/entranceTestQuestionBank';
 import type { EntranceClassNumber, SavedSchoolQuestionPaper } from '../school-types';
+import {
+  loadDefaultCurriculumNotesForClass,
+  normalizeSchoolClassNumber,
+} from '../data/schoolDefaultCurriculum';
+import {
+  buildLessonWiseBankSetsForClass,
+  getNcertClassSortOrder,
+  getNcertSubjectSortOrder,
+  normalizeNcertSubjectLabel,
+} from '../data/onlineTestNcertOrganizer';
 
 // Normalize any raw MCQ question to GroupStudyMcqQuestion format with all 8 competition types
 function parseQuestionToGroupMcq(q: any): GroupStudyMcqQuestion | null {
@@ -282,7 +290,9 @@ function parseQuestionToGroupMcq(q: any): GroupStudyMcqQuestion | null {
     options: rawOptions.slice(0, 4),
     correctIndex,
     explanation: (q.explanation || q.solution) ? String(q.explanation || q.solution).trim() : '',
-    topic: String(q.topic || q.chapterTitle || q.chapter || q.subtopic || '').trim(),
+    topic: String(q.subtopic || q.topic || q.chapterTitle || q.chapter || '').trim(),
+    ...(q.topicTitle ? { topicTitle: String(q.topicTitle).trim() } : {}),
+    ...(q.subtopic ? { subtopic: String(q.subtopic).trim() } : {}),
     chapterTitle: String(q.chapterTitle || q.chapter || '').trim(),
     subject: String(q.subject || '').trim(),
     questionType: detectedType,
@@ -298,6 +308,10 @@ function parseQuestionToGroupMcq(q: any): GroupStudyMcqQuestion | null {
     imageAlign: q.imageAlign,
     imagePosition: q.imagePosition,
   };
+}
+
+function normalizeAcademicSubjectLabel(raw: any): string {
+  return normalizeNcertSubjectLabel(raw);
 }
 
 // Competition Books Catalog for 🎯 MCQ Mode ("mcq me competition me jitne book honge sab ka option hoga")
@@ -771,7 +785,13 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
           : '';
       items.push({ key, id: '', value: def, label: `${shortLabel}${tierTag}`, shortLabel });
     }
-    return items;
+    const [allOpt, ...restOpts] = items;
+    restOpts.sort(
+      (a, b) =>
+        getNcertClassSortOrder(a.key) - getNcertClassSortOrder(b.key) ||
+        a.label.localeCompare(b.label, undefined, { numeric: true })
+    );
+    return [allOpt, ...restOpts];
   }, [schoolClasses, resolvedSchoolId]);
   // ── Room Setup Drawers (Compact Drawer System: Assessment Mode, Section, Class, Competition Book, Lessons, Duration, Question Limits) ──
   const [activeSetupDrawer, setActiveSetupDrawer] = useState<'ASSESSMENT_MODE' | 'SECTION' | 'CLASS' | 'COMPETITION_BOOK' | 'LESSONS' | 'DURATION' | 'QUESTION_LIMITS' | null>(null);
@@ -1008,6 +1028,20 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
     (isSchoolStudent || isSchoolStaffOrAdmin) ? 15 : 20
   );
   const [questionOrderMode, setQuestionOrderMode] = useState<'SEQUENTIAL' | 'RANDOM'>('RANDOM');
+  const [mcqPlusGenuineOnly, setMcqPlusGenuineOnly] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('nst_group_mcqplus_genuine_only_v1');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const handleToggleMcqPlusGenuineOnly = (nextVal: boolean) => {
+    setMcqPlusGenuineOnly(nextVal);
+    try {
+      localStorage.setItem('nst_group_mcqplus_genuine_only_v1', String(nextVal));
+    } catch {}
+  };
   const [showUltraQuestionInspector, setShowUltraQuestionInspector] = useState<boolean>(false);
   const [ultraExcludedQuestionKeys, setUltraExcludedQuestionKeys] = useState<Set<string>>(new Set());
   const [ultraQuestionsSearch, setUltraQuestionsSearch] = useState<string>('');
@@ -1025,6 +1059,9 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
   const [historyReviewFilter, setHistoryReviewFilter] = useState<'ALL' | 'CORRECT' | 'WRONG' | 'UNANSWERED'>('ALL');
   const [topicFilterTab, setTopicFilterTab] = useState<'ALL' | 'WEAK' | 'STRONG'>('ALL');
   const [battleCategory, setBattleCategory] = useState<'ALL' | 'NOTES' | 'HOMEWORK'>('ALL');
+  const [battleSourceFilter, setBattleSourceFilter] = useState<'ALL' | 'SCHOOL_CUSTOM' | 'DEFAULT_NCERT'>('ALL');
+  const [battleTopicFilter, setBattleTopicFilter] = useState<string>('ALL');
+  const [battleSubtopicFilter, setBattleSubtopicFilter] = useState<string>('ALL');
   const [battleSearch, setBattleSearch] = useState<string>('');
   const [showChapterChooser, setShowChapterChooser] = useState<boolean>(false);
   const [chooserMcqType, setChooserMcqType] = useState<StudyRoomMcqType>('PROJECTOR_MODE');
@@ -1037,42 +1074,49 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
   const [schoolNotesSynced, setSchoolNotesSynced] = useState<any[]>([]);
   const [schoolSavedPapers, setSchoolSavedPapers] = useState<SavedSchoolQuestionPaper[]>([]);
   const [schoolLessonsSynced, setSchoolLessonsSynced] = useState<any[]>([]);
+  const [defaultCurriculumByClass, setDefaultCurriculumByClass] = useState<Record<string, any[]>>({});
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    const normCls = Number(normalizeSchoolClassNumber(battleClass !== 'ALL' ? battleClass : user?.classLevel));
+    const initialTarget = Number.isInteger(normCls) && normCls >= 1 && normCls <= 12 ? normCls : 10;
+
+    const loadClassSet = async (clsNum: number) => {
+      try {
+        const list = await loadDefaultCurriculumNotesForClass(clsNum, 'cbse', { genuineOnly: true });
+        if (!cancelled && Array.isArray(list)) {
+          setDefaultCurriculumByClass((prev) =>
+            prev[String(clsNum)] ? prev : { ...prev, [String(clsNum)]: list }
+          );
+        }
+      } catch {}
+    };
+
+    void loadClassSet(initialTarget);
+    const remaining = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1].filter((c) => c !== initialTarget);
+    const timer = window.setTimeout(() => {
+      remaining.forEach((c) => {
+        void loadClassSet(c);
+      });
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, battleClass, user?.classLevel]);
+
+  useEffect(() => {
+    setBattleTopicFilter('ALL');
+    setBattleSubtopicFilter('ALL');
+  }, [battleClass, battleSubject, battleSourceFilter, selectedCuratedSet, selectedCuratedSets.length]);
+
+  useEffect(() => {
+    setBattleSubtopicFilter('ALL');
+  }, [battleTopicFilter]);
+
   const [showLobbyJoinCode, setShowLobbyJoinCode] = useState<boolean>(false);
-  const [hostQuestionSourceTab, setHostQuestionSourceTab] = useState<'BANK' | 'CUSTOM'>('BANK');
-  const [customExamTitle, setCustomExamTitle] = useState<string>(() => {
-    try { return localStorage.getItem('nst_school_custom_exam_title') || ''; } catch { return ''; }
-  });
-  const [customExamSubject, setCustomExamSubject] = useState<string>('General');
-  const [customExamQuestions, setCustomExamQuestions] = useState<SchoolMcqEditorItem[]>(() => {
-    try {
-      const raw = localStorage.getItem('nst_school_custom_exam_mcqs');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {}
-    return [
-      {
-        question: '',
-        options: ['', '', '', ''],
-        correctAnswer: 0,
-        explanation: '',
-        topic: 'General',
-      },
-    ];
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('nst_school_custom_exam_title', customExamTitle);
-    } catch {}
-  }, [customExamTitle]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('nst_school_custom_exam_mcqs', JSON.stringify(customExamQuestions));
-    } catch {}
-  }, [customExamQuestions]);
 
   // Subscribe to real-time mcq_lessons from Firebase / cache
   useEffect(() => {
@@ -1260,17 +1304,79 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
     const lessonsMap = new Map<string, {
       id: string;
       lessonTitle: string;
+      topicTitle?: string;
+      chapterNo?: number;
       classLevel: string;
       subject: string;
       board?: string;
       bookId?: string;
       bookName?: string;
       isRevisionHub?: boolean;
+      isDefaultCurriculum?: boolean;
       questions: GroupStudyMcqQuestion[];
       mcqCount: number;
       sourceType: 'REVISION_HUB' | 'NOTES' | 'HOMEWORK' | 'CURATED' | 'CONTEXT' | 'COMPETITION' | 'SCHOOL';
       schoolId?: string;
     }>();
+
+    const appendDefaultNcertLessons = () => {
+      const classes = Object.keys(defaultCurriculumByClass).sort(
+        (a, b) => getNcertClassSortOrder(a) - getNcertClassSortOrder(b)
+      );
+      for (const clsKey of classes) {
+        const entries = [...(defaultCurriculumByClass[clsKey] || [])].sort(
+          (a, b) =>
+            getNcertSubjectSortOrder(String(a?.subject || 'General'), clsKey) -
+              getNcertSubjectSortOrder(String(b?.subject || 'General'), clsKey) ||
+            (Number(a?.chapterNo || 999) - Number(b?.chapterNo || 999)) ||
+            String(a?.lessonTitle || '').localeCompare(String(b?.lessonTitle || ''), undefined, { numeric: true })
+        );
+        for (const def of entries) {
+          if (!def || !def.lessonTitle) continue;
+          const normSubj = normalizeAcademicSubjectLabel(def.subject || 'General');
+          const cleanQs: GroupStudyMcqQuestion[] = [];
+          if (Array.isArray(def.pages)) {
+            for (const page of def.pages) {
+              if (!page || !Array.isArray(page.mcqs)) continue;
+              const pageSubtopic = (page as any).subtopic || (page as any).topicName || (page as any).title || def.lessonTitle;
+              const pageTopicTitle = (page as any).topicTitle || (def as any).topicTitle || def.lessonTitle;
+              for (const q of page.mcqs) {
+                const parsed = parseQuestionToGroupMcq(q);
+                if (parsed) {
+                  cleanQs.push({
+                    ...parsed,
+                    topic: parsed.subtopic || parsed.topic || pageSubtopic,
+                    subtopic: parsed.subtopic || pageSubtopic,
+                    topicTitle: parsed.topicTitle || pageTopicTitle,
+                    chapterTitle: parsed.chapterTitle || def.lessonTitle,
+                    subject: normalizeAcademicSubjectLabel(parsed.subject || normSubj),
+                  });
+                }
+              }
+            }
+          }
+          if (cleanQs.length === 0) continue;
+          const mapKey = `default_ncert_${clsKey}__${String(def.defaultLessonId || def.lessonTitle).toLowerCase()}`;
+          if (!lessonsMap.has(mapKey)) {
+            const parsedChapterNo = Number((def as any).chapterNo);
+            lessonsMap.set(mapKey, {
+              id: def.id || mapKey,
+              lessonTitle: def.lessonTitle,
+              topicTitle: (def as any).topicTitle || undefined,
+              chapterNo: Number.isFinite(parsedChapterNo) && parsedChapterNo > 0 ? parsedChapterNo : undefined,
+              classLevel: String(clsKey),
+              subject: normSubj,
+              board: def.board || 'CBSE',
+              bookName: def.bookName || 'NCERT CBSE (Default)',
+              isDefaultCurriculum: true,
+              questions: cleanQs,
+              mcqCount: cleanQs.length,
+              sourceType: 'NOTES',
+            });
+          }
+        }
+      }
+    };
 
     // 0. STRICT SCHOOL STUDY ROOM ISOLATION:
     // Load School Curriculum Notes (with pages[].mcqs), Saved Question Papers, School Lessons & Built-in School Bank
@@ -1287,33 +1393,39 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
 
       const extractMcqsFromNote = (n: any, title: string, defaultSubject: string): GroupStudyMcqQuestion[] => {
         const cleanQs: GroupStudyMcqQuestion[] = [];
-        const pushParsed = (q: any, fallbackTopic?: string) => {
+        const noteTopicTitle = String(n?.topicTitle || '').trim();
+        const pushParsed = (q: any, fallbackSubtopic?: string, fallbackTopicTitle?: string) => {
           const parsed = parseQuestionToGroupMcq(q);
           if (parsed) {
+            const subVal = parsed.subtopic || parsed.topic || fallbackSubtopic || title;
+            const topVal = parsed.topicTitle || fallbackTopicTitle || noteTopicTitle || '';
             cleanQs.push({
               ...parsed,
-              topic: parsed.topic || fallbackTopic || title,
+              topic: subVal,
+              subtopic: subVal,
+              ...(topVal ? { topicTitle: topVal } : {}),
               chapterTitle: parsed.chapterTitle || title,
-              subject: parsed.subject || defaultSubject,
+              subject: normalizeAcademicSubjectLabel(parsed.subject || defaultSubject),
             });
           }
         };
 
         for (const qKey of ['mcqs', 'questions', 'parsedMcqs', 'mcqList'] as const) {
           if (Array.isArray(n?.[qKey])) {
-            for (const q of n[qKey]) pushParsed(q);
+            for (const q of n[qKey]) pushParsed(q, n?.subtopic, noteTopicTitle);
           }
         }
 
         if (Array.isArray(n?.pages)) {
           for (const page of n.pages) {
             if (!page) continue;
-            const pageTopic = (page as any).topicName || (page as any).topic || (page as any).title || title;
+            const pageTopic = (page as any).subtopic || (page as any).topicName || (page as any).topic || (page as any).title || title;
+            const pageTopicTitle = String((page as any).topicTitle || noteTopicTitle || '').trim();
             let foundOnPage = false;
             for (const qKey of ['mcqs', 'parsedMcqs', 'mcqList', 'questions'] as const) {
               if (Array.isArray(page[qKey]) && page[qKey].length > 0) {
                 for (const q of page[qKey]) {
-                  pushParsed(q, pageTopic);
+                  pushParsed(q, pageTopic, pageTopicTitle);
                   foundOnPage = true;
                 }
               }
@@ -1322,7 +1434,7 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
               try {
                 const parsed = parseMCQText(page.mcqText.trim());
                 if (parsed?.questions?.length) {
-                  for (const q of parsed.questions) pushParsed(q, pageTopic);
+                  for (const q of parsed.questions) pushParsed(q, pageTopic, pageTopicTitle);
                 }
               } catch {}
             }
@@ -1338,7 +1450,7 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
           try {
             const parsed = parseMCQText(rawText);
             if (parsed?.questions?.length) {
-              for (const q of parsed.questions) pushParsed(q);
+              for (const q of parsed.questions) pushParsed(q, undefined, noteTopicTitle);
             }
           } catch {}
         }
@@ -1346,7 +1458,7 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
       };
 
       try {
-        // 0a. Curriculum Notes (synced Firestore/RTDB + local cache)
+        // 0a. Curriculum Notes (synced Firestore/RTDB + local cache — uploaded via Class 1-12 Notes Manager)
         const localNotes = getLocalSchoolCurriculumNotes(effectiveSchoolId);
         const mergedNotesMap = new Map<string, any>();
         [...localNotes, ...schoolNotesSynced].forEach((n: any, idx: number) => {
@@ -1357,28 +1469,38 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
         mergedNotesMap.forEach((n: any) => {
           const title = String(n.lessonTitle || n.title || '').trim();
           if (!title) return;
-          const subj = n.subject || n.subjectName || 'School Curriculum';
+          const subj = normalizeAcademicSubjectLabel(n.subject || n.subjectName || 'School Curriculum');
           const cleanQs = extractMcqsFromNote(n, title, subj);
           if (cleanQs.length === 0) return;
           const cls = normalizeSchoolClass(n.classLevel || n.classId || n.className);
-          const key = `school_note_${cls}__${title.toLowerCase()}`;
-          lessonsMap.set(key, {
-            id: n.id || `school_note_${cls}_${title}`,
-            lessonTitle: title,
-            classLevel: cls,
-            subject: subj,
-            questions: cleanQs,
-            mcqCount: cleanQs.length,
-            sourceType: 'SCHOOL',
-            schoolId: effectiveSchoolId,
-          });
+          const topicSuffix = n.topicTitle ? `::${String(n.topicTitle).toLowerCase()}` : '';
+          const key = `school_note_${cls}__${subj.toLowerCase()}__${title.toLowerCase()}${topicSuffix}`;
+          const existing = lessonsMap.get(key);
+          if (existing) {
+            existing.questions = [...existing.questions, ...cleanQs];
+            existing.mcqCount = existing.questions.length;
+          } else {
+            lessonsMap.set(key, {
+              id: n.id || `school_note_${cls}_${subj}_${title}`,
+              lessonTitle: n.topicTitle ? `${title} · ${n.topicTitle}` : title,
+              topicTitle: n.topicTitle ? String(n.topicTitle).trim() : undefined,
+              chapterNo: Number(n.chapterNo || n.lessonNumber) || undefined,
+              classLevel: cls,
+              subject: subj,
+              isDefaultCurriculum: false,
+              questions: cleanQs,
+              mcqCount: cleanQs.length,
+              sourceType: 'SCHOOL',
+              schoolId: effectiveSchoolId,
+            });
+          }
         });
 
         // 0b. Saved School Question Papers (from Question Paper Builder)
         (schoolSavedPapers || []).forEach((paper) => {
           if (!paper || !Array.isArray(paper.objectiveQuestions) || paper.objectiveQuestions.length === 0) return;
           const title = String(paper.paperTitle || paper.paperCode || 'Saved Question Paper').trim();
-          const subj = String(paper.subjectLabel || 'Question Paper').trim();
+          const subj = normalizeAcademicSubjectLabel(paper.subjectLabel || 'Question Paper');
           const cleanQs: GroupStudyMcqQuestion[] = [];
           for (const q of paper.objectiveQuestions) {
             const pq = parseQuestionToGroupMcq(q);
@@ -1387,7 +1509,7 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
                 ...pq,
                 topic: pq.topic || paper.paperCode || title,
                 chapterTitle: title,
-                subject: pq.subject || subj,
+                subject: normalizeAcademicSubjectLabel(pq.subject || subj),
               });
             }
           }
@@ -1407,6 +1529,7 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
             lessonTitle: `📄 ${title}`,
             classLevel: cls,
             subject: subj,
+            isDefaultCurriculum: false,
             questions: cleanQs,
             mcqCount: cleanQs.length,
             sourceType: 'SCHOOL',
@@ -1419,7 +1542,7 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
           if (!l) return;
           const title = String(l.title || l.lessonTitle || '').trim();
           if (!title) return;
-          const subj = String(l.subjectName || l.subject || 'School Lesson').trim();
+          const subj = normalizeAcademicSubjectLabel(l.subjectName || l.subject || 'School Lesson');
           const cleanQs = extractMcqsFromNote(l, title, subj);
           if (cleanQs.length === 0) return;
           const cls = normalizeSchoolClass(l.className || l.classLevel || l.classId);
@@ -1430,6 +1553,7 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
               lessonTitle: title,
               classLevel: cls,
               subject: subj,
+              isDefaultCurriculum: false,
               questions: cleanQs,
               mcqCount: cleanQs.length,
               sourceType: 'SCHOOL',
@@ -1438,8 +1562,7 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
           }
         });
 
-        // 0d. Built-in School Question Bank (Nursery to Class 10, grouped per Class + Subject)
-        // Ensures Teachers & Admins always have ready-to-launch School Syllabus MCQs
+        // 0d. Built-in School Question Bank (Nursery to Class 10, Subject & NCERT Lesson-wise)
         const bankClassEntries: Array<{ num: EntranceClassNumber; label: string }> = [
           { num: -2, label: 'Nursery' },
           { num: -1, label: 'LKG' },
@@ -1458,38 +1581,34 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
         for (const entry of bankClassEntries) {
           const pool = getCuratedQuestionsForClass(entry.num);
           if (!Array.isArray(pool) || pool.length === 0) continue;
-          const bySubj = new Map<string, GroupStudyMcqQuestion[]>();
-          for (const q of pool) {
-            const parsed = parseQuestionToGroupMcq(q);
-            if (!parsed) continue;
-            const subj = String((q as any).subject || parsed.subject || 'General').trim();
-            const list = bySubj.get(subj) || [];
-            list.push({
-              ...parsed,
-              subject: subj,
-              topic: parsed.topic || `${subj} Practice`,
-              chapterTitle: `${entry.label === 'Nursery' || entry.label === 'LKG' || entry.label === 'UKG' ? entry.label : `Class ${entry.label}`} • ${subj}`,
-            });
-            bySubj.set(subj, list);
-          }
-          bySubj.forEach((qs, subj) => {
-            if (qs.length === 0) return;
-            const key = `school_bank_${entry.label}__${subj.toLowerCase()}`;
+          const buckets = buildLessonWiseBankSetsForClass<GroupStudyMcqQuestion>(
+            entry.num,
+            entry.label,
+            pool,
+            parseQuestionToGroupMcq
+          );
+          for (const bucket of buckets) {
+            if (!bucket.questions || bucket.questions.length === 0) continue;
+            const key = `school_bank_${bucket.id}`;
             if (!lessonsMap.has(key)) {
               lessonsMap.set(key, {
-                id: `school_bank_${entry.label}_${subj}`,
-                lessonTitle: `${subj} Question Bank (${entry.label === 'Nursery' || entry.label === 'LKG' || entry.label === 'UKG' ? entry.label : `Class ${entry.label}`})`,
+                id: bucket.id,
+                lessonTitle: bucket.lessonTitle,
+                chapterNo: bucket.chapterNo,
                 classLevel: entry.label,
-                subject: subj,
-                questions: qs,
-                mcqCount: qs.length,
+                subject: bucket.subject,
+                bookName: bucket.bookName,
+                isDefaultCurriculum: true,
+                questions: bucket.questions,
+                mcqCount: bucket.questions.length,
                 sourceType: 'SCHOOL',
                 schoolId: effectiveSchoolId,
               });
             }
-          });
+          }
         }
 
+        appendDefaultNcertLessons();
         return Array.from(lessonsMap.values());
       } catch (err) {
         console.warn('Could not load school study room notes:', err);
@@ -1754,24 +1873,19 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
       }
     }
 
+    appendDefaultNcertLessons();
     return Array.from(lessonsMap.values());
-  }, [firebaseMcqLessons, settings?.lucentNotes, settings?.homework, prefilledContext, user.classLevel, schoolId, resolvedSchoolId, isSchoolStaffOrAdmin, schoolNotesSynced, schoolSavedPapers, schoolLessonsSynced]);
+  }, [firebaseMcqLessons, settings?.lucentNotes, settings?.homework, prefilledContext, user.classLevel, schoolId, resolvedSchoolId, isSchoolStaffOrAdmin, schoolNotesSynced, schoolSavedPapers, schoolLessonsSynced, defaultCurriculumByClass]);
 
-  // Available classes in sorted order
+  // Available classes in canonical NCERT order
   const availableClasses = useMemo(() => {
     const classSet = new Set<string>();
     allRealLessons.forEach((l) => {
       if (l.classLevel) classSet.add(l.classLevel);
     });
-    const order = ['10', '12', '9', '8', '7', '6', '11', 'COMPETITION'];
-    return Array.from(classSet).sort((a, b) => {
-      const idxA = order.indexOf(a);
-      const idxB = order.indexOf(b);
-      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-      if (idxA !== -1) return -1;
-      if (idxB !== -1) return 1;
-      return a.localeCompare(b);
-    });
+    return Array.from(classSet).sort(
+      (a, b) => getNcertClassSortOrder(a) - getNcertClassSortOrder(b) || a.localeCompare(b)
+    );
   }, [allRealLessons]);
 
   // Filter lessons by chosen class
@@ -1786,8 +1900,12 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
     lessonsForSelectedClass.forEach((l) => {
       if (l.subject) subjSet.add(l.subject);
     });
-    return Array.from(subjSet).sort();
-  }, [lessonsForSelectedClass]);
+    return Array.from(subjSet).sort(
+      (a, b) =>
+        getNcertSubjectSortOrder(a, chooserClass) - getNcertSubjectSortOrder(b, chooserClass) ||
+        a.localeCompare(b)
+    );
+  }, [lessonsForSelectedClass, chooserClass]);
 
   // Filtered lessons by source, class, subject, and search query
   const filteredRealLessons = useMemo(() => {
@@ -1806,27 +1924,25 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
         (l.classLevel && l.classLevel.toLowerCase().includes(q))
       );
     }
-    return list;
+    return [...list].sort(
+      (a, b) =>
+        getNcertClassSortOrder(a.classLevel) - getNcertClassSortOrder(b.classLevel) ||
+        getNcertSubjectSortOrder(a.subject, a.classLevel) - getNcertSubjectSortOrder(b.subject, b.classLevel) ||
+        (Number(a.chapterNo ?? 999) - Number(b.chapterNo ?? 999)) ||
+        a.lessonTitle.localeCompare(b.lessonTitle, undefined, { numeric: true })
+    );
   }, [lessonsForSelectedClass, chooserSource, chooserSubject, chooserSearch]);
 
-  // Academic classes (School: Nursery to 12th; General: 6th to 12th)
+  // Academic classes (School: Nursery to 12th; General: Class 1st to 12th)
   const academicClasses = useMemo(() => {
     const defaultClasses = (isSchoolStaffOrAdmin || resolvedSchoolId)
       ? ['Nursery', 'LKG', 'UKG', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12']
-      : ['6', '7', '8', '9', '10', '11', '12'];
+      : ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'];
     const found = availableClasses.filter((c) => c !== 'COMPETITION');
     const merged = Array.from(new Set([...defaultClasses, ...found]));
-    const order = (isSchoolStaffOrAdmin || resolvedSchoolId)
-      ? ['Nursery', 'LKG', 'UKG', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12']
-      : ['10', '12', '9', '8', '7', '6', '11'];
-    return merged.sort((a, b) => {
-      const idxA = order.indexOf(a);
-      const idxB = order.indexOf(b);
-      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-      if (idxA !== -1) return -1;
-      if (idxB !== -1) return 1;
-      return a.localeCompare(b);
-    });
+    return merged.sort(
+      (a, b) => getNcertClassSortOrder(a) - getNcertClassSortOrder(b) || a.localeCompare(b)
+    );
   }, [availableClasses, isSchoolStaffOrAdmin, resolvedSchoolId]);
 
   // All Competition Books for MCQ Mode (including custom books from settings)
@@ -1854,11 +1970,21 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
 
   // Academic Subject Options (for Academic Mode)
   const academicSubjects = useMemo(() => {
-    const classLessons = allRealLessons.filter(
-      (l) => l.classLevel && l.classLevel !== 'COMPETITION' && (battleClass === 'ALL' || l.classLevel === battleClass)
-    );
-    return Array.from(new Set(classLessons.map((l) => l.subject))).filter(Boolean).sort();
-  }, [allRealLessons, battleClass]);
+    const classLessons = allRealLessons.filter((l) => {
+      if (!l.classLevel || l.classLevel === 'COMPETITION') return false;
+      if (battleClass !== 'ALL' && l.classLevel !== battleClass) return false;
+      if (battleSourceFilter === 'SCHOOL_CUSTOM' && l.isDefaultCurriculum) return false;
+      if (battleSourceFilter === 'DEFAULT_NCERT' && !l.isDefaultCurriculum) return false;
+      return true;
+    });
+    return Array.from(new Set(classLessons.map((l) => l.subject)))
+      .filter(Boolean)
+      .sort(
+        (a, b) =>
+          getNcertSubjectSortOrder(a, battleClass) - getNcertSubjectSortOrder(b, battleClass) ||
+          a.localeCompare(b)
+      );
+  }, [allRealLessons, battleClass, battleSourceFilter]);
 
   // ── Build Available Real MCQ Sets from Syllabus / Context / App Data (In-Room 3rd Screen) ─────
   const availableBattleSets = useMemo(() => {
@@ -1867,7 +1993,9 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
       name: string;
       subject: string;
       classLevel?: string;
+      chapterNo?: number;
       sourceType?: string;
+      isDefaultCurriculum?: boolean;
       emoji: string;
       tag?: string;
       badgeColor?: string;
@@ -1920,25 +2048,36 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
         );
       }
 
-      // Sort so the user's class comes first in Academic
+      // Sort so user's class comes first in Academic, then Class -> Subject -> Chapter No
       const userClass = String(user?.classLevel || '10').replace(/class[_ ]/i, '').toUpperCase();
       const sortedRevLessons = [...revLessons].sort((a, b) => {
         if (battleDomain === 'ACADEMIC') {
           const aIsUserClass = a.classLevel === userClass ? 1 : 0;
           const bIsUserClass = b.classLevel === userClass ? 1 : 0;
           if (aIsUserClass !== bIsUserClass) return bIsUserClass - aIsUserClass;
+          return (
+            getNcertClassSortOrder(a.classLevel) - getNcertClassSortOrder(b.classLevel) ||
+            getNcertSubjectSortOrder(a.subject, a.classLevel) - getNcertSubjectSortOrder(b.subject, b.classLevel) ||
+            (Number(a.chapterNo ?? 999) - Number(b.chapterNo ?? 999)) ||
+            a.lessonTitle.localeCompare(b.lessonTitle, undefined, { numeric: true })
+          );
         }
-        return a.lessonTitle.localeCompare(b.lessonTitle);
+        return (
+          getNcertSubjectSortOrder(a.subject) - getNcertSubjectSortOrder(b.subject) ||
+          a.lessonTitle.localeCompare(b.lessonTitle, undefined, { numeric: true })
+        );
       });
 
       sortedRevLessons.forEach((l) => {
         const isComp = l.classLevel === 'COMPETITION' || battleDomain === 'COMPETITION';
         const clsLabel = isComp ? '🏆 Lucent Comp' : `Class ${l.classLevel || '10'}`;
+        const chPrefix = l.chapterNo && !/^ch\s*\d+/i.test(l.lessonTitle) ? `Ch ${l.chapterNo} · ` : '';
         sets.push({
           id: l.id,
-          name: `${l.lessonTitle} (${clsLabel} • ${l.subject})`,
+          name: `${chPrefix}${l.lessonTitle} (${clsLabel} • ${l.subject})`,
           subject: l.subject,
           classLevel: l.classLevel,
+          chapterNo: l.chapterNo,
           sourceType: l.sourceType,
           emoji: '⚡',
           tag: `⚡ ${clsLabel}`,
@@ -1962,6 +2101,11 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
         } else if (battleCategory === 'HOMEWORK') {
           academicLessons = academicLessons.filter((l) => l.sourceType === 'HOMEWORK');
         }
+        if (battleSourceFilter === 'SCHOOL_CUSTOM') {
+          academicLessons = academicLessons.filter((l) => !l.isDefaultCurriculum);
+        } else if (battleSourceFilter === 'DEFAULT_NCERT') {
+          academicLessons = academicLessons.filter((l) => Boolean(l.isDefaultCurriculum));
+        }
 
         academicLessons = academicLessons.filter((l) => isSubjectAllowed(l.subject));
 
@@ -1971,7 +2115,8 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
             (l) =>
               l.lessonTitle.toLowerCase().includes(q) ||
               l.subject.toLowerCase().includes(q) ||
-              (l.classLevel && l.classLevel.toLowerCase().includes(q))
+              (l.classLevel && l.classLevel.toLowerCase().includes(q)) ||
+              l.questions.some((mq) => String(mq.topic || '').toLowerCase().includes(q))
           );
         }
 
@@ -2000,22 +2145,40 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
           }
         }
 
-        academicLessons.forEach((l) => {
+        const sortedAcademicLessons = [...academicLessons].sort(
+          (a, b) =>
+            getNcertClassSortOrder(a.classLevel) - getNcertClassSortOrder(b.classLevel) ||
+            getNcertSubjectSortOrder(a.subject, a.classLevel) - getNcertSubjectSortOrder(b.subject, b.classLevel) ||
+            (Number(Boolean(a.isDefaultCurriculum)) - Number(Boolean(b.isDefaultCurriculum))) ||
+            (Number(a.chapterNo ?? 999) - Number(b.chapterNo ?? 999)) ||
+            a.lessonTitle.localeCompare(b.lessonTitle, undefined, { numeric: true })
+        );
+
+        sortedAcademicLessons.forEach((l) => {
           const isHw = l.sourceType === 'HOMEWORK';
-          const emoji = isHw ? '📝' : '📖';
-          const typeLabel = isHw ? 'Homework' : 'Notes';
+          const isDef = Boolean(l.isDefaultCurriculum);
+          const emoji = isHw ? '📝' : isDef ? '📚' : l.sourceType === 'SCHOOL' ? '🏫' : '📖';
+          const typeLabel = isHw ? 'Homework' : isDef ? 'NCERT CBSE' : l.sourceType === 'SCHOOL' ? 'School Custom' : 'Notes';
           const badgeColor = isHw
             ? 'bg-emerald-900/60 text-emerald-300 border-emerald-700/50'
+            : isDef
+            ? 'bg-indigo-900/60 text-indigo-300 border-indigo-700/50'
             : 'bg-cyan-900/60 text-cyan-300 border-cyan-700/50';
+          const chPrefix = l.chapterNo && !/^ch\s*\d+/i.test(l.lessonTitle) ? `Ch ${l.chapterNo} · ` : '';
+          const clsDisplay = /^(nursery|lkg|ukg)$/i.test(String(l.classLevel || ''))
+            ? String(l.classLevel)
+            : `Class ${l.classLevel || '10'}`;
 
           sets.push({
             id: l.id,
-            name: `${l.lessonTitle} (${typeLabel} • ${l.subject})`,
+            name: `${chPrefix}${l.lessonTitle} (${typeLabel} · ${l.subject})`,
             subject: l.subject,
             classLevel: l.classLevel,
+            chapterNo: l.chapterNo,
             sourceType: l.sourceType,
+            isDefaultCurriculum: isDef,
             emoji,
-            tag: `${emoji} Class ${l.classLevel || '10'}`,
+            tag: `${emoji} ${clsDisplay}`,
             badgeColor,
             questions: l.questions,
           });
@@ -2092,23 +2255,94 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
     battleSubjects,
     isBasicUser,
     battleCategory,
+    battleSourceFilter,
     battleSearch,
     allCompetitionBooks,
   ]);
 
   useEffect(() => {
     if (availableBattleSets.length > 0) {
-      if (!availableBattleSets.some((s) => s.id === selectedCuratedSet)) {
-        setSelectedCuratedSet(availableBattleSets[0].id);
+      const firstId = availableBattleSets[0]?.id || '';
+      if (firstId && !availableBattleSets.some((s) => s.id === selectedCuratedSet)) {
+        setSelectedCuratedSet(firstId);
       }
-      if (selectedCuratedSets.length === 0) {
-        setSelectedCuratedSets([availableBattleSets[0].id]);
+      if (firstId && selectedCuratedSets.length === 0) {
+        setSelectedCuratedSets([firstId]);
       }
     } else {
-      setSelectedCuratedSet('');
-      setSelectedCuratedSets([]);
+      setSelectedCuratedSet((prev) => (prev === '' ? prev : ''));
+      setSelectedCuratedSets((prev) => (prev.length === 0 ? prev : []));
     }
   }, [availableBattleSets, selectedCuratedSet, selectedCuratedSets.length]);
+
+  const schoolUploadedSetsCount = useMemo(
+    () =>
+      allRealLessons.filter(
+        (l) =>
+          l.classLevel &&
+          l.classLevel !== 'COMPETITION' &&
+          !l.isDefaultCurriculum &&
+          (battleClass === 'ALL' || l.classLevel === battleClass || l.classLevel === 'ALL')
+      ).length,
+    [allRealLessons, battleClass]
+  );
+
+  const defaultNcertSetsCount = useMemo(
+    () =>
+      allRealLessons.filter(
+        (l) =>
+          l.classLevel &&
+          l.classLevel !== 'COMPETITION' &&
+          Boolean(l.isDefaultCurriculum) &&
+          (battleClass === 'ALL' || l.classLevel === battleClass || l.classLevel === 'ALL')
+      ).length,
+    [allRealLessons, battleClass]
+  );
+
+  const availableTopicsForSelected = useMemo(() => {
+    let targetSets: typeof availableBattleSets = [];
+    if (isBasicUser && selectedCuratedSets.length > 0) {
+      targetSets = availableBattleSets.filter((s) => selectedCuratedSets.includes(s.id));
+    } else {
+      const single = availableBattleSets.find((s) => s.id === selectedCuratedSet);
+      if (single) targetSets = [single];
+    }
+    if (targetSets.length === 0 && availableBattleSets.length > 0) {
+      targetSets = [availableBattleSets[0]];
+    }
+    const topics = new Set<string>();
+    targetSets.forEach((s) => {
+      (s.questions || []).forEach((q) => {
+        const t = String(q.topicTitle || '').trim();
+        if (t && t.toLowerCase() !== 'general') topics.add(t);
+      });
+    });
+    return Array.from(topics);
+  }, [isBasicUser, selectedCuratedSets, selectedCuratedSet, availableBattleSets]);
+
+  const availableSubtopicsForSelected = useMemo(() => {
+    let targetSets: typeof availableBattleSets = [];
+    if (isBasicUser && selectedCuratedSets.length > 0) {
+      targetSets = availableBattleSets.filter((s) => selectedCuratedSets.includes(s.id));
+    } else {
+      const single = availableBattleSets.find((s) => s.id === selectedCuratedSet);
+      if (single) targetSets = [single];
+    }
+    if (targetSets.length === 0 && availableBattleSets.length > 0) {
+      targetSets = [availableBattleSets[0]];
+    }
+    const topics = new Set<string>();
+    targetSets.forEach((s) => {
+      (s.questions || []).forEach((q) => {
+        if (battleTopicFilter !== 'ALL' && String(q.topicTitle || '').trim() !== battleTopicFilter) {
+          return;
+        }
+        const t = String(q.subtopic || q.topic || '').trim();
+        if (t && t.toLowerCase() !== 'general') topics.add(t);
+      });
+    });
+    return Array.from(topics);
+  }, [isBasicUser, selectedCuratedSets, selectedCuratedSet, availableBattleSets, battleTopicFilter]);
 
   // Compute all available questions for Ultra Question Inspector
   const allAvailableQuestionsForUltra = useMemo(() => {
@@ -2126,6 +2360,13 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
     const list: { q: GroupStudyMcqQuestion; lessonTitle: string; subject: string; key: string }[] = [];
     targetSets.forEach((s) => {
       (s.questions || []).forEach((q, idx) => {
+        if (battleTopicFilter !== 'ALL' && String(q.topicTitle || '').trim() !== battleTopicFilter) {
+          return;
+        }
+        const subVal = String(q.subtopic || q.topic || '').trim();
+        if (battleSubtopicFilter !== 'ALL' && subVal !== battleSubtopicFilter) {
+          return;
+        }
         const key = `${s.id}__${idx}__${(q.question || '').slice(0, 30)}`;
         list.push({
           q,
@@ -2136,7 +2377,7 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
       });
     });
     return list;
-  }, [isBasicUser, selectedCuratedSets, selectedCuratedSet, availableBattleSets]);
+  }, [isBasicUser, selectedCuratedSets, selectedCuratedSet, availableBattleSets, battleTopicFilter, battleSubtopicFilter]);
 
   const filteredUltraQuestions = useMemo(() => {
     if (!ultraQuestionsSearch.trim()) return allAvailableQuestionsForUltra;
@@ -2146,6 +2387,8 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
         item.q.question.toLowerCase().includes(q) ||
         item.subject.toLowerCase().includes(q) ||
         item.lessonTitle.toLowerCase().includes(q) ||
+        String(item.q.topicTitle || '').toLowerCase().includes(q) ||
+        String(item.q.subtopic || item.q.topic || '').toLowerCase().includes(q) ||
         item.q.options.some((opt) => opt.toLowerCase().includes(q))
     );
   }, [allAvailableQuestionsForUltra, ultraQuestionsSearch]);
@@ -2190,7 +2433,13 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
             (l.classLevel && l.classLevel.toLowerCase().includes(q))
         );
       }
-      return revLessons;
+      return [...revLessons].sort(
+        (a, b) =>
+          getNcertClassSortOrder(a.classLevel) - getNcertClassSortOrder(b.classLevel) ||
+          getNcertSubjectSortOrder(a.subject, a.classLevel) - getNcertSubjectSortOrder(b.subject, b.classLevel) ||
+          (Number(a.chapterNo ?? 999) - Number(b.chapterNo ?? 999)) ||
+          a.lessonTitle.localeCompare(b.lessonTitle, undefined, { numeric: true })
+      );
     } else {
       // 🎯 MCQ Mode
       if (createModeDomain === 'ACADEMIC' || isSchoolStaffOrAdmin) {
@@ -2219,7 +2468,14 @@ export const GroupStudyModal: React.FC<GroupStudyModalProps> = ({
               (l.classLevel && l.classLevel.toLowerCase().includes(q))
           );
         }
-        return academicLessons;
+        return [...academicLessons].sort(
+          (a, b) =>
+            getNcertClassSortOrder(a.classLevel) - getNcertClassSortOrder(b.classLevel) ||
+            getNcertSubjectSortOrder(a.subject, a.classLevel) - getNcertSubjectSortOrder(b.subject, b.classLevel) ||
+            (Number(Boolean(a.isDefaultCurriculum)) - Number(Boolean(b.isDefaultCurriculum))) ||
+            (Number(a.chapterNo ?? 999) - Number(b.chapterNo ?? 999)) ||
+            a.lessonTitle.localeCompare(b.lessonTitle, undefined, { numeric: true })
+        );
       } else {
         // Competition: All competition books
         let compLessons = allRealLessons.filter((l) => {
@@ -3584,37 +3840,53 @@ ${hostText}🔑 *Test Code:* ${roomCode}
     }
 
     let compiledQuestions: GroupStudyMcqQuestion[] = [];
+    const getFilteredQs = (s: typeof targetSets[number]) => {
+      let raw = s.questions || [];
+      if (battleTopicFilter !== 'ALL') {
+        raw = raw.filter((q) => String(q.topicTitle || '').trim() === battleTopicFilter);
+      }
+      if (battleSubtopicFilter !== 'ALL') {
+        raw = raw.filter((q) => String(q.subtopic || q.topic || '').trim() === battleSubtopicFilter);
+      }
+      return raw;
+    };
 
     if (isMcqPlus) {
-      // ⚡ MCQ+ MODE: Fixed 100 Questions!
-      // Pool all questions from this 1 lesson and ensure 100 questions (or exact count if < 100)
+      // ⚡ MCQ+ MODE: Genuine Lesson MCQs Only OR Fixed 100 Questions!
+      const rawPool = getFilteredQs(targetSets[0]);
       const basePool = questionOrderMode === 'RANDOM'
-        ? [...targetSets[0].questions].sort(() => 0.5 - Math.random())
-        : [...targetSets[0].questions];
+        ? [...rawPool].sort(() => 0.5 - Math.random())
+        : [...rawPool];
 
       if (basePool.length >= 100) {
         compiledQuestions = basePool.slice(0, 100);
       } else if (basePool.length > 0) {
-        // Repeat or cycle through questions to make exactly 100 questions as requested by user
-        const expanded: GroupStudyMcqQuestion[] = [];
-        let i = 0;
-        while (expanded.length < 100) {
-          const originalQ = basePool[i % basePool.length];
-          expanded.push({
-            ...originalQ,
-            id: `${originalQ.id || 'q'}_idx_${expanded.length}`,
-          });
-          i++;
+        if (mcqPlusGenuineOnly) {
+          // Genuine mode: return exact non-repeated questions present in the lesson
+          compiledQuestions = basePool;
+        } else {
+          // Fixed 100 mode: cycle through questions to reach 100
+          const expanded: GroupStudyMcqQuestion[] = [];
+          let i = 0;
+          while (expanded.length < 100) {
+            const originalQ = basePool[i % basePool.length];
+            expanded.push({
+              ...originalQ,
+              id: `${originalQ.id || 'q'}_idx_${expanded.length}`,
+            });
+            i++;
+          }
+          compiledQuestions = expanded;
         }
-        compiledQuestions = expanded;
       }
     } else {
       // 🎯 Standard MCQ Mode: Variable questions based on limits
       if (limitMode === 'PER_LESSON' && questionsPerLessonLimit > 0) {
         targetSets.forEach((s) => {
+          const qs = getFilteredQs(s);
           const pool = questionOrderMode === 'RANDOM'
-            ? [...s.questions].sort(() => 0.5 - Math.random())
-            : s.questions;
+            ? [...qs].sort(() => 0.5 - Math.random())
+            : qs;
           compiledQuestions.push(...pool.slice(0, questionsPerLessonLimit));
         });
       } else if (limitMode === 'PER_SUBJECT' && questionsPerSubjectLimit > 0) {
@@ -3622,7 +3894,7 @@ ${hostText}🔑 *Test Code:* ${roomCode}
         targetSets.forEach((s) => {
           const subKey = s.subject || 'General';
           const list = bySubj.get(subKey) || [];
-          list.push(...s.questions);
+          list.push(...getFilteredQs(s));
           bySubj.set(subKey, list);
         });
         bySubj.forEach((list) => {
@@ -3632,13 +3904,19 @@ ${hostText}🔑 *Test Code:* ${roomCode}
           compiledQuestions.push(...pool.slice(0, questionsPerSubjectLimit));
         });
       } else {
-        targetSets.forEach((s) => compiledQuestions.push(...s.questions));
+        targetSets.forEach((s) => compiledQuestions.push(...getFilteredQs(s)));
       }
 
-      if (isUltraUser && ultraExcludedQuestionKeys.size > 0) {
+      if ((isUltraUser || isSchoolStaffOrAdmin) && ultraExcludedQuestionKeys.size > 0) {
         let filtered: GroupStudyMcqQuestion[] = [];
         targetSets.forEach((s) => {
           (s.questions || []).forEach((q, idx) => {
+            if (battleTopicFilter !== 'ALL' && String(q.topicTitle || '').trim() !== battleTopicFilter) {
+              return;
+            }
+            if (battleSubtopicFilter !== 'ALL' && String(q.subtopic || q.topic || '').trim() !== battleSubtopicFilter) {
+              return;
+            }
             const key = `${s.id}__${idx}__${(q.question || '').slice(0, 30)}`;
             if (!ultraExcludedQuestionKeys.has(key)) {
               filtered.push(q);
@@ -3666,7 +3944,7 @@ ${hostText}🔑 *Test Code:* ${roomCode}
     }
 
     const battleTitle = isMcqPlus
-      ? `⚡ ${targetSets[0].name} (Fixed 100 Qs • MCQ+)`
+      ? `⚡ ${targetSets[0].name} (${mcqPlusGenuineOnly ? `${compiledQuestions.length} Important Qs` : 'Full 100 Qs'} • MCQ Pro)`
       : targetSets.length > 1
       ? `${targetSets.length} Lessons Battle (${compiledQuestions.length} Questions)`
       : targetSets[0].name;
@@ -3773,141 +4051,6 @@ ${hostText}🔑 *Test Code:* ${roomCode}
       }).catch((e) => console.warn('Schedule notify notice:', e));
 
       alert(`🎉 Test schedule ho gaya!\n⏰ Start Time: ${new Date(scheduledStartTime).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}\n\nHost room se bahar aa gaye hain. Room list me countdown chal raha hai. Samay aane par test auto-start hoga aur aap ya koi bhi sadasya kabhi bhi wapas join kar sakte hain!`);
-    } catch (e: any) {
-      alert('Schedule karne me samasya: ' + (e?.message || 'Unknown error'));
-    } finally {
-      setIsSchedulingTest(false);
-    }
-  };
-
-  // Custom Exam Questions compiled for Teacher/Admin
-  const validCustomExamQuestions = useMemo(() => {
-    const out: GroupStudyMcqQuestion[] = [];
-    (customExamQuestions || []).forEach((item, idx) => {
-      const qText = String(item?.question || '').trim();
-      const opts = (Array.isArray(item?.options) ? item.options : [])
-        .map((o) => String(o || '').trim())
-        .filter(Boolean);
-      if (!qText || opts.length < 2) return;
-      const parsed = parseQuestionToGroupMcq({
-        id: item.id || `custom_q_${idx + 1}`,
-        question: qText,
-        options: opts,
-        correctAnswer: Number.isFinite(Number(item.correctAnswer))
-          ? Math.max(0, Math.min(opts.length - 1, Number(item.correctAnswer)))
-          : 0,
-        explanation: item.explanation || '',
-        topic: item.topic || customExamTitle || 'Custom Question',
-        subject: customExamSubject || currentRoom?.subject || 'School Exam',
-        statements: item.statements,
-        matchColumns: item.matchColumns,
-        passage: item.passage,
-        questionType: item.questionType,
-      });
-      if (parsed) out.push(parsed);
-    });
-    return out;
-  }, [customExamQuestions, customExamTitle, customExamSubject, currentRoom?.subject]);
-
-  const handleLaunchCustomExamMcq = async () => {
-    if (!currentRoom || !isHost) return;
-    if (validCustomExamQuestions.length === 0) {
-      alert('Kripya kam se kam 1 valid question aur uske kam se kam 2 options likhein ya Bulk Paste karein.');
-      return;
-    }
-    const orderedQs =
-      questionOrderMode === 'RANDOM'
-        ? [...validCustomExamQuestions].sort(() => 0.5 - Math.random())
-        : validCustomExamQuestions;
-    const examTitle =
-      customExamTitle.trim() || currentRoom.name || `${customExamSubject || 'School'} Online Test`;
-    await handleLaunchRealLessonMcq(
-      {
-        id: `custom_${Date.now()}`,
-        lessonTitle: examTitle,
-        classLevel: currentRoom.targetClass && currentRoom.targetClass !== 'ALL' ? currentRoom.targetClass : 'School',
-        subject: customExamSubject || currentRoom.subject || 'School Exam',
-        questions: orderedQs,
-      },
-      'PROJECTOR_MODE'
-    );
-  };
-
-  const handleScheduleCustomExamMcq = async () => {
-    if (!currentRoom || !isHost) return;
-    if (validCustomExamQuestions.length === 0) {
-      alert('Kripya kam se kam 1 valid question aur uske kam se kam 2 options likhein ya Bulk Paste karein.');
-      return;
-    }
-    const combined = new Date(`${scheduledDate}T${scheduledTime}`);
-    const scheduledStartTime = combined.getTime();
-    if (isNaN(scheduledStartTime) || scheduledStartTime < Date.now() - 60000) {
-      alert('Kripya aane wale samay (future time) ka date aur time select karein.');
-      return;
-    }
-    const orderedQs =
-      questionOrderMode === 'RANDOM'
-        ? [...validCustomExamQuestions].sort(() => 0.5 - Math.random())
-        : validCustomExamQuestions;
-    const examTitle =
-      customExamTitle.trim() || currentRoom.name || `${customExamSubject || 'School'} Online Test`;
-
-    setIsSchedulingTest(true);
-    try {
-      await scheduleRoomWithQuestions(
-        currentRoom.id,
-        scheduledStartTime,
-        orderedQs,
-        examTitle,
-        selectedTimerDuration || 20,
-        false,
-        isSchoolExamRoom ? 'TOTAL_TEST' : 'MIX',
-        totalTestMinutes,
-        isSchoolExamRoom ? 0 : userPaceSeconds,
-        isSchoolExamRoom ? false : userVibrateAlert,
-        autoRunWithoutHost
-      );
-
-      const updatedRoom: GroupStudyRoom = {
-        ...currentRoom,
-        isScheduled: true,
-        scheduledStartTime,
-        autoRunWithoutHost,
-        preloadedTitle: examTitle,
-        preloadedQuestions: orderedQs,
-        liveMcq: {
-          isActive: false,
-          status: 'WAITING',
-          title: examTitle,
-          totalQuestions: orderedQs.length,
-          currentQuestionIndex: 0,
-          questionStartTime: 0,
-          durationPerQuestion: selectedTimerDuration || 20,
-          autoAdvance: false,
-          timerMode: isSchoolExamRoom ? 'TOTAL_TEST' : 'MIX',
-          totalTestDurationMinutes: totalTestMinutes,
-          targetPaceSeconds: isSchoolExamRoom ? 0 : userPaceSeconds,
-          vibrateOnPaceAlert: isSchoolExamRoom ? false : userVibrateAlert,
-          questions: orderedQs,
-          scores: {},
-          questionAnswers: {},
-        },
-      };
-
-      saveCachedRoom(updatedRoom);
-      setCurrentRoom(null);
-      await leaveGroupRoom(updatedRoom.id, user?.id || 'guest', user?.name || 'Teacher');
-      void notifyStudyRoomChallengeInBackground({
-        senderId: user?.id || 'host',
-        senderName: user?.name || 'Online Test',
-        challengeTitle: `⏰ Scheduled Exam: ${examTitle}`,
-        roomId: updatedRoom.id,
-        roomCode: (updatedRoom.code || updatedRoom.id?.slice(-6) || 'STUDY1').toUpperCase(),
-        password: updatedRoom.password || '',
-        totalQuestions: orderedQs.length,
-      }).catch(() => {});
-
-      alert(`🎉 Custom Exam schedule ho gaya! (${orderedQs.length} Questions)\n⏰ Start Time: ${new Date(scheduledStartTime).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}`);
     } catch (e: any) {
       alert('Schedule karne me samasya: ' + (e?.message || 'Unknown error'));
     } finally {
@@ -4589,8 +4732,8 @@ ${hostText}🔑 *Test Code:* ${roomCode}
               </div>
               <p className={`text-[10px] sm:text-[11px] truncate ${
                 isSchoolExamRoom && currentRoom
-                  ? 'max-w-[200px] sm:max-w-[320px]'
-                  : 'max-w-[130px] sm:max-w-[220px]'
+                  ? 'max-w-[120px] sm:max-w-[280px]'
+                  : 'max-w-[120px] sm:max-w-[220px]'
               } ${
                 effectiveTheme === 'white' ? 'text-slate-500' : 'text-slate-400'
               }`}>
@@ -4613,8 +4756,8 @@ ${hostText}🔑 *Test Code:* ${roomCode}
           <div
             className={`${
               isSchoolExamRoom && currentRoom
-                ? 'shrink-0 flex items-center justify-end gap-2'
-                : 'flex-1 flex items-center justify-start sm:justify-end gap-2 overflow-x-auto no-scrollbar scrollbar-none flex-nowrap py-1 pl-2 scroll-smooth'
+                ? 'shrink-0 flex items-center justify-end gap-1.5 sm:gap-2'
+                : 'flex-1 flex items-center justify-start sm:justify-end gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar scrollbar-none flex-nowrap py-1 pl-2 scroll-smooth'
             }`}
             style={{
               scrollbarWidth: 'none',
@@ -4720,12 +4863,13 @@ ${hostText}🔑 *Test Code:* ${roomCode}
               <button
                 type="button"
                 onClick={() => setActiveTab('MCQ')}
-                className="h-9 px-3 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition shadow-md cursor-pointer whitespace-nowrap shrink-0"
+                className="h-9 px-2.5 sm:px-3 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 text-[11px] sm:text-xs font-black flex items-center justify-center gap-1 active:scale-95 transition shadow-sm cursor-pointer whitespace-nowrap shrink-0"
                 title="Test setup aur launch kholein"
                 aria-label="Start Live MCQ"
               >
-                <Play size={13} className="fill-slate-950 shrink-0" />
-                <span>{isSchoolExamRoom ? 'Setup Test' : 'Start MCQ'}</span>
+                <Play size={12} className="fill-slate-950 shrink-0" />
+                <span>{isSchoolExamRoom ? 'Setup' : 'Start MCQ'}</span>
+                {isSchoolExamRoom && <span className="hidden sm:inline">Test</span>}
               </button>
             )}
 
@@ -4733,12 +4877,12 @@ ${hostText}🔑 *Test Code:* ${roomCode}
               <button
                 type="button"
                 onClick={() => handleDestroyRoom()}
-                className="h-9 px-3 rounded-xl bg-rose-600/90 hover:bg-rose-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition shadow-sm cursor-pointer border border-rose-500/80 whitespace-nowrap shrink-0"
+                className="h-9 px-2.5 sm:px-3 rounded-xl bg-rose-600/90 hover:bg-rose-600 text-white text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 active:scale-95 transition shadow-sm cursor-pointer border border-rose-500/80 whitespace-nowrap shrink-0"
                 title="Host: Room delete karein"
                 aria-label="Destroy Room"
               >
                 <Trash2 size={14} className="shrink-0" />
-                <span>Delete</span>
+                <span className="hidden sm:inline">Delete</span>
               </button>
             )}
 
@@ -4746,7 +4890,7 @@ ${hostText}🔑 *Test Code:* ${roomCode}
               <button
                 type="button"
                 onClick={handleLeaveRoom}
-                className={`min-h-[40px] h-10 px-3.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 active:scale-95 transition cursor-pointer whitespace-nowrap shrink-0 ${
                   isSchoolPaperUi
                     ? 'bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-300'
                     : 'bg-slate-800/90 hover:bg-slate-700 text-slate-200 hover:text-white border-slate-700'
@@ -6458,185 +6602,71 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                             <StudyRoomSetupProgress currentStep={2} />
                           </div>
 
-                          {/* Question Source Switcher for School Staff (Notes/Bank vs Custom/Paste Questions) */}
-                          {isSchoolStaffOrAdmin && (
-                            <div className="p-1 rounded-2xl bg-slate-950 border border-slate-800 grid grid-cols-2 gap-1">
-                              <button
-                                type="button"
-                                onClick={() => setHostQuestionSourceTab('BANK')}
-                                className={`py-2.5 px-3 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                                  hostQuestionSourceTab === 'BANK'
-                                    ? 'bg-indigo-600 text-white shadow-md'
-                                    : 'text-slate-400 hover:text-white'
-                                }`}
-                              >
-                                <BookOpen size={14} />
-                                <span>Notes / Papers / Bank ({availableBattleSets.length})</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setHostQuestionSourceTab('CUSTOM')}
-                                className={`py-2.5 px-3 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                                  hostQuestionSourceTab === 'CUSTOM'
-                                    ? 'bg-emerald-600 text-white shadow-md'
-                                    : 'text-slate-400 hover:text-white'
-                                }`}
-                              >
-                                <Edit3 size={14} />
-                                <span>Apne Question Set Karein ({validCustomExamQuestions.length})</span>
-                              </button>
+                          {/* Unified Syllabus Source Switcher: School Custom Lessons vs Default NCERT/SCERT vs Both */}
+                          {currentRoom?.mcqType !== 'REVISION_HUB' && (battleDomain === 'ACADEMIC' || isSchoolStaffOrAdmin) && (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between px-1">
+                                <span className={`text-[10px] font-black uppercase tracking-wider ${
+                                  isSchoolPaperUi ? 'text-slate-600' : 'text-slate-400'
+                                }`}>
+                                  Test Syllabus Source (Chunein):
+                                </span>
+                                <span className={`text-[10px] font-semibold ${
+                                  isSchoolPaperUi ? 'text-slate-500' : 'text-slate-500'
+                                }`}>
+                                  School Lesson ya NCERT/SCERT
+                                </span>
+                              </div>
+                              <div className={`p-1 rounded-2xl border grid grid-cols-3 gap-1 ${
+                                isSchoolPaperUi
+                                  ? 'bg-slate-100 border-slate-200'
+                                  : 'bg-slate-950 border-slate-800'
+                              }`}>
+                                <button
+                                  type="button"
+                                  onClick={() => setBattleSourceFilter('SCHOOL_CUSTOM')}
+                                  className={`py-2 px-2 rounded-xl text-[11px] font-black transition cursor-pointer flex items-center justify-center gap-1 ${
+                                    battleSourceFilter === 'SCHOOL_CUSTOM'
+                                      ? 'bg-emerald-600 text-white shadow-sm'
+                                      : isSchoolPaperUi
+                                      ? 'text-slate-700 hover:bg-white'
+                                      : 'text-slate-400 hover:text-white'
+                                  }`}
+                                >
+                                  <span className="truncate">School Lessons ({schoolUploadedSetsCount})</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setBattleSourceFilter('DEFAULT_NCERT')}
+                                  className={`py-2 px-2 rounded-xl text-[11px] font-black transition cursor-pointer flex items-center justify-center gap-1 ${
+                                    battleSourceFilter === 'DEFAULT_NCERT'
+                                      ? 'bg-indigo-600 text-white shadow-sm'
+                                      : isSchoolPaperUi
+                                      ? 'text-slate-700 hover:bg-white'
+                                      : 'text-slate-400 hover:text-white'
+                                  }`}
+                                >
+                                  <span className="truncate">NCERT / SCERT ({defaultNcertSetsCount})</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setBattleSourceFilter('ALL')}
+                                  className={`py-2 px-2 rounded-xl text-[11px] font-black transition cursor-pointer flex items-center justify-center gap-1 ${
+                                    battleSourceFilter === 'ALL'
+                                      ? isSchoolPaperUi
+                                        ? 'bg-slate-900 text-white shadow-sm'
+                                        : 'bg-slate-700 text-white shadow-sm'
+                                      : isSchoolPaperUi
+                                      ? 'text-slate-700 hover:bg-white'
+                                      : 'text-slate-400 hover:text-white'
+                                  }`}
+                                >
+                                  <span className="truncate">Both ({schoolUploadedSetsCount + defaultNcertSetsCount})</span>
+                                </button>
+                              </div>
                             </div>
                           )}
 
-                          {isSchoolStaffOrAdmin && hostQuestionSourceTab === 'CUSTOM' ? (
-                            <div className="space-y-4">
-                              {/* Custom Exam Header + Timer Controls */}
-                              <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-700/80 space-y-3">
-                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                                  <div className="sm:col-span-2">
-                                    <label className="block text-[11px] font-bold text-slate-300 mb-1">Exam / Test Title:</label>
-                                    <input
-                                      type="text"
-                                      value={customExamTitle}
-                                      onChange={(e) => setCustomExamTitle(e.target.value)}
-                                      placeholder={currentRoom.name || 'e.g. Unit Test 1 - Science'}
-                                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white outline-none focus:border-indigo-400"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="block text-[11px] font-bold text-slate-300 mb-1">Subject:</label>
-                                    <input
-                                      type="text"
-                                      value={customExamSubject}
-                                      onChange={(e) => setCustomExamSubject(e.target.value)}
-                                      placeholder="e.g. Science / Math"
-                                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white outline-none focus:border-indigo-400"
-                                    />
-                                  </div>
-                                </div>
-
-                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <span className="text-[11px] font-bold text-slate-300">Total Exam Time:</span>
-                                    {[5, 10, 15, 20, 30, 45, 60].map((min) => (
-                                      <button
-                                        key={`custom_min_${min}`}
-                                        type="button"
-                                        onClick={() => setTotalTestMinutes(min)}
-                                        className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
-                                          totalTestMinutes === min
-                                            ? 'bg-indigo-600 text-white'
-                                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                                        }`}
-                                      >
-                                        {min}m
-                                      </button>
-                                    ))}
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => setQuestionOrderMode((m) => (m === 'RANDOM' ? 'SEQUENTIAL' : 'RANDOM'))}
-                                    className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 border border-slate-700 text-[11px] font-bold cursor-pointer"
-                                  >
-                                    {questionOrderMode === 'RANDOM' ? 'Order: Shuffled' : 'Order: Sequential'}
-                                  </button>
-                                </div>
-                              </div>
-
-                              {/* High-Contrast Light Container for Custom & Bulk Paste MCQ Editor */}
-                              <div className="rounded-2xl bg-white text-slate-900 p-3.5 sm:p-4 border border-slate-200 shadow-lg">
-                                <SchoolMcqEditor
-                                  value={customExamQuestions}
-                                  onChange={setCustomExamQuestions}
-                                  accent="indigo"
-                                />
-                              </div>
-
-                              {/* Launch or Schedule Custom Exam Action Box */}
-                              <div className="space-y-3.5 p-4 rounded-2xl bg-slate-900/80 border border-indigo-400/20 shadow-lg">
-                                <div className="p-1 rounded-2xl bg-slate-950 border border-slate-800 grid grid-cols-2 gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => setLobbyActionTab('LAUNCH')}
-                                    className={`py-2 px-3 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                                      lobbyActionTab === 'LAUNCH'
-                                        ? 'bg-gradient-to-r from-indigo-600 to-cyan-600 text-white shadow-md'
-                                        : 'text-slate-400 hover:text-white'
-                                    }`}
-                                  >
-                                    <Play size={13} className="fill-current" />
-                                    <span>Test abhi launch karein</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setLobbyActionTab('SCHEDULE')}
-                                    className={`py-2 px-3 rounded-xl text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                                      lobbyActionTab === 'SCHEDULE'
-                                        ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 shadow-md'
-                                        : 'text-slate-400 hover:text-white'
-                                    }`}
-                                  >
-                                    <Clock size={13} />
-                                    <span>Test schedule karein</span>
-                                  </button>
-                                </div>
-
-                                {lobbyActionTab === 'LAUNCH' ? (
-                                  <button
-                                    type="button"
-                                    onClick={handleLaunchCustomExamMcq}
-                                    disabled={validCustomExamQuestions.length === 0}
-                                    className={`w-full py-3.5 rounded-xl font-black text-sm shadow-xl active:scale-95 transition flex items-center justify-center gap-2 ${
-                                      validCustomExamQuestions.length === 0
-                                        ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                                        : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer'
-                                    }`}
-                                  >
-                                    <Play size={16} className="fill-current" />
-                                    <span>
-                                      Start Custom Exam ({validCustomExamQuestions.length} Qs • {totalTestMinutes}m)
-                                    </span>
-                                  </button>
-                                ) : (
-                                  <div className="p-3.5 rounded-2xl bg-slate-950/90 border border-amber-500/40 space-y-3">
-                                    <div className="grid grid-cols-2 gap-2">
-                                      <div>
-                                        <label className="block text-[10px] font-bold text-slate-400 mb-1">Date:</label>
-                                        <input
-                                          type="date"
-                                          value={scheduledDate}
-                                          min={new Date().toISOString().split('T')[0]}
-                                          onChange={(e) => setScheduledDate(e.target.value)}
-                                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white outline-none"
-                                        />
-                                      </div>
-                                      <div>
-                                        <label className="block text-[10px] font-bold text-slate-400 mb-1">Time:</label>
-                                        <input
-                                          type="time"
-                                          value={scheduledTime}
-                                          onChange={(e) => setScheduledTime(e.target.value)}
-                                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white outline-none"
-                                        />
-                                      </div>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={handleScheduleCustomExamMcq}
-                                      disabled={validCustomExamQuestions.length === 0 || isSchedulingTest}
-                                      className="w-full py-3.5 rounded-xl font-black text-sm bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 shadow-xl active:scale-95 transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
-                                    >
-                                      <Clock size={16} />
-                                      <span>
-                                        {isSchedulingTest ? 'Scheduling...' : `Confirm & Schedule (${validCustomExamQuestions.length} Qs)`}
-                                      </span>
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          ) : (
-                          <>
                           {/* ── COMPACT SETUP CONTROLLER TILES (2-Column Grid on all screens: Drawer System) ── */}
                           <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
                             {/* 1. Assessment Mode Tile (Hidden for School Staff where Normal School Syllabus MCQ is automatic) */}
@@ -6662,7 +6692,9 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                               <div className="min-w-0 w-full">
                                 <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block truncate">Assessment Mode</span>
                                 <p className="text-xs font-black text-white truncate mt-0.5">
-                                  {currentRoom.mcqType === 'REVISION_HUB' ? '⚡ MCQ + Mode (100 Qs)' : '🎯 MCQ Mode (Variable)'}
+                                  {currentRoom.mcqType === 'REVISION_HUB'
+                                    ? `👑 MCQ Pro (${mcqPlusGenuineOnly ? 'Important Only' : '100 Qs'})`
+                                    : '🎯 MCQ Mode (Variable)'}
                                 </p>
                                 <p className="text-[10px] text-cyan-400/90 truncate mt-0.5">
                                   {currentRoom.mcqType === 'REVISION_HUB' ? '1 Lesson • Revision Hub Result' : 'Multi-Subject & Multi-Lesson'}
@@ -6784,7 +6816,7 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                                 </p>
                                 <p className="text-[10px] text-emerald-400 truncate mt-0.5">
                                   {currentRoom.mcqType === 'REVISION_HUB'
-                                    ? '⚡ 1 Lesson • 100 Qs Fixed'
+                                    ? (mcqPlusGenuineOnly ? '👑 1 Lesson • Important MCQs Only' : '⚡ 1 Lesson • Full 100 Qs')
                                     : `${availableBattleSets.length} Sets Available`}
                                 </p>
                               </div>
@@ -6835,7 +6867,7 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                                 <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block truncate">Question Limits &amp; Order</span>
                                 <p className="text-xs font-black text-amber-300 truncate mt-0.5">
                                   {currentRoom.mcqType === 'REVISION_HUB'
-                                    ? '100 Questions (Fixed)'
+                                    ? (mcqPlusGenuineOnly ? 'Important MCQs Only' : 'Full 100-MCQ Practice')
                                     : (limitMode === 'ALL'
                                       ? 'Sabhi Questions (Variable)'
                                       : limitMode === 'PER_LESSON'
@@ -6846,7 +6878,7 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                                 </p>
                                 <p className="text-[10px] text-slate-400 truncate mt-0.5">
                                   {currentRoom.mcqType === 'REVISION_HUB'
-                                    ? '⚡ MCQ+ Fixed 100 Qs'
+                                    ? (mcqPlusGenuineOnly ? '👑 MCQ Pro Mode Active' : '⚡ Full 100 Questions')
                                     : (questionOrderMode === 'RANDOM' ? '🎲 Shuffled' : '📋 Sequential')}
                                 </p>
                               </div>
@@ -7013,8 +7045,6 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                               </div>
                             )}
                           </div>
-                          </>
-                          )}
                         </div>
                       ) : (
                         <div className="py-4 space-y-4 max-w-lg mx-auto text-left">
@@ -7894,232 +7924,331 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                         ? Math.round(((myScore.correctCount || 0) / totalQ) * 100)
                         : 0;
 
+                    const skippedCount = Math.max(
+                      0,
+                      totalQ - (myScore?.correctCount || 0) - (myScore?.wrongCount || 0)
+                    );
+
+                    const openFullSolutionsReview = () => {
+                      const userAnsRecord: Record<number, number> = {};
+                      questions.forEach((_, qIdx) => {
+                        const localAns = localBattleStats.answers?.[qIdx];
+                        const remoteAns = user?.id ? allAnswersMap?.[qIdx]?.[user.id] : undefined;
+                        userAnsRecord[qIdx] = localAns?.selectedOption ?? remoteAns?.selectedOption ?? -1;
+                      });
+                      const reviewPayload: MCQResult = currentExamResult || {
+                        id: `study_room_${currentRoom.id}_${Date.now()}`,
+                        userId: user?.id || 'student',
+                        chapterId: currentRoom.id,
+                        chapterTitle: currentRoom.liveMcq?.title || currentRoom.name || 'Online Test',
+                        subjectName: currentRoom.subject || 'General',
+                        date: new Date().toISOString(),
+                        score: myScore?.correctCount || 0,
+                        totalQuestions: totalQ,
+                        correctCount: myScore?.correctCount || 0,
+                        wrongCount: myScore?.wrongCount || 0,
+                        userAnswers: userAnsRecord,
+                        questions: questions.map((q, qIdx) => ({
+                          id: q.id || `q_${qIdx}`,
+                          question: q.question,
+                          statements: q.statements,
+                          options: q.options,
+                          correctAnswer: q.correctIndex,
+                          explanation: q.explanation || (q as any).solution || '',
+                          topic:
+                            (q as any).subtopic ||
+                            ((q as any).topic && (q as any).topic !== 'General' ? (q as any).topic : '') ||
+                            (q as any).chapterTitle ||
+                            (q as any).chapter ||
+                            currentRoom.liveMcq?.title ||
+                            currentRoom.subject ||
+                            'General',
+                          imageUrl: q.imageUrl,
+                          questionType: q.questionType,
+                          assertion: q.assertion,
+                          reason: q.reason,
+                          matchColumns: q.matchColumns,
+                          passage: q.passage,
+                        })),
+                      };
+                      setHistoryReviewFilter('ALL');
+                      setSelectedHistoryResult(reviewPayload);
+                    };
+
+                    const cleanPlainQuestionPreview = (raw: string) =>
+                      String(raw || '')
+                        .replace(/<br\s*\/?>/gi, ' ')
+                        .replace(/<[^>]+>/g, ' ')
+                        .replace(/\s+/g, ' ')
+                        .trim();
+
                     return (
-                      <div className={`rounded-2xl border p-5 sm:p-6 text-center space-y-6 shadow-xl overflow-y-auto max-h-[78vh] ${
+                      <div className={`rounded-2xl border p-4 sm:p-6 space-y-5 shadow-sm ${
                         isSchoolPaperUi
                           ? 'bg-white border-slate-200 text-slate-900'
-                          : 'bg-slate-900/95 border-slate-700 text-white'
+                          : 'bg-slate-900/95 border-slate-700/80 text-white'
                       }`}>
-                        <div className={`w-16 h-16 rounded-full border-2 flex items-center justify-center mx-auto text-3xl shadow-sm ${
-                          isSchoolPaperUi
-                            ? 'bg-amber-50 border-amber-300 text-amber-500'
-                            : 'bg-amber-500/20 border-amber-400 text-amber-400'
-                        }`}>
-                          {isCalmPracticeRoom ? '🌟' : '🏆'}
-                        </div>
-
-                        <div>
-                          <h3 className={`text-xl sm:text-2xl font-black ${isSchoolPaperUi ? 'text-slate-900' : 'text-white'}`}>
-                            {isSchoolExamRoom
-                              ? (isCalmPracticeRoom ? 'Practice Quiz Complete!' : 'Online Test Result & Report')
-                              : 'Live MCQ Battle Final Results & Report'}
-                          </h3>
-                          <p className={`text-xs mt-1 ${isSchoolPaperUi ? 'text-slate-500' : 'text-slate-400'}`}>
-                            {currentRoom.name} · {totalQ} Questions · {scores.length} {isSchoolExamRoom ? 'Students' : 'Participants'}
-                            {currentRoom.isExpired && ' · Auto-Submitted'}
-                          </p>
-                        </div>
-
                         {/* Staggered Syncing Queue Banner */}
                         {isSubmittingBatch && (
-                          <div className={`p-3.5 rounded-2xl border text-center space-y-2 animate-in fade-in duration-200 ${
+                          <div className={`p-3.5 rounded-xl border text-center space-y-2 ${
                             isSchoolPaperUi
                               ? 'bg-indigo-50 border-indigo-200 text-indigo-900'
-                              : 'bg-indigo-950/80 border-indigo-500/40 text-indigo-200'
+                              : 'bg-indigo-950/70 border-indigo-500/40 text-indigo-200'
                           }`}>
                             <div className="flex items-center justify-center gap-2 font-bold text-xs">
                               <span className="animate-spin text-sm">⏳</span>
-                              <span>
-                                Result save ho raha hai... ({batchSyncSecondsRemaining}s)
-                              </span>
+                              <span>Result save ho raha hai... ({batchSyncSecondsRemaining}s)</span>
                             </div>
                             <div className={`w-full max-w-xs mx-auto rounded-full h-1.5 overflow-hidden ${isSchoolPaperUi ? 'bg-indigo-100' : 'bg-slate-800'}`}>
                               <div
-                                className="bg-gradient-to-r from-indigo-500 to-emerald-500 h-1.5 rounded-full transition-all duration-1000"
+                                className="bg-indigo-600 h-1.5 rounded-full transition-all duration-1000"
                                 style={{ width: `${Math.max(15, 100 - batchSyncSecondsRemaining * 8)}%` }}
                               />
                             </div>
                           </div>
                         )}
 
-                        {/* Podium Top 3 */}
-                        <div className="flex items-end justify-center gap-3 pt-2">
-                          {scores[1] && (
-                            <div className="flex flex-col items-center">
-                              <span className={`text-xs font-bold truncate max-w-[85px] ${isSchoolPaperUi ? 'text-slate-700' : 'text-slate-300'}`}>
-                                {scores[1][1].name}
-                              </span>
-                              <span className="text-[10px] text-amber-600 font-bold">
-                                {isSchoolExamRoom ? `${scores[1][1].correctCount ?? scores[1][1].score}/${totalQ}` : `${scores[1][1].score} pts`}
-                              </span>
-                              <div className={`w-20 sm:w-24 h-20 rounded-t-2xl flex flex-col items-center justify-center font-black mt-1 shadow ${
-                                isSchoolPaperUi ? 'bg-slate-100 border border-slate-200 text-slate-700' : 'bg-slate-700 text-slate-300'
-                              }`}>
-                                <span className="text-lg">🥈</span>
-                                <span className="text-xs">2nd</span>
-                              </div>
-                            </div>
-                          )}
-                          {scores[0] && (
-                            <div className="flex flex-col items-center">
-                              <span className={`text-xs font-black truncate max-w-[95px] ${isSchoolPaperUi ? 'text-amber-700' : 'text-amber-300'}`}>
-                                {scores[0][1].name}
-                              </span>
-                              <span className="text-[11px] text-amber-600 font-black">
-                                {isSchoolExamRoom ? `${scores[0][1].correctCount ?? scores[0][1].score}/${totalQ}` : `${scores[0][1].score} pts`}
-                              </span>
-                              <div className={`w-24 sm:w-28 h-28 rounded-t-2xl border-2 flex flex-col items-center justify-center font-black mt-1 shadow-lg ${
-                                isSchoolPaperUi
-                                  ? 'bg-amber-50 border-amber-300 text-amber-700'
-                                  : 'bg-gradient-to-t from-amber-600/40 to-amber-500/40 border-amber-400 text-amber-300'
-                              }`}>
-                                <span className="text-2xl">🥇</span>
-                                <span className="text-sm">1st Place</span>
-                              </div>
-                            </div>
-                          )}
-                          {scores[2] && (
-                            <div className="flex flex-col items-center">
-                              <span className={`text-xs font-bold truncate max-w-[85px] ${isSchoolPaperUi ? 'text-slate-700' : 'text-slate-300'}`}>
-                                {scores[2][1].name}
-                              </span>
-                              <span className="text-[10px] text-amber-600 font-bold">
-                                {isSchoolExamRoom ? `${scores[2][1].correctCount ?? scores[2][1].score}/${totalQ}` : `${scores[2][1].score} pts`}
-                              </span>
-                              <div className={`w-20 sm:w-24 h-16 rounded-t-2xl flex flex-col items-center justify-center font-black mt-1 shadow ${
-                                isSchoolPaperUi ? 'bg-orange-50 border border-orange-200 text-orange-700' : 'bg-amber-900/40 text-amber-500'
-                              }`}>
-                                <span className="text-lg">🥉</span>
-                                <span className="text-xs">3rd</span>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Personal Performance Scorecard */}
-                        {myScore && (
-                          <div className={`border rounded-2xl p-4 max-w-xl mx-auto text-left space-y-3 ${
-                            isSchoolPaperUi ? 'bg-slate-50 border-slate-200' : 'bg-slate-800/80 border-slate-700'
-                          }`}>
-                            <div className="flex items-center justify-between">
-                              <h4 className={`text-xs font-black uppercase tracking-wider flex items-center gap-1.5 ${
+                        {/* 1. CLEAN ACADEMIC RESULT HERO SUMMARY */}
+                        <div className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${
+                          isSchoolPaperUi
+                            ? 'bg-slate-50/90 border-slate-200'
+                            : 'bg-slate-800/70 border-slate-700/80'
+                        }`}>
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="text-left min-w-0">
+                              <p className={`text-[11px] font-bold uppercase tracking-wider ${
                                 isSchoolPaperUi ? 'text-indigo-700' : 'text-indigo-300'
                               }`}>
-                                <Medal size={14} className="text-amber-500" /> Aapka Result Card
-                              </h4>
-                              <span className={`text-xs font-black px-2 py-0.5 rounded-full border ${
-                                isSchoolPaperUi
-                                  ? 'bg-amber-50 text-amber-700 border-amber-200'
-                                  : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
-                              }`}>
                                 {isSchoolExamRoom
-                                  ? `Rank #${myRank || 1} · ${myScore.correctCount || 0}/${totalQ}`
-                                  : `Rank #${myRank || 1} • ${myScore.score || 0} Points`}
-                              </span>
+                                  ? (isCalmPracticeRoom ? 'Practice Report' : 'School Exam Report Card')
+                                  : 'Live MCQ Final Report'}
+                              </p>
+                              <h3 className={`text-lg sm:text-xl font-black tracking-tight mt-0.5 ${
+                                isSchoolPaperUi ? 'text-slate-900' : 'text-white'
+                              }`}>
+                                {currentRoom.liveMcq?.title || currentRoom.name}
+                              </h3>
+                              <p className={`text-xs mt-0.5 ${isSchoolPaperUi ? 'text-slate-600' : 'text-slate-400'}`}>
+                                {totalQ} Questions · {scores.length} {isSchoolExamRoom ? 'Students' : 'Participants'}
+                                {currentRoom.isExpired ? ' · Auto-Submitted' : ''}
+                              </p>
                             </div>
 
-                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-                              <div className={`p-2.5 rounded-xl border ${isSchoolPaperUi ? 'bg-white border-slate-200' : 'bg-slate-900/90 border-slate-800'}`}>
-                                <span className={`block text-[10px] font-bold ${isSchoolPaperUi ? 'text-slate-500' : 'text-slate-400'}`}>
-                                  {isSchoolExamRoom ? 'Sahi Uttar' : 'Sahi (+5 XP)'}
+                            {myScore && (
+                              <div className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border shrink-0 self-start sm:self-center ${
+                                isSchoolPaperUi
+                                  ? 'bg-white border-slate-200'
+                                  : 'bg-slate-900/90 border-slate-700'
+                              }`}>
+                                <div className="text-left">
+                                  <span className={`block text-[10px] font-bold uppercase ${
+                                    isSchoolPaperUi ? 'text-slate-500' : 'text-slate-400'
+                                  }`}>
+                                    Score · Rank #{myRank || 1}
+                                  </span>
+                                  <span className={`text-2xl font-black tabular-nums leading-none ${
+                                    myAccuracy >= 70
+                                      ? isSchoolPaperUi ? 'text-emerald-700' : 'text-emerald-400'
+                                      : myAccuracy >= 40
+                                      ? isSchoolPaperUi ? 'text-amber-700' : 'text-amber-400'
+                                      : isSchoolPaperUi ? 'text-rose-700' : 'text-rose-400'
+                                  }`}>
+                                    {myAccuracy}%
+                                  </span>
+                                </div>
+                                <div className={`h-8 w-px ${isSchoolPaperUi ? 'bg-slate-200' : 'bg-slate-700'}`} />
+                                <div className="text-right">
+                                  <span className={`block text-[10px] font-bold uppercase ${
+                                    isSchoolPaperUi ? 'text-slate-500' : 'text-slate-400'
+                                  }`}>
+                                    {isSchoolExamRoom ? 'Marks' : 'Points'}
+                                  </span>
+                                  <span className={`text-base font-black tabular-nums ${
+                                    isSchoolPaperUi ? 'text-slate-900' : 'text-white'
+                                  }`}>
+                                    {isSchoolExamRoom ? `${myScore.correctCount || 0}/${totalQ}` : `${myScore.score || 0}`}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* 4 Crisp Metric Tiles */}
+                          {myScore && (
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-left">
+                              <div className={`p-3 rounded-xl border ${
+                                isSchoolPaperUi ? 'bg-white border-slate-200' : 'bg-slate-900/80 border-slate-700/80'
+                              }`}>
+                                <span className={`block text-[11px] font-semibold ${
+                                  isSchoolPaperUi ? 'text-slate-600' : 'text-slate-400'
+                                }`}>
+                                  Sahi Uttar
                                 </span>
-                                <span className="text-base font-black text-emerald-600">
+                                <span className={`text-lg font-black tabular-nums mt-0.5 block ${
+                                  isSchoolPaperUi ? 'text-emerald-700' : 'text-emerald-400'
+                                }`}>
                                   {myScore.correctCount || 0}
                                 </span>
                               </div>
-                              <div className={`p-2.5 rounded-xl border ${isSchoolPaperUi ? 'bg-white border-slate-200' : 'bg-slate-900/90 border-slate-800'}`}>
-                                <span className={`block text-[10px] font-bold ${isSchoolPaperUi ? 'text-slate-500' : 'text-slate-400'}`}>
-                                  {isSchoolExamRoom ? 'Galat Uttar' : 'Galat (-2 XP)'}
+                              <div className={`p-3 rounded-xl border ${
+                                isSchoolPaperUi ? 'bg-white border-slate-200' : 'bg-slate-900/80 border-slate-700/80'
+                              }`}>
+                                <span className={`block text-[11px] font-semibold ${
+                                  isSchoolPaperUi ? 'text-slate-600' : 'text-slate-400'
+                                }`}>
+                                  Galat Uttar
                                 </span>
-                                <span className="text-base font-black text-rose-500">
+                                <span className={`text-lg font-black tabular-nums mt-0.5 block ${
+                                  isSchoolPaperUi ? 'text-rose-700' : 'text-rose-400'
+                                }`}>
                                   {myScore.wrongCount || 0}
                                 </span>
                               </div>
-                              <div className={`p-2.5 rounded-xl border ${isSchoolPaperUi ? 'bg-white border-slate-200' : 'bg-slate-900/90 border-slate-800'}`}>
-                                <span className={`block text-[10px] font-bold ${isSchoolPaperUi ? 'text-slate-500' : 'text-slate-400'}`}>
-                                  {isSchoolExamRoom ? 'Percentage' : 'Accuracy'}
+                              <div className={`p-3 rounded-xl border ${
+                                isSchoolPaperUi ? 'bg-white border-slate-200' : 'bg-slate-900/80 border-slate-700/80'
+                              }`}>
+                                <span className={`block text-[11px] font-semibold ${
+                                  isSchoolPaperUi ? 'text-slate-600' : 'text-slate-400'
+                                }`}>
+                                  Skipped
                                 </span>
-                                <span className={`text-base font-black ${isSchoolPaperUi ? 'text-indigo-600' : 'text-cyan-400'}`}>
-                                  {myAccuracy}%
+                                <span className={`text-lg font-black tabular-nums mt-0.5 block ${
+                                  isSchoolPaperUi ? 'text-slate-700' : 'text-slate-300'
+                                }`}>
+                                  {skippedCount}
                                 </span>
                               </div>
-                              <div className={`p-2.5 rounded-xl border ${
+                              <div className={`p-3 rounded-xl border ${
                                 isSchoolPaperUi
-                                  ? 'bg-indigo-50 border-indigo-200'
-                                  : 'bg-indigo-950/60 border-indigo-500/40'
+                                  ? 'bg-indigo-50/80 border-indigo-200'
+                                  : 'bg-indigo-950/50 border-indigo-500/35'
                               }`}>
-                                <span className={`block text-[10px] font-bold ${isSchoolPaperUi ? 'text-indigo-700' : 'text-indigo-300'}`}>
+                                <span className={`block text-[11px] font-semibold ${
+                                  isSchoolPaperUi ? 'text-indigo-700' : 'text-indigo-300'
+                                }`}>
                                   {isSchoolExamRoom ? 'Total Marks' : 'Room XP'}
                                 </span>
-                                <span className={`text-base font-black ${isSchoolPaperUi ? 'text-indigo-900' : 'text-white'}`}>
+                                <span className={`text-lg font-black tabular-nums mt-0.5 block ${
+                                  isSchoolPaperUi ? 'text-indigo-900' : 'text-white'
+                                }`}>
                                   {isSchoolExamRoom ? `${myScore.correctCount || 0}/${totalQ}` : `+${myScore.userXp || 0}`}
                                 </span>
                               </div>
                             </div>
+                          )}
 
-                            {questions.length > 0 && (
+                          {/* Single Clean Primary CTA Row (No Duplicate Buttons) */}
+                          {questions.length > 0 && (
+                            <div className="flex flex-col sm:flex-row gap-2 pt-1">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  const userAnsRecord: Record<number, number> = {};
-                                  questions.forEach((_, qIdx) => {
-                                    const localAns = localBattleStats.answers?.[qIdx];
-                                    const remoteAns = user?.id ? allAnswersMap?.[qIdx]?.[user.id] : undefined;
-                                    userAnsRecord[qIdx] = localAns?.selectedOption ?? remoteAns?.selectedOption ?? -1;
-                                  });
-                                  const reviewPayload: MCQResult = currentExamResult || {
-                                    id: `study_room_${currentRoom.id}_${Date.now()}`,
-                                    userId: user?.id || 'student',
-                                    chapterId: currentRoom.id,
-                                    chapterTitle: currentRoom.liveMcq?.title || currentRoom.name || 'Online Test',
-                                    subjectName: currentRoom.subject || 'General',
-                                    date: new Date().toISOString(),
-                                    score: myScore.correctCount || 0,
-                                    totalQuestions: totalQ,
-                                    correctCount: myScore.correctCount || 0,
-                                    wrongCount: myScore.wrongCount || 0,
-                                    userAnswers: userAnsRecord,
-                                    questions: questions.map((q, qIdx) => ({
-                                      id: q.id || `q_${qIdx}`,
-                                      question: q.question,
-                                      statements: q.statements,
-                                      options: q.options,
-                                      correctAnswer: q.correctIndex,
-                                      explanation: q.explanation || (q as any).solution || '',
-                                      topic: (q as any).topic || currentRoom.subject || 'General',
-                                      imageUrl: q.imageUrl,
-                                      questionType: q.questionType,
-                                      assertion: q.assertion,
-                                      reason: q.reason,
-                                      matchColumns: q.matchColumns,
-                                      passage: q.passage,
-                                    })),
-                                  };
-                                  setHistoryReviewFilter('ALL');
-                                  setSelectedHistoryResult(reviewPayload);
-                                }}
-                                className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg transition cursor-pointer"
+                                onClick={openFullSolutionsReview}
+                                className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-sm transition cursor-pointer"
                               >
-                                <BookOpen size={14} />
-                                <span>Sare Questions & Solutions Dekhein ({questions.length} Qs)</span>
+                                <BookOpen size={15} />
+                                <span>Sare Questions &amp; Solutions Dekhein ({questions.length} Qs)</span>
                               </button>
-                            )}
+                              {!isSchoolStudent && (
+                                <button
+                                  type="button"
+                                  onClick={() => setShowDetailedMarksheet(true)}
+                                  className={`py-2.5 px-4 rounded-xl border text-xs sm:text-sm font-black flex items-center justify-center gap-2 transition cursor-pointer ${
+                                    isSchoolPaperUi
+                                      ? 'bg-white hover:bg-slate-100 border-slate-300 text-slate-800'
+                                      : 'bg-indigo-600 hover:bg-indigo-500 border-indigo-500 text-white'
+                                  }`}
+                                >
+                                  <Medal size={15} />
+                                  <span>Marksheet Card</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 2. TOP 3 PODIUM (Shown cleanly when 2+ participants, or compact Top Rank banner for 1) */}
+                        {scores.length > 0 && (
+                          <div className={`rounded-2xl border p-4 ${
+                            isSchoolPaperUi
+                              ? 'bg-white border-slate-200'
+                              : 'bg-slate-800/60 border-slate-700/80'
+                          }`}>
+                            <div className="flex items-center justify-between mb-3">
+                              <h4 className={`text-xs font-black uppercase tracking-wider flex items-center gap-1.5 ${
+                                isSchoolPaperUi ? 'text-slate-800' : 'text-slate-200'
+                              }`}>
+                                <Trophy size={14} className="text-amber-500" />
+                                <span>Top Performers</span>
+                              </h4>
+                              <span className={`text-[11px] font-semibold tabular-nums ${
+                                isSchoolPaperUi ? 'text-slate-500' : 'text-slate-400'
+                              }`}>
+                                {scores.length} {scores.length === 1 ? 'Candidate' : 'Candidates'}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              {scores.slice(0, 3).map(([uid, data], idx) => (
+                                <div
+                                  key={`top3_${uid || idx}`}
+                                  className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
+                                    idx === 0
+                                      ? isSchoolPaperUi
+                                        ? 'bg-amber-50/70 border-amber-300'
+                                        : 'bg-amber-500/15 border-amber-400/40'
+                                      : isSchoolPaperUi
+                                      ? 'bg-slate-50 border-slate-200'
+                                      : 'bg-slate-900/70 border-slate-700/70'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span className="text-lg shrink-0">
+                                      {idx === 0 ? '🥇' : idx === 1 ? '🥈' : '🥉'}
+                                    </span>
+                                    <div className="min-w-0 text-left">
+                                      <p className={`text-xs font-black truncate ${
+                                        isSchoolPaperUi ? 'text-slate-900' : 'text-white'
+                                      }`}>
+                                        {data.name}
+                                      </p>
+                                      <p className={`text-[10px] font-semibold ${
+                                        isSchoolPaperUi ? 'text-slate-500' : 'text-slate-400'
+                                      }`}>
+                                        Rank #{idx + 1}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <span className={`text-xs font-black tabular-nums shrink-0 ${
+                                    idx === 0
+                                      ? isSchoolPaperUi ? 'text-amber-800' : 'text-amber-300'
+                                      : isSchoolPaperUi ? 'text-slate-700' : 'text-slate-200'
+                                  }`}>
+                                    {isSchoolExamRoom ? `${data.correctCount ?? data.score}/${totalQ}` : `${data.score} pts`}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
                           </div>
                         )}
 
-                        {/* ── REVISION HUB STYLE TOPIC ANALYSIS (Weak vs Strong Topics Analysis) ── */}
+                        {/* 3. TOPIC-WISE MASTERY REPORT (Cohesive Light & Dark Modes + Real Chapter/Topic Labels) */}
                         {(() => {
                           const topicStatsMap: Record<string, { total: number; correct: number; percent: number }> = {};
                           questions.forEach((q, qIdx) => {
-                            const topicKey = (q as any).topic || (q as any).chapterTitle || (q as any).chapter || currentRoom.subject || 'General';
-                            if (!topicStatsMap[topicKey]) {
-                              topicStatsMap[topicKey] = { total: 0, correct: 0, percent: 0 };
+                            const rawTopic = String((q as any).subtopic || (q as any).topic || '').trim();
+                            const resolvedTopic =
+                              (rawTopic && rawTopic.toLowerCase() !== 'general' ? rawTopic : '') ||
+                              String((q as any).chapterTitle || (q as any).chapter || '').trim() ||
+                              String(currentRoom.liveMcq?.title || '').trim() ||
+                              String(currentRoom.subject || '').trim() ||
+                              'General';
+                            if (!topicStatsMap[resolvedTopic]) {
+                              topicStatsMap[resolvedTopic] = { total: 0, correct: 0, percent: 0 };
                             }
-                            topicStatsMap[topicKey].total++;
+                            topicStatsMap[resolvedTopic].total++;
                             const qAnswers = allAnswersMap[qIdx] || {};
                             const myAns = user?.id ? qAnswers[user.id] : null;
                             if (myAns && myAns.isCorrect) {
-                              topicStatsMap[topicKey].correct++;
+                              topicStatsMap[resolvedTopic].correct++;
                             }
                           });
 
@@ -8134,277 +8263,287 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                           const strongTopics = topicEntries.filter(([_, s]) => s.percent >= 70);
                           const averageTopics = topicEntries.filter(([_, s]) => s.percent >= 40 && s.percent < 70);
                           const weakTopics = topicEntries.filter(([_, s]) => s.percent < 40);
-
                           const isRevisionHubRoom = currentRoom.mcqType === 'REVISION_HUB';
 
+                          const displayed =
+                            topicFilterTab === 'WEAK'
+                              ? weakTopics
+                              : topicFilterTab === 'STRONG'
+                              ? strongTopics
+                              : topicEntries;
+
                           return (
-                            <div className="bg-slate-800/90 border border-purple-500/30 rounded-2xl p-4 max-w-xl mx-auto text-left space-y-3.5 shadow-lg">
-                              <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                  <div className="w-8 h-8 rounded-xl bg-purple-500/20 text-purple-300 flex items-center justify-center text-sm font-black border border-purple-500/30">
-                                    {isRevisionHubRoom ? '⚡' : '📊'}
-                                  </div>
-                                  <div>
-                                    <h4 className="text-xs font-black uppercase text-white tracking-wider flex items-center gap-1.5">
-                                      {isRevisionHubRoom ? '⚡ Revision Hub Topic Analysis' : '📊 Topic-Wise Mastery Report'}
-                                    </h4>
-                                    <p className="text-[10px] text-slate-400">
-                                      Aapka kon sa topic majboot hai aur kon sa kamzor
-                                    </p>
-                                  </div>
+                            <div className={`rounded-2xl border p-4 text-left space-y-3.5 ${
+                              isSchoolPaperUi
+                                ? 'bg-white border-slate-200'
+                                : 'bg-slate-800/80 border-slate-700/80'
+                            }`}>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <h4 className={`text-xs sm:text-sm font-black uppercase tracking-wider ${
+                                    isSchoolPaperUi ? 'text-slate-900' : 'text-white'
+                                  }`}>
+                                    {isRevisionHubRoom ? 'Revision Hub Topic Analysis' : 'Topic-Wise Mastery Report'}
+                                  </h4>
+                                  <p className={`text-[11px] mt-0.5 ${isSchoolPaperUi ? 'text-slate-500' : 'text-slate-400'}`}>
+                                    Aapka kaun-sa topic majboot hai aur kis par aur practice chahiye
+                                  </p>
                                 </div>
-                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                                <span className={`text-[11px] font-bold ${
                                   weakTopics.length > 0
-                                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
-                                    : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                    ? isSchoolPaperUi ? 'text-rose-700' : 'text-rose-300'
+                                    : isSchoolPaperUi ? 'text-emerald-700' : 'text-emerald-300'
                                 }`}>
-                                  {weakTopics.length > 0 ? `⚠️ ${weakTopics.length} Kamzor Topic` : '🌟 Sabhi Topics Majboot'}
+                                  {weakTopics.length > 0 ? `${weakTopics.length} Kamzor Topic` : 'Sabhi Topics Majboot'}
                                 </span>
                               </div>
 
-                              {/* Donut / Badge Summary Row */}
+                              {/* 3-Column Mastery Summary */}
                               <div className="grid grid-cols-3 gap-2 text-center">
                                 <button
                                   type="button"
                                   onClick={() => setTopicFilterTab(topicFilterTab === 'STRONG' ? 'ALL' : 'STRONG')}
-                                  className={`p-2 rounded-xl border text-center transition cursor-pointer ${
+                                  className={`p-2.5 rounded-xl border transition cursor-pointer ${
                                     topicFilterTab === 'STRONG'
-                                      ? 'bg-emerald-600/30 border-emerald-400 ring-2 ring-emerald-400'
-                                      : 'bg-emerald-950/40 border-emerald-500/30 hover:bg-emerald-900/30'
+                                      ? isSchoolPaperUi
+                                        ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500'
+                                        : 'bg-emerald-600/25 border-emerald-400'
+                                      : isSchoolPaperUi
+                                      ? 'bg-slate-50 border-slate-200 hover:border-emerald-300'
+                                      : 'bg-slate-900/70 border-slate-700 hover:border-emerald-500/50'
                                   }`}
                                 >
-                                  <span className="block text-[10px] font-bold text-emerald-400">🟢 Majboot (Strong)</span>
-                                  <span className="text-sm font-black text-white">{strongTopics.length} Topics</span>
+                                  <span className={`block text-[10px] font-bold ${
+                                    isSchoolPaperUi ? 'text-emerald-700' : 'text-emerald-400'
+                                  }`}>
+                                    Majboot
+                                  </span>
+                                  <span className={`text-sm font-black tabular-nums ${
+                                    isSchoolPaperUi ? 'text-slate-900' : 'text-white'
+                                  }`}>
+                                    {strongTopics.length}
+                                  </span>
                                 </button>
-                                <div className="p-2 rounded-xl bg-amber-950/40 border border-amber-500/30">
-                                  <span className="block text-[10px] font-bold text-amber-400">🟠 Madhyam (Average)</span>
-                                  <span className="text-sm font-black text-white">{averageTopics.length} Topics</span>
+                                <div className={`p-2.5 rounded-xl border ${
+                                  isSchoolPaperUi
+                                    ? 'bg-slate-50 border-slate-200'
+                                    : 'bg-slate-900/70 border-slate-700'
+                                }`}>
+                                  <span className={`block text-[10px] font-bold ${
+                                    isSchoolPaperUi ? 'text-amber-700' : 'text-amber-400'
+                                  }`}>
+                                    Madhyam
+                                  </span>
+                                  <span className={`text-sm font-black tabular-nums ${
+                                    isSchoolPaperUi ? 'text-slate-900' : 'text-white'
+                                  }`}>
+                                    {averageTopics.length}
+                                  </span>
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => setTopicFilterTab(topicFilterTab === 'WEAK' ? 'ALL' : 'WEAK')}
-                                  className={`p-2 rounded-xl border text-center transition cursor-pointer ${
+                                  className={`p-2.5 rounded-xl border transition cursor-pointer ${
                                     topicFilterTab === 'WEAK'
-                                      ? 'bg-rose-600/30 border-rose-400 ring-2 ring-rose-400'
-                                      : 'bg-rose-950/40 border-rose-500/30 hover:bg-rose-900/30'
+                                      ? isSchoolPaperUi
+                                        ? 'bg-rose-50 border-rose-500 ring-1 ring-rose-500'
+                                        : 'bg-rose-600/25 border-rose-400'
+                                      : isSchoolPaperUi
+                                      ? 'bg-slate-50 border-slate-200 hover:border-rose-300'
+                                      : 'bg-slate-900/70 border-slate-700 hover:border-rose-500/50'
                                   }`}
                                 >
-                                  <span className="block text-[10px] font-bold text-rose-400">🔴 Kamzor (Weak)</span>
-                                  <span className="text-sm font-black text-white">{weakTopics.length} Topics</span>
+                                  <span className={`block text-[10px] font-bold ${
+                                    isSchoolPaperUi ? 'text-rose-700' : 'text-rose-400'
+                                  }`}>
+                                    Kamzor
+                                  </span>
+                                  <span className={`text-sm font-black tabular-nums ${
+                                    isSchoolPaperUi ? 'text-slate-900' : 'text-white'
+                                  }`}>
+                                    {weakTopics.length}
+                                  </span>
                                 </button>
                               </div>
 
-                              {/* Interactive Filter Pills */}
-                              <div className="flex items-center gap-1.5 pt-1">
+                              {/* Segmented Filter Controls */}
+                              <div className={`inline-flex items-center gap-1 p-1 rounded-xl border ${
+                                isSchoolPaperUi ? 'bg-slate-100 border-slate-200' : 'bg-slate-900 border-slate-700'
+                              }`}>
                                 <button
                                   type="button"
                                   onClick={() => setTopicFilterTab('ALL')}
-                                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                                     topicFilterTab === 'ALL'
-                                      ? 'bg-purple-600 text-white shadow'
-                                      : 'bg-slate-900 text-slate-400 hover:bg-slate-800'
+                                      ? 'bg-indigo-600 text-white shadow-xs'
+                                      : isSchoolPaperUi ? 'text-slate-600 hover:text-slate-900' : 'text-slate-400 hover:text-white'
                                   }`}
                                 >
-                                  Sabhi Topics ({topicEntries.length})
+                                  Sabhi ({topicEntries.length})
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setTopicFilterTab('WEAK')}
-                                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                                     topicFilterTab === 'WEAK'
-                                      ? 'bg-rose-600 text-white shadow'
-                                      : 'bg-slate-900 text-rose-400 hover:bg-slate-800'
+                                      ? 'bg-rose-600 text-white shadow-xs'
+                                      : isSchoolPaperUi ? 'text-rose-700 hover:bg-rose-50' : 'text-rose-400 hover:text-rose-300'
                                   }`}
                                 >
-                                  🔴 Kamzor Topics ({weakTopics.length})
+                                  Kamzor ({weakTopics.length})
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setTopicFilterTab('STRONG')}
-                                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                                     topicFilterTab === 'STRONG'
-                                      ? 'bg-emerald-600 text-white shadow'
-                                      : 'bg-slate-900 text-emerald-400 hover:bg-slate-800'
+                                      ? 'bg-emerald-600 text-white shadow-xs'
+                                      : isSchoolPaperUi ? 'text-emerald-700 hover:bg-emerald-50' : 'text-emerald-400 hover:text-emerald-300'
                                   }`}
                                 >
-                                  🟢 Majboot Topics ({strongTopics.length})
+                                  Majboot ({strongTopics.length})
                                 </button>
                               </div>
 
-                              {/* Topic Breakdown Progress Bars */}
-                              {(() => {
-                                const displayed = topicFilterTab === 'WEAK'
-                                  ? weakTopics
-                                  : topicFilterTab === 'STRONG'
-                                  ? strongTopics
-                                  : topicEntries;
-
-                                return (
-                                  <div className="space-y-2 pt-1 max-h-60 overflow-y-auto pr-1">
-                                    {displayed.length === 0 ? (
-                                      <p className="text-center py-4 text-xs text-slate-400">
-                                        Is category me koi topic nahi mila.
-                                      </p>
-                                    ) : (
-                                      displayed.map(([tName, tStat], tIdx) => {
-                                        const isWeak = tStat.percent < 40;
-                                        const isStrong = tStat.percent >= 70;
-                                        return (
-                                          <div
-                                            key={`t_stat_${tIdx}`}
-                                            className={`p-2.5 rounded-xl border text-xs space-y-1.5 transition ${
+                              {/* Topic Rows */}
+                              <div className="space-y-2">
+                                {displayed.length === 0 ? (
+                                  <p className={`text-center py-4 text-xs ${isSchoolPaperUi ? 'text-slate-500' : 'text-slate-400'}`}>
+                                    Is category me koi topic nahi mila.
+                                  </p>
+                                ) : (
+                                  displayed.map(([tName, tStat], tIdx) => {
+                                    const isWeak = tStat.percent < 40;
+                                    const isStrong = tStat.percent >= 70;
+                                    return (
+                                      <div
+                                        key={`t_stat_${tIdx}`}
+                                        className={`p-3 rounded-xl border text-xs space-y-2 ${
+                                          isSchoolPaperUi
+                                            ? isWeak
+                                              ? 'bg-rose-50/50 border-rose-200'
+                                              : isStrong
+                                              ? 'bg-emerald-50/50 border-emerald-200'
+                                              : 'bg-slate-50 border-slate-200'
+                                            : isWeak
+                                            ? 'bg-rose-950/25 border-rose-500/35'
+                                            : isStrong
+                                            ? 'bg-emerald-950/20 border-emerald-500/30'
+                                            : 'bg-slate-900/60 border-slate-700'
+                                        }`}
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <div className="flex items-center gap-2 min-w-0">
+                                            <span className={`font-bold truncate ${
+                                              isSchoolPaperUi ? 'text-slate-900' : 'text-slate-100'
+                                            }`}>
+                                              {tName}
+                                            </span>
+                                            <span className={`text-[10px] font-bold shrink-0 ${
                                               isWeak
-                                                ? 'bg-rose-950/25 border-rose-500/40 ring-1 ring-rose-500/20'
+                                                ? isSchoolPaperUi ? 'text-rose-700' : 'text-rose-300'
                                                 : isStrong
-                                                ? 'bg-emerald-950/20 border-emerald-500/30'
-                                                : 'bg-slate-900/60 border-slate-800'
-                                            }`}
-                                          >
-                                            <div className="flex items-center justify-between">
-                                              <div className="flex items-center gap-1.5 min-w-0">
-                                                <span className="text-sm">
-                                                  {isWeak ? '🔴' : isStrong ? '🟢' : '🟠'}
-                                                </span>
-                                                <span className="font-bold text-slate-200 truncate">
-                                                  {tName}
-                                                </span>
-                                                <span className={`text-[9px] font-black px-1.5 py-0.2 rounded ${
-                                                  isWeak
-                                                    ? 'bg-rose-500/30 text-rose-300'
-                                                    : isStrong
-                                                    ? 'bg-emerald-500/30 text-emerald-300'
-                                                    : 'bg-amber-500/30 text-amber-300'
-                                                }`}>
-                                                  {isWeak ? 'Kamzor (Weak)' : isStrong ? 'Majboot (Strong)' : 'Average'}
-                                                </span>
-                                              </div>
-                                              <span className="font-black text-white text-xs shrink-0">
-                                                {tStat.correct}/{tStat.total} ({tStat.percent}%)
-                                              </span>
-                                            </div>
-
-                                            {/* Visual Progress Track */}
-                                            <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
-                                              <div
-                                                className={`h-full rounded-full transition-all duration-500 ${
-                                                  isWeak ? 'bg-rose-500' : isStrong ? 'bg-emerald-500' : 'bg-amber-500'
-                                                }`}
-                                                style={{ width: `${tStat.percent}%` }}
-                                              />
-                                            </div>
-
-                                            {/* Revision Hub Recommendation Note */}
-                                            {isWeak && (
-                                              <p className="text-[10px] text-rose-300/90 leading-tight">
-                                                ⚠️ <b>Sudhar ki zaroorat:</b> Is topic ke basic concepts aur short notes ko Revision Hub me dubara padhein!
-                                              </p>
-                                            )}
+                                                ? isSchoolPaperUi ? 'text-emerald-700' : 'text-emerald-300'
+                                                : isSchoolPaperUi ? 'text-amber-700' : 'text-amber-300'
+                                            }`}>
+                                              · {isWeak ? 'Weak' : isStrong ? 'Strong' : 'Average'}
+                                            </span>
                                           </div>
-                                        );
-                                      })
-                                    )}
-                                  </div>
-                                );
-                              })()}
+                                          <span className={`font-black tabular-nums text-xs shrink-0 ${
+                                            isSchoolPaperUi ? 'text-slate-900' : 'text-white'
+                                          }`}>
+                                            {tStat.correct}/{tStat.total} ({tStat.percent}%)
+                                          </span>
+                                        </div>
 
-                              {/* Button to Open Full Questions & Solutions (or Revision Hub Marksheet for non-school users) */}
-                              <div className="flex flex-col sm:flex-row gap-2 mt-2">
-                                {questions.length > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const userAnsRecord: Record<number, number> = {};
-                                      questions.forEach((_, qIdx) => {
-                                        const localAns = localBattleStats.answers?.[qIdx];
-                                        const remoteAns = user?.id ? allAnswersMap?.[qIdx]?.[user.id] : undefined;
-                                        userAnsRecord[qIdx] = localAns?.selectedOption ?? remoteAns?.selectedOption ?? -1;
-                                      });
-                                      const reviewPayload: MCQResult = currentExamResult || {
-                                        id: `study_room_${currentRoom.id}_${Date.now()}`,
-                                        userId: user?.id || 'student',
-                                        chapterId: currentRoom.id,
-                                        chapterTitle: currentRoom.liveMcq?.title || currentRoom.name || 'Online Test',
-                                        subjectName: currentRoom.subject || 'General',
-                                        date: new Date().toISOString(),
-                                        score: myScore?.correctCount || 0,
-                                        totalQuestions: totalQ,
-                                        correctCount: myScore?.correctCount || 0,
-                                        wrongCount: myScore?.wrongCount || 0,
-                                        userAnswers: userAnsRecord,
-                                        questions: questions.map((q, qIdx) => ({
-                                          id: q.id || `q_${qIdx}`,
-                                          question: q.question,
-                                          statements: q.statements,
-                                          options: q.options,
-                                          correctAnswer: q.correctIndex,
-                                          explanation: q.explanation || (q as any).solution || '',
-                                          topic: (q as any).topic || currentRoom.subject || 'General',
-                                          imageUrl: q.imageUrl,
-                                          questionType: q.questionType,
-                                          assertion: q.assertion,
-                                          reason: q.reason,
-                                          matchColumns: q.matchColumns,
-                                          passage: q.passage,
-                                        })),
-                                      };
-                                      setHistoryReviewFilter('ALL');
-                                      setSelectedHistoryResult(reviewPayload);
-                                    }}
-                                    className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg transition cursor-pointer"
-                                  >
-                                    <BookOpen size={14} />
-                                    <span>Sare Questions & Solutions Dekhein</span>
-                                  </button>
-                                )}
-                                {!isSchoolStudent && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setShowDetailedMarksheet(true)}
-                                    className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg transition cursor-pointer"
-                                  >
-                                    <span>📑</span>
-                                    <span>Marksheet Card Kholein</span>
-                                  </button>
+                                        <div className={`w-full h-1.5 rounded-full overflow-hidden ${
+                                          isSchoolPaperUi ? 'bg-slate-200' : 'bg-slate-900'
+                                        }`}>
+                                          <div
+                                            className={`h-full rounded-full transition-all duration-500 ${
+                                              isWeak ? 'bg-rose-500' : isStrong ? 'bg-emerald-500' : 'bg-amber-500'
+                                            }`}
+                                            style={{ width: `${tStat.percent}%` }}
+                                          />
+                                        </div>
+
+                                        {isWeak && (
+                                          <p className={`text-[11px] leading-snug ${
+                                            isSchoolPaperUi ? 'text-rose-800' : 'text-rose-300'
+                                          }`}>
+                                            Sudhar ki zaroorat: Is topic ke notes aur basic concepts ko dobara revise karein.
+                                          </p>
+                                        )}
+                                      </div>
+                                    );
+                                  })
                                 )}
                               </div>
                             </div>
                           );
                         })()}
 
-                        {/* Full Participants Leaderboard Table */}
-                        <div className="max-w-xl mx-auto text-left space-y-2">
-                          <h4 className="text-xs font-black text-slate-300 flex items-center gap-1.5">
-                            <Trophy size={14} className="text-amber-400" /> Sabhi Participants Ka Final Result
+                        {/* 4. FULL PARTICIPANTS LEADERBOARD TABLE */}
+                        <div className="text-left space-y-2">
+                          <h4 className={`text-xs sm:text-sm font-black flex items-center gap-1.5 ${
+                            isSchoolPaperUi ? 'text-slate-900' : 'text-slate-200'
+                          }`}>
+                            <Trophy size={14} className="text-amber-500" />
+                            <span>Sabhi Participants Ka Final Result</span>
                           </h4>
-                          <div className="rounded-xl border border-slate-800 overflow-hidden bg-slate-950/60">
-                            <div className="grid grid-cols-12 gap-1 p-2 bg-slate-900 text-[10px] font-black text-slate-400 uppercase">
+                          <div className={`rounded-xl border overflow-hidden ${
+                            isSchoolPaperUi
+                              ? 'bg-white border-slate-200'
+                              : 'bg-slate-950/60 border-slate-800'
+                          }`}>
+                            <div className={`grid grid-cols-12 gap-1 px-3 py-2 text-[10px] font-black uppercase ${
+                              isSchoolPaperUi
+                                ? 'bg-slate-100 text-slate-600 border-b border-slate-200'
+                                : 'bg-slate-900 text-slate-400 border-b border-slate-800'
+                            }`}>
                               <div className="col-span-2">Rank</div>
                               <div className="col-span-5">Student</div>
                               <div className="col-span-2 text-center">Sahi</div>
-                              <div className="col-span-3 text-right">Points / XP</div>
+                              <div className="col-span-3 text-right">{isSchoolExamRoom ? 'Score' : 'Points'}</div>
                             </div>
-                            <div className="divide-y divide-slate-800 max-h-48 overflow-y-auto">
+                            <div className={`divide-y ${isSchoolPaperUi ? 'divide-slate-100' : 'divide-slate-800'}`}>
                               {scores.map(([uid, data], idx) => {
                                 const isCurrentUser = uid === user?.id;
                                 return (
                                   <div
                                     key={uid ? `score_${uid}_${idx}` : `score_${idx}`}
-                                    className={`grid grid-cols-12 gap-1 p-2 text-xs items-center ${
-                                      isCurrentUser ? 'bg-indigo-950/40 font-black text-white' : 'text-slate-300'
+                                    className={`grid grid-cols-12 gap-1 px-3 py-2.5 text-xs items-center ${
+                                      isCurrentUser
+                                        ? isSchoolPaperUi
+                                          ? 'bg-indigo-50/80 font-black text-indigo-950'
+                                          : 'bg-indigo-950/40 font-black text-white'
+                                        : isSchoolPaperUi
+                                        ? 'text-slate-700'
+                                        : 'text-slate-300'
                                     }`}
                                   >
-                                    <div className="col-span-2 font-black">
-                                      {idx === 0 ? '🥇 1st' : idx === 1 ? '🥈 2nd' : idx === 2 ? '🥉 3rd' : `#${idx + 1}`}
+                                    <div className="col-span-2 font-black tabular-nums">
+                                      {idx === 0 ? '🥇 1' : idx === 1 ? '🥈 2' : idx === 2 ? '🥉 3' : `#${idx + 1}`}
                                     </div>
                                     <div className="col-span-5 truncate flex items-center gap-1.5">
                                       <span className="truncate">{data.name}</span>
-                                      {isCurrentUser && <span className="text-[9px] text-indigo-400 font-bold">(Aap)</span>}
+                                      {isCurrentUser && (
+                                        <span className={`text-[10px] font-bold shrink-0 ${
+                                          isSchoolPaperUi ? 'text-indigo-700' : 'text-indigo-400'
+                                        }`}>
+                                          (Aap)
+                                        </span>
+                                      )}
                                     </div>
-                                    <div className="col-span-2 text-center font-bold text-emerald-400">
+                                    <div className={`col-span-2 text-center font-bold tabular-nums ${
+                                      isSchoolPaperUi ? 'text-emerald-700' : 'text-emerald-400'
+                                    }`}>
                                       {data.correctCount || 0}/{totalQ}
                                     </div>
-                                    <div className="col-span-3 text-right font-black text-amber-400">
-                                      {data.score} pts
+                                    <div className={`col-span-3 text-right font-black tabular-nums ${
+                                      isSchoolPaperUi ? 'text-slate-900' : 'text-amber-400'
+                                    }`}>
+                                      {isSchoolExamRoom ? `${data.correctCount ?? data.score}/${totalQ}` : `${data.score} pts`}
                                     </div>
                                   </div>
                                 );
@@ -8413,21 +8552,26 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                           </div>
                         </div>
 
-                        {/* ── QUESTION-BY-QUESTION DEEP REVIEW (Har Ek Sawal Ka Vishleshan: Kon Sahi Hua Kon Galat) ── */}
+                        {/* 5. QUESTION-BY-QUESTION FULL ANALYSIS (Natural Document Scroll, Cohesive Light/Dark, Zero Raw <br/>) */}
                         {questions.length > 0 && (
-                          <div className="max-w-xl mx-auto text-left space-y-3 pt-2">
+                          <div className="text-left space-y-3 pt-1">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <h4 className="text-xs font-black text-slate-200 flex items-center gap-1.5">
-                                <BookOpen size={14} className="text-emerald-400" /> Har Ek Sawal Ka Full Analysis & Answers
+                              <h4 className={`text-xs sm:text-sm font-black flex items-center gap-1.5 ${
+                                isSchoolPaperUi ? 'text-slate-900' : 'text-slate-100'
+                              }`}>
+                                <BookOpen size={15} className={isSchoolPaperUi ? 'text-emerald-600' : 'text-emerald-400'} />
+                                <span>Har Ek Sawal Ka Full Analysis &amp; Answers</span>
                               </h4>
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => setReviewFilter('ALL')}
-                                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                                     reviewFilter === 'ALL'
-                                      ? 'bg-indigo-600 text-white shadow'
-                                      : 'bg-slate-800 text-slate-400 hover:text-white'
+                                      ? 'bg-indigo-600 text-white shadow-xs'
+                                      : isSchoolPaperUi
+                                      ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                      : 'bg-slate-800 text-slate-300 hover:text-white'
                                   }`}
                                 >
                                   Sabhi ({questions.length})
@@ -8435,40 +8579,46 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                                 <button
                                   type="button"
                                   onClick={() => setReviewFilter('CORRECT')}
-                                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                                     reviewFilter === 'CORRECT'
-                                      ? 'bg-emerald-600 text-white shadow'
-                                      : 'bg-slate-800 text-slate-400 hover:text-emerald-400'
+                                      ? 'bg-emerald-600 text-white shadow-xs'
+                                      : isSchoolPaperUi
+                                      ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                      : 'bg-slate-800 text-emerald-400 hover:bg-slate-700'
                                   }`}
                                 >
-                                  ✅ Sahi ({myScore?.correctCount || 0})
+                                  Sahi ({myScore?.correctCount || 0})
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setReviewFilter('WRONG')}
-                                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                                     reviewFilter === 'WRONG'
-                                      ? 'bg-rose-600 text-white shadow'
-                                      : 'bg-slate-800 text-slate-400 hover:text-rose-400'
+                                      ? 'bg-rose-600 text-white shadow-xs'
+                                      : isSchoolPaperUi
+                                      ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                      : 'bg-slate-800 text-rose-400 hover:bg-slate-700'
                                   }`}
                                 >
-                                  ❌ Galat ({myScore?.wrongCount || 0})
+                                  Galat ({myScore?.wrongCount || 0})
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setReviewFilter('UNANSWERED')}
-                                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition cursor-pointer ${
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
                                     reviewFilter === 'UNANSWERED'
-                                      ? 'bg-amber-600 text-white shadow'
-                                      : 'bg-slate-800 text-slate-400 hover:text-amber-400'
+                                      ? 'bg-amber-600 text-white shadow-xs'
+                                      : isSchoolPaperUi
+                                      ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                      : 'bg-slate-800 text-amber-400 hover:bg-slate-700'
                                   }`}
                                 >
-                                  ⚪ Attempt Nahi ({Math.max(0, totalQ - (myScore?.correctCount || 0) - (myScore?.wrongCount || 0))})
+                                  Skipped ({skippedCount})
                                 </button>
                               </div>
                             </div>
 
-                            <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                            <div className="space-y-2.5">
                               {questions
                                 .map((q, idx) => ({ questionItem: q, qIndex: idx }))
                                 .filter(({ qIndex }) => {
@@ -8479,132 +8629,180 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                                   return true;
                                 })
                                 .map(({ questionItem, qIndex }) => {
-                                const qAnswers = allAnswersMap[qIndex] || {};
-                                const myAnswer = user?.id ? qAnswers[user.id] : null;
-                                const isExpanded = selectedReviewQIdx === qIndex;
+                                  const qAnswers = allAnswersMap[qIndex] || {};
+                                  const myAnswer = user?.id ? qAnswers[user.id] : null;
+                                  const isExpanded = selectedReviewQIdx === qIndex;
+                                  const correctCountInRoom = Object.values(qAnswers).filter((a) => a.isCorrect).length;
+                                  const totalAnsweredInRoom = Object.keys(qAnswers).length;
+                                  const previewText = cleanPlainQuestionPreview(questionItem.question);
 
-                                const correctCountInRoom = Object.values(qAnswers).filter((a) => a.isCorrect).length;
-                                const totalAnsweredInRoom = Object.keys(qAnswers).length;
-
-                                return (
-                                  <div
-                                    key={`rev_q_${qIndex}`}
-                                    className="p-3 rounded-xl border border-slate-800 bg-slate-800/60 space-y-2"
-                                  >
+                                  return (
                                     <div
-                                      onClick={() => setSelectedReviewQIdx(isExpanded ? null : qIndex)}
-                                      className="flex items-start justify-between gap-2 cursor-pointer"
+                                      key={`rev_q_${qIndex}`}
+                                      className={`p-3.5 rounded-xl border space-y-2.5 transition ${
+                                        isSchoolPaperUi
+                                          ? 'bg-white border-slate-200 hover:border-slate-300'
+                                          : 'bg-slate-800/60 border-slate-700/80 hover:border-slate-600'
+                                      }`}
                                     >
-                                      <div className="flex items-start gap-2 min-w-0">
-                                        <span className="w-5 h-5 rounded-full bg-slate-700 text-white flex items-center justify-center text-[10px] font-black shrink-0 mt-0.5">
-                                          {qIndex + 1}
-                                        </span>
-                                        <div className="min-w-0">
-                                          <p className="text-xs font-bold text-white line-clamp-2">
-                                            {questionItem.question}
-                                          </p>
-                                          <div className="flex items-center gap-2 mt-1 text-[10px]">
-                                            {myAnswer ? (
-                                              myAnswer.isCorrect ? (
-                                                <span className="text-emerald-400 font-bold flex items-center gap-0.5">
-                                                  <CheckCircle2 size={11} /> Aapka Sahi (⚡ {myAnswer.timeTakenSec.toFixed(1)}s)
-                                                </span>
-                                              ) : (
-                                                <span className="text-rose-400 font-bold flex items-center gap-0.5">
-                                                  <XCircle size={11} /> Aapka Galat (⚡ {myAnswer.timeTakenSec.toFixed(1)}s)
-                                                </span>
-                                              )
-                                            ) : (
-                                              <span className="text-slate-400">
-                                                Aapne attempt nahi kiya
-                                              </span>
-                                            )}
-                                            <span className="text-slate-500">•</span>
-                                            <span className="text-slate-400">
-                                              Room me {correctCountInRoom}/{Math.max(totalAnsweredInRoom, 1)} ne sahi kiya
-                                            </span>
-                                          </div>
-                                        </div>
-                                      </div>
-
-                                      <span className="text-[10px] font-bold text-indigo-400 shrink-0 mt-1">
-                                        {isExpanded ? 'Chhupayein' : 'Dekhein'}
-                                      </span>
-                                    </div>
-
-                                    {/* Expanded Detail View of Question */}
-                                    {isExpanded && (
-                                      <div className="pt-2 border-t border-slate-700/60 space-y-2 text-xs">
-                                        <div className="mb-2">
-                                          <McqQuestionDisplay
-                                            q={{
-                                              ...questionItem,
-                                              correctAnswer: (questionItem as any).correctAnswer ?? (questionItem as any).correctIndex ?? 0,
-                                            } as any}
-                                            variant="dark"
-                                            showTypeBadge={true}
-                                            questionClassName="text-xs sm:text-sm font-bold text-white leading-relaxed"
-                                          />
-                                        </div>
-
-                                        <div className="space-y-1">
-                                          {questionItem.options.map((optText, optI) => {
-                                            const isCorrectOpt = optI === questionItem.correctIndex;
-                                            const wasSelectedByMe = myAnswer && myAnswer.selectedOption === optI;
-
-                                            return (
-                                              <div
-                                                key={`rev_opt_${optI}`}
-                                                className={`p-2 rounded-lg text-xs font-bold flex items-center justify-between ${
-                                                  isCorrectOpt
-                                                    ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-500/40'
-                                                    : wasSelectedByMe
-                                                    ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40'
-                                                    : 'bg-slate-900/60 text-slate-400'
-                                                }`}
-                                              >
-                                                <div className="flex items-start sm:items-center gap-2 flex-1 min-w-0">
-                                                  <span className="w-5 h-5 rounded bg-slate-950/60 text-[10px] flex items-center justify-center font-black shrink-0 mt-0.5 sm:mt-0">
-                                                    {String.fromCharCode(65 + optI)}
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedReviewQIdx(isExpanded ? null : qIndex)}
+                                        className="w-full flex items-start justify-between gap-2.5 text-left cursor-pointer"
+                                      >
+                                        <div className="flex items-start gap-2.5 min-w-0">
+                                          <span className={`w-6 h-6 rounded-lg flex items-center justify-center text-[11px] font-black shrink-0 mt-0.5 tabular-nums ${
+                                            myAnswer?.isCorrect
+                                              ? isSchoolPaperUi ? 'bg-emerald-100 text-emerald-800' : 'bg-emerald-500/20 text-emerald-300'
+                                              : myAnswer
+                                              ? isSchoolPaperUi ? 'bg-rose-100 text-rose-800' : 'bg-rose-500/20 text-rose-300'
+                                              : isSchoolPaperUi ? 'bg-slate-100 text-slate-700' : 'bg-slate-700 text-slate-200'
+                                          }`}>
+                                            {qIndex + 1}
+                                          </span>
+                                          <div className="min-w-0">
+                                            <p className={`text-xs sm:text-sm font-bold line-clamp-2 leading-snug ${
+                                              isSchoolPaperUi ? 'text-slate-900' : 'text-white'
+                                            }`}>
+                                              {previewText}
+                                            </p>
+                                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 text-[11px]">
+                                              {myAnswer ? (
+                                                myAnswer.isCorrect ? (
+                                                  <span className={`font-bold inline-flex items-center gap-1 ${
+                                                    isSchoolPaperUi ? 'text-emerald-700' : 'text-emerald-400'
+                                                  }`}>
+                                                    <CheckCircle2 size={12} /> Sahi ({myAnswer.timeTakenSec.toFixed(1)}s)
                                                   </span>
-                                                  <span
-                                                    className="break-words leading-relaxed flex-1"
-                                                    dangerouslySetInnerHTML={{ __html: renderMathInHtml(optText) }}
-                                                  />
-                                                </div>
-                                                <div className="text-[10px] font-black flex items-center gap-1">
-                                                  {isCorrectOpt && (
-                                                    <span className="text-emerald-400 flex items-center gap-0.5">
-                                                      <Check size={12} /> Sahi Uttar
-                                                    </span>
-                                                  )}
-                                                  {wasSelectedByMe && !isCorrectOpt && (
-                                                    <span className="text-rose-400 flex items-center gap-0.5">
-                                                      <X size={12} /> Aapka Chuna Uttar
-                                                    </span>
-                                                  )}
-                                                </div>
-                                              </div>
-                                            );
-                                          })}
+                                                ) : (
+                                                  <span className={`font-bold inline-flex items-center gap-1 ${
+                                                    isSchoolPaperUi ? 'text-rose-700' : 'text-rose-400'
+                                                  }`}>
+                                                    <XCircle size={12} /> Galat ({myAnswer.timeTakenSec.toFixed(1)}s)
+                                                  </span>
+                                                )
+                                              ) : (
+                                                <span className={isSchoolPaperUi ? 'text-slate-500 font-medium' : 'text-slate-400'}>
+                                                  Attempt nahi kiya
+                                                </span>
+                                              )}
+                                              <span className={isSchoolPaperUi ? 'text-slate-300' : 'text-slate-600'}>•</span>
+                                              <span className={`tabular-nums ${isSchoolPaperUi ? 'text-slate-500' : 'text-slate-400'}`}>
+                                                Class me {correctCountInRoom}/{Math.max(totalAnsweredInRoom, 1)} sahi
+                                              </span>
+                                            </div>
+                                          </div>
                                         </div>
 
-                                        {questionItem.explanation && (
-                                          <div className="p-2.5 rounded-lg bg-indigo-950/40 border border-indigo-500/30 text-indigo-200 text-[11px] leading-relaxed">
-                                            <b>Vishleshan (Explanation):</b> {questionItem.explanation}
+                                        <span className={`text-[11px] font-bold shrink-0 mt-0.5 ${
+                                          isSchoolPaperUi ? 'text-indigo-700' : 'text-indigo-400'
+                                        }`}>
+                                          {isExpanded ? 'Hide' : 'Dekhein'}
+                                        </span>
+                                      </button>
+
+                                      {/* Expanded Detail View of Question */}
+                                      {isExpanded && (
+                                        <div className={`pt-3 border-t space-y-2.5 text-xs ${
+                                          isSchoolPaperUi ? 'border-slate-200' : 'border-slate-700/70'
+                                        }`}>
+                                          <div>
+                                            <McqQuestionDisplay
+                                              q={{
+                                                ...questionItem,
+                                                correctAnswer: (questionItem as any).correctAnswer ?? (questionItem as any).correctIndex ?? 0,
+                                              } as any}
+                                              variant={isSchoolPaperUi ? 'default' : 'dark'}
+                                              showTypeBadge={true}
+                                              questionClassName={`text-xs sm:text-sm font-bold leading-relaxed ${
+                                                isSchoolPaperUi ? 'text-slate-900' : 'text-white'
+                                              }`}
+                                            />
                                           </div>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
+
+                                          <div className="space-y-1.5">
+                                            {questionItem.options.map((optText, optI) => {
+                                              const isCorrectOpt = optI === questionItem.correctIndex;
+                                              const wasSelectedByMe = myAnswer && myAnswer.selectedOption === optI;
+
+                                              return (
+                                                <div
+                                                  key={`rev_opt_${optI}`}
+                                                  className={`p-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 border ${
+                                                    isCorrectOpt
+                                                      ? isSchoolPaperUi
+                                                        ? 'bg-emerald-50 text-emerald-950 border-emerald-300'
+                                                        : 'bg-emerald-500/20 text-emerald-100 border-emerald-500/40'
+                                                      : wasSelectedByMe
+                                                      ? isSchoolPaperUi
+                                                        ? 'bg-rose-50 text-rose-950 border-rose-300'
+                                                        : 'bg-rose-500/20 text-rose-100 border-rose-500/40'
+                                                      : isSchoolPaperUi
+                                                      ? 'bg-slate-50 text-slate-700 border-slate-200'
+                                                      : 'bg-slate-900/60 text-slate-300 border-slate-800'
+                                                  }`}
+                                                >
+                                                  <div className="flex items-start sm:items-center gap-2 flex-1 min-w-0">
+                                                    <span className={`w-5 h-5 rounded-md text-[10px] flex items-center justify-center font-black shrink-0 mt-0.5 sm:mt-0 ${
+                                                      isCorrectOpt
+                                                        ? 'bg-emerald-600 text-white'
+                                                        : wasSelectedByMe
+                                                        ? 'bg-rose-600 text-white'
+                                                        : isSchoolPaperUi
+                                                        ? 'bg-white border border-slate-300 text-slate-700'
+                                                        : 'bg-slate-800 text-slate-300'
+                                                    }`}>
+                                                      {String.fromCharCode(65 + optI)}
+                                                    </span>
+                                                    <span
+                                                      className="break-words leading-relaxed flex-1"
+                                                      dangerouslySetInnerHTML={{ __html: renderMathInHtml(optText) }}
+                                                    />
+                                                  </div>
+                                                  <div className="text-[10px] font-black flex items-center gap-1 shrink-0">
+                                                    {isCorrectOpt && (
+                                                      <span className={`flex items-center gap-0.5 ${
+                                                        isSchoolPaperUi ? 'text-emerald-700' : 'text-emerald-400'
+                                                      }`}>
+                                                        <Check size={12} /> Sahi Uttar
+                                                      </span>
+                                                    )}
+                                                    {wasSelectedByMe && !isCorrectOpt && (
+                                                      <span className={`flex items-center gap-0.5 ${
+                                                        isSchoolPaperUi ? 'text-rose-700' : 'text-rose-400'
+                                                      }`}>
+                                                        <X size={12} /> Aapka Uttar
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                </div>
+                                              );
+                                            })}
+                                          </div>
+
+                                          {questionItem.explanation && (
+                                            <div className={`p-3 rounded-xl border text-xs leading-relaxed ${
+                                              isSchoolPaperUi
+                                                ? 'bg-indigo-50/70 border-indigo-200 text-indigo-950'
+                                                : 'bg-indigo-950/40 border-indigo-500/30 text-indigo-200'
+                                            }`}>
+                                              <strong className="font-black">Vishleshan (Explanation):</strong>{' '}
+                                              {cleanPlainQuestionPreview(questionItem.explanation)}
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
                             </div>
                           </div>
                         )}
 
-                        {/* Action Buttons: Host can start next session in same room; Students see persistence note */}
-                        <div className="pt-3 flex flex-col items-center justify-center gap-3">
+                        {/* 6. BOTTOM ACTIONS: Host Start Next Test / Student History & Chat */}
+                        <div className={`pt-4 border-t flex flex-col items-center justify-center gap-3 ${
+                          isSchoolPaperUi ? 'border-slate-200' : 'border-slate-800'
+                        }`}>
                           {isHost ? (
                             <div className="flex flex-wrap items-center justify-center gap-2">
                               <button
@@ -8612,25 +8810,36 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                                 onClick={async () => {
                                   await resetLiveMcqToWaiting(currentRoom.id, currentRoom.durationMinutes);
                                 }}
-                                className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs active:scale-95 transition cursor-pointer flex items-center gap-1.5 shadow-lg shadow-amber-900/30"
+                                className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs active:scale-95 transition cursor-pointer flex items-center gap-1.5 shadow-sm"
                               >
-                                <Play size={14} className="fill-current" /> Agla / Naya MCQ Lesson Shuru Karein (Isi Room Me)
+                                <Play size={14} className="fill-current" /> Agla / Naya MCQ Lesson Shuru Karein
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setActiveTab('CHAT')}
-                                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs active:scale-95 transition cursor-pointer flex items-center gap-1.5"
+                                className={`px-4 py-2.5 rounded-xl border font-bold text-xs active:scale-95 transition cursor-pointer flex items-center gap-1.5 ${
+                                  isSchoolPaperUi
+                                    ? 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-800'
+                                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                                }`}
                               >
-                                <MessageSquare size={14} /> Classroom Chat & Doubts
+                                <MessageSquare size={14} /> Classroom Chat &amp; Doubts
                               </button>
                             </div>
                           ) : (
                             <div className="w-full space-y-2.5">
-                              <div className="p-3.5 rounded-2xl bg-indigo-950/40 border border-indigo-500/30 text-center space-y-1">
-                                <p className="text-xs font-bold text-indigo-300 flex items-center justify-center gap-1.5">
-                                  <Clock size={14} className="text-amber-400" /> Host agla MCQ session isi room me shuru karenge to aap dobara attempt kar sakenge!
+                              <div className={`p-3.5 rounded-xl border text-center space-y-1 ${
+                                isSchoolPaperUi
+                                  ? 'bg-indigo-50/70 border-indigo-200'
+                                  : 'bg-indigo-950/40 border-indigo-500/30'
+                              }`}>
+                                <p className={`text-xs font-bold flex items-center justify-center gap-1.5 ${
+                                  isSchoolPaperUi ? 'text-indigo-900' : 'text-indigo-300'
+                                }`}>
+                                  <Clock size={14} className="text-amber-500 shrink-0" />
+                                  <span>Host agla MCQ session isi room me shuru karenge to aap dobara attempt kar sakenge!</span>
                                 </p>
-                                <p className="text-[11px] text-slate-400">
+                                <p className={`text-[11px] ${isSchoolPaperUi ? 'text-slate-600' : 'text-slate-400'}`}>
                                   Aapka yeh result aur sabhi questions &amp; solutions aapke &quot;Exam History&quot; me save ho chuke hain.
                                 </p>
                               </div>
@@ -8653,7 +8862,7 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                                   onClick={() => setActiveTab('CHAT')}
                                   className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs active:scale-95 transition cursor-pointer flex items-center gap-1.5"
                                 >
-                                  <MessageSquare size={14} /> Classroom Chat & Doubts
+                                  <MessageSquare size={14} /> Classroom Chat &amp; Doubts
                                 </button>
                               </div>
                             </div>
@@ -9876,7 +10085,7 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                   type="text"
                   value={ultraQuestionsSearch}
                   onChange={(e) => setUltraQuestionsSearch(e.target.value)}
-                  placeholder="🔍 Sawaal ya option search karein..."
+                  placeholder="🔍 Sawaal, subtopic ya option search karein..."
                   className="w-full pl-9 pr-7 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
                 />
                 {ultraQuestionsSearch && (
@@ -9889,6 +10098,32 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                   </button>
                 )}
               </div>
+
+              {availableTopicsForSelected.length > 0 && (
+                <select
+                  value={battleTopicFilter}
+                  onChange={(e) => setBattleTopicFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-cyan-300 outline-none focus:border-cyan-400"
+                >
+                  <option value="ALL">Topic: Sabhi</option>
+                  {availableTopicsForSelected.map((tp) => (
+                    <option key={tp} value={tp}>{tp}</option>
+                  ))}
+                </select>
+              )}
+
+              {availableSubtopicsForSelected.length > 0 && (
+                <select
+                  value={battleSubtopicFilter}
+                  onChange={(e) => setBattleSubtopicFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-amber-300 outline-none focus:border-amber-400"
+                >
+                  <option value="ALL">Subtopic: Sabhi</option>
+                  {availableSubtopicsForSelected.map((sub) => (
+                    <option key={sub} value={sub}>{sub}</option>
+                  ))}
+                </select>
+              )}
 
               <div className="flex items-center gap-2">
                 <button
@@ -10362,16 +10597,24 @@ ${hostText}🔑 *Test Code:* ${roomCode}
 
                   {/* Subject Pills */}
                   {(() => {
-                    const classLessons = allRealLessons.filter(
-                      (l) =>
-                        l.classLevel !== 'COMPETITION' &&
-                        (battleClass === 'ALL' || l.classLevel === battleClass)
-                    );
-                    const subjects = Array.from(new Set(classLessons.map((l) => l.subject))).filter(Boolean).sort();
+                    const classLessons = allRealLessons.filter((l) => {
+                      if (!l.classLevel || l.classLevel === 'COMPETITION') return false;
+                      if (battleClass !== 'ALL' && l.classLevel !== battleClass) return false;
+                      if (battleSourceFilter === 'SCHOOL_CUSTOM' && l.isDefaultCurriculum) return false;
+                      if (battleSourceFilter === 'DEFAULT_NCERT' && !l.isDefaultCurriculum) return false;
+                      return true;
+                    });
+                    const subjects = Array.from(new Set(classLessons.map((l) => l.subject)))
+                      .filter(Boolean)
+                      .sort(
+                        (a, b) =>
+                          getNcertSubjectSortOrder(a, battleClass) - getNcertSubjectSortOrder(b, battleClass) ||
+                          a.localeCompare(b)
+                      );
                     if (subjects.length === 0) return null;
                     return (
                       <div>
-                        <label className="text-xs font-bold text-slate-300 block mb-2">Subject Chunein:</label>
+                        <label className="text-xs font-bold text-slate-300 block mb-2">Subject Chunein (Physics, Chemistry, Biology, History... alag):</label>
                         <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pr-1">
                           <button
                             type="button"
@@ -10406,25 +10649,50 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                     );
                   })()}
 
-                  {/* Category Pills (if Projector mode) */}
+                  {/* Category & Curriculum Source Pills (if Projector mode) */}
                   {currentRoom?.mcqType !== 'REVISION_HUB' && (
-                    <div>
-                      <label className="text-xs font-bold text-slate-300 block mb-2">Category:</label>
-                      <div className="flex flex-wrap gap-1.5">
-                        {(['ALL', 'NOTES', 'HOMEWORK'] as const).map((cat) => (
-                          <button
-                            key={`drawer_cat_${cat}`}
-                            type="button"
-                            onClick={() => setBattleCategory(cat)}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer ${
-                              battleCategory === cat
-                                ? 'bg-cyan-500 text-slate-950 shadow-md'
-                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                            }`}
-                          >
-                            {cat === 'ALL' ? 'Sabhi' : cat === 'NOTES' ? '📖 Notes ke MCQs' : '📝 Homework'}
-                          </button>
-                        ))}
+                    <div className="space-y-3">
+                      <div>
+                        <label className="text-xs font-bold text-slate-300 block mb-2">Source Filter (School Uploaded vs Default NCERT/SCERT):</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {([
+                            ['ALL', 'Sabhi'],
+                            ['SCHOOL_CUSTOM', `🏫 School Uploaded (${schoolUploadedSetsCount})`],
+                            ['DEFAULT_NCERT', `📚 Default NCERT/SCERT (${defaultNcertSetsCount})`],
+                          ] as const).map(([srcKey, srcLabel]) => (
+                            <button
+                              key={`drawer_src_${srcKey}`}
+                              type="button"
+                              onClick={() => setBattleSourceFilter(srcKey)}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer ${
+                                battleSourceFilter === srcKey
+                                  ? 'bg-indigo-500 text-white shadow-md'
+                                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                              }`}
+                            >
+                              {srcLabel}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold text-slate-300 block mb-2">Category:</label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(['ALL', 'NOTES', 'HOMEWORK'] as const).map((cat) => (
+                            <button
+                              key={`drawer_cat_${cat}`}
+                              type="button"
+                              onClick={() => setBattleCategory(cat)}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer ${
+                                battleCategory === cat
+                                  ? 'bg-cyan-500 text-slate-950 shadow-md'
+                                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                              }`}
+                            >
+                              {cat === 'ALL' ? 'Sabhi' : cat === 'NOTES' ? '📖 Notes ke MCQs' : '📝 Homework'}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -10576,6 +10844,56 @@ ${hostText}🔑 *Test Code:* ${roomCode}
                       </button>
                     )}
                   </div>
+
+                  {/* Source + Topic + Subtopic Quick Filter Bar inside Lessons Drawer */}
+                  {currentRoom?.mcqType !== 'REVISION_HUB' && battleDomain === 'ACADEMIC' && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {([
+                        ['SCHOOL_CUSTOM', `🏫 School Uploaded (${schoolUploadedSetsCount})`],
+                        ['DEFAULT_NCERT', `📚 Default NCERT/SCERT (${defaultNcertSetsCount})`],
+                        ['ALL', 'Sabhi'],
+                      ] as const).map(([srcKey, srcLabel]) => (
+                        <button
+                          key={`lsn_src_${srcKey}`}
+                          type="button"
+                          onClick={() => setBattleSourceFilter(srcKey)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                            battleSourceFilter === srcKey
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          }`}
+                        >
+                          {srcLabel}
+                        </button>
+                      ))}
+
+                      {availableTopicsForSelected.length > 0 && (
+                        <select
+                          value={battleTopicFilter}
+                          onChange={(e) => setBattleTopicFilter(e.target.value)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] font-bold text-cyan-300 outline-none"
+                        >
+                          <option value="ALL">Topic: Sabhi</option>
+                          {availableTopicsForSelected.map((tp) => (
+                            <option key={tp} value={tp}>{tp}</option>
+                          ))}
+                        </select>
+                      )}
+
+                      {availableSubtopicsForSelected.length > 0 && (
+                        <select
+                          value={battleSubtopicFilter}
+                          onChange={(e) => setBattleSubtopicFilter(e.target.value)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] font-bold text-amber-300 outline-none"
+                        >
+                          <option value="ALL">Subtopic: Sabhi</option>
+                          {availableSubtopicsForSelected.map((sub) => (
+                            <option key={sub} value={sub}>{sub}</option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  )}
 
                   {/* Toolbar based on Assessment Mode: MCQ+ (Strictly 1 Lesson) vs MCQ (Multi-Lesson) */}
                   {currentRoom?.mcqType === 'REVISION_HUB' ? (
@@ -10764,22 +11082,42 @@ ${hostText}🔑 *Test Code:* ${roomCode}
               {activeSetupDrawer === 'QUESTION_LIMITS' && (
                 <div className="space-y-4">
                   {currentRoom?.mcqType === 'REVISION_HUB' ? (
-                    <div className="p-4 rounded-2xl bg-purple-950/40 border border-purple-500/40 space-y-2.5 text-left">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xl">⚡</span>
+                    <div className="p-4 rounded-2xl bg-gradient-to-br from-indigo-950/70 via-slate-900 to-amber-950/40 border border-amber-400/40 space-y-3 text-left shadow-lg">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-amber-400 to-yellow-500 text-slate-950 flex items-center justify-center shadow-md shadow-amber-500/25 shrink-0">
+                          <Crown size={16} />
+                        </div>
                         <div>
-                          <h4 className="text-sm font-black text-white">MCQ+ Mode: Fixed 100 Questions Benchmark</h4>
-                          <p className="text-[10px] text-purple-300">Revision Hub Assessment Standard</p>
+                          <h4 className="text-sm font-black text-white">
+                            {mcqPlusGenuineOnly
+                              ? 'MCQ Pro: Important MCQs Only'
+                              : 'MCQ Pro: Full 100-MCQ Practice'}
+                          </h4>
+                          <p className="text-[10px] text-amber-300">Revision Hub Premium Assessment</p>
                         </div>
                       </div>
-                      <p className="text-xs text-purple-200/90 leading-relaxed">
-                        MCQ+ Mode me hamesha <b>100 Questions (Fixed)</b> ka comprehensive test hota hai. Isse test ke baad Revision Hub jaisa topic-by-topic analysis milta hai ki <b>kon topic kamjor hai aur kon majboot hai</b>.
+                      <p className="text-xs text-slate-200/90 leading-relaxed">
+                        {mcqPlusGenuineOnly
+                          ? 'Is mode me har lesson ke chune huye Important MCQs hi aate hain — tezi se revision aur sateek pariksha taiyari ke liye.'
+                          : 'Is mode me poore 100 questions ka vistarit practice test set taiyar hota hai.'}
                       </p>
-                      <div className="flex items-center gap-2 pt-1 text-[11px] text-purple-300">
-                        <span className="px-2 py-0.5 rounded-full bg-purple-500/20 border border-purple-500/40 font-black">
-                          ✓ 100 Questions Fixed
-                        </span>
-                        <span>Variable question limits ke liye Assessment Mode me standard MCQ chunein.</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleMcqPlusGenuineOnly(!mcqPlusGenuineOnly)}
+                          className={`px-3.5 py-2.5 rounded-xl text-xs font-black transition cursor-pointer border inline-flex items-center gap-2 ${
+                            mcqPlusGenuineOnly
+                              ? 'bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500 hover:from-amber-300 hover:to-yellow-400 text-slate-950 border-amber-200 shadow-lg shadow-amber-500/25'
+                              : 'bg-gradient-to-r from-indigo-600 via-violet-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white border-indigo-400/70 shadow-lg shadow-indigo-500/25'
+                          }`}
+                        >
+                          <Crown size={14} />
+                          <span>
+                            {mcqPlusGenuineOnly
+                              ? 'MCQ Pro · Important MCQs Only ✓ (Full 100 Badlein)'
+                              : 'MCQ Pro (Important MCQs Only) Chunein'}
+                          </span>
+                        </button>
                       </div>
                     </div>
                   ) : (

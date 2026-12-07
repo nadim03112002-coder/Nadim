@@ -2720,7 +2720,7 @@ export const MyRoutine: React.FC<MyRoutineProps> = ({ user, activeBoard, activeC
     let calculatedSyllabusPct = 100;
     try {
       const snap = getAutoTrackSnapshot();
-      const lessonsList = (allLessons && allLessons.length > 0) ? allLessons : (allNotes as any[]);
+      const lessonsList = Array.isArray(allNotes) ? (allNotes as any[]) : [];
       const totPages = lessonsList.reduce((s, l) => s + (l.pages?.length || 0), 0);
       if (totPages > 0) {
         const totRead = lessonsList.reduce((s, l) => {

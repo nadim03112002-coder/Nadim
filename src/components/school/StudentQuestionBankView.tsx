@@ -769,35 +769,7 @@ export const StudentQuestionBankView: React.FC<Props> = ({
             )}
             <button
               type="button"
-              disabled={busyDownloadId === `${viewingPaper.id}_qp`}
-              onClick={() => void handleDownloadPdf(viewingPaper, false)}
-              className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-            >
-              {busyDownloadId === `${viewingPaper.id}_qp` ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Download className="w-3.5 h-3.5" />
-              )}
-              <span>Question Paper PDF</span>
-            </button>
-            {canSeeKey && (
-              <button
-                type="button"
-                disabled={busyDownloadId === `${viewingPaper.id}_key`}
-                onClick={() => void handleDownloadPdf(viewingPaper, true)}
-                className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-              >
-                {busyDownloadId === `${viewingPaper.id}_key` ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Download className="w-3.5 h-3.5" />
-                )}
-                <span>Answer Key PDF</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => handlePrintPaper(viewingPaper, false)}
+              onClick={() => handlePrintPaper(viewingPaper, showKeyTab)}
               className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -1204,43 +1176,24 @@ export const StudentQuestionBankView: React.FC<Props> = ({
 
                 {/* Action Buttons Grid */}
                 <div className="pt-2 border-t border-slate-800/80 space-y-2">
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className={`grid ${keyUnlocked ? "grid-cols-2" : "grid-cols-1"} gap-2`}>
                     <button
                       type="button"
-                      disabled={busyDownloadId === `${p.id}_qp`}
-                      onClick={() => void handleDownloadPdf(p, false)}
-                      className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      onClick={() => handlePrintPaper(p, false)}
+                      className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      {busyDownloadId === `${p.id}_qp` ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Download className="w-3.5 h-3.5" />
-                      )}
-                      <span>Question Paper PDF</span>
+                      <Printer className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Print A4 Paper</span>
                     </button>
 
-                    {keyUnlocked ? (
+                    {keyUnlocked && (
                       <button
                         type="button"
-                        disabled={busyDownloadId === `${p.id}_key`}
-                        onClick={() => void handleDownloadPdf(p, true)}
-                        className="py-2 px-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        onClick={() => handlePrintPaper(p, true)}
+                        className="py-2 px-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                       >
-                        {busyDownloadId === `${p.id}_key` ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <KeyRound className="w-3.5 h-3.5" />
-                        )}
-                        <span>Answer Key PDF</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => handlePrintPaper(p, false)}
-                        className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Printer className="w-3.5 h-3.5 text-amber-400" />
-                        <span>Print A4 Paper</span>
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Print Key A4</span>
                       </button>
                     )}
                   </div>
@@ -1281,11 +1234,6 @@ export const StudentQuestionBankView: React.FC<Props> = ({
         docTitle={printPreviewData?.docTitle || "Question_Paper_A4"}
         orientation={printPreviewData?.orientation || "portrait"}
         onClose={() => setPrintPreviewData(null)}
-        onDownloadPdfFallback={
-          printPreviewData
-            ? () => downloadCustomEntrancePaperPdf(printPreviewData.buildInput)
-            : undefined
-        }
       />
     </div>
   );
