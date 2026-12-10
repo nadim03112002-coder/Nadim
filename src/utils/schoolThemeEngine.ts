@@ -26,7 +26,7 @@ export const SCHOOL_THEME_PRESETS: SchoolThemePreset[] = [
     subtitle: "Flagship Academic",
     primaryColor: "#1E3A8A",
     accentColor: "#F59E0B",
-    recommendedBaseMode: "current",
+    recommendedBaseMode: "white",
     recommendedWebsiteSurface: "dark_navy",
     fontMood: "classic",
   },
@@ -102,12 +102,128 @@ export const SCHOOL_THEME_PRESETS: SchoolThemePreset[] = [
   },
 ];
 
+export const DEFAULT_ERP_THEME: SchoolThemeBaseMode = "white";
+export const USER_EXPLICIT_THEME_FLAG = "nst_app_theme_user_selected_v2";
+
+export function getInitialErpTheme(): SchoolThemeBaseMode {
+  try {
+    if (localStorage.getItem(USER_EXPLICIT_THEME_FLAG) === "1") {
+      const saved =
+        localStorage.getItem("nst_app_theme") || localStorage.getItem("nst_student_theme");
+      if (saved === "white" || saved === "black" || saved === "current") {
+        return saved;
+      }
+    }
+  } catch {}
+  return DEFAULT_ERP_THEME;
+}
+
+export function applyErpThemeToDocument(
+  nextTheme: SchoolThemeBaseMode,
+  rolePrefix: "admin" | "student" | "teacher" | "driver" | "accountant",
+  options?: { userInitiated?: boolean }
+): void {
+  try {
+    if (options?.userInitiated) {
+      localStorage.setItem(USER_EXPLICIT_THEME_FLAG, "1");
+      localStorage.setItem("nst_app_theme", nextTheme);
+      localStorage.setItem("nst_student_theme", nextTheme);
+      localStorage.setItem("nst_dark_mode", nextTheme === "white" ? "false" : "true");
+    }
+    if (typeof document !== "undefined") {
+      const root = document.documentElement;
+      root.classList.remove(
+        "student-theme-white",
+        "student-theme-black",
+        "student-theme-current",
+        "admin-theme-white",
+        "admin-theme-black",
+        "admin-theme-current",
+        "teacher-theme-white",
+        "teacher-theme-black",
+        "teacher-theme-current",
+        "driver-theme-white",
+        "driver-theme-black",
+        "driver-theme-current",
+        "accountant-theme-white",
+        "accountant-theme-black",
+        "accountant-theme-current",
+        "app-theme-white",
+        "app-theme-black",
+        "app-theme-current",
+        "dark-mode-black",
+        "dark-mode-blue"
+      );
+      root.classList.add(`${rolePrefix}-theme-${nextTheme}`, `app-theme-${nextTheme}`);
+      root.dataset.nstErpTheme = nextTheme;
+      if (nextTheme === "white") {
+        root.classList.remove("dark", "dark-mode");
+        document.body.classList.remove("dark-mode");
+        document.body.style.backgroundColor = "#eef2f7";
+      } else if (nextTheme === "black") {
+        root.classList.add("dark", "dark-mode", "dark-mode-black");
+        document.body.classList.add("dark-mode");
+        document.body.style.backgroundColor = "#000000";
+      } else {
+        root.classList.add("dark", "dark-mode", "dark-mode-blue");
+        document.body.classList.add("dark-mode");
+        document.body.style.backgroundColor = "#08142c";
+      }
+      let metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (!metaTheme) {
+        metaTheme = document.createElement("meta");
+        metaTheme.setAttribute("name", "theme-color");
+        document.head.appendChild(metaTheme);
+      }
+      metaTheme.setAttribute(
+        "content",
+        nextTheme === "white" ? "#eef2f7" : nextTheme === "black" ? "#000000" : "#08142c"
+      );
+    }
+    if (options?.userInitiated) {
+      window.dispatchEvent(new Event("nst-dark-theme-change"));
+    }
+  } catch (e) {
+    console.warn("Failed to apply ERP theme:", e);
+  }
+}
+
+export function clearErpThemeFromDocument(): void {
+  try {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    root.classList.remove(
+      "student-theme-white",
+      "student-theme-black",
+      "student-theme-current",
+      "admin-theme-white",
+      "admin-theme-black",
+      "admin-theme-current",
+      "teacher-theme-white",
+      "teacher-theme-black",
+      "teacher-theme-current",
+      "driver-theme-white",
+      "driver-theme-black",
+      "driver-theme-current",
+      "accountant-theme-white",
+      "accountant-theme-black",
+      "accountant-theme-current",
+      "app-theme-white",
+      "app-theme-black",
+      "app-theme-current",
+      "dark-mode-black",
+      "dark-mode-blue"
+    );
+    delete root.dataset.nstErpTheme;
+  } catch {}
+}
+
 export const DEFAULT_SCHOOL_BRAND_THEME: SchoolBrandThemeConfig = {
   enabled: true,
   presetId: "royal_navy",
   primaryColor: "#1E3A8A",
   accentColor: "#F59E0B",
-  defaultBaseMode: "current",
+  defaultBaseMode: "white",
   lockBaseModeForAll: false,
   headerStyle: "surface",
   cardRadius: "rounded",

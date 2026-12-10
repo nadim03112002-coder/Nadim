@@ -55,6 +55,7 @@ import { formatPrivacySafeFeeNotification } from "../../utils/schoolCallerId";
 import { QrScannerModal } from "../QrScannerModal";
 import { PremiumLoadingState } from "./PremiumLoadingState";
 import { useBackHandler } from "../../utils/backNavigation";
+import { getInitialErpTheme } from "../../utils/schoolThemeEngine";
 import {
   isDriverUser,
   isCorruptedDriverStudentRecord,
@@ -364,22 +365,11 @@ export const SchoolEcosystem: React.FC<Props> = ({
   });
   const [selectedAdminSchoolId, setSelectedAdminSchoolId] = useState<string>("");
   const [showSuperAdminHub, setShowSuperAdminHub] = useState<boolean>(false);
-  const [erpTheme, setErpTheme] = useState<"current" | "white" | "black">(() => {
-    try {
-      const saved = (localStorage.getItem("nst_app_theme") || localStorage.getItem("nst_student_theme")) as any;
-      if (saved === "white" || saved === "black" || saved === "current") return saved;
-    } catch {}
-    return "current";
-  });
+  const [erpTheme, setErpTheme] = useState<"current" | "white" | "black">(() => getInitialErpTheme());
 
   useEffect(() => {
     const syncTheme = () => {
-      try {
-        const saved = (localStorage.getItem("nst_app_theme") || localStorage.getItem("nst_student_theme")) as any;
-        if (saved === "white" || saved === "black" || saved === "current") {
-          setErpTheme(saved);
-        }
-      } catch {}
+      setErpTheme(getInitialErpTheme());
     };
     window.addEventListener("nst-dark-theme-change", syncTheme);
     window.addEventListener("storage", syncTheme);

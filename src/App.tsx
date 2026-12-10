@@ -33,8 +33,10 @@ import {
 import { cacheLoadingVideo, syncNativeBootBrandingPayload } from './utils/loadingVideoCache';
 import {
   applySchoolBrandThemeToDocument,
+  getInitialErpTheme,
   loadCachedSchoolTheme,
   persistSchoolThemeCache,
+  USER_EXPLICIT_THEME_FLAG,
 } from './utils/schoolThemeEngine';
 import { scheduleIdlePreload } from './utils/lazyWithRetry';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -459,18 +461,13 @@ export function App() {
   const [settings, setSettings] = useState<any>(getInitialSettings);
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('nst_dark_mode') === 'true';
-    } catch {
-      return false;
-    }
-  });
-  const [erpTheme, setErpTheme] = useState<'white' | 'black' | 'current'>(() => {
-    try {
-      const t = localStorage.getItem('nst_app_theme') || localStorage.getItem('nst_student_theme');
-      if (t === 'white' || t === 'black' || t === 'current') return t;
+      if (localStorage.getItem(USER_EXPLICIT_THEME_FLAG) === '1') {
+        return localStorage.getItem('nst_dark_mode') === 'true';
+      }
     } catch {}
-    return 'current';
+    return false;
   });
+  const [erpTheme, setErpTheme] = useState<'white' | 'black' | 'current'>(() => getInitialErpTheme());
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState<boolean>(false);
   const [routePath, setRoutePath] = useState<PublicRoutePath>(() => {
     try {
@@ -1457,13 +1454,12 @@ export function App() {
   useEffect(() => {
     const syncThemeFromStorage = () => {
       try {
-        const t = localStorage.getItem('nst_app_theme') || localStorage.getItem('nst_student_theme');
-        if (t === 'white' || t === 'black' || t === 'current') {
-          setErpTheme(t);
-        }
-        const dm = localStorage.getItem('nst_dark_mode');
-        if (dm === 'true' || dm === 'false') {
-          setIsDarkMode(dm === 'true');
+        setErpTheme(getInitialErpTheme());
+        if (localStorage.getItem(USER_EXPLICIT_THEME_FLAG) === '1') {
+          const dm = localStorage.getItem('nst_dark_mode');
+          if (dm === 'true' || dm === 'false') {
+            setIsDarkMode(dm === 'true');
+          }
         }
       } catch {}
     };
@@ -1475,7 +1471,7 @@ export function App() {
     };
   }, []);
 
-  const isSchoolErpActive = Boolean(user && view !== 'DRIVER');
+  const isSchoolErpActive = Boolean(user);
 
   // Dynamic theme classes synced with active view (ERP 3-theme vs Main App Light/Dark)
   const appBgClass = isSchoolErpActive
@@ -2259,12 +2255,14 @@ export function App() {
         : erpTheme === 'black'
         ? 'bg-black text-white'
         : 'bg-[#08142c] text-slate-100'
+      : erpTheme === 'white'
+      ? 'bg-[#eef2f7] text-slate-900'
       : 'bg-[#070B14] text-slate-100';
     return (
       <PremiumLoadingState
         title={subtitle}
         subtitle="Preparing digital campus workspace"
-        tone={lightBg || (isSchoolErpActive && erpTheme === 'white') ? 'light' : 'dark'}
+        tone={lightBg || erpTheme === 'white' ? 'light' : 'dark'}
         variant="fullscreen"
         accent="amber"
         className={loaderThemeClass}
@@ -2473,7 +2471,9 @@ export function App() {
               classes={publicAdmClasses}
               sessions={publicAdmSessions}
               isAuthenticated={true}
+              currentUser={user}
               portalButtonLabel={portalLabel}
+              onLogout={handleLogout}
               onSwitchToPortal={() => {
                 if (isDriverUser(user)) {
                   setView('DRIVER');

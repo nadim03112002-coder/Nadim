@@ -2423,7 +2423,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                   </tr>
                   <tr>
                     <td class="lbl">Father's Name</td>
-                    <td class="val">${escapeHtml(dispFatherName)}${dispFatherPhone ? ` (📞 ${escapeHtml(dispFatherPhone)})` : ""}</td>
+                    <td class="val">${escapeHtml(dispFatherName)}${dispFatherPhone && dispFatherPhone !== dispPhone ? ` (📞 ${escapeHtml(dispFatherPhone)})` : ""}</td>
                     <td class="lbl">Mother's Name</td>
                     <td class="val">${escapeHtml(dispMotherName)}</td>
                   </tr>

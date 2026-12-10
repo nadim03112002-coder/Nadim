@@ -22,7 +22,10 @@ import { NotificationControlCenter } from "./NotificationControlCenter";
 import { SchoolThemeStudioModal } from "./SchoolThemeStudioModal";
 import { checkAndRunDueSchoolAutomations } from "../../utils/schoolAutomationEngine";
 import {
+  applyErpThemeToDocument,
   applySchoolBrandThemeToDocument,
+  clearErpThemeFromDocument,
+  getInitialErpTheme,
   loadCachedSchoolTheme,
   persistSchoolThemeCache,
 } from "../../utils/schoolThemeEngine";
@@ -932,74 +935,15 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   const [showRotatePrompt, setShowRotatePrompt] = useState(false);
 
-  // 3-Theme Switcher (White / Black / Midnight Current)
-  const [appTheme, setAppTheme] = useState<"current" | "white" | "black">(() => {
-    try {
-      const saved = (localStorage.getItem("nst_app_theme") || localStorage.getItem("nst_student_theme")) as any;
-      if (saved === "white" || saved === "black" || saved === "current") return saved;
-    } catch (e) {
-      console.warn("Failed to read saved theme:", e);
-    }
-    return "current";
-  });
+  // 3-Theme Switcher (White / Black / Midnight Current) — White is default
+  const [appTheme, setAppTheme] = useState<"current" | "white" | "black">(() => getInitialErpTheme());
   const [showHeaderSettingsMenu, setShowHeaderSettingsMenu] = useState(false);
   const [showThemeStudioModal, setShowThemeStudioModal] = useState(false);
   const [themeStudioInitialTab, setThemeStudioInitialTab] = useState<"app" | "website">("app");
 
-  const applyAdminTheme = (nextTheme: "current" | "white" | "black") => {
+  const applyAdminTheme = (nextTheme: "current" | "white" | "black", userInitiated = true) => {
     setAppTheme(nextTheme);
-    try {
-      localStorage.setItem("nst_app_theme", nextTheme);
-      localStorage.setItem("nst_student_theme", nextTheme);
-      localStorage.setItem("nst_dark_mode", nextTheme === "white" ? "false" : "true");
-      if (typeof document !== "undefined") {
-        const root = document.documentElement;
-        root.classList.remove(
-          "student-theme-white",
-          "student-theme-black",
-          "student-theme-current",
-          "admin-theme-white",
-          "admin-theme-black",
-          "admin-theme-current",
-          "teacher-theme-white",
-          "teacher-theme-black",
-          "teacher-theme-current",
-          "app-theme-white",
-          "app-theme-black",
-          "app-theme-current",
-          "dark-mode-black",
-          "dark-mode-blue"
-        );
-        root.classList.add(`admin-theme-${nextTheme}`, `app-theme-${nextTheme}`);
-        root.dataset.nstErpTheme = nextTheme;
-        if (nextTheme === "white") {
-          root.classList.remove("dark", "dark-mode");
-          document.body.classList.remove("dark-mode");
-          document.body.style.backgroundColor = "#eef2f7";
-        } else if (nextTheme === "black") {
-          root.classList.add("dark", "dark-mode", "dark-mode-black");
-          document.body.classList.add("dark-mode");
-          document.body.style.backgroundColor = "#000000";
-        } else {
-          root.classList.add("dark", "dark-mode", "dark-mode-blue");
-          document.body.classList.add("dark-mode");
-          document.body.style.backgroundColor = "#08142c";
-        }
-        let metaTheme = document.querySelector('meta[name="theme-color"]');
-        if (!metaTheme) {
-          metaTheme = document.createElement("meta");
-          metaTheme.setAttribute("name", "theme-color");
-          document.head.appendChild(metaTheme);
-        }
-        metaTheme.setAttribute(
-          "content",
-          nextTheme === "white" ? "#eef2f7" : nextTheme === "black" ? "#000000" : "#08142c"
-        );
-      }
-      window.dispatchEvent(new Event("nst-dark-theme-change"));
-    } catch (e) {
-      console.warn("Failed to apply admin theme:", e);
-    }
+    applyErpThemeToDocument(nextTheme, "admin", { userInitiated });
     applySchoolBrandThemeToDocument(school?.brandTheme || loadCachedSchoolTheme(schoolId), nextTheme);
   };
 
@@ -1009,7 +953,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       persistSchoolThemeCache(schoolId, school.brandTheme);
     }
     if (activeBrand?.lockBaseModeForAll && activeBrand.defaultBaseMode && activeBrand.defaultBaseMode !== appTheme) {
-      applyAdminTheme(activeBrand.defaultBaseMode);
+      applyAdminTheme(activeBrand.defaultBaseMode, false);
       return;
     }
     applySchoolBrandThemeToDocument(activeBrand, appTheme);
@@ -1039,28 +983,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   }, [schoolId, appTheme]);
 
   useEffect(() => {
-    applyAdminTheme(appTheme);
+    applyAdminTheme(appTheme, false);
     return () => {
-      if (typeof document !== "undefined") {
-        const root = document.documentElement;
-        root.classList.remove(
-          "student-theme-white",
-          "student-theme-black",
-          "student-theme-current",
-          "admin-theme-white",
-          "admin-theme-black",
-          "admin-theme-current",
-          "teacher-theme-white",
-          "teacher-theme-black",
-          "teacher-theme-current",
-          "app-theme-white",
-          "app-theme-black",
-          "app-theme-current",
-          "dark-mode-black",
-          "dark-mode-blue"
-        );
-        delete root.dataset.nstErpTheme;
-      }
+      clearErpThemeFromDocument();
     };
   }, []);
 

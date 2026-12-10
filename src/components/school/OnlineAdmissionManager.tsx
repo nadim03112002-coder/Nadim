@@ -1259,7 +1259,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
   const [admissionStep, setAdmissionStep] = useState<1 | 2 | 3>(1);
   const [step2PaymentPlan, setStep2PaymentPlan] =
     useState<AdmissionPaymentPlanType>("registration_only");
-  const [step2IncludeAdvanceTuition, setStep2IncludeAdvanceTuition] = useState<boolean>(false);
+  const [step2IncludeAdvanceTuition, setStep2IncludeAdvanceTuition] = useState<boolean>(true);
   const [expandedStep2DevBreakup, setExpandedStep2DevBreakup] = useState<boolean>(false);
   const [adminFormStep, setAdminFormStep] = useState<1 | 2>(1);
   const [jumpingToPortalApp, setJumpingToPortalApp] = useState<AdmissionApplication | null>(null);
@@ -1269,11 +1269,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
   useEffect(() => {
     if (!submittedApp) return;
     setStep2PaymentPlan(submittedApp.paymentPlan || "registration_only");
-    setStep2IncludeAdvanceTuition(
-      typeof submittedApp.includeAdvanceTuition === "boolean"
-        ? submittedApp.includeAdvanceTuition
-        : false
-    );
+    setStep2IncludeAdvanceTuition(true);
   }, [submittedApp?.id]);
 
   // Parent Portal & Multiple Admissions under single ID / Mobile state
@@ -1347,7 +1343,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
   const [enrollConcession, setEnrollConcession] = useState<number>(0);
   const [enrollPaidAmount, setEnrollPaidAmount] = useState<string>("");
   const [enrollPaidManual, setEnrollPaidManual] = useState<boolean>(false);
-  const [enrollIncludeAdvanceTuition, setEnrollIncludeAdvanceTuition] = useState<boolean>(false);
+  const [enrollIncludeAdvanceTuition, setEnrollIncludeAdvanceTuition] = useState<boolean>(true);
   const [editingApp, setEditingApp] = useState<AdmissionApplication | null>(null);
   const [editAppDraft, setEditAppDraft] = useState<any>(null);
   const [savingEditApp, setSavingEditApp] = useState<boolean>(false);
@@ -2295,7 +2291,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
   const [adminMonthlyFee, setAdminMonthlyFee] = useState<string>("");
   const [adminPaymentPlan, setAdminPaymentPlan] =
     useState<AdmissionPaymentPlanType>("full_payment");
-  const [adminIncludeAdvanceTuition, setAdminIncludeAdvanceTuition] = useState<boolean>(false);
+  const [adminIncludeAdvanceTuition] = useState<boolean>(true);
 
   // Sync admin roll no & default amounts when class, bus, or back due changes
   useEffect(() => {
@@ -2845,7 +2841,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
       bankAccountNumber: app.bankAccountNumber || "",
       bankIfsc: app.bankIfsc || "",
       monthlyFee: defaultTuition,
-      includeAdvanceTuition: Boolean(app.includeAdvanceTuition),
+      includeAdvanceTuition: true,
       paymentPlan: (app.paymentPlan || "full_payment") as AdmissionPaymentPlanType,
       paidAmount: Number(app.admissionFeeDetails?.paidAmount ?? app.term1PayableAmount ?? 0),
       concession: Number(app.admissionFeeDetails?.concession ?? 0),
@@ -2869,7 +2865,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         classes[0];
       const nextClassName = targetCls ? formatClassLabel(targetCls) : editingApp.className || "General";
       const monthlyTuition = Math.max(0, Number(editAppDraft.monthlyFee || 0));
-      const incTuition = Boolean(editAppDraft.includeAdvanceTuition);
+      const incTuition = true;
       const deferredTuition = incTuition ? 0 : monthlyTuition;
 
       // Recalculate active package & balance cleanly so skipped optional monthly tuition is NEVER counted in Term 2 Balance!
@@ -3236,8 +3232,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
     );
     const defBus = Number(app.busFee ?? selectedCls?.feeStructure?.busFee ?? 0);
     const wantsBus = Boolean(app.usesBus);
-    const incTuition =
-      typeof app.includeAdvanceTuition === "boolean" ? app.includeAdvanceTuition : false;
+    const incTuition = true;
     const appPlan: AdmissionPaymentPlanType = app.paymentPlan || "full_payment";
 
     setEnrollingApp(app);
@@ -4620,10 +4615,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
         offer: school?.websiteConfig?.admissionOffer,
         entranceDiscount: entOpt,
       });
-      const incTuition =
-        typeof submittedApp.includeAdvanceTuition === "boolean"
-          ? submittedApp.includeAdvanceTuition
-          : step2IncludeAdvanceTuition;
+      const incTuition = true;
       const feesActive = getClassFees(selectedCls, {
         usesBus: submittedApp.usesBus,
         excludeTuition: !incTuition,
@@ -4762,12 +4754,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
     const studentId = app.enrolledStudentId || generateId();
     const paidIso = new Date().toISOString();
 
-    const incTuition =
-      typeof paymentMeta.includeAdvanceTuition === "boolean"
-        ? paymentMeta.includeAdvanceTuition
-        : typeof app.includeAdvanceTuition === "boolean"
-        ? app.includeAdvanceTuition
-        : true;
+    const incTuition = true;
     const chosenPlan: AdmissionPaymentPlanType =
       paymentMeta.paymentPlan || app.paymentPlan || "full_payment";
 
@@ -5165,10 +5152,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
       }
 
       const targetCls = classes.find((c) => c.id === app.classId);
-      const incTuition =
-        typeof app.includeAdvanceTuition === "boolean"
-          ? app.includeAdvanceTuition
-          : step2IncludeAdvanceTuition;
+      const incTuition = true;
       const chosenPlan: AdmissionPaymentPlanType =
         app.paymentPlan || step2PaymentPlan || "registration_only";
 
@@ -5609,8 +5593,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
       }, 0);
       const assignedRoll = (customRoll && customRoll.trim()) || String(maxRoll + 1);
 
-      const incTuition =
-        typeof app.includeAdvanceTuition === "boolean" ? app.includeAdvanceTuition : false;
+      const incTuition = true;
       const chosenPlan: AdmissionPaymentPlanType = app.paymentPlan || "full_payment";
 
       const feeCalcFull = getClassFees(selectedCls, {
@@ -8807,66 +8790,29 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                             )}
                           </div>
 
-                          {/* Optional 1st Month Monthly Tuition Fee Selector (Default: Optional / Skipped) */}
+                          {/* Mandatory 1st Month Monthly Tuition Fee (Always Included — Cannot Be Unchecked) */}
                           {step2TuitionAmt > 0 && (
-                            <div className="p-3.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 space-y-2.5">
-                              <div className="flex items-start justify-between gap-2">
+                            <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex items-start justify-between gap-2.5">
+                              <div className="flex items-start gap-2.5">
+                                <input
+                                  type="checkbox"
+                                  checked={true}
+                                  disabled
+                                  readOnly
+                                  className="mt-0.5 h-4 w-4 accent-emerald-600 rounded cursor-not-allowed shrink-0"
+                                />
                                 <div>
                                   <span className="text-xs font-black text-slate-900 dark:text-white block">
-                                    मासिक ट्यूशन फीस (1st Month Monthly Fee — Optional / वैकल्पिक)
+                                    मासिक ट्यूशन फीस (1st Month Monthly Fee — अनिवार्य / Mandatory)
                                   </span>
-                                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                                    {step2IncludeAdvanceTuition
-                                      ? `₹${step2TuitionAmt.toLocaleString("en-IN")} आज के Admission पेमेंट में शामिल है (1st Month Paid)`
-                                      : `वैकल्पिक (Optional) — अभी न देने पर ₹${step2TuitionAmt.toLocaleString("en-IN")} अगले Monthly Fee बिल में स्वतः जुड़ जाएगा`}
+                                  <span className="text-[11px] text-emerald-800 dark:text-emerald-300">
+                                    ₹{step2TuitionAmt.toLocaleString("en-IN")} आज के Admission पेमेंट में अनिवार्य रूप से शामिल है (1st Month Paid · Untick नहीं किया जा सकता)
                                   </span>
                                 </div>
-                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-md border shrink-0 ${
-                                  step2IncludeAdvanceTuition
-                                    ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800"
-                                    : "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800"
-                                }`}>
-                                  {step2IncludeAdvanceTuition ? `+₹${step2TuitionAmt.toLocaleString("en-IN")} Included` : "Optional · Next Monthly"}
-                                </span>
                               </div>
-                              <div className="grid grid-cols-2 gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setStep2IncludeAdvanceTuition(false);
-                                    setSubmittedApp((prev) =>
-                                      prev ? { ...prev, includeAdvanceTuition: false } : prev
-                                    );
-                                  }}
-                                  className={`px-3 py-2 rounded-lg border text-left text-[11px] transition cursor-pointer ${
-                                    !step2IncludeAdvanceTuition
-                                      ? "bg-amber-500/15 border-amber-500 text-amber-900 dark:text-amber-200 font-black"
-                                      : "bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold"
-                                  }`}
-                                >
-                                  <span className="block">अभी न दें (Skip / Optional)</span>
-                                  <span className="text-[10px] opacity-80">Next Monthly Fee में जुड़ेगा</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setStep2IncludeAdvanceTuition(true);
-                                    setSubmittedApp((prev) =>
-                                      prev ? { ...prev, includeAdvanceTuition: true } : prev
-                                    );
-                                  }}
-                                  className={`px-3 py-2 rounded-lg border text-left text-[11px] transition cursor-pointer ${
-                                    step2IncludeAdvanceTuition
-                                      ? "bg-emerald-600 border-emerald-600 text-white font-black"
-                                      : "bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold"
-                                  }`}
-                                >
-                                  <span className="block">अभी दें (+₹{step2TuitionAmt.toLocaleString("en-IN")})</span>
-                                  <span className={`text-[10px] ${step2IncludeAdvanceTuition ? "text-emerald-100" : "opacity-80"}`}>
-                                    Admission के साथ Paid होगा
-                                  </span>
-                                </button>
-                              </div>
+                              <span className="text-[10px] font-black px-2 py-0.5 rounded-md border shrink-0 bg-emerald-600 text-white border-emerald-600">
+                                Mandatory · +₹{step2TuitionAmt.toLocaleString("en-IN")}
+                              </span>
                             </div>
                           )}
 
@@ -11598,60 +11544,27 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                               </span>
                             </div>
                             {adminTuitionAmt > 0 && (
-                              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-2">
-                                <div className="flex items-start justify-between gap-2">
+                              <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex items-start justify-between gap-2.5">
+                                <div className="flex items-start gap-2.5">
+                                  <input
+                                    type="checkbox"
+                                    checked={true}
+                                    disabled
+                                    readOnly
+                                    className="mt-0.5 h-4 w-4 accent-emerald-600 rounded cursor-not-allowed shrink-0"
+                                  />
                                   <div>
                                     <span className="text-xs font-black text-slate-900 dark:text-white block">
-                                      मासिक ट्यूशन फीस (1st Month Monthly Fee — Optional / वैकल्पिक)
+                                      मासिक ट्यूशन फीस (1st Month Monthly Fee — अनिवार्य / Mandatory)
                                     </span>
-                                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                                      {adminIncludeAdvanceTuition
-                                        ? `₹${adminTuitionAmt.toLocaleString("en-IN")} आज की Admission रसीद में शामिल है`
-                                        : `देना वैकल्पिक है — अभी न देने पर ₹${adminTuitionAmt.toLocaleString("en-IN")} अगले Monthly Fee बिल में स्वतः जुड़ जाएगा`}
+                                    <span className="text-[11px] text-emerald-800 dark:text-emerald-300">
+                                      ₹{adminTuitionAmt.toLocaleString("en-IN")} आज की Admission रसीद में अनिवार्य रूप से शामिल है (1st Month Paid · Untick नहीं किया जा सकता)
                                     </span>
                                   </div>
-                                  <span className={`text-[10px] font-black px-2 py-0.5 rounded-md border shrink-0 ${
-                                    adminIncludeAdvanceTuition
-                                      ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800"
-                                      : "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800"
-                                  }`}>
-                                    {adminIncludeAdvanceTuition ? `+₹${adminTuitionAmt.toLocaleString("en-IN")} Included` : "Optional · Skip"}
-                                  </span>
                                 </div>
-                                <div className="grid grid-cols-2 gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setAdminIncludeAdvanceTuition(false);
-                                      setAdminPaidManual(false);
-                                    }}
-                                    className={`px-3 py-2 rounded-lg border text-left text-[11px] transition cursor-pointer ${
-                                      !adminIncludeAdvanceTuition
-                                        ? "bg-amber-500/15 border-amber-500 text-amber-900 dark:text-amber-200 font-black"
-                                        : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold"
-                                    }`}
-                                  >
-                                    <span className="block">अभी न दें (Skip / Optional)</span>
-                                    <span className="text-[10px] opacity-80">Next Monthly Fee में स्वतः जुड़ेगा</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setAdminIncludeAdvanceTuition(true);
-                                      setAdminPaidManual(false);
-                                    }}
-                                    className={`px-3 py-2 rounded-lg border text-left text-[11px] transition cursor-pointer ${
-                                      adminIncludeAdvanceTuition
-                                        ? "bg-emerald-600 border-emerald-600 text-white font-black"
-                                        : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold"
-                                    }`}
-                                  >
-                                    <span className="block">अभी दें (+₹{adminTuitionAmt.toLocaleString("en-IN")})</span>
-                                    <span className={`text-[10px] ${adminIncludeAdvanceTuition ? "text-emerald-100" : "opacity-80"}`}>
-                                      1st Month Paid होगा
-                                    </span>
-                                  </button>
-                                </div>
+                                <span className="text-[10px] font-black px-2 py-0.5 rounded-md border shrink-0 bg-emerald-600 text-white border-emerald-600">
+                                  Mandatory · +₹{adminTuitionAmt.toLocaleString("en-IN")}
+                                </span>
                               </div>
                             )}
                             {fees.entrancePlanDiscount && !fees.entrancePlanDiscount.cancelled && (
@@ -12369,79 +12282,33 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                 });
                 return (
                   <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 space-y-2 text-[11px]">
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-black text-slate-800 dark:text-slate-100">
-                          मासिक ट्यूशन फीस (1st Month Tuition — Optional / वैकल्पिक):
-                        </span>
+                    <div className="p-2.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={true}
+                          disabled
+                          readOnly
+                          className="h-4 w-4 accent-emerald-600 rounded cursor-not-allowed shrink-0"
+                        />
+                        <div>
+                          <span className="font-black text-slate-800 dark:text-slate-100 block">
+                            मासिक ट्यूशन फीस (1st Month Tuition — अनिवार्य / Mandatory)
+                          </span>
+                          <span className="text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold">
+                            Admission में 1st Month Paid (+₹{modalTuitionAmt.toLocaleString("en-IN")}) · Untick नहीं किया जा सकता
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
                         {enrollingApp.paymentPlanLabel && (
                           <span className="font-bold text-indigo-700 dark:text-indigo-300">
                             Parent Choice: {enrollingApp.paymentPlanLabel}
                           </span>
                         )}
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {([
-                          { val: false, title: "अभी न दें (Skip / Optional)", sub: "Next Monthly Fee में जुड़ेगा" },
-                          { val: true, title: `अभी दें (+₹${modalTuitionAmt.toLocaleString("en-IN")})`, sub: "Admission में 1st Month Paid" },
-                        ] as const).map((opt) => {
-                          const active = enrollIncludeAdvanceTuition === opt.val;
-                          return (
-                            <button
-                              key={String(opt.val)}
-                              type="button"
-                              onClick={() => {
-                                const inc = opt.val;
-                                setEnrollIncludeAdvanceTuition(inc);
-                                const nextItems = buildDefaultFeeItems(modalCls, enrollUsesBus, Number(enrollBusFee || 0), !inc);
-                                const appBack =
-                                  enrollingApp?.admissionType === "READMISSION"
-                                    ? Math.max(0, Number(enrollingApp.previousSessionDue || 0))
-                                    : 0;
-                                if (appBack > 0 && enrollingApp?.includeBackDueInAdm !== false) {
-                                  nextItems.push({
-                                    id: "readm_back_due",
-                                    description: `पिछला सत्र बकाया (Back Session Due${enrollingApp?.previousSessionName ? ` · ${enrollingApp.previousSessionName}` : ""})`,
-                                    due: appBack,
-                                  });
-                                }
-                                setEnrollFeeItems(nextItems);
-                                const nextOfferCon = nextItems.reduce((s, r) => s + (Number(r.offerCon) || 0), 0);
-                                const nextGross = nextItems.reduce((s, r) => s + (Number(r.due) || 0), 0);
-                                const entF = getClassFees(modalCls, {
-                                  usesBus: enrollUsesBus,
-                                  excludeTuition: !inc,
-                                  customBusFee: Number(enrollBusFee || 0),
-                                  offer: school?.websiteConfig?.admissionOffer,
-                                  entranceDiscount: getAppEntranceDiscountOpt(enrollingApp),
-                                });
-                                const nextPlanCalc = calculateAdmissionPaymentPlan({
-                                  fullPackageTotal: inc
-                                    ? Math.max(0, nextGross - nextOfferCon)
-                                    : Math.max(0, nextGross - nextOfferCon + modalTuitionAmt),
-                                  firstMonthTuitionAmount: modalTuitionAmt,
-                                  registrationFeeAmount: modalRegAmt,
-                                  includeAdvanceTuition: inc,
-                                  paymentPlan: enrollPaymentPlan,
-                                  entranceDiscount: entF.entrancePlanDiscount,
-                                });
-                                setEnrollConcession(nextOfferCon + nextPlanCalc.entranceMeritDiscountApplied);
-                                setEnrollPaidManual(true);
-                                setEnrollPaidAmount(String(nextPlanCalc.term1PayNow));
-                              }}
-                              className={`px-2.5 py-1.5 rounded-lg border text-left transition cursor-pointer ${
-                                active
-                                  ? opt.val
-                                    ? "bg-emerald-600 border-emerald-600 text-white font-black"
-                                    : "bg-amber-500/15 border-amber-500 text-amber-900 dark:text-amber-200 font-black"
-                                  : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold"
-                              }`}
-                            >
-                              <span className="block">{opt.title}</span>
-                              <span className={`text-[9px] ${active && opt.val ? "text-emerald-100" : "opacity-80"}`}>{opt.sub}</span>
-                            </button>
-                          );
-                        })}
+                        <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-black">
+                          Mandatory
+                        </span>
                       </div>
                     </div>
                     {modalEntFees.entrancePlanDiscount && !modalEntFees.entrancePlanDiscount.cancelled && (
@@ -12491,38 +12358,53 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
               })()}
 
               <div className="space-y-1.5">
-                {enrollFeeItems.map((row, idx) => (
-                  <div key={row.id} className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-slate-400 w-5">{idx + 1}.</span>
-                    <input
-                      type="text"
-                      value={row.description}
-                      onChange={(e) =>
-                        setEnrollFeeItems((p) =>
-                          p.map((r) => (r.id === row.id ? { ...r, description: e.target.value } : r))
-                        )
-                      }
-                      className="flex-1 px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-xs font-semibold"
-                    />
-                    <input
-                      type="number"
-                      value={row.due}
-                      onChange={(e) =>
-                        setEnrollFeeItems((p) =>
-                          p.map((r) => (r.id === row.id ? { ...r, due: Math.max(0, Number(e.target.value)) } : r))
-                        )
-                      }
-                      className="w-24 px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-xs font-black text-right"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setEnrollFeeItems((p) => p.filter((r) => r.id !== row.id))}
-                      className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
+                {enrollFeeItems.map((row, idx) => {
+                  const isMandatoryTuitionRow =
+                    row.id === "tuition" ||
+                    row.id === "fs_tui" ||
+                    /1st\s*month|tuition|मासिक\s*(शिक्षण|ट्यूशन)?\s*शुल्क|प्रथम\s*माह/i.test(row.description || "");
+                  return (
+                    <div key={row.id} className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-400 w-5">{idx + 1}.</span>
+                      <input
+                        type="text"
+                        value={row.description}
+                        onChange={(e) =>
+                          setEnrollFeeItems((p) =>
+                            p.map((r) => (r.id === row.id ? { ...r, description: e.target.value } : r))
+                          )
+                        }
+                        className="flex-1 px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-xs font-semibold"
+                      />
+                      <input
+                        type="number"
+                        value={row.due}
+                        onChange={(e) =>
+                          setEnrollFeeItems((p) =>
+                            p.map((r) => (r.id === row.id ? { ...r, due: Math.max(0, Number(e.target.value)) } : r))
+                          )
+                        }
+                        className="w-24 px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-xs font-black text-right"
+                      />
+                      {isMandatoryTuitionRow ? (
+                        <span
+                          className="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-black shrink-0"
+                          title="1st Month Tuition Fee अनिवार्य (Mandatory) है"
+                        >
+                          ✓ Mandatory
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setEnrollFeeItems((p) => p.filter((r) => r.id !== row.id))}
+                          className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               {enrollingApp.entranceTestScorePct !== undefined && (() => {
@@ -13555,42 +13437,28 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                 ))}
               </div>
 
-              {/* Optional 1st Month Monthly Tuition Toggle inside Edit Modal */}
-              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div>
-                  <span className="font-black text-slate-900 dark:text-white block">
-                    1st Month Tuition Fee (Optional / वैकल्पिक): ₹{Number(editAppDraft.monthlyFee || 0).toLocaleString("en-IN")}
-                  </span>
-                  <span className="text-[11px] text-slate-500">
-                    {editAppDraft.includeAdvanceTuition
-                      ? "Admission में शामिल (Paid at Admission)"
-                      : "Skipped (Optional) — Next Monthly Fee में स्वतः जुड़ेगा"}
-                  </span>
+              {/* Mandatory 1st Month Monthly Tuition inside Edit Modal */}
+              <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={true}
+                    disabled
+                    readOnly
+                    className="h-4 w-4 accent-emerald-600 rounded cursor-not-allowed shrink-0"
+                  />
+                  <div>
+                    <span className="font-black text-slate-900 dark:text-white block">
+                      1st Month Tuition Fee (अनिवार्य / Mandatory): ₹{Number(editAppDraft.monthlyFee || 0).toLocaleString("en-IN")}
+                    </span>
+                    <span className="text-[11px] text-emerald-800 dark:text-emerald-300">
+                      Admission में अनिवार्य रूप से शामिल (Paid at Admission · Untick नहीं किया जा सकता)
+                    </span>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setEditAppDraft((p: any) => ({ ...p, includeAdvanceTuition: false }))}
-                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-black cursor-pointer ${
-                      !editAppDraft.includeAdvanceTuition
-                        ? "bg-amber-500/15 border-amber-500 text-amber-900 dark:text-amber-200"
-                        : "bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300"
-                    }`}
-                  >
-                    Skip (Next Monthly)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditAppDraft((p: any) => ({ ...p, includeAdvanceTuition: true }))}
-                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-black cursor-pointer ${
-                      editAppDraft.includeAdvanceTuition
-                        ? "bg-emerald-600 border-emerald-600 text-white"
-                        : "bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300"
-                    }`}
-                  >
-                    Include Now
-                  </button>
-                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-black shrink-0">
+                  ✓ Mandatory · Included
+                </span>
               </div>
             </div>
 

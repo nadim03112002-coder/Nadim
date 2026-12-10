@@ -743,7 +743,7 @@ export const StudentReAdmissionManager: React.FC<Props> = ({
         previousSessionId: sourceSession?.id || selectedStudent.sessionId,
         previousSessionName: sourceSession?.name || "पिछला सत्र",
         previousClassName: selectedStudent.className || "",
-        previousSessionDue: isEditingExisting ? effectiveBackDueAmount : remainingBackDue,
+        previousSessionDue: remainingBackDue,
         previousSessionDueInitial: isEditingExisting
           ? existingTargetStudent?.previousSessionDueInitial ?? effectiveBackDueAmount
           : effectiveBackDueAmount,
@@ -774,7 +774,7 @@ export const StudentReAdmissionManager: React.FC<Props> = ({
         effectiveBackDueAmount,
         parsedReAdmFee,
         parsedPaidNow,
-        isEditingExisting ? effectiveBackDueAmount : remainingBackDue,
+        remainingBackDue,
         receiptNo,
         counterDate,
         paymentMode,

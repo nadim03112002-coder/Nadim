@@ -59,7 +59,10 @@ import {
 } from "lucide-react";
 import { rotateToLandscape, rotateToPortrait, setDesktopMode, useDeviceOrientation } from "../../utils/displayPrefs";
 import {
+  applyErpThemeToDocument,
   applySchoolBrandThemeToDocument,
+  clearErpThemeFromDocument,
+  getInitialErpTheme,
   loadCachedSchoolTheme,
   persistSchoolThemeCache,
 } from "../../utils/schoolThemeEngine";
@@ -346,22 +349,11 @@ export const AccountantPanel: React.FC<Props> = ({
   const [sentNstaSlipIds, setSentNstaSlipIds] = useState<Record<string, boolean>>({});
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
-  const [appTheme, setAppTheme] = useState<"current" | "white" | "black">(() => {
-    try {
-      const saved = (localStorage.getItem("nst_app_theme") || localStorage.getItem("nst_student_theme")) as any;
-      if (saved === "white" || saved === "black" || saved === "current") return saved;
-    } catch {}
-    return "current";
-  });
+  const [appTheme, setAppTheme] = useState<"current" | "white" | "black">(() => getInitialErpTheme());
 
   useEffect(() => {
     const syncTheme = () => {
-      try {
-        const saved = (localStorage.getItem("nst_app_theme") || localStorage.getItem("nst_student_theme")) as any;
-        if (saved === "white" || saved === "black" || saved === "current") {
-          setAppTheme(saved);
-        }
-      } catch {}
+      setAppTheme(getInitialErpTheme());
     };
     window.addEventListener("nst-dark-theme-change", syncTheme);
     window.addEventListener("storage", syncTheme);
@@ -370,6 +362,13 @@ export const AccountantPanel: React.FC<Props> = ({
       window.removeEventListener("storage", syncTheme);
     };
   }, []);
+
+  useEffect(() => {
+    applyErpThemeToDocument(appTheme, "accountant", { userInitiated: false });
+    return () => {
+      clearErpThemeFromDocument();
+    };
+  }, [appTheme]);
 
   useEffect(() => {
     const activeBrand = school?.brandTheme || loadCachedSchoolTheme(schoolId);

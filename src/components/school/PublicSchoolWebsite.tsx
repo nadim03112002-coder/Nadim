@@ -80,6 +80,9 @@ import {
   Sparkles,
   Crown,
   Download,
+  LogOut,
+  Trash2,
+  Users,
 } from "lucide-react";
 import {
   DEFAULT_SCHOOL_ID,
@@ -89,23 +92,30 @@ import {
   getClasses,
   getExams,
   getLocalClasses,
+  getLocalSchools,
   getLocalStudents,
   getLocalTeachers,
+  getLocalUserLinkedStudents,
   getSchoolGallery,
   getSessions,
   getStudentFees,
   getStudents,
   getTeachers,
+  getUserLinkedStudents,
   isDemoRecord,
   isStudentInClass,
   saveNstaMessage,
   saveSchoolPublicInquiry,
+  saveSchoolUserProfile,
+  saveUserLinkedStudents,
+  setLocalUserLinkedStudents,
   shouldUseDemoForSchool,
   subscribeToNstaMessages,
+  unregisterStudentIdCardLinkSlot,
 } from "../../school-firebase";
 import { loadSchoolSubcollection } from "../../utils/schoolCloudSync";
 import { getLocalRoutes } from "../../utils/schoolTransportStore";
-import { sendSchoolPushNotification } from "../../utils/schoolPushClient";
+import { sendSchoolPushNotification, syncLinkedStudentsToPushSubscription } from "../../utils/schoolPushClient";
 import { toast } from "sonner";
 import { getSavedSchoolLogo, getVisibleSchoolRegNo, isAppLogo } from "../../utils/schoolLogoUtils";
 import {
@@ -180,15 +190,17 @@ interface Props {
   teachers?: SchoolTeacher[];
   students?: SchoolStudent[];
   isAuthenticated?: boolean;
+  currentUser?: any;
   portalButtonLabel?: string;
   onSwitchToPortal?: () => void;
+  onLogout?: () => void;
   onOpenAccount?: () => void;
   onBack?: () => void;
   onOpenAdmission?: () => void;
   onOpenVerification?: (type: string, data?: string) => void;
 }
 
-type WebsiteSection = "home" | "campus" | "gallery" | "admissions" | "verify" | "contact";
+type WebsiteSection = "home" | "about" | "campus" | "gallery" | "admissions" | "verify" | "contact";
 type WingFilter = "ALL" | "PRE_PRIMARY" | "PRIMARY" | "SENIOR";
 
 const DEFAULT_USPS: SchoolWebsiteHighlight[] = [
@@ -244,8 +256,10 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   teachers: teachersProp = EMPTY_TEACHERS,
   students: studentsProp = EMPTY_STUDENTS,
   isAuthenticated = false,
+  currentUser = null,
   portalButtonLabel = "Switch to Student Portal",
   onSwitchToPortal,
+  onLogout,
   onOpenAccount,
   onBack,
   onOpenAdmission,
@@ -254,13 +268,266 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   const [activeSection, setActiveSection] = useState<WebsiteSection>(() => {
     try {
       const target = sessionStorage.getItem("nst_website_target_section") as WebsiteSection | null;
-      if (target && ["home", "campus", "gallery", "admissions", "verify", "contact"].includes(target)) {
+      if (target && ["home", "about", "campus", "gallery", "admissions", "verify", "contact"].includes(target)) {
         sessionStorage.removeItem("nst_website_target_section");
         return target;
       }
     } catch {}
     return "home";
   });
+  const [websiteLinkedStudents, setWebsiteLinkedStudents] = useState<any[]>([]);
+  const [loadingWebsiteLinked, setLoadingWebsiteLinked] = useState<boolean>(false);
+  const [confirmWebsiteRemoveKey, setConfirmWebsiteRemoveKey] = useState<string | null>(null);
+  const [confirmWebsiteLogout, setConfirmWebsiteLogout] = useState<boolean>(false);
+  const [removingStudentKey, setRemovingStudentKey] = useState<string | null>(null);
+
+  const resolvedUserUid = useMemo(() => {
+    if (currentUser?.uid) return String(currentUser.uid);
+    if (currentUser?.id) return String(currentUser.id);
+    try {
+      const raw = localStorage.getItem("nst_current_user") || localStorage.getItem("nsta_cached_user");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return String(parsed?.uid || parsed?.id || "");
+      }
+    } catch {}
+    return "";
+  }, [currentUser]);
+
+  const getWebsiteStudentLinkKey = (st: any) => {
+    const sid = st?.schoolId || school?.id || DEFAULT_SCHOOL_ID;
+    const idPart = st?.id || st?.studentId || st?.admissionNo || "";
+    return `${sid}::${idPart}`;
+  };
+
+  useEffect(() => {
+    if (!isAuthenticated || !resolvedUserUid) {
+      setWebsiteLinkedStudents([]);
+      return;
+    }
+    let cancelled = false;
+
+    const collectLocalLinked = (): any[] => {
+      const list: any[] = [];
+      try {
+        const bundle = getLocalUserLinkedStudents(resolvedUserUid);
+        if (Array.isArray(bundle?.students) && bundle.students.length > 0) {
+          list.push(...bundle.students);
+        }
+      } catch {}
+      try {
+        const rawUserLinked = localStorage.getItem(`nst_user_linked_students_${resolvedUserUid}`);
+        if (rawUserLinked) {
+          const parsed = JSON.parse(rawUserLinked);
+          const arr = Array.isArray(parsed?.students) ? parsed.students : Array.isArray(parsed) ? parsed : [];
+          if (arr.length > 0) list.push(...arr);
+        }
+      } catch {}
+      try {
+        const rawGlobal = localStorage.getItem("nst_linked_students");
+        if (rawGlobal) {
+          const parsed = JSON.parse(rawGlobal);
+          if (Array.isArray(parsed) && parsed.length > 0) list.push(...parsed);
+        }
+      } catch {}
+
+      // Fallback to direct student fields on currentUser if no multi-student bundle exists yet
+      if (list.length === 0 && (currentUser?.studentId || currentUser?.admissionNo)) {
+        list.push({
+          id: currentUser.studentId || currentUser.id,
+          name: currentUser.studentName || currentUser.name || "Student",
+          admissionNo: currentUser.admissionNo || "",
+          classId: currentUser.classId || "",
+          className: currentUser.className || "",
+          rollNo: currentUser.rollNo || "",
+          schoolId: currentUser.schoolId || school?.id || DEFAULT_SCHOOL_ID,
+          schoolName: currentUser.schoolName || school?.name || "",
+        });
+      }
+
+      const seen = new Set<string>();
+      return list.filter((st) => {
+        if (!st || (!st.id && !st.studentId && !st.admissionNo)) return false;
+        const k = getWebsiteStudentLinkKey(st);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+    };
+
+    const initialLocal = collectLocalLinked();
+    setWebsiteLinkedStudents(initialLocal);
+
+    setLoadingWebsiteLinked(true);
+    getUserLinkedStudents(resolvedUserUid)
+      .then((remote) => {
+        if (cancelled) return;
+        if (Array.isArray(remote?.students)) {
+          setWebsiteLinkedStudents(remote.students);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingWebsiteLinked(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, resolvedUserUid, currentUser, school?.id, school?.name]);
+
+  const handleRemoveStudentFromWebsite = async (studentKeyToRemove: string) => {
+    if (!resolvedUserUid) return;
+    setRemovingStudentKey(studentKeyToRemove);
+    try {
+      const matchesKey = (s: any) => {
+        const k = getWebsiteStudentLinkKey(s);
+        return (
+          k === studentKeyToRemove ||
+          String(s?.id || "") === studentKeyToRemove ||
+          String(s?.admissionNo || "") === studentKeyToRemove
+        );
+      };
+
+      const removedTargets = websiteLinkedStudents.filter(matchesKey);
+      const remaining = websiteLinkedStudents.filter((s) => !matchesKey(s));
+      const nextActive = remaining[0] ? getWebsiteStudentLinkKey(remaining[0]) : "";
+
+      setWebsiteLinkedStudents(remaining);
+      setConfirmWebsiteRemoveKey(null);
+
+      try {
+        const rawUnlinked = localStorage.getItem(`nst_user_manual_unlink_${resolvedUserUid}`);
+        const unlinkedSet = new Set<string>(rawUnlinked ? JSON.parse(rawUnlinked) : []);
+        removedTargets.forEach((rm) => {
+          const k = getWebsiteStudentLinkKey(rm);
+          if (k) unlinkedSet.add(k);
+          if (rm?.id) unlinkedSet.add(String(rm.id));
+        });
+        localStorage.setItem(
+          `nst_user_manual_unlink_${resolvedUserUid}`,
+          JSON.stringify(Array.from(unlinkedSet))
+        );
+      } catch {}
+
+      try {
+        setLocalUserLinkedStudents(resolvedUserUid, remaining, nextActive);
+        localStorage.setItem("nst_linked_students", JSON.stringify(remaining));
+        localStorage.setItem(
+          `nst_user_linked_students_${resolvedUserUid}`,
+          JSON.stringify({ students: remaining, activeStudentKey: nextActive })
+        );
+
+        const curRaw = localStorage.getItem("nst_current_user");
+        const curObj = curRaw ? JSON.parse(curRaw) : currentUser ? { ...currentUser } : { id: resolvedUserUid, uid: resolvedUserUid };
+
+        if (remaining.length > 0 && remaining[0]) {
+          const nextPrimary = remaining[0];
+          const nextUserObj = {
+            ...curObj,
+            schoolId: nextPrimary.schoolId || curObj?.schoolId || school?.id || DEFAULT_SCHOOL_ID,
+            schoolName: nextPrimary.schoolName || curObj?.schoolName || school?.name || "",
+            studentId: nextPrimary.id,
+            admissionNo: nextPrimary.admissionNo,
+            classId: nextPrimary.classId,
+            className: nextPrimary.className,
+            rollNo: nextPrimary.rollNo,
+            userType: "SCHOOL_STUDENT",
+          };
+          localStorage.setItem("nst_current_user", JSON.stringify(nextUserObj));
+          localStorage.setItem("nsta_cached_user", JSON.stringify(nextUserObj));
+          void saveSchoolUserProfile({
+            uid: resolvedUserUid,
+            schoolId: nextPrimary.schoolId || school?.id || DEFAULT_SCHOOL_ID,
+            role: "SCHOOL_STUDENT",
+            name: nextPrimary.name || curObj?.name || "Student",
+            email: curObj?.email || "",
+            studentRef: nextPrimary.id,
+            classId: nextPrimary.classId || "cls_nursery",
+            sessionId:
+              nextPrimary.sessionId ||
+              getLocalSchools().find((s) => s.id === (nextPrimary.schoolId || school?.id))?.activeSessionId ||
+              "",
+          });
+        } else {
+          localStorage.removeItem("nst_active_student");
+          const cleanedUserObj: any = { ...curObj };
+          delete cleanedUserObj.studentId;
+          delete cleanedUserObj.admissionNo;
+          delete cleanedUserObj.classId;
+          delete cleanedUserObj.className;
+          delete cleanedUserObj.rollNo;
+          delete cleanedUserObj.userType;
+          if (cleanedUserObj.schoolRole === "STUDENT") {
+            delete cleanedUserObj.schoolRole;
+          }
+          localStorage.setItem("nst_current_user", JSON.stringify(cleanedUserObj));
+          localStorage.setItem("nsta_cached_user", JSON.stringify(cleanedUserObj));
+          void saveSchoolUserProfile({
+            uid: resolvedUserUid,
+            schoolId: curObj?.schoolId || school?.id || "",
+            role: "SCHOOL_STUDENT",
+            name: curObj?.name || "Parent",
+            email: curObj?.email || "",
+            studentRef: "",
+            classId: "",
+            sessionId:
+              getLocalSchools().find((s) => s.id === (curObj?.schoolId || school?.id))?.activeSessionId || "",
+          });
+        }
+      } catch {}
+
+      await Promise.allSettled([
+        saveUserLinkedStudents(resolvedUserUid, remaining, nextActive),
+        syncLinkedStudentsToPushSubscription(resolvedUserUid, remaining),
+        ...removedTargets
+          .filter((rm) => rm?.id)
+          .map((rm) =>
+            unregisterStudentIdCardLinkSlot({
+              schoolId: rm.schoolId || school?.id || DEFAULT_SCHOOL_ID,
+              studentId: rm.id,
+              uid: resolvedUserUid,
+            })
+          ),
+      ]);
+
+      const removedNames = removedTargets.map((s) => s?.name).filter(Boolean).join(", ");
+      if (remaining.length === 0) {
+        const isPureDirectStudentAuth =
+          currentUser?.provider === "qr_student_id" ||
+          currentUser?.provider === "face_recognition_login" ||
+          currentUser?.provider === "student_record";
+        if (isPureDirectStudentAuth && onLogout) {
+          toast.success(
+            removedNames
+              ? `${removedNames} ko aapki ID se hata diya gaya. Ab aap naye Student ID se login kar sakte hain.`
+              : "Student ko aapki ID se hata diya gaya."
+          );
+          setTimeout(() => {
+            try {
+              onLogout();
+            } catch {}
+          }, 600);
+        } else {
+          toast.success(
+            removedNames
+              ? `${removedNames} ko aapki ID se hata diya gaya.`
+              : "Student ko aapki ID se hata diya gaya."
+          );
+        }
+      } else {
+        toast.success(
+          removedNames
+            ? `${removedNames} ko aapki ID se hata diya gaya.`
+            : "Student ko aapki ID se hata diya gaya."
+        );
+      }
+    } catch {
+      toast.error("Student hatane me samasya aayi. Kripya dubara koshish karein.");
+    } finally {
+      setRemovingStudentKey(null);
+    }
+  };
   const isStandalonePublicSite = !onBack || Boolean(onSwitchToPortal);
   const pinnedTopBarRef = useRef<HTMLDivElement | null>(null);
   const [pinnedTopBarHeight, setPinnedTopBarHeight] = useState<number>(126);
@@ -616,7 +883,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   const [calcSiblings, setCalcSiblings] = useState<number>(1);
   const [calcMeritPct, setCalcMeritPct] = useState<number>(0);
   const [calcUseBus, setCalcUseBus] = useState<boolean>(false);
-  const [calcIncludeAdvanceTuition, setCalcIncludeAdvanceTuition] = useState<boolean>(true);
+  const [calcIncludeAdvanceTuition] = useState<boolean>(true);
 
   // Visit Booking & General Inquiry
   const [inquiryParent, setInquiryParent] = useState("");
@@ -1104,7 +1371,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   const offerSectionRef = useRef<HTMLElement | null>(null);
   const [offerSelectedClassId, setOfferSelectedClassId] = useState<string>("");
   const [offerIncludeBus, setOfferIncludeBus] = useState<boolean>(false);
-  const [offerIncludeAdvanceTuition, setOfferIncludeAdvanceTuition] = useState<boolean>(true);
+  const [offerIncludeAdvanceTuition] = useState<boolean>(true);
   const [offerPaymentPlan, setOfferPaymentPlan] =
     useState<AdmissionPaymentPlanType>("registration_only");
   const [expandedOfferDevKey, setExpandedOfferDevKey] = useState<string | null>(null);
@@ -2145,6 +2412,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
 
   const NAV_ITEMS: { id: WebsiteSection; label: string; mobileLabel?: string }[] = [
     { id: "home", label: "Home" },
+    { id: "about", label: "About" },
     { id: "campus", label: "Campus & Fees", mobileLabel: "Fees" },
     { id: "gallery", label: "Memories" },
     { id: "admissions", label: "Admissions" },
@@ -3365,25 +3633,24 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                       {/* Optional School Bus & 1st Month Advance Tuition Toggles */}
                       <div className="bg-slate-50 dark:bg-slate-950/60 border-t border-slate-200 dark:border-slate-800 divide-y divide-slate-200/70 dark:divide-slate-800/70">
                         {offerFullPackageBreakdown.firstMonthTuitionAmount > 0 && (
-                          <div className="px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3 text-xs">
-                            <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                          <div className="px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3 text-xs bg-emerald-50/60 dark:bg-emerald-950/20">
+                            <label className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-200 cursor-not-allowed">
                               <input
                                 type="checkbox"
-                                checked={offerIncludeAdvanceTuition}
-                                onChange={(e) => setOfferIncludeAdvanceTuition(e.target.checked)}
-                                className="w-4 h-4 accent-amber-500"
+                                checked={true}
+                                disabled
+                                readOnly
+                                className="w-4 h-4 accent-emerald-600 cursor-not-allowed"
                               />
                               <span>
-                                Include 1st Month Advance Tuition Fee{" "}
-                                <span className="text-[11px] font-normal text-slate-500">
-                                  (Included by default · Uncheck to pay 1st month tuition at joining)
+                                1st Month Advance Tuition Fee{" "}
+                                <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                                  (Mandatory / अनिवार्य — Admission में शामिल)
                                 </span>
                               </span>
                             </label>
-                            <span className="font-mono font-bold text-slate-700 dark:text-slate-200 tabular-nums shrink-0">
-                              {offerIncludeAdvanceTuition
-                                ? `+₹${offerFullPackageBreakdown.firstMonthTuitionAmount.toLocaleString("en-IN")}`
-                                : "At Joining"}
+                            <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300 tabular-nums shrink-0">
+                              +₹{offerFullPackageBreakdown.firstMonthTuitionAmount.toLocaleString("en-IN")}
                             </span>
                           </div>
                         )}
@@ -5524,14 +5791,15 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                     />
                     <span>Include School Bus</span>
                   </label>
-                  <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 font-semibold text-slate-800 dark:text-slate-200 cursor-not-allowed">
                     <input
                       type="checkbox"
-                      checked={calcIncludeAdvanceTuition}
-                      onChange={(e) => setCalcIncludeAdvanceTuition(e.target.checked)}
-                      className="w-4 h-4 accent-amber-500 shrink-0"
+                      checked={true}
+                      disabled
+                      readOnly
+                      className="w-4 h-4 accent-emerald-600 shrink-0 cursor-not-allowed"
                     />
-                    <span>Include 1st Month Tuition</span>
+                    <span>1st Month Tuition (Mandatory)</span>
                   </label>
                 </div>
               </div>
@@ -6303,6 +6571,344 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
         </div>
       )}
 
+      {/* ════════════════════════════════════════════════════════════════════════
+          ABOUT PAGE — INSTITUTIONAL OVERVIEW + PARENT ACCOUNT & LINKED STUDENTS
+      ═════════════════════════════════════════════════════════════════════════ */}
+      {activeSection === "about" && (
+        <div className="max-w-6xl mx-auto px-4 py-8 sm:py-12 space-y-8">
+          {/* Institutional About Banner */}
+          <section
+            className="rounded-3xl p-6 sm:p-8 border border-white/10 text-white shadow-lg"
+            style={{
+              background: isObsidianWebsite
+                ? "linear-gradient(135deg, #111827 0%, #09090B 100%)"
+                : `linear-gradient(135deg, ${webTheme.primaryColor} 0%, ${darkenHex(webTheme.primaryColor, 0.45)} 100%)`,
+            }}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+              <div className="flex items-start gap-4 min-w-0">
+                {hasValidLogo && savedLogo ? (
+                  <img
+                    src={savedLogo}
+                    alt={school.name}
+                    className="w-16 h-16 rounded-2xl object-contain bg-white p-1.5 shadow-md shrink-0"
+                  />
+                ) : (
+                  <div className="w-16 h-16 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center text-xl font-black shrink-0">
+                    {school.name.slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                    About School · Session {currentSessionLabel}
+                  </p>
+                  <h2
+                    className="text-2xl sm:text-3xl font-bold tracking-tight mt-0.5"
+                    style={{ fontFamily: webFonts.display }}
+                  >
+                    {school.name}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-white/80 mt-1.5 max-w-2xl leading-relaxed">
+                    {aboutSchoolText}
+                  </p>
+                </div>
+              </div>
+
+              {isAuthenticated && onSwitchToPortal && (
+                <button
+                  type="button"
+                  onClick={onSwitchToPortal}
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs sm:text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition shrink-0 shadow-sm"
+                >
+                  <LayoutDashboard className="w-4 h-4 shrink-0" />
+                  <span>{portalButtonLabel}</span>
+                </button>
+              )}
+            </div>
+          </section>
+
+          {/* Parent / Account Management & Linked Students Card */}
+          <section className="bg-white dark:bg-[#0B1324] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+            <div className="px-5 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-900/50">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">
+                  <Users className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold text-slate-950 dark:text-white leading-tight">
+                    Parent Account &amp; Linked Students
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {isAuthenticated
+                      ? "अपनी ID से जुड़े छात्रों को मैनेज / हटाएं या अकाउंट से लॉगआउट करें"
+                      : "अभिभावक / छात्र अपने अकाउंट से लॉगिन करके बच्चे की जानकारी देख सकते हैं"}
+                  </p>
+                </div>
+              </div>
+
+              {isAuthenticated && onLogout ? (
+                confirmWebsiteLogout ? (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmWebsiteLogout(false);
+                        onLogout();
+                      }}
+                      className="min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition shadow-xs"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      <span>Confirm Logout</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmWebsiteLogout(false)}
+                      className="min-h-[40px] px-3.5 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmWebsiteLogout(true)}
+                    className="min-h-[40px] px-4 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 border border-rose-200 dark:border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition shrink-0"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>Logout</span>
+                  </button>
+                )
+              ) : (
+                onOpenAccount && (
+                  <button
+                    type="button"
+                    onClick={onOpenAccount}
+                    className="min-h-[40px] px-4 rounded-xl bg-slate-900 dark:bg-amber-400 hover:bg-slate-800 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition shrink-0"
+                  >
+                    <UserIcon className="w-4 h-4" />
+                    <span>Login / Account</span>
+                  </button>
+                )
+              )}
+            </div>
+
+            {isAuthenticated ? (
+              <div className="p-5 sm:p-6 space-y-5">
+                {/* Logged-In Account Strip */}
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Logged-In Account
+                    </p>
+                    <p className="text-sm font-bold text-slate-950 dark:text-white truncate mt-0.5">
+                      {currentUser?.name || "Parent / Student Account"}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {currentUser?.email || currentUser?.phone || currentUser?.mobile || `ID: ${resolvedUserUid}`}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {onSwitchToPortal && (
+                      <button
+                        type="button"
+                        onClick={onSwitchToPortal}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+                      >
+                        <LayoutDashboard className="w-3.5 h-3.5" />
+                        <span>{portalButtonLabel}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Linked Students List with Remove Controls */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                      आपकी ID से जुड़े छात्र (Linked Students: {websiteLinkedStudents.length})
+                    </h4>
+                    {loadingWebsiteLinked && (
+                      <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                        Syncing...
+                      </span>
+                    )}
+                  </div>
+
+                  {websiteLinkedStudents.length === 0 ? (
+                    <div className="p-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2">
+                      <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        अभी आपकी ID से कोई छात्र जुड़ा नहीं है।
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Student Portal खोलकर QR Code स्कैन करें और अपने बच्चे को आसानी से जोड़ें।
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {websiteLinkedStudents.map((st: any) => {
+                        const stKey = getWebsiteStudentLinkKey(st);
+                        const isConfirming = confirmWebsiteRemoveKey === stKey;
+                        const isRemoving = removingStudentKey === stKey;
+                        const clsLabel = st.className
+                          ? /^(Nursery|LKG|UKG|Class)/i.test(String(st.className))
+                            ? st.className
+                            : `Class ${st.className}`
+                          : st.classId || "Student";
+                        const initials = String(st.name || "S")
+                          .split(" ")
+                          .map((w: string) => w[0])
+                          .join("")
+                          .slice(0, 2)
+                          .toUpperCase();
+
+                        return (
+                          <div
+                            key={stKey}
+                            className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-bold text-xs flex items-center justify-center shrink-0">
+                                {initials}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs sm:text-sm font-bold text-slate-950 dark:text-white truncate">
+                                  {st.name || "Student"}
+                                </p>
+                                <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                                  {clsLabel}
+                                  {st.rollNo ? ` · Roll #${st.rollNo}` : ""}
+                                  {st.admissionNo ? ` · ID: ${st.admissionNo}` : ""}
+                                </p>
+                                {st.schoolName && (
+                                  <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                                    {st.schoolName}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {isConfirming ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isRemoving}
+                                    onClick={() => void handleRemoveStudentFromWebsite(stKey)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer transition"
+                                  >
+                                    {isRemoving ? "..." : "हाँ, हटाएं"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isRemoving}
+                                    onClick={() => setConfirmWebsiteRemoveKey(null)}
+                                    className="px-2 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer transition"
+                                  >
+                                    रद्द
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isRemoving}
+                                  onClick={() => setConfirmWebsiteRemoveKey(stKey)}
+                                  title="अपनी ID से इस छात्र को हटाएं"
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 border border-rose-200 dark:border-rose-500/35 text-rose-700 dark:text-rose-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Remove</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="p-5 sm:p-6 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                लॉगिन करने के बाद आप इसी About पेज से अपने अकाउंट से जुड़े छात्रों को देख सकते हैं, किसी भी छात्र को अपनी ID से हटा सकते हैं और सुरक्षित लॉगआउट कर सकते हैं।
+              </div>
+            )}
+          </section>
+
+          {/* School Institutional Details Grid */}
+          <section className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div className="bg-white dark:bg-[#0B1324] rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-3">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                Institutional Information
+              </p>
+              <h3 className="text-base sm:text-lg font-bold text-slate-950 dark:text-white">
+                Campus &amp; Registration Details
+              </h3>
+              <dl className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                {regNo && (
+                  <div className="py-2.5 flex items-center justify-between gap-2">
+                    <dt className="text-slate-500 dark:text-slate-400">Registration No.</dt>
+                    <dd className="font-mono font-bold text-slate-900 dark:text-white">{regNo}</dd>
+                  </div>
+                )}
+                {school.affiliation && (
+                  <div className="py-2.5 flex items-center justify-between gap-2">
+                    <dt className="text-slate-500 dark:text-slate-400">Affiliation / Board</dt>
+                    <dd className="font-bold text-slate-900 dark:text-white text-right">{school.affiliation}</dd>
+                  </div>
+                )}
+                <div className="py-2.5 flex items-center justify-between gap-2">
+                  <dt className="text-slate-500 dark:text-slate-400">Academic Session</dt>
+                  <dd className="font-bold text-emerald-700 dark:text-emerald-400">{currentSessionLabel}</dd>
+                </div>
+                {school.address && (
+                  <div className="py-2.5 flex items-start justify-between gap-3">
+                    <dt className="text-slate-500 dark:text-slate-400 shrink-0">Campus Address</dt>
+                    <dd className="font-semibold text-slate-900 dark:text-white text-right">{school.address}</dd>
+                  </div>
+                )}
+                {school.phone && (
+                  <div className="py-2.5 flex items-center justify-between gap-2">
+                    <dt className="text-slate-500 dark:text-slate-400">Helpline</dt>
+                    <dd className="font-mono font-bold text-slate-900 dark:text-white">{school.phone}</dd>
+                  </div>
+                )}
+              </dl>
+            </div>
+
+            <div className="bg-white dark:bg-[#0B1324] rounded-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-3 flex flex-col justify-between">
+              <div className="space-y-2.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                  Leadership &amp; Vision
+                </p>
+                <h3 className="text-base sm:text-lg font-bold text-slate-950 dark:text-white">
+                  {school.principalName ? `Principal: ${school.principalName}` : "Message from the School"}
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {websiteCfg.principalMessage || aboutSchoolText}
+                </p>
+              </div>
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => navigateSection("campus")}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs font-bold cursor-pointer transition"
+                >
+                  Campus &amp; Fees
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateSection("contact")}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs font-bold cursor-pointer transition"
+                >
+                  Contact Office
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
       {/* MEMORY LIGHTBOX PREVIEW MODAL */}
       {activeMemoryPreview && (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-4">
@@ -6634,6 +7240,13 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
           <div className="flex flex-wrap items-center justify-center gap-5">
             <button
               type="button"
+              onClick={() => navigateSection("about")}
+              className="hover:text-white cursor-pointer transition-colors"
+            >
+              About
+            </button>
+            <button
+              type="button"
               onClick={() => navigateSection("campus")}
               className="hover:text-white cursor-pointer transition-colors"
             >
@@ -6680,13 +7293,25 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
               </a>
             )}
             {isAuthenticated && onSwitchToPortal ? (
-              <button
-                type="button"
-                onClick={onSwitchToPortal}
-                className="text-amber-400 hover:text-amber-300 font-bold cursor-pointer"
-              >
-                {portalButtonLabel}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={onSwitchToPortal}
+                  className="text-amber-400 hover:text-amber-300 font-bold cursor-pointer"
+                >
+                  {portalButtonLabel}
+                </button>
+                {onLogout && (
+                  <button
+                    type="button"
+                    onClick={() => navigateSection("about")}
+                    className="text-rose-400 hover:text-rose-300 font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Logout</span>
+                  </button>
+                )}
+              </>
             ) : (
               onOpenAccount && (
                 <button

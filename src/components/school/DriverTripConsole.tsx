@@ -4,7 +4,7 @@ import {
   Bus, Play, Square, Navigation, Phone,
   CheckCircle2, Clock, MapPin, Gauge, AlertTriangle,
   Radio, ArrowLeft, RefreshCw, Smartphone, Map as MapIcon,
-  Home, Link2, LogOut, ExternalLink, Sun, Sunset,
+  Home, Link2, LogOut, ExternalLink, Sun, Sunset, Moon, Palette,
   Satellite, ShieldCheck, Users, ChevronDown, ChevronUp
 } from "lucide-react";
 import type { School, BusLiveLocation } from "../../school-types";
@@ -41,6 +41,13 @@ import { sendSchoolPushNotification } from "../../utils/schoolPushClient";
 import { safeOpenExternalUrl } from "../../utils/safeBrowserActions";
 import { ScreenInfoGuideButton } from "./ScreenInfoGuideButton";
 import { LanguageToggleButton } from "./LanguageToggleButton";
+import {
+  applyErpThemeToDocument,
+  applySchoolBrandThemeToDocument,
+  clearErpThemeFromDocument,
+  getInitialErpTheme,
+  loadCachedSchoolTheme,
+} from "../../utils/schoolThemeEngine";
 
 function getNativeAndroidBridge(): any {
   try {
@@ -253,6 +260,47 @@ export const DriverTripConsole: React.FC<Props> = ({
       driverPhone: initialBusMeta?.driverPhone || "",
       stops: ["Start Point", "Main Chowk", "School Main Gate"],
     };
+
+  const [driverTheme, setDriverTheme] = useState<"current" | "white" | "black">(() => getInitialErpTheme());
+
+  const applyDriverTheme = (nextTheme: "current" | "white" | "black", userInitiated = true) => {
+    setDriverTheme(nextTheme);
+    applyErpThemeToDocument(nextTheme, "driver", { userInitiated });
+    applySchoolBrandThemeToDocument(school?.brandTheme || loadCachedSchoolTheme(school?.id), nextTheme);
+  };
+
+  useEffect(() => {
+    applyDriverTheme(driverTheme, false);
+    return () => {
+      clearErpThemeFromDocument();
+    };
+  }, []);
+
+  useEffect(() => {
+    const syncTheme = () => {
+      setDriverTheme(getInitialErpTheme());
+    };
+    window.addEventListener("nst-dark-theme-change", syncTheme);
+    window.addEventListener("storage", syncTheme);
+    return () => {
+      window.removeEventListener("nst-dark-theme-change", syncTheme);
+      window.removeEventListener("storage", syncTheme);
+    };
+  }, []);
+
+  useEffect(() => {
+    const activeBrand = school?.brandTheme || loadCachedSchoolTheme(school?.id);
+    if (activeBrand?.lockBaseModeForAll && activeBrand.defaultBaseMode && activeBrand.defaultBaseMode !== driverTheme) {
+      applyDriverTheme(activeBrand.defaultBaseMode, false);
+      return;
+    }
+    applySchoolBrandThemeToDocument(activeBrand, driverTheme);
+  }, [school?.brandTheme, school?.id, driverTheme]);
+
+  const cycleDriverTheme = () => {
+    const next = driverTheme === "white" ? "black" : driverTheme === "black" ? "current" : "white";
+    applyDriverTheme(next, true);
+  };
 
   const [tripType, setTripType] = useState<"morning_pickup" | "afternoon_drop">("morning_pickup");
   const [isTripActive, setIsTripActive] = useState(false);
@@ -1486,26 +1534,64 @@ export const DriverTripConsole: React.FC<Props> = ({
       ? rawPrincipalPhone
       : "";
 
+  const isWhite = driverTheme === "white";
+  const isBlack = driverTheme === "black";
+  const shellBg = isWhite
+    ? "bg-[#eef2f7] text-slate-900"
+    : isBlack
+      ? "dark bg-black text-slate-100"
+      : "dark bg-[#070B12] text-slate-100";
+  const headerBg = isWhite
+    ? "bg-white/95 border-slate-200 text-slate-900 shadow-xs"
+    : isBlack
+      ? "bg-black/92 border-white/10"
+      : "bg-[#070B12]/92 border-white/[0.08]";
+  const cardCls = isWhite
+    ? "bg-white border-slate-200 shadow-xs"
+    : isBlack
+      ? "bg-[#09090b] border-white/10"
+      : "bg-[#0E1420] border-white/[0.08]";
+  const subSurfaceCls = isWhite
+    ? "bg-slate-50 border-slate-200"
+    : isBlack
+      ? "bg-black border-white/10"
+      : "bg-[#070B12] border-white/[0.07]";
+  const headingCls = isWhite ? "text-slate-900" : "text-white";
+  const bodyTextCls = isWhite ? "text-slate-700" : "text-slate-300";
+  const mutedTextCls = isWhite ? "text-slate-500" : "text-slate-400";
+  const hairlineCls = isWhite ? "border-slate-200" : "border-white/[0.07]";
+  const divideCls = isWhite ? "divide-slate-200" : "divide-white/[0.07]";
+
   return (
-    <div className="min-h-screen bg-[#070B12] text-slate-100 flex flex-col select-none pb-10">
+    <div className={`min-h-screen flex flex-col select-none pb-10 transition-colors duration-200 driver-theme-${driverTheme} app-theme-${driverTheme} ${shellBg}`}>
       {/* Compact Single-Row Cockpit Top Bar (56px, zero wrapping, zero overflow) */}
-      <header className="sticky top-0 z-30 h-14 bg-[#070B12]/92 backdrop-blur-xl border-b border-white/[0.08] px-3 sm:px-6 flex items-center justify-between gap-2">
+      <header className={`sticky top-0 z-30 h-14 backdrop-blur-xl border-b px-3 sm:px-6 flex items-center justify-between gap-2 ${headerBg}`}>
         <div className="flex items-center gap-2.5 min-w-0">
           {onBack && (
             <button
               type="button"
               onClick={onBack}
-              className="min-w-[40px] min-h-[40px] rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-slate-200 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              className={`min-w-[40px] min-h-[40px] rounded-xl border flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+                isWhite
+                  ? "bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700"
+                  : "bg-white/[0.06] hover:bg-white/[0.12] border-white/[0.08] text-slate-200"
+              }`}
               aria-label="Back"
             >
               <ArrowLeft size={18} />
             </button>
           )}
-          <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/30 text-amber-400 flex items-center justify-center shrink-0">
+          <div
+            className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${
+              isWhite
+                ? "bg-amber-50 border-amber-200 text-amber-600"
+                : "bg-amber-500/15 border-amber-400/30 text-amber-400"
+            }`}
+          >
             <Bus size={18} />
           </div>
           <div className="min-w-0">
-            <h1 className="text-sm sm:text-base font-bold tracking-tight text-white whitespace-nowrap truncate">
+            <h1 className={`text-sm sm:text-base font-bold tracking-tight whitespace-nowrap truncate ${headingCls}`}>
               Driver Console
             </h1>
           </div>
@@ -1513,18 +1599,47 @@ export const DriverTripConsole: React.FC<Props> = ({
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {isTripActive && (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[11px] font-semibold whitespace-nowrap">
-              <Radio size={12} className="text-emerald-400 shrink-0" />
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold whitespace-nowrap ${
+                isWhite
+                  ? "bg-emerald-50 border-emerald-300 text-emerald-700"
+                  : "bg-emerald-500/15 border-emerald-400/30 text-emerald-300"
+              }`}
+            >
+              <Radio size={12} className={isWhite ? "text-emerald-600 shrink-0" : "text-emerald-400 shrink-0"} />
               <span>LIVE</span>
             </span>
           )}
-          <LanguageToggleButton tone="black" compact />
-          <ScreenInfoGuideButton portal="driver" screenKey="driver_console" tone="black" />
+          <button
+            type="button"
+            onClick={cycleDriverTheme}
+            className={`min-w-[36px] min-h-[36px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+              isWhite
+                ? "bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700"
+                : "bg-white/[0.06] hover:bg-white/[0.12] border-white/10 text-slate-200"
+            }`}
+            title={driverTheme === "white" ? "Theme: White (Tap to switch)" : driverTheme === "black" ? "Theme: Black (Tap to switch)" : "Theme: Midnight (Tap to switch)"}
+            aria-label="Switch theme"
+          >
+            {driverTheme === "white" ? (
+              <Sun size={14} className="text-amber-600 shrink-0" />
+            ) : driverTheme === "black" ? (
+              <Moon size={14} className="text-slate-200 shrink-0" />
+            ) : (
+              <Palette size={14} className="text-sky-400 shrink-0" />
+            )}
+          </button>
+          <LanguageToggleButton tone={driverTheme} compact />
+          <ScreenInfoGuideButton portal="driver" screenKey="driver_console" tone={driverTheme} />
           {onLogout && (
             <button
               type="button"
               onClick={onLogout}
-              className="min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-rose-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              className={`min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                isWhite
+                  ? "bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700"
+                  : "bg-rose-500/15 hover:bg-rose-500/25 border-rose-400/30 text-rose-300"
+              }`}
               title="Logout"
               aria-label="Logout"
             >
@@ -1538,22 +1653,22 @@ export const DriverTripConsole: React.FC<Props> = ({
       {/* Main Cockpit Container */}
       <main className="w-full max-w-6xl mx-auto px-3 sm:px-6 pt-4 space-y-4">
         {/* Clean Unboxed Fleet Context Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1 text-xs text-slate-400">
+        <div className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1 text-xs ${mutedTextCls}`}>
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            <span className="font-semibold text-slate-200 truncate">
+            <span className={`font-semibold truncate ${isWhite ? "text-slate-900" : "text-slate-200"}`}>
               {school?.name || "School Bus Fleet"}
             </span>
-            <span aria-hidden="true" className="text-slate-600">·</span>
+            <span aria-hidden="true" className={isWhite ? "text-slate-300" : "text-slate-600"}>·</span>
             <span className="truncate">{selectedBus.driverName}</span>
             {standaloneMode && (
               <>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span className="text-emerald-400 font-medium">Driver Portal</span>
+                <span aria-hidden="true" className={isWhite ? "text-slate-300" : "text-slate-600"}>·</span>
+                <span className={isWhite ? "text-emerald-700 font-medium" : "text-emerald-400 font-medium"}>Driver Portal</span>
               </>
             )}
           </div>
           <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums shrink-0">
-            <span className={isTripActive ? "text-emerald-400 font-semibold" : "text-slate-400"}>
+            <span className={isTripActive ? (isWhite ? "text-emerald-700 font-semibold" : "text-emerald-400 font-semibold") : mutedTextCls}>
               {isTripActive ? "Broadcasting Live" : "Standby in Depot"}
             </span>
           </div>
@@ -1565,37 +1680,53 @@ export const DriverTripConsole: React.FC<Props> = ({
             className={`rounded-3xl p-4 border transition-all ${
               nextUpcomingStudent
                 ? isTripActive
-                  ? "bg-gradient-to-r from-emerald-950/90 via-[#0E1826] to-amber-950/50 border-emerald-400/40 shadow-lg"
-                  : "bg-[#0E1420] border-white/[0.1]"
-                : "bg-[#0E1420] border-emerald-500/30"
+                  ? isWhite
+                    ? "bg-gradient-to-r from-emerald-50 via-white to-amber-50 border-emerald-300 shadow-sm"
+                    : "bg-gradient-to-r from-emerald-950/90 via-[#0E1826] to-amber-950/50 border-emerald-400/40 shadow-lg"
+                  : cardCls
+                : isWhite
+                  ? "bg-emerald-50 border-emerald-300"
+                  : "bg-[#0E1420] border-emerald-500/30"
             }`}
           >
             {nextUpcomingStudent ? (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-3 min-w-0">
-                  <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-400/35 text-amber-300 flex items-center justify-center shrink-0">
+                  <div
+                    className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 ${
+                      isWhite
+                        ? "bg-amber-50 border-amber-200 text-amber-600"
+                        : "bg-amber-500/15 border-amber-400/35 text-amber-300"
+                    }`}
+                  >
                     <Home size={20} />
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 border border-amber-400/30">
+                      <span
+                        className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full border ${
+                          isWhite
+                            ? "bg-amber-100 text-amber-800 border-amber-300"
+                            : "bg-amber-400/20 text-amber-300 border-amber-400/30"
+                        }`}
+                      >
                         अगला स्टॉप (NEXT STUDENT)
                       </span>
                       {nextUpcomingStudent.distanceMeters >= 0 && (
-                        <span className="text-xs font-mono font-bold text-emerald-300">
+                        <span className={`text-xs font-mono font-bold ${isWhite ? "text-emerald-700" : "text-emerald-300"}`}>
                           {formatDistanceShort(nextUpcomingStudent.distanceMeters)} दूर
                         </span>
                       )}
                     </div>
-                    <h2 className="text-base sm:text-lg font-black text-white truncate mt-1">
+                    <h2 className={`text-base sm:text-lg font-black truncate mt-1 ${headingCls}`}>
                       {nextUpcomingStudent.studentName}
                       {nextUpcomingStudent.className ? (
-                        <span className="text-xs font-semibold text-slate-300 ml-1.5">
+                        <span className={`text-xs font-semibold ml-1.5 ${bodyTextCls}`}>
                           ({nextUpcomingStudent.className})
                         </span>
                       ) : null}
                     </h2>
-                    <p className="text-xs text-slate-300 truncate">
+                    <p className={`text-xs truncate ${bodyTextCls}`}>
                       {nextUpcomingStudent.busStop
                         ? `📍 स्टॉप: ${nextUpcomingStudent.busStop}`
                         : "📍 Student Home Pin Saved"}{" "}
@@ -1612,7 +1743,7 @@ export const DriverTripConsole: React.FC<Props> = ({
                         `https://www.google.com/maps/dir/?api=1&destination=${nextUpcomingStudent.homeLat},${nextUpcomingStudent.homeLng}`
                       )
                     }
-                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap"
                   >
                     <Navigation size={14} />
                     <span>Navigate</span>
@@ -1627,7 +1758,7 @@ export const DriverTripConsole: React.FC<Props> = ({
                       );
                       toast.success(`✓ ${nextUpcomingStudent.studentName} Done — अगला स्टॉप अपडेट हुआ`);
                     }}
-                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap"
                   >
                     <CheckCircle2 size={14} />
                     <span>Picked / Done</span>
@@ -1636,7 +1767,7 @@ export const DriverTripConsole: React.FC<Props> = ({
               </div>
             ) : (
               <div className="flex items-center justify-between gap-3">
-                <p className="text-xs font-bold text-emerald-300 flex items-center gap-2">
+                <p className={`text-xs font-bold flex items-center gap-2 ${isWhite ? "text-emerald-700" : "text-emerald-300"}`}>
                   <CheckCircle2 size={16} /> सभी {busFilteredPins.length || studentHomePins.length} छात्रों के स्टॉप पूरे हो चुके हैं!
                 </p>
                 <button
@@ -1645,7 +1776,11 @@ export const DriverTripConsole: React.FC<Props> = ({
                     setVisitedStudentIds([]);
                     driverVoiceNotifiedRef.current.clear();
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap ${
+                    isWhite
+                      ? "bg-white hover:bg-slate-100 border border-slate-200 text-slate-800"
+                      : "bg-white/10 hover:bg-white/15 text-white"
+                  }`}
                 >
                   Reset List
                 </button>
@@ -1659,14 +1794,14 @@ export const DriverTripConsole: React.FC<Props> = ({
           {/* LEFT COLUMN: Telemetry HUD, Primary Action, Bus & Shift Selection */}
           <div className="lg:col-span-5 space-y-4">
             {/* Precision Speedometer & Telemetry Card */}
-            <section className="bg-[#0E1420] border border-white/[0.08] rounded-3xl overflow-hidden shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
-              <div className="px-5 pt-4 flex items-center justify-between text-xs text-slate-400">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-300">
-                  <Gauge size={14} className="text-amber-400" />
+            <section className={`border rounded-3xl overflow-hidden ${cardCls}`}>
+              <div className={`px-5 pt-4 flex items-center justify-between text-xs ${mutedTextCls}`}>
+                <span className={`inline-flex items-center gap-1.5 font-semibold ${bodyTextCls}`}>
+                  <Gauge size={14} className={isWhite ? "text-amber-600" : "text-amber-400"} />
                   <span>Speedometer</span>
                 </span>
-                <span className="inline-flex items-center gap-1.5 font-mono tabular-nums text-slate-200 font-semibold">
-                  <Clock size={13} className="text-sky-400" />
+                <span className={`inline-flex items-center gap-1.5 font-mono tabular-nums font-semibold ${headingCls}`}>
+                  <Clock size={13} className={isWhite ? "text-sky-600" : "text-sky-400"} />
                   <span>{formatTripTime(tripDuration)}</span>
                 </span>
               </div>
@@ -1681,16 +1816,16 @@ export const DriverTripConsole: React.FC<Props> = ({
                   <defs>
                     <linearGradient id="driverSpeedArc" x1="0%" y1="100%" x2="100%" y2="0%">
                       <stop offset="0%" stopColor={isTripActive ? "#10B981" : "#F59E0B"} />
-                      <stop offset="100%" stopColor={currentSpeed > 60 ? "#EF4444" : "#38BDF8"} />
+                      <stop offset="100%" stopColor={currentSpeed > 60 ? "#EF4444" : "#0284C7"} />
                     </linearGradient>
                   </defs>
-                  {/* Background 240-deg track (radius 82 -> circumference = 515.22, 240deg = 343.48) */}
+                  {/* Background 240-deg track */}
                   <circle
                     cx="110"
                     cy="110"
                     r="82"
                     fill="none"
-                    stroke="rgba(255,255,255,0.08)"
+                    stroke={isWhite ? "rgba(15,23,42,0.10)" : "rgba(255,255,255,0.08)"}
                     strokeWidth="12"
                     strokeLinecap="round"
                     strokeDasharray="343.48 515.22"
@@ -1715,7 +1850,7 @@ export const DriverTripConsole: React.FC<Props> = ({
                     cy="110"
                     r="66"
                     fill="none"
-                    stroke="rgba(255,255,255,0.04)"
+                    stroke={isWhite ? "rgba(15,23,42,0.08)" : "rgba(255,255,255,0.04)"}
                     strokeWidth="1"
                     strokeDasharray="2 8"
                   />
@@ -1723,43 +1858,43 @@ export const DriverTripConsole: React.FC<Props> = ({
 
                 {/* Centered Digital Speed Readout */}
                 <div className="absolute inset-0 flex flex-col items-center justify-center pt-4 pointer-events-none">
-                  <span className="text-6xl font-bold font-mono tabular-nums tracking-tight text-white leading-none">
+                  <span className={`text-6xl font-bold font-mono tabular-nums tracking-tight leading-none ${headingCls}`}>
                     {currentSpeed}
                   </span>
-                  <span className="text-[11px] font-semibold tracking-[0.2em] text-amber-400 mt-1.5">
+                  <span className={`text-[11px] font-semibold tracking-[0.2em] mt-1.5 ${isWhite ? "text-amber-600" : "text-amber-400"}`}>
                     KM / H
                   </span>
-                  <span className="text-[11px] text-slate-400 mt-2 max-w-[170px] truncate">
+                  <span className={`text-[11px] mt-2 max-w-[170px] truncate ${mutedTextCls}`}>
                     {nextPendingStop ? `Next: ${nextPendingStop.stopName}` : "All stops completed"}
                   </span>
                 </div>
               </div>
 
-              {/* Single-Level Hairline Telemetry Strip (Zero nested bordered boxes) */}
-              <div className="border-t border-white/[0.07] grid grid-cols-3 divide-x divide-white/[0.07] bg-[#0B101A]">
+              {/* Single-Level Hairline Telemetry Strip */}
+              <div className={`border-t ${hairlineCls} grid grid-cols-3 divide-x ${divideCls} ${isWhite ? "bg-slate-50" : "bg-[#0B101A]"}`}>
                 <div className="py-3.5 px-2 text-center">
-                  <span className="text-[11px] text-slate-400 block">Trip Distance</span>
-                  <span className="text-sm font-bold text-white font-mono tabular-nums mt-0.5 block">
+                  <span className={`text-[11px] block ${mutedTextCls}`}>Trip Distance</span>
+                  <span className={`text-sm font-bold font-mono tabular-nums mt-0.5 block ${headingCls}`}>
                     {distanceKm} km
                   </span>
                 </div>
                 <div className="py-3.5 px-2 text-center">
-                  <span className="text-[11px] text-slate-400 block">GPS Accuracy</span>
+                  <span className={`text-[11px] block ${mutedTextCls}`}>GPS Accuracy</span>
                   <span
                     className={`text-sm font-bold font-mono tabular-nums mt-0.5 block ${
                       gpsState === "denied"
-                        ? "text-rose-400"
+                        ? isWhite ? "text-rose-600" : "text-rose-400"
                         : gpsAccuracy !== null
-                          ? "text-emerald-400"
-                          : "text-amber-300"
+                          ? isWhite ? "text-emerald-700" : "text-emerald-400"
+                          : isWhite ? "text-amber-600" : "text-amber-300"
                     }`}
                   >
                     {gpsStatusLabel}
                   </span>
                 </div>
                 <div className="py-3.5 px-2 text-center">
-                  <span className="text-[11px] text-slate-400 block">Stops (Auto)</span>
-                  <span className="text-sm font-bold text-sky-400 font-mono tabular-nums mt-0.5 block">
+                  <span className={`text-[11px] block ${mutedTextCls}`}>Stops (Auto)</span>
+                  <span className={`text-sm font-bold font-mono tabular-nums mt-0.5 block ${isWhite ? "text-sky-700" : "text-sky-400"}`}>
                     {completedStops.length} / {totalCheckpoints}
                   </span>
                 </div>
@@ -1772,7 +1907,7 @@ export const DriverTripConsole: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={handleStartTrip}
-                  className="w-full min-h-[54px] py-3.5 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-base tracking-wide shadow-lg shadow-emerald-950/50 active:scale-[0.985] transition-all flex items-center justify-center gap-3 cursor-pointer"
+                  className="w-full min-h-[54px] py-3.5 px-6 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-base tracking-wide shadow-md active:scale-[0.985] transition-all flex items-center justify-center gap-3 cursor-pointer"
                 >
                   <Play size={20} fill="currentColor" />
                   <span>यात्रा शुरू करें (Start Live Trip)</span>
@@ -1781,7 +1916,7 @@ export const DriverTripConsole: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={handleEndTrip}
-                  className="w-full min-h-[54px] py-3.5 px-6 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-base tracking-wide shadow-lg shadow-rose-950/50 active:scale-[0.985] transition-all flex items-center justify-center gap-3 cursor-pointer"
+                  className="w-full min-h-[54px] py-3.5 px-6 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-base tracking-wide shadow-md active:scale-[0.985] transition-all flex items-center justify-center gap-3 cursor-pointer"
                 >
                   <Square size={18} fill="currentColor" />
                   <span>यात्रा समाप्त करें (End Trip)</span>
@@ -1792,16 +1927,20 @@ export const DriverTripConsole: React.FC<Props> = ({
                 <div
                   className={`px-3.5 py-2.5 rounded-2xl border text-xs flex items-center gap-2.5 ${
                     nativeBgGpsActive || wakeLockActive
-                      ? "bg-emerald-950/40 border-emerald-500/30 text-emerald-200"
-                      : "bg-amber-950/35 border-amber-500/30 text-amber-200"
+                      ? isWhite
+                        ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                        : "bg-emerald-950/40 border-emerald-500/30 text-emerald-200"
+                      : isWhite
+                        ? "bg-amber-50 border-amber-200 text-amber-900"
+                        : "bg-amber-950/35 border-amber-500/30 text-amber-200"
                   }`}
                 >
                   {nativeBgGpsActive ? (
-                    <Satellite size={16} className="text-emerald-400 shrink-0" />
+                    <Satellite size={16} className={isWhite ? "text-emerald-600 shrink-0" : "text-emerald-400 shrink-0"} />
                   ) : wakeLockActive ? (
-                    <ShieldCheck size={16} className="text-emerald-400 shrink-0" />
+                    <ShieldCheck size={16} className={isWhite ? "text-emerald-600 shrink-0" : "text-emerald-400 shrink-0"} />
                   ) : (
-                    <Smartphone size={16} className="text-amber-400 shrink-0" />
+                    <Smartphone size={16} className={isWhite ? "text-amber-600 shrink-0" : "text-amber-400 shrink-0"} />
                   )}
                   <p className="text-[11px] leading-snug">
                     {nativeBgGpsActive
@@ -1815,21 +1954,27 @@ export const DriverTripConsole: React.FC<Props> = ({
             </div>
 
             {/* Vehicle & Shift Assignment Card */}
-            <section className="bg-[#0E1420] border border-white/[0.08] rounded-3xl p-4 sm:p-5 space-y-3.5">
+            <section className={`border rounded-3xl p-4 sm:p-5 space-y-3.5 ${cardCls}`}>
               <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor="driver-bus-selector"
-                  className="text-xs font-semibold text-slate-300"
+                  className={`text-xs font-semibold ${bodyTextCls}`}
                 >
                   वाहन व रूट चुनें (Bus &amp; Route)
                 </label>
                 {isTripActive && (
-                  <span className="text-[11px] text-slate-400">Locked during trip</span>
+                  <span className={`text-[11px] ${mutedTextCls}`}>Locked during trip</span>
                 )}
               </div>
 
               {fleetBuses.length === 0 && (
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs">
+                <div
+                  className={`p-3 rounded-xl border text-xs ${
+                    isWhite
+                      ? "bg-amber-50 border-amber-200 text-amber-900"
+                      : "bg-amber-500/10 border-amber-500/30 text-amber-200"
+                  }`}
+                >
                   Abhi is school me koi bus add nahi hui hai. School Admin se <strong>Bus Radar → Add Bus &amp; Driver</strong> me bus add karne ko kahein.
                 </div>
               )}
@@ -1839,31 +1984,43 @@ export const DriverTripConsole: React.FC<Props> = ({
                 value={selectedBusId}
                 disabled={isTripActive || fleetBuses.length === 0}
                 onChange={(e) => setSelectedBusId(e.target.value)}
-                style={{ colorScheme: "dark" }}
-                className="w-full min-h-[46px] bg-[#070B12] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-white focus:outline-none focus:border-emerald-400/60 disabled:opacity-65 cursor-pointer"
+                style={{ colorScheme: isWhite ? "light" : "dark" }}
+                className={`w-full min-h-[46px] rounded-xl px-3.5 py-2.5 text-sm font-semibold focus:outline-none focus:border-emerald-500 disabled:opacity-65 cursor-pointer border ${
+                  isWhite
+                    ? "bg-slate-50 border-slate-300 text-slate-900"
+                    : "bg-[#070B12] border-white/15 text-white"
+                }`}
               >
                 {fleetBuses.map((b) => (
-                  <option key={b.id} value={b.id} className="bg-[#0B111E] text-white">
+                  <option
+                    key={b.id}
+                    value={b.id}
+                    className={isWhite ? "bg-white text-slate-900" : "bg-[#0B111E] text-white"}
+                  >
                     {b.busNumber} — {b.driverName}
                   </option>
                 ))}
               </select>
 
-              <div className="flex items-start gap-2.5 text-xs text-slate-300 pt-1">
-                <Navigation size={15} className="text-sky-400 shrink-0 mt-0.5" />
+              <div className={`flex items-start gap-2.5 text-xs pt-1 ${bodyTextCls}`}>
+                <Navigation size={15} className={isWhite ? "text-sky-600 shrink-0 mt-0.5" : "text-sky-400 shrink-0 mt-0.5"} />
                 <span className="leading-relaxed">{selectedBus.route}</span>
               </div>
 
               {/* Clean Segmented Shift Selector */}
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#070B12] border border-white/[0.07]">
+              <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl border ${subSurfaceCls}`}>
                 <button
                   type="button"
                   disabled={isTripActive}
                   onClick={() => setTripType("morning_pickup")}
                   className={`min-h-[42px] py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed ${
                     tripType === "morning_pickup"
-                      ? "bg-amber-500/15 border border-amber-400/35 text-amber-300"
-                      : "text-slate-400 hover:text-slate-200 border border-transparent"
+                      ? isWhite
+                        ? "bg-amber-50 border border-amber-300 text-amber-800 shadow-2xs"
+                        : "bg-amber-500/15 border border-amber-400/35 text-amber-300"
+                      : isWhite
+                        ? "text-slate-600 hover:text-slate-900 border border-transparent"
+                        : "text-slate-400 hover:text-slate-200 border border-transparent"
                   }`}
                 >
                   <Sun size={15} className="shrink-0" />
@@ -1875,8 +2032,12 @@ export const DriverTripConsole: React.FC<Props> = ({
                   onClick={() => setTripType("afternoon_drop")}
                   className={`min-h-[42px] py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed ${
                     tripType === "afternoon_drop"
-                      ? "bg-sky-500/15 border border-sky-400/35 text-sky-300"
-                      : "text-slate-400 hover:text-slate-200 border border-transparent"
+                      ? isWhite
+                        ? "bg-sky-50 border border-sky-300 text-sky-800 shadow-2xs"
+                        : "bg-sky-500/15 border border-sky-400/35 text-sky-300"
+                      : isWhite
+                        ? "text-slate-600 hover:text-slate-900 border border-transparent"
+                        : "text-slate-400 hover:text-slate-200 border border-transparent"
                   }`}
                 >
                   <Sunset size={15} className="shrink-0" />
@@ -1886,14 +2047,20 @@ export const DriverTripConsole: React.FC<Props> = ({
             </section>
 
             {/* Principal Helpline */}
-            <div className="bg-[#0E1420] border border-white/[0.08] rounded-2xl p-4 flex items-center justify-between gap-3">
+            <div className={`border rounded-2xl p-4 flex items-center justify-between gap-3 ${cardCls}`}>
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-400/20 text-amber-400 flex items-center justify-center shrink-0">
+                <div
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                    isWhite
+                      ? "bg-amber-50 border-amber-200 text-amber-600"
+                      : "bg-amber-500/10 border-amber-400/20 text-amber-400"
+                  }`}
+                >
                   <Phone size={17} />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-white">Principal Helpline</p>
-                  <p className="text-[11px] text-slate-400 truncate font-mono tabular-nums">
+                  <p className={`text-xs font-semibold ${headingCls}`}>Principal Helpline</p>
+                  <p className={`text-[11px] truncate font-mono tabular-nums ${mutedTextCls}`}>
                     {principalHelpline
                       ? principalHelpline
                       : "School Profile से नंबर जोड़ें"}
@@ -1903,7 +2070,11 @@ export const DriverTripConsole: React.FC<Props> = ({
               {principalHelpline && (
                 <a
                   href={`tel:${principalHelpline}`}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/10 text-white text-xs font-semibold flex items-center justify-center transition-colors shrink-0 whitespace-nowrap"
+                  className={`min-h-[40px] px-4 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center transition-colors shrink-0 whitespace-nowrap ${
+                    isWhite
+                      ? "bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-900"
+                      : "bg-white/[0.08] hover:bg-white/[0.14] border-white/10 text-white"
+                  }`}
                 >
                   कॉल करें
                 </a>
@@ -1914,11 +2085,11 @@ export const DriverTripConsole: React.FC<Props> = ({
           {/* RIGHT COLUMN: Live Map Viewport, Student Stop Proximity, Auto Route Checkpoints */}
           <div className="lg:col-span-7 space-y-4">
             {/* Live Interactive Map Card */}
-            <section className="bg-[#0E1420] border border-white/[0.08] rounded-3xl overflow-hidden">
-              <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between gap-2 flex-wrap">
+            <section className={`border rounded-3xl overflow-hidden ${cardCls}`}>
+              <div className={`px-4 py-3 border-b ${hairlineCls} flex items-center justify-between gap-2 flex-wrap`}>
                 <div className="min-w-0">
-                  <h2 className="text-xs font-semibold text-white flex items-center gap-1.5">
-                    <MapIcon size={14} className="text-amber-400 shrink-0" />
+                  <h2 className={`text-xs font-semibold flex items-center gap-1.5 ${headingCls}`}>
+                    <MapIcon size={14} className={isWhite ? "text-amber-600 shrink-0" : "text-amber-400 shrink-0"} />
                     <span>Live Route Map</span>
                   </h2>
                   {coords ? (
@@ -1929,7 +2100,9 @@ export const DriverTripConsole: React.FC<Props> = ({
                           `https://www.google.com/maps?q=${coords.lat},${coords.lng}`
                         )
                       }
-                      className="text-left text-[11px] font-mono tabular-nums text-sky-300 hover:text-sky-200 mt-0.5 flex items-center gap-1 truncate cursor-pointer"
+                      className={`text-left text-[11px] font-mono tabular-nums mt-0.5 flex items-center gap-1 truncate cursor-pointer ${
+                        isWhite ? "text-sky-700 hover:text-sky-800" : "text-sky-300 hover:text-sky-200"
+                      }`}
                       title="Tap karein Google Maps par yahi location kholne ke liye"
                     >
                       <span className="truncate">
@@ -1937,10 +2110,10 @@ export const DriverTripConsole: React.FC<Props> = ({
                         {gpsState === "network_fallback" ? "Network GPS" : "Satellite GPS"} · ±
                         {gpsAccuracy ?? 15}m
                       </span>
-                      <ExternalLink size={11} className="shrink-0 text-sky-400" />
+                      <ExternalLink size={11} className={isWhite ? "shrink-0 text-sky-600" : "shrink-0 text-sky-400"} />
                     </button>
                   ) : (
-                    <p className="text-[11px] font-mono tabular-nums text-slate-400 mt-0.5 truncate">
+                    <p className={`text-[11px] font-mono tabular-nums mt-0.5 truncate ${mutedTextCls}`}>
                       {gpsState === "denied"
                         ? "Location permission required"
                         : "Acquiring live GPS fix..."}
@@ -1975,7 +2148,11 @@ export const DriverTripConsole: React.FC<Props> = ({
                       });
                       if (isTripActive) startBrowserGpsWatch({ skipQuickFix: true });
                     }}
-                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-xs font-semibold text-emerald-300 flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                    className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                      isWhite
+                        ? "bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-700"
+                        : "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/30 text-emerald-300"
+                    }`}
                     title="Fetch live GPS coordinates"
                   >
                     <RefreshCw size={12} className={gpsState === "searching" ? "animate-spin" : ""} />
@@ -1984,23 +2161,33 @@ export const DriverTripConsole: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setShowLiveMap((prev) => !prev)}
-                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-xs font-semibold text-slate-200 cursor-pointer transition-colors whitespace-nowrap"
+                    className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                      isWhite
+                        ? "bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700"
+                        : "bg-white/[0.06] hover:bg-white/[0.12] border-white/[0.08] text-slate-200"
+                    }`}
                   >
                     {showLiveMap ? "Hide Map" : "Show Map"}
                   </button>
                 </div>
               </div>
 
-              {/* Single Consolidated Actionable GPS Notice (shown only when location isn't locked yet) */}
+              {/* Single Consolidated Actionable GPS Notice */}
               {!coords && (gpsState === "denied" || gpsError) && (
-                <div className="m-3 p-3.5 rounded-2xl bg-rose-950/40 border border-rose-500/35 text-xs text-rose-200 space-y-2.5">
+                <div
+                  className={`m-3 p-3.5 rounded-2xl border text-xs space-y-2.5 ${
+                    isWhite
+                      ? "bg-rose-50 border-rose-200 text-rose-900"
+                      : "bg-rose-950/40 border-rose-500/35 text-rose-200"
+                  }`}
+                >
                   <div className="flex items-start gap-2.5">
-                    <AlertTriangle size={16} className="text-rose-400 shrink-0 mt-0.5" />
+                    <AlertTriangle size={16} className={isWhite ? "text-rose-600 shrink-0 mt-0.5" : "text-rose-400 shrink-0 mt-0.5"} />
                     <div className="space-y-0.5">
-                      <p className="font-semibold text-rose-100">
+                      <p className={`font-semibold ${isWhite ? "text-rose-900" : "text-rose-100"}`}>
                         लाइव GPS लोकेशन अभी प्राप्त नहीं हुई
                       </p>
-                      <p className="text-[11px] text-rose-200/85 leading-relaxed">
+                      <p className={`text-[11px] leading-relaxed ${isWhite ? "text-rose-800" : "text-rose-200/85"}`}>
                         {gpsError ||
                           "Browser ne location permission block ki hai. GPS Allow karein ya Fullscreen tab me kholein."}
                       </p>
@@ -2078,39 +2265,41 @@ export const DriverTripConsole: React.FC<Props> = ({
               )}
             </section>
 
-            {/* Saved Google Maps Live Link (1-Time Save — Auto Active on Start Drive, Auto Hidden on End Trip) */}
-            <div className="bg-[#0E1420] border border-white/[0.08] rounded-2xl px-4 py-3 space-y-2.5">
+            {/* Saved Google Maps Live Link */}
+            <div className={`border rounded-2xl px-4 py-3 space-y-2.5 ${cardCls}`}>
               <button
                 type="button"
                 onClick={() => setShowBackupLinkBox((prev) => !prev)}
-                className="w-full flex items-center justify-between gap-2 text-xs text-slate-300 hover:text-white cursor-pointer"
+                className={`w-full flex items-center justify-between gap-2 text-xs cursor-pointer ${
+                  isWhite ? "text-slate-700 hover:text-slate-950" : "text-slate-300 hover:text-white"
+                }`}
               >
                 <span className="flex items-center gap-2 font-medium min-w-0 truncate">
-                  <Link2 size={14} className="text-sky-400 shrink-0" />
+                  <Link2 size={14} className={isWhite ? "text-sky-600 shrink-0" : "text-sky-400 shrink-0"} />
                   <span className="truncate">
                     Google Maps Live Link (1-Time Save / Backup)
                   </span>
                 </span>
                 <span className="flex items-center gap-2 text-[11px] font-medium shrink-0">
                   {savedLiveShareUrl ? (
-                    <span className={isTripActive ? "text-emerald-400" : "text-amber-300"}>
+                    <span className={isTripActive ? (isWhite ? "text-emerald-700" : "text-emerald-400") : (isWhite ? "text-amber-700" : "text-amber-300")}>
                       {isTripActive ? "Live Link Active ✓" : "Link Saved (Idle)"}
                     </span>
                   ) : (
-                    <span className="text-emerald-400">Auto GPS Active</span>
+                    <span className={isWhite ? "text-emerald-700" : "text-emerald-400"}>Auto GPS Active</span>
                   )}
                   {showBackupLinkBox || gpsState === "denied" ? (
-                    <ChevronUp size={15} className="text-slate-400" />
+                    <ChevronUp size={15} className={mutedTextCls} />
                   ) : (
-                    <ChevronDown size={15} className="text-slate-400" />
+                    <ChevronDown size={15} className={mutedTextCls} />
                   )}
                 </span>
               </button>
 
               {(showBackupLinkBox || gpsState === "denied") && (
-                <div className="space-y-2.5 pt-2 border-t border-white/[0.06]">
-                  <p className="text-[11px] text-slate-400 leading-relaxed">
-                    Google Maps ka <strong>Share Location</strong> link (<code className="text-amber-300">maps.app.goo.gl/...</code> ya <code className="text-amber-300">location-sharing-fdl</code>) ya <code className="text-amber-300">lat, lng</code> yahan paste karein. Live Share link 1 baar save karne par jab bhi <strong>Start Drive</strong> dabayenge wo automatic active ho jayega aur <strong>End Trip</strong> par hide hoga.
+                <div className={`space-y-2.5 pt-2 border-t ${hairlineCls}`}>
+                  <p className={`text-[11px] leading-relaxed ${mutedTextCls}`}>
+                    Google Maps ka <strong>Share Location</strong> link (<code className={isWhite ? "text-amber-700" : "text-amber-300"}>maps.app.goo.gl/...</code> ya <code className={isWhite ? "text-amber-700" : "text-amber-300"}>location-sharing-fdl</code>) ya <code className={isWhite ? "text-amber-700" : "text-amber-300"}>lat, lng</code> yahan paste karein. Live Share link 1 baar save karne par jab bhi <strong>Start Drive</strong> dabayenge wo automatic active ho jayega aur <strong>End Trip</strong> par hide hoga.
                   </p>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input
@@ -2121,7 +2310,11 @@ export const DriverTripConsole: React.FC<Props> = ({
                         setLiveShareInput(e.target.value);
                       }}
                       placeholder="https://maps.app.goo.gl/... ya Google Maps live share link"
-                      className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl bg-[#070B12] border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400/60"
+                      className={`flex-1 min-h-[42px] px-3.5 py-2 rounded-xl border text-xs focus:outline-none focus:border-sky-500 ${
+                        isWhite
+                          ? "bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400"
+                          : "bg-[#070B12] border-white/15 text-white placeholder:text-slate-500"
+                      }`}
                     />
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
@@ -2194,7 +2387,7 @@ export const DriverTripConsole: React.FC<Props> = ({
                             setSavingLiveShare(false);
                           }
                         }}
-                        className="min-h-[42px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white font-semibold text-xs cursor-pointer transition-colors"
+                        className="min-h-[42px] px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white font-semibold text-xs cursor-pointer transition-colors whitespace-nowrap"
                       >
                         {resolvingLocationLink ? "Saving..." : "Save & Use Link"}
                       </button>
@@ -2203,7 +2396,7 @@ export const DriverTripConsole: React.FC<Props> = ({
                           <button
                             type="button"
                             onClick={() => safeOpenExternalUrl(savedLiveShareUrl)}
-                            className="min-h-[42px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                            className="min-h-[42px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
                             title="Google Maps App mein Live Link khol kar check karein"
                           >
                             <ExternalLink size={13} />
@@ -2219,7 +2412,11 @@ export const DriverTripConsole: React.FC<Props> = ({
                               broadcastLocation({ liveShareUrl: "", liveShareActive: false });
                               toast.info("Saved Google Maps Link hata diya gaya.");
                             }}
-                            className="min-h-[42px] px-3 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 border border-rose-500/40 text-rose-300 font-semibold text-xs cursor-pointer transition-colors"
+                            className={`min-h-[42px] px-3 py-2 rounded-xl border font-semibold text-xs cursor-pointer transition-colors whitespace-nowrap ${
+                              isWhite
+                                ? "bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700"
+                                : "bg-rose-600/20 hover:bg-rose-600/35 border-rose-500/40 text-rose-300"
+                            }`}
                           >
                             Remove
                           </button>
@@ -2232,13 +2429,13 @@ export const DriverTripConsole: React.FC<Props> = ({
             </div>
 
             {/* Automatic Route Checkpoints Timeline */}
-            <section className="bg-[#0E1420] border border-white/[0.08] rounded-3xl p-4 sm:p-5">
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/[0.07]">
-                <h2 className="text-xs font-semibold text-white flex items-center gap-2">
-                  <MapPin size={14} className="text-amber-400" />
+            <section className={`border rounded-3xl p-4 sm:p-5 ${cardCls}`}>
+              <div className={`flex items-center justify-between gap-2 pb-3 border-b ${hairlineCls}`}>
+                <h2 className={`text-xs font-semibold flex items-center gap-2 ${headingCls}`}>
+                  <MapPin size={14} className={isWhite ? "text-amber-600" : "text-amber-400"} />
                   <span>Route Checkpoints</span>
                 </h2>
-                <span className="text-[11px] text-emerald-400 font-medium">
+                <span className={`text-[11px] font-medium ${isWhite ? "text-emerald-700" : "text-emerald-400"}`}>
                   Auto-GPS (160m)
                 </span>
               </div>
@@ -2261,7 +2458,9 @@ export const DriverTripConsole: React.FC<Props> = ({
                       }
                       className={`relative flex items-center justify-between gap-3 py-3 px-2 rounded-xl transition-colors ${
                         isTripActive
-                          ? "cursor-pointer hover:bg-white/[0.04]"
+                          ? isWhite
+                            ? "cursor-pointer hover:bg-slate-50"
+                            : "cursor-pointer hover:bg-white/[0.04]"
                           : "cursor-default"
                       }`}
                     >
@@ -2270,7 +2469,11 @@ export const DriverTripConsole: React.FC<Props> = ({
                         <span
                           aria-hidden="true"
                           className={`absolute left-[19px] top-9 bottom-[-12px] w-px ${
-                            isDone ? "bg-emerald-500/50" : "bg-white/10"
+                            isDone
+                              ? "bg-emerald-500/50"
+                              : isWhite
+                                ? "bg-slate-200"
+                                : "bg-white/10"
                           }`}
                         />
                       )}
@@ -2279,10 +2482,14 @@ export const DriverTripConsole: React.FC<Props> = ({
                         <span
                           className={`relative z-10 w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold font-mono shrink-0 border ${
                             isDone
-                              ? "bg-emerald-500 border-emerald-400 text-slate-950"
+                              ? "bg-emerald-500 border-emerald-400 text-white"
                               : isNext
-                                ? "bg-amber-500/20 border-amber-400 text-amber-300"
-                                : "bg-[#070B12] border-white/15 text-slate-400"
+                                ? isWhite
+                                  ? "bg-amber-50 border-amber-400 text-amber-700"
+                                  : "bg-amber-500/20 border-amber-400 text-amber-300"
+                                : isWhite
+                                  ? "bg-slate-100 border-slate-300 text-slate-600"
+                                  : "bg-[#070B12] border-white/15 text-slate-400"
                           }`}
                         >
                           {isDone ? <CheckCircle2 size={14} /> : idx + 1}
@@ -2291,15 +2498,17 @@ export const DriverTripConsole: React.FC<Props> = ({
                         <div className="min-w-0">
                           <p
                             className={`text-sm font-semibold truncate ${
-                              isDone ? "text-emerald-300" : "text-white"
+                              isDone
+                                ? isWhite ? "text-emerald-700" : "text-emerald-300"
+                                : headingCls
                             }`}
                           >
                             {cp.stopName}
                           </p>
-                          <p className="text-[11px] text-slate-400 truncate flex items-center gap-1.5 mt-0.5">
+                          <p className={`text-[11px] truncate flex items-center gap-1.5 mt-0.5 ${mutedTextCls}`}>
                             {cp.studentNames.length > 0 ? (
                               <>
-                                <Users size={11} className="text-slate-500 shrink-0" />
+                                <Users size={11} className={isWhite ? "text-slate-400 shrink-0" : "text-slate-500 shrink-0"} />
                                 <span className="truncate">
                                   {cp.studentNames.slice(0, 2).join(", ")}
                                   {cp.studentNames.length > 2 ? ` +${cp.studentNames.length - 2}` : ""}
@@ -2308,7 +2517,7 @@ export const DriverTripConsole: React.FC<Props> = ({
                             ) : hasGeo ? (
                               <span>Stop GPS linked</span>
                             ) : (
-                              <span className="text-amber-400/85">Location pending</span>
+                              <span className={isWhite ? "text-amber-700" : "text-amber-400/85"}>Location pending</span>
                             )}
                           </p>
                         </div>
@@ -2316,16 +2525,16 @@ export const DriverTripConsole: React.FC<Props> = ({
 
                       <div className="text-right shrink-0 flex items-center gap-2.5">
                         {!isDone && cp.distanceMeters !== null && (
-                          <span className="text-xs font-mono tabular-nums font-semibold text-amber-300">
+                          <span className={`text-xs font-mono tabular-nums font-semibold ${isWhite ? "text-amber-700" : "text-amber-300"}`}>
                             {formatDistanceShort(cp.distanceMeters)}
                           </span>
                         )}
                         {isDone ? (
-                          <span className="text-[11px] font-semibold text-emerald-400">
+                          <span className={`text-[11px] font-semibold ${isWhite ? "text-emerald-700" : "text-emerald-400"}`}>
                             Passed
                           </span>
                         ) : (
-                          <span className="text-[11px] font-mono text-slate-500">
+                          <span className={`text-[11px] font-mono ${isWhite ? "text-slate-500" : "text-slate-500"}`}>
                             {hasGeo ? "Auto" : "Manual"}
                           </span>
                         )}
@@ -2336,42 +2545,42 @@ export const DriverTripConsole: React.FC<Props> = ({
               </div>
             </section>
 
-            {/* Nearest Student Homes Ahead (Clean Hairline List) */}
+            {/* Nearest Student Homes Ahead */}
             {studentHomePins.length > 0 && (
-              <section className="bg-[#0E1420] border border-white/[0.08] rounded-3xl p-4 sm:p-5">
-                <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/[0.07]">
-                  <h2 className="text-xs font-semibold text-white flex items-center gap-2">
-                    <Home size={14} className="text-emerald-400" />
+              <section className={`border rounded-3xl p-4 sm:p-5 ${cardCls}`}>
+                <div className={`flex items-center justify-between gap-2 pb-3 border-b ${hairlineCls}`}>
+                  <h2 className={`text-xs font-semibold flex items-center gap-2 ${headingCls}`}>
+                    <Home size={14} className={isWhite ? "text-emerald-600" : "text-emerald-400"} />
                     <span>Upcoming Student Stops</span>
                   </h2>
-                  <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                  <span className={`text-[11px] font-mono tabular-nums ${mutedTextCls}`}>
                     {studentHomePins.length} Locations
                   </span>
                 </div>
 
                 {nearestHomes.length === 0 ? (
-                  <p className="text-xs text-slate-400 pt-3">
+                  <p className={`text-xs pt-3 ${mutedTextCls}`}>
                     यात्रा शुरू होते ही बच्चों के स्टॉप की लाइव दूरी यहाँ दिखेगी।
                   </p>
                 ) : (
-                  <div className="divide-y divide-white/[0.06] mt-1">
+                  <div className={`divide-y ${divideCls} mt-1`}>
                     {nearestHomes.map((h) => (
                       <div
                         key={h.studentId}
                         className="py-3 flex items-center justify-between gap-3 text-xs"
                       >
                         <div className="min-w-0">
-                          <p className="font-semibold text-white truncate">
+                          <p className={`font-semibold truncate ${headingCls}`}>
                             {h.studentName}
                             {h.busStop && (
-                              <span className="text-slate-400 font-normal"> · {h.busStop}</span>
+                              <span className={`font-normal ${mutedTextCls}`}> · {h.busStop}</span>
                             )}
                           </p>
-                          <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                          <p className={`text-[11px] mt-0.5 truncate ${mutedTextCls}`}>
                             {h.status.label}
                           </p>
                         </div>
-                        <span className="font-mono tabular-nums font-bold text-sm text-amber-300 shrink-0">
+                        <span className={`font-mono tabular-nums font-bold text-sm shrink-0 ${isWhite ? "text-amber-700" : "text-amber-300"}`}>
                           {formatDistanceShort(h.distanceMeters)}
                         </span>
                       </div>

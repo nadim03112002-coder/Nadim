@@ -57,12 +57,16 @@ import {
   Globe,
   PhoneMissed,
   Trash2,
+  LogOut,
 } from "lucide-react";
 import { toast } from "sonner";
 import QRCode from "react-qr-code";
 import { lazyWithRetry, LazyPanelBoundary, scheduleIdlePreload } from "../../utils/lazyWithRetry";
 import {
+  applyErpThemeToDocument,
   applySchoolBrandThemeToDocument,
+  clearErpThemeFromDocument,
+  getInitialErpTheme,
   loadCachedSchoolTheme,
   persistSchoolThemeCache,
 } from "../../utils/schoolThemeEngine";
@@ -108,6 +112,7 @@ import {
 } from "../../utils/schoolSyllabusLogEngine";
 import {
   getSchool,
+  subscribeToSchool,
   getLocalStudents,
   setLocalStudents,
   getLocalClasses,
@@ -134,7 +139,9 @@ import {
   subscribeToTeachers,
   getClasses,
   getStudents,
+  getLocalSessions,
   getSessions,
+  subscribeToSessions,
   getLocalSchoolCurriculumNotes,
   subscribeToSchoolCurriculumNotes,
   isDemoRecord,
@@ -451,69 +458,14 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   const [showBusLiveMapModal, setShowBusLiveMapModal] = useState<boolean>(false);
   const lastProximityBannerRef = useRef<number>(0);
 
-  // Student 3-Theme Switcher (White / Black / Midnight Current)
-  const [studentTheme, setStudentTheme] = useState<StudentAppTheme>(() => {
-    try {
-      const saved = localStorage.getItem("nst_student_theme") as StudentAppTheme;
-      if (saved === "white" || saved === "black" || saved === "current") return saved;
-    } catch {}
-    return "current";
-  });
+  // Student 3-Theme Switcher (White / Black / Midnight Current) — White is default
+  const [studentTheme, setStudentTheme] = useState<StudentAppTheme>(() => getInitialErpTheme());
   const [showThemeModal, setShowThemeModal] = useState<boolean>(false);
   const [maskSensitiveData, setMaskSensitiveData] = useState<boolean>(false);
 
-  const applyStudentTheme = (nextTheme: StudentAppTheme) => {
+  const applyStudentTheme = (nextTheme: StudentAppTheme, userInitiated = true) => {
     setStudentTheme(nextTheme);
-    try {
-      localStorage.setItem("nst_student_theme", nextTheme);
-      localStorage.setItem("nst_app_theme", nextTheme);
-      localStorage.setItem("nst_dark_mode", nextTheme === "white" ? "false" : "true");
-      if (typeof document !== "undefined") {
-        const root = document.documentElement;
-        root.classList.remove(
-          "student-theme-white",
-          "student-theme-black",
-          "student-theme-current",
-          "admin-theme-white",
-          "admin-theme-black",
-          "admin-theme-current",
-          "teacher-theme-white",
-          "teacher-theme-black",
-          "teacher-theme-current",
-          "app-theme-white",
-          "app-theme-black",
-          "app-theme-current",
-          "dark-mode-black",
-          "dark-mode-blue"
-        );
-        root.classList.add(`student-theme-${nextTheme}`, `app-theme-${nextTheme}`);
-        root.dataset.nstErpTheme = nextTheme;
-        if (nextTheme === "white") {
-          root.classList.remove("dark", "dark-mode");
-          document.body.classList.remove("dark-mode");
-          document.body.style.backgroundColor = "#eef2f7";
-        } else if (nextTheme === "black") {
-          root.classList.add("dark", "dark-mode", "dark-mode-black");
-          document.body.classList.add("dark-mode");
-          document.body.style.backgroundColor = "#000000";
-        } else {
-          root.classList.add("dark", "dark-mode", "dark-mode-blue");
-          document.body.classList.add("dark-mode");
-          document.body.style.backgroundColor = "#08142c";
-        }
-        let metaTheme = document.querySelector('meta[name="theme-color"]');
-        if (!metaTheme) {
-          metaTheme = document.createElement("meta");
-          metaTheme.setAttribute("name", "theme-color");
-          document.head.appendChild(metaTheme);
-        }
-        metaTheme.setAttribute(
-          "content",
-          nextTheme === "white" ? "#eef2f7" : nextTheme === "black" ? "#000000" : "#08142c"
-        );
-      }
-      window.dispatchEvent(new Event("nst-dark-theme-change"));
-    } catch {}
+    applyErpThemeToDocument(nextTheme, "student", { userInitiated });
     applySchoolBrandThemeToDocument(school?.brandTheme || loadCachedSchoolTheme(schoolId), nextTheme);
   };
 
@@ -602,37 +554,22 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   }, [schoolId, studentId]);
 
   useEffect(() => {
-    applyStudentTheme(studentTheme);
+    applyStudentTheme(studentTheme, false);
     return () => {
-      if (typeof document !== "undefined") {
-        const root = document.documentElement;
-        root.classList.remove(
-          "student-theme-white",
-          "student-theme-black",
-          "student-theme-current",
-          "admin-theme-white",
-          "admin-theme-black",
-          "admin-theme-current",
-          "teacher-theme-white",
-          "teacher-theme-black",
-          "teacher-theme-current",
-          "app-theme-white",
-          "app-theme-black",
-          "app-theme-current",
-          "dark-mode-black",
-          "dark-mode-blue"
-        );
-        delete root.dataset.nstErpTheme;
-      }
+      clearErpThemeFromDocument();
     };
   }, []);
 
   const [school, setSchool] = useState<School | null>(null);
-  const [schoolSessions, setSchoolSessions] = useState<any[]>([]);
+  const [schoolSessions, setSchoolSessions] = useState<any[]>(() =>
+    schoolId ? getLocalSessions(schoolId).filter((s: any) => s && !s.isDemo) : []
+  );
   const [allSchoolStudents, setAllSchoolStudents] = useState<SchoolStudent[]>(() =>
     schoolId ? getLocalStudents(schoolId) : []
   );
   const [selectedSessionStudentId, setSelectedSessionStudentId] = useState<string | null>(null);
+  const [confirmRemoveStudentKey, setConfirmRemoveStudentKey] = useState<string | null>(null);
+  const [confirmLogoutOpen, setConfirmLogoutOpen] = useState<boolean>(false);
   const [selectedFeeForReceipt, setSelectedFeeForReceipt] = useState<any | null>(null);
   const [feeModalFormat, setFeeModalFormat] = useState<"a6" | "pos">("pos");
   const [feeViewMode, setFeeViewMode] = useState<"cards" | "table">("cards");
@@ -803,10 +740,14 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   // Load demo dataset for fallback / syllabus / calendar
   const dataset = useMemo(() => getDemoSchoolDataset(), []);
 
-  // Load all school sessions and local student lineage records (never download full school student roster for a student)
+  // Load and live-subscribe to all school sessions and local student lineage records
   useEffect(() => {
     if (!schoolId) return;
     let cancelled = false;
+    const localSess = getLocalSessions(schoolId).filter((s: any) => s && !s.isDemo);
+    if (localSess.length > 0) {
+      setSchoolSessions(localSess);
+    }
     getSessions(schoolId)
       .then((sess) => {
         if (!cancelled && Array.isArray(sess)) {
@@ -814,14 +755,33 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         }
       })
       .catch(() => {});
+    const unsubSessions = subscribeToSessions(schoolId, (sess) => {
+      if (!cancelled && Array.isArray(sess)) {
+        const clean = sess.filter((s) => s && !s.isDemo);
+        if (clean.length > 0) setSchoolSessions(clean);
+      }
+    });
     const localRoster = getLocalStudents(schoolId);
     if (Array.isArray(localRoster) && localRoster.length > 0) {
       setAllSchoolStudents(localRoster);
     }
     return () => {
       cancelled = true;
+      if (typeof unsubSessions === "function") unsubSessions();
     };
   }, [schoolId]);
+
+  // Resolve Admin's currently active session (100% synced with SchoolAdminPanel)
+  const adminActiveSessionObj = useMemo(() => {
+    if (!schoolSessions.length) return null;
+    if (school?.activeSessionId) {
+      const byId = schoolSessions.find((s: any) => s?.id === school.activeSessionId);
+      if (byId) return byId;
+    }
+    const byActiveFlag = schoolSessions.find((s: any) => Boolean(s?.active || s?.isActive));
+    if (byActiveFlag) return byActiveFlag;
+    return schoolSessions[0] || null;
+  }, [schoolSessions, school?.activeSessionId]);
 
   useEffect(() => {
     setSelectedSessionStudentId(null);
@@ -872,9 +832,16 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     const lineage = pool.filter((s) => matchedIds.has(s.id));
     if (lineage.length <= 1) return lineage;
 
+    const adminSid = adminActiveSessionObj?.id || "";
     const prevIdSet = new Set(lineage.map((s) => s.previousStudentId).filter(Boolean));
     return [...lineage].sort((a, b) => {
-      // Latest active node (not pointed to as a previousStudentId by another node) always first
+      // 1. Prioritize record belonging to the Admin's currently active session
+      if (adminSid) {
+        const aInAdmin = a.sessionId === adminSid ? 0 : 1;
+        const bInAdmin = b.sessionId === adminSid ? 0 : 1;
+        if (aInAdmin !== bInAdmin) return aInAdmin - bInAdmin;
+      }
+      // 2. Latest active node (not pointed to as a previousStudentId by another node) next
       const aIsOld = prevIdSet.has(a.id) ? 1 : 0;
       const bIsOld = prevIdSet.has(b.id) ? 1 : 0;
       if (aIsOld !== bIsOld) return aIsOld - bIsOld;
@@ -882,7 +849,31 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       const bDate = b.reAdmissionDate || b.createdAt || b.joinDate || "";
       return bDate.localeCompare(aDate);
     });
-  }, [schoolId, studentId, linkedStudent, allSchoolStudents]);
+  }, [schoolId, studentId, linkedStudent, allSchoolStudents, adminActiveSessionObj?.id]);
+
+  // If the student was promoted/moved to the Admin's active session on another device, sync that promoted record from cloud
+  useEffect(() => {
+    if (!schoolId || !adminActiveSessionObj?.id) return;
+    const hasAdminSessionRecord = studentLineageRecords.some(
+      (s) => s.sessionId === adminActiveSessionObj.id
+    );
+    if (hasAdminSessionRecord) return;
+    let cancelled = false;
+    getStudents(schoolId, undefined, undefined, adminActiveSessionObj.id)
+      .then((sessStudents) => {
+        if (cancelled || !Array.isArray(sessStudents) || sessStudents.length === 0) return;
+        setAllSchoolStudents((prev) => {
+          const map = new Map<string, SchoolStudent>();
+          prev.forEach((st) => st?.id && map.set(st.id, st));
+          sessStudents.forEach((st) => st?.id && map.set(st.id, st));
+          return Array.from(map.values());
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [schoolId, adminActiveSessionObj?.id, studentLineageRecords.length]);
 
   // Find this student record from lineage, local school database, session cache, or dataset
   const currentStudent: SchoolStudent = useMemo(() => {
@@ -1355,20 +1346,29 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   };
 
 
-  // Load school info
+  // Load & live-subscribe school info so Admin activeSessionId & branding sync immediately
   useEffect(() => {
+    if (!schoolId) return;
+    let cancelled = false;
     getSchool(schoolId)
       .then((s) => {
-        if (s) setSchool(s);
+        if (!cancelled && s) setSchool(s);
       })
       .catch(() => {});
+    const unsubSchool = subscribeToSchool(schoolId, (s) => {
+      if (!cancelled && s) setSchool(s);
+    });
+    return () => {
+      cancelled = true;
+      if (typeof unsubSchool === "function") unsubSchool();
+    };
   }, [schoolId]);
 
   useEffect(() => {
     const activeBrand = school?.brandTheme || loadCachedSchoolTheme(schoolId);
     if (school?.brandTheme) persistSchoolThemeCache(schoolId, school.brandTheme);
     if (activeBrand?.lockBaseModeForAll && activeBrand.defaultBaseMode && activeBrand.defaultBaseMode !== studentTheme) {
-      applyStudentTheme(activeBrand.defaultBaseMode);
+      applyStudentTheme(activeBrand.defaultBaseMode, false);
       return;
     }
     applySchoolBrandThemeToDocument(activeBrand, studentTheme);
@@ -2286,30 +2286,205 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   // Student fees list: complete academic session passbook merged with real live payments (100% synced with School Admin)
   const activeStudentSessionObj = useMemo(() => {
     const targetSid = activeStudent?.sessionId || currentStudent?.sessionId || sessionId;
-    return schoolSessions.find((s) => s.id === targetSid) || null;
-  }, [schoolSessions, activeStudent?.sessionId, currentStudent?.sessionId, sessionId]);
+    if (selectedSessionStudentId && targetSid) {
+      return schoolSessions.find((s) => s.id === targetSid) || adminActiveSessionObj || null;
+    }
+    return (
+      (targetSid ? schoolSessions.find((s) => s.id === targetSid) : null) ||
+      adminActiveSessionObj ||
+      null
+    );
+  }, [schoolSessions, activeStudent?.sessionId, currentStudent?.sessionId, sessionId, adminActiveSessionObj, selectedSessionStudentId]);
+
+  const activeSessionDisplayName = useMemo(() => {
+    const isRawDocId = (val: string) =>
+      /^[a-zA-Z0-9_-]{14,}$/.test(val) && !/\d{4}\s*[-–/]\s*\d{2,4}/.test(val);
+    const candidates = [
+      activeStudentSessionObj?.name,
+      adminActiveSessionObj?.name,
+      (school as any)?.session,
+      activeStudent?.sessionId,
+      sessionId,
+    ];
+    for (const c of candidates) {
+      const s = String(c || "").trim();
+      if (s && !isRawDocId(s)) return s;
+    }
+    return getDynamicAcademicSessionLabel();
+  }, [activeStudentSessionObj, adminActiveSessionObj, school, activeStudent?.sessionId, sessionId]);
+
+  // Unified row accounting helper so KPI Summary, Card View, Table View & Annual PDF always match 100%
+  const resolveFeeRowAccounting = (f: any) => {
+    const isPreAdm = Boolean(f.isPreAdmission || f.status === "pre_admission");
+    const isUpcoming = !isPreAdm && Boolean(f.isUpcoming || f.status === "upcoming");
+    const isBackDueRow = f.month === "0000-BACK-DUE" || f.receiptNo === "BACK-DUE";
+    const isReAdm =
+      !isBackDueRow &&
+      (String(f.receiptNo || "").startsWith("READM-") || f.admissionType === "READMISSION");
+    const isAdm =
+      !isBackDueRow &&
+      (f.feeType === "admission" ||
+        f.receiptCategory === "admission" ||
+        String(f.receiptNo || "").startsWith("ADM-") ||
+        isReAdm);
+    const isCancelled = Boolean(f.cancelled || f.status === "CANCELLED");
+    const isPaid =
+      !isPreAdm && !isCancelled && (typeof f.paid === "boolean" ? f.paid : f.status === "paid");
+
+    const monthCode = f.month || "";
+    let monthDisplay = monthCode;
+    if (isBackDueRow) {
+      const prevName = (activeStudent as any)?.previousSessionName || "";
+      monthDisplay = prevName
+        ? `पिछला सत्र बकाया (${prevName})`
+        : "पिछला सत्र बकाया (Previous Session Due)";
+    } else if (isReAdm) {
+      const prevName = (activeStudent as any)?.previousSessionName || "";
+      monthDisplay = prevName
+        ? `पुनः प्रवेश व पिछला सत्र बकाया (${prevName})`
+        : "पुनः प्रवेश व पिछला सत्र बकाया (Re-Admission & Back Due)";
+    } else if (isAdm) {
+      monthDisplay = "प्रवेश शुल्क व किट (Admission & Kit)";
+    } else if (/^\d{4}-\d{2}$/.test(monthCode)) {
+      const d = new Date(`${monthCode}-01T00:00:00`);
+      if (!isNaN(d.getTime())) {
+        monthDisplay = d.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+      }
+    }
+
+    if (isPreAdm) {
+      return {
+        isPreAdm,
+        isUpcoming,
+        isBackDueRow,
+        isReAdm,
+        isAdm,
+        isCancelled,
+        isPaid,
+        monthCode,
+        monthDisplay,
+        billed: 0,
+        paid: 0,
+        remaining: 0,
+      };
+    }
+
+    if (isReAdm) {
+      const paid = isCancelled ? 0 : Math.max(0, Number(f.paidAmount || 0));
+      const studentLivePrevDue = (activeStudent as any)?.previousSessionDue;
+      const remaining =
+        studentLivePrevDue !== undefined && studentLivePrevDue !== null
+          ? Math.max(0, Number(studentLivePrevDue))
+          : Math.max(0, Number(f.balanceDue ?? 0));
+      const billed = paid + remaining;
+      return {
+        isPreAdm,
+        isUpcoming: false,
+        isBackDueRow,
+        isReAdm,
+        isAdm,
+        isCancelled,
+        isPaid: remaining === 0 && paid > 0,
+        monthCode,
+        monthDisplay,
+        billed,
+        paid,
+        remaining,
+      };
+    }
+
+    if (isAdm) {
+      const itemsArr = Array.isArray(f.items) ? f.items : [];
+      const itemsGross = itemsArr.reduce((s: number, it: any) => s + Math.max(0, Number(it?.due || 0)), 0);
+      const itemsDisc = itemsArr.reduce((s: number, it: any) => s + Math.max(0, Number(it?.con || 0)), 0);
+      const billed = Math.max(
+        Number(f.grossTotal ?? f.grossAmount ?? 0),
+        itemsGross,
+        Number(f.amount ?? f.paidAmount ?? 0)
+      );
+      const discount = Math.max(Number(f.discount ?? f.concession ?? 0), itemsDisc);
+      const netBilled = Math.max(0, billed - discount);
+      const paid = isCancelled
+        ? 0
+        : Number(f.paidAmount !== undefined ? f.paidAmount : isPaid ? netBilled : 0);
+      const rawRem =
+        f.balanceDue !== undefined
+          ? Math.max(0, Number(f.balanceDue))
+          : isPaid
+          ? 0
+          : Math.max(0, netBilled - paid);
+      // Reconcile stale cancelled/unpaid admission balances (e.g. missing registration fee on old refund records)
+      const remaining =
+        isCancelled || (!isPaid && paid === 0 && rawRem < netBilled)
+          ? Math.max(0, netBilled - paid)
+          : rawRem;
+      return {
+        isPreAdm,
+        isUpcoming: false,
+        isBackDueRow,
+        isReAdm,
+        isAdm,
+        isCancelled,
+        isPaid: !isCancelled && remaining === 0 && (isPaid || paid >= netBilled),
+        monthCode,
+        monthDisplay,
+        billed,
+        paid,
+        remaining,
+      };
+    }
+
+    const billed = Number(f.monthlyAmount ?? f.amount ?? studentMonthlyFee);
+    const paid = isCancelled ? 0 : Number(f.paidAmount !== undefined ? f.paidAmount : isPaid ? billed : 0);
+    const remaining = isUpcoming
+      ? 0
+      : Math.max(0, Number(f.balanceDue !== undefined ? f.balanceDue : isPaid ? 0 : Math.max(0, billed - paid)));
+
+    return {
+      isPreAdm,
+      isUpcoming,
+      isBackDueRow,
+      isReAdm,
+      isAdm,
+      isCancelled,
+      isPaid,
+      monthCode,
+      monthDisplay,
+      billed,
+      paid,
+      remaining,
+    };
+  };
 
   const allStudentFees = useMemo(() => {
-    const dynamicSessionMonths = activeStudentSessionObj
+    const buildFallbackSessionMonths = () => {
+      // Infer academic year from activeSessionDisplayName or student joinDate instead of hardcoding 2026-27
+      const mSess = String(activeSessionDisplayName || "").match(/(\d{4})\s*[-–/]\s*(\d{2,4})/);
+      const joinYrMatch = String((activeStudent as any)?.joinDate || (activeStudent as any)?.admissionDate || "").match(/^(\d{4})-(\d{2})/);
+      let startYear = new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1;
+      if (mSess) {
+        startYear = Number(mSess[1]);
+      } else if (joinYrMatch) {
+        const jy = Number(joinYrMatch[1]);
+        const jm = Number(joinYrMatch[2]);
+        startYear = jm >= 4 ? jy : jy - 1;
+      }
+      return getSessionMonthCodes({
+        id: activeStudent?.sessionId || `session_${startYear}`,
+        schoolId,
+        name: `${startYear}-${String((startYear + 1) % 100).padStart(2, "0")}`,
+        startDate: `${startYear}-04-01`,
+        endDate: `${startYear + 1}-03-31`,
+        active: true,
+      } as any).map((m) => ({ code: m.code, name: m.label }));
+    };
+
+    const sessionMonths = activeStudentSessionObj
       ? getSessionMonthCodes(activeStudentSessionObj).map((m) => ({
           code: m.code,
           name: m.label,
         }))
-      : [
-          { code: "2026-04", name: "April 2026" },
-          { code: "2026-05", name: "May 2026" },
-          { code: "2026-06", name: "June 2026" },
-          { code: "2026-07", name: "July 2026" },
-          { code: "2026-08", name: "August 2026" },
-          { code: "2026-09", name: "September 2026" },
-          { code: "2026-10", name: "October 2026" },
-          { code: "2026-11", name: "November 2026" },
-          { code: "2026-12", name: "December 2026" },
-          { code: "2027-01", name: "January 2027" },
-          { code: "2027-02", name: "February 2027" },
-          { code: "2027-03", name: "March 2027" },
-        ];
-    const sessionMonths = dynamicSessionMonths;
+      : buildFallbackSessionMonths();
 
     const activeMonth = currentMonthStr();
     const filteredLiveFees = !schoolDemoActive ? liveFees.filter((f: any) => !isDemoRecord(f)) : liveFees;
@@ -2342,7 +2517,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       (f: any) =>
         f.feeType === "admission" ||
         f.receiptCategory === "admission" ||
-        (typeof f.receiptNo === "string" && f.receiptNo.startsWith("ADM-"))
+        (typeof f.receiptNo === "string" && (f.receiptNo.startsWith("ADM-") || f.receiptNo.startsWith("READM-")))
     );
 
     const admissionDateFromFee =
@@ -2382,20 +2557,26 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         }
       }
 
+      const isReAdm =
+        String(f.receiptNo || "").startsWith("READM-") || f.admissionType === "READMISSION";
       const isAdm =
         f.feeType === "admission" ||
         f.receiptCategory === "admission" ||
-        (typeof f.receiptNo === "string" && f.receiptNo.startsWith("ADM-"));
+        (typeof f.receiptNo === "string" && (f.receiptNo.startsWith("ADM-") || f.receiptNo.startsWith("READM-")));
 
       if (isAdm) {
-        // Ensure admission fee billed amount reflects total admission payable/paid rather than single monthly fee
-        const admBilled = Number(f.grossTotal ?? f.grossAmount ?? f.amount ?? f.paidAmount ?? 0);
+        const reconciled = resolveFeeRowAccounting(f);
         f = {
           ...f,
           feeType: "admission",
           receiptCategory: "admission",
-          amount: admBilled > 0 ? admBilled : (f.amount || studentMonthlyFee),
-          monthlyAmount: admBilled > 0 ? admBilled : (f.monthlyAmount || studentMonthlyFee),
+          isReAdmission: isReAdm,
+          amount: reconciled.billed,
+          monthlyAmount: reconciled.billed,
+          grossTotal: reconciled.billed,
+          paidAmount: reconciled.paid,
+          balanceDue: reconciled.remaining,
+          paid: reconciled.isPaid,
         };
         extraFees.push(f);
       } else if (f.month) {
@@ -2411,6 +2592,9 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       if (filtered.length > 0) return filtered;
     }
 
+    const effectiveSessionId =
+      activeStudentSessionObj?.id || currentStudent.sessionId || adminActiveSessionObj?.id || "";
+
     const sessionList = sessionMonths.map((m, idx) => {
       const recorded = liveMonthMap.get(m.code);
       if (recorded) {
@@ -2423,7 +2607,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         return {
           id: `fee_pre_${m.code}_${currentStudent.id}`,
           schoolId,
-          sessionId: currentStudent.sessionId || "session_2026_27",
+          sessionId: effectiveSessionId,
           studentId: currentStudent.id,
           studentName: currentStudent.name,
           rollNo: currentStudent.rollNo,
@@ -2447,7 +2631,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         return {
           id: `fee_${m.code}_${currentStudent.id}`,
           schoolId,
-          sessionId: currentStudent.sessionId || "session_2026_27",
+          sessionId: effectiveSessionId,
           studentId: currentStudent.id,
           studentName: currentStudent.name,
           rollNo: currentStudent.rollNo,
@@ -2473,7 +2657,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       return {
         id: `fee_${m.code}_${currentStudent.id}`,
         schoolId,
-        sessionId: currentStudent.sessionId || "session_2026_27",
+        sessionId: effectiveSessionId,
         studentId: currentStudent.id,
         studentName: currentStudent.name,
         rollNo: currentStudent.rollNo,
@@ -2493,11 +2677,15 @@ export const StudentSchoolPanel: React.FC<Props> = ({
 
     const carryEntries: any[] = [];
     const backSessionRem = Math.max(0, Number((activeStudent as any)?.previousSessionDue ?? (currentStudent as any)?.previousSessionDue ?? 0));
-    if (backSessionRem > 0) {
+    // Avoid double-counting carried back due when a READM- record already reflects the live previousSessionDue balance
+    const hasReAdmRecord = extraFees.some(
+      (f: any) => f.isReAdmission || String(f.receiptNo || "").startsWith("READM-")
+    );
+    if (backSessionRem > 0 && !hasReAdmRecord) {
       carryEntries.push({
         id: `back_due_${currentStudent.id}`,
         schoolId,
-        sessionId: currentStudent.sessionId || sessionId || "",
+        sessionId: effectiveSessionId,
         studentId: currentStudent.id,
         studentName: currentStudent.name,
         rollNo: currentStudent.rollNo,
@@ -2515,7 +2703,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       });
     }
     return [...carryEntries, ...extraFees, ...sessionList];
-  }, [liveFees, currentStudent, dataset, studentMonthlyFee, schoolId, schoolDemoActive, activeStudent, enrichedData, sessionId, activeStudentSessionObj]);
+  }, [liveFees, currentStudent, dataset, studentMonthlyFee, schoolId, schoolDemoActive, activeStudent, enrichedData, sessionId, activeStudentSessionObj, adminActiveSessionObj, activeSessionDisplayName]);
 
   const feeSummary = useMemo(() => {
     let totalBilled = 0;
@@ -2523,32 +2711,19 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     let totalRemaining = 0;
 
     allStudentFees.forEach((f: any) => {
-      // Exclude pre-admission session months completely from pending dues & billed totals
-      if (f.isPreAdmission || f.status === "pre_admission") return;
+      const acc = resolveFeeRowAccounting(f);
+      if (acc.isPreAdm) return;
 
-      const isUpcoming = Boolean(f.isUpcoming || f.status === "upcoming");
-      const isPaid = typeof f.paid === "boolean" ? f.paid : f.status === "paid";
-      const isAdm =
-        f.feeType === "admission" ||
-        f.receiptCategory === "admission" ||
-        String(f.receiptNo || "").startsWith("ADM-");
-
-      const billed = isAdm
-        ? Number(f.grossTotal ?? f.grossAmount ?? f.amount ?? f.paidAmount ?? studentMonthlyFee)
-        : Number(f.monthlyAmount ?? f.amount ?? studentMonthlyFee);
-
-      const paid = Number(f.paidAmount !== undefined ? f.paidAmount : (isPaid ? billed : 0));
-      const remaining = isUpcoming
-        ? 0
-        : Number(f.balanceDue !== undefined ? f.balanceDue : (isPaid ? 0 : Math.max(0, billed - paid)));
-
-      totalBilled += billed;
-      totalDeposited += paid;
-      totalRemaining += remaining;
+      // Only include months/fees that are currently billed or paid (do not inflate Billed with future Upcoming months)
+      if (!acc.isUpcoming || acc.paid > 0 || acc.isPaid) {
+        totalBilled += acc.billed;
+      }
+      totalDeposited += acc.paid;
+      totalRemaining += acc.remaining;
     });
 
     return { totalBilled, totalDeposited, totalRemaining };
-  }, [allStudentFees, studentMonthlyFee]);
+  }, [allStudentFees, studentMonthlyFee, activeStudent]);
 
   const studentAdmissionFeeRecord = useMemo(() => {
     return (
@@ -3082,7 +3257,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     rollNo: activeStudent.rollNo || "01",
     classId: activeStudent.classId,
     className: formatClassLabel(studentClassLabel),
-    session: school?.session || activeStudent.sessionId || "2026-27",
+    session: activeSessionDisplayName,
     schoolId,
     schoolName: schoolDisplayName,
     schoolLogo: resolvedSchoolLogo,
@@ -4576,7 +4751,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
 
             {/* Attendance Monthly Breakdown */}
             <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
-              <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-3">Monthly Attendance Summary (Session {getDynamicAcademicSessionLabel()})</h4>
+              <h4 className="text-sm font-bold text-slate-900 dark:text-white mb-3">Monthly Attendance Summary (Session {activeSessionDisplayName})</h4>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-left text-slate-700 dark:text-slate-300">
                   <thead className="bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 uppercase text-[10px] font-bold">
@@ -4673,7 +4848,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                       ₹{feeSummary.totalBilled.toLocaleString("en-IN")}
                     </span>
                     <span className="text-[9px] sm:text-[10px] text-slate-500 font-medium block truncate">
-                      Session {getDynamicAcademicSessionLabel()}
+                      Session {activeSessionDisplayName}
                     </span>
                   </div>
                   <div className="hidden sm:flex w-10 h-10 rounded-xl bg-slate-800 border border-slate-700 items-center justify-center text-slate-300 shrink-0">
@@ -4743,15 +4918,35 @@ export const StudentSchoolPanel: React.FC<Props> = ({
               )}
 
               {pendingDues > 0 && (
-                <div className="p-3.5 rounded-2xl bg-indigo-950/30 border border-indigo-500/30 space-y-2.5">
+                <div
+                  className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                    studentTheme === "white"
+                      ? "bg-indigo-50/90 border-indigo-200"
+                      : "bg-indigo-950/30 border-indigo-500/30"
+                  }`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <MessageCircle className="w-4 h-4 text-indigo-400 shrink-0" />
-                      <span className="text-xs font-extrabold text-white">
+                      <MessageCircle
+                        className={`w-4 h-4 shrink-0 ${
+                          studentTheme === "white" ? "text-indigo-600" : "text-indigo-400"
+                        }`}
+                      />
+                      <span
+                        className={`text-xs font-extrabold ${
+                          studentTheme === "white" ? "text-slate-900" : "text-white"
+                        }`}
+                      >
                         School Fee Desk ko Quick Promise Reply bhejein
                       </span>
                     </div>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 tabular-nums">
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full tabular-nums ${
+                        studentTheme === "white"
+                          ? "bg-amber-100 text-amber-900 border border-amber-300"
+                          : "bg-amber-500/20 text-amber-300"
+                      }`}
+                    >
                       Due: ₹{pendingDues.toLocaleString("en-IN")}
                     </span>
                   </div>
@@ -5057,7 +5252,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                   <div className="flex items-center gap-2 text-slate-400">
                     <span className="w-2 h-2 rounded-full bg-slate-500 shrink-0" />
                     <span>
-                      सत्र 2026-27: छात्र का नामांकन सत्र के दौरान हुआ। <strong className="text-slate-300">{preAdmissionFeesList.length} सत्र-पूर्व माह</strong> शुल्क मुक्त हैं।
+                      सत्र {activeSessionDisplayName}: छात्र का नामांकन सत्र के दौरान हुआ। <strong className="text-slate-300">{preAdmissionFeesList.length} सत्र-पूर्व माह</strong> शुल्क मुक्त हैं।
                     </span>
                   </div>
                   <button
@@ -5078,38 +5273,16 @@ export const StudentSchoolPanel: React.FC<Props> = ({
               {feeViewMode === "cards" && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {displayedFees.map((f: any, idx: number) => {
-                    const isPreAdmission = Boolean(f.isPreAdmission || f.status === "pre_admission");
-                    const isUpcoming = !isPreAdmission && Boolean(f.isUpcoming || f.status === "upcoming");
-                    const isPaid = !isPreAdmission && (typeof f.paid === "boolean" ? f.paid : f.status === "paid");
-                    const isAdmissionFee =
-                      f.feeType === "admission" ||
-                      f.receiptCategory === "admission" ||
-                      String(f.receiptNo || "").startsWith("ADM-");
-
-                    const monthCode = f.month || "2026-04";
-                    let monthDisplay = monthCode;
-                    if (isAdmissionFee) {
-                      monthDisplay = "प्रवेश शुल्क व किट (Admission & Kit)";
-                    } else if (/^\d{4}-\d{2}$/.test(monthCode)) {
-                      const d = new Date(`${monthCode}-01T00:00:00`);
-                      if (!isNaN(d.getTime())) {
-                        monthDisplay = d.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
-                      }
-                    }
-
-                    const billed = isPreAdmission
-                      ? 0
-                      : isAdmissionFee
-                      ? Number(f.grossTotal ?? f.grossAmount ?? f.amount ?? f.paidAmount ?? studentMonthlyFee)
-                      : Number(f.monthlyAmount ?? f.amount ?? studentMonthlyFee);
-
-                    const paid = isPreAdmission
-                      ? 0
-                      : Number(f.paidAmount !== undefined ? f.paidAmount : (isPaid ? billed : 0));
-
-                    const remaining = isPreAdmission || isUpcoming
-                      ? 0
-                      : Number(f.balanceDue !== undefined ? f.balanceDue : (isPaid ? 0 : Math.max(0, billed - paid)));
+                    const acc = resolveFeeRowAccounting(f);
+                    const isPreAdmission = acc.isPreAdm;
+                    const isUpcoming = acc.isUpcoming;
+                    const isPaid = acc.isPaid;
+                    const isAdmissionFee = acc.isAdm;
+                    const monthCode = acc.monthCode || "2026-04";
+                    const monthDisplay = acc.monthDisplay;
+                    const billed = acc.billed;
+                    const paid = acc.paid;
+                    const remaining = acc.remaining;
 
                     const isPartial = !isPreAdmission && !isPaid && !isUpcoming && paid > 0 && remaining > 0;
                     const rNo = isPreAdmission ? "—" : (isPaid || paid > 0 ? (f.receiptNo || `DPS-26-${String(idx + 1).padStart(4, "0")}`) : "—");
@@ -5466,38 +5639,16 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                       </thead>
                       <tbody className="divide-y divide-slate-800/60 font-medium">
                         {displayedFees.map((f: any, idx: number) => {
-                          const isPreAdmission = Boolean(f.isPreAdmission || f.status === "pre_admission");
-                          const isUpcoming = !isPreAdmission && Boolean(f.isUpcoming || f.status === "upcoming");
-                          const isPaid = !isPreAdmission && (typeof f.paid === "boolean" ? f.paid : f.status === "paid");
-                          const isAdmissionFee =
-                            f.feeType === "admission" ||
-                            f.receiptCategory === "admission" ||
-                            String(f.receiptNo || "").startsWith("ADM-");
-
-                          const monthCode = f.month || "2026-04";
-                          let monthDisplay = monthCode;
-                          if (isAdmissionFee) {
-                            monthDisplay = "प्रवेश शुल्क व किट (Admission & Kit)";
-                          } else if (/^\d{4}-\d{2}$/.test(monthCode)) {
-                            const d = new Date(`${monthCode}-01T00:00:00`);
-                            if (!isNaN(d.getTime())) {
-                              monthDisplay = d.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
-                            }
-                          }
-
-                          const billed = isPreAdmission
-                            ? 0
-                            : isAdmissionFee
-                            ? Number(f.grossTotal ?? f.grossAmount ?? f.amount ?? f.paidAmount ?? studentMonthlyFee)
-                            : Number(f.monthlyAmount ?? f.amount ?? studentMonthlyFee);
-
-                          const paid = isPreAdmission
-                            ? 0
-                            : Number(f.paidAmount !== undefined ? f.paidAmount : (isPaid ? billed : 0));
-
-                          const remaining = isPreAdmission || isUpcoming
-                            ? 0
-                            : Number(f.balanceDue !== undefined ? f.balanceDue : (isPaid ? 0 : Math.max(0, billed - paid)));
+                          const acc = resolveFeeRowAccounting(f);
+                          const isPreAdmission = acc.isPreAdm;
+                          const isUpcoming = acc.isUpcoming;
+                          const isPaid = acc.isPaid;
+                          const isAdmissionFee = acc.isAdm;
+                          const monthCode = acc.monthCode || "2026-04";
+                          const monthDisplay = acc.monthDisplay;
+                          const billed = acc.billed;
+                          const paid = acc.paid;
+                          const remaining = acc.remaining;
 
                           const isPartial = !isPreAdmission && !isPaid && !isUpcoming && paid > 0 && remaining > 0;
                           const rNo = isPreAdmission ? "—" : (isPaid || paid > 0 ? (f.receiptNo || `DPS-26-${String(idx + 1).padStart(4, "0")}`) : "—");
@@ -5735,7 +5886,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
               <div>
                 <h3 className="text-base font-bold text-white flex items-center gap-2">
                   <Award className="w-5 h-5 text-indigo-400" />
-                  Examination Performance &amp; Marksheets (Session {getDynamicAcademicSessionLabel()})
+                  Examination Performance &amp; Marksheets (Session {activeSessionDisplayName})
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
                   6-Stage Examination System: PA-1 (40), PA-2 (40), Half Yearly (100), PA-3 (40), PA-4 (40), Annual Exam (100)
@@ -6296,7 +6447,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                     className="px-2 py-0.5 rounded-full text-[7px] font-black uppercase tracking-wider shrink-0"
                     style={{ backgroundColor: "#fbbf24", color: "#0f172a" }}
                   >
-                    STUDENT ID • {school?.session || activeStudent.sessionId || "2026-27"}
+                    STUDENT ID • {activeSessionDisplayName}
                   </span>
                 </div>
 
@@ -6371,7 +6522,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                   className="px-3 py-1.5 flex items-center justify-between text-[7px] shrink-0"
                   style={{ backgroundColor: "#f8fafc", borderTop: "1px solid #cbd5e1", color: "#475569", lineHeight: 1.3 }}
                 >
-                  <span>Valid for Academic Session {getDynamicAcademicSessionLabel()}</span>
+                  <span>Valid for Academic Session {activeSessionDisplayName}</span>
                   <span className="font-bold" style={{ color: "#0f172a" }}>Principal Signature ✓</span>
                 </div>
               </div>
@@ -6673,10 +6824,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
 
         {/* TAB: ADVANCE LEARNING HUB (CLASS WORK | ACADEMIC CLASS | ONLINE TEST | QUESTION PAPER | LIBRARY) */}
         {activeTab === "advance" && (() => {
-          const activeSessLabel =
-            schoolSessions.find((s: any) => s?.id === (activeStudent?.sessionId || sessionId))?.name ||
-            schoolSessions.find((s: any) => s?.isActive)?.name ||
-            getDynamicAcademicSessionLabel();
+          const activeSessLabel = activeSessionDisplayName;
           const lockedClassDisplay = formatClassLabel(selectedClassLevel);
           const classEmoji = classEmojis[selectedClassLevel] || "🎓";
           const isEarlyPracticeClass = /^(nursery|lkg|ukg|prep|kg|1|2|class\s*[12])$/i.test(
@@ -6994,11 +7142,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                 logoUrl: resolvedSchoolLogo,
               }}
               studentClassLabel={studentClassLabel}
-              activeSessionLabel={
-                schoolSessions.find((s: any) => s?.id === (activeStudent?.sessionId || sessionId))?.name ||
-                schoolSessions.find((s: any) => s?.isActive)?.name ||
-                getDynamicAcademicSessionLabel()
-              }
+              activeSessionLabel={activeSessionDisplayName}
               onBack={() => setActiveTab("overview")}
             />
           </LazyPanelBoundary>
@@ -7703,6 +7847,53 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                               }`}>
                                 {isSelected ? "Active" : "Switch"}
                               </span>
+                              {onRemoveLinkedStudent && (
+                                confirmRemoveStudentKey === stCompositeKey ? (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setConfirmRemoveStudentKey(null);
+                                        onRemoveLinkedStudent(stCompositeKey || stKey);
+                                      }}
+                                      className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer transition"
+                                    >
+                                      हटाएं
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setConfirmRemoveStudentKey(null);
+                                      }}
+                                      className={`px-1.5 py-1 rounded-lg text-[10px] font-semibold cursor-pointer transition ${
+                                        isWhite
+                                          ? "bg-slate-200 text-slate-700 hover:bg-slate-300"
+                                          : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                                      }`}
+                                    >
+                                      रद्द
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmRemoveStudentKey(stCompositeKey);
+                                    }}
+                                    title="अपनी ID से इस छात्र को हटाएं"
+                                    className={`p-1.5 rounded-lg border text-[11px] transition cursor-pointer ${
+                                      isWhite
+                                        ? "bg-rose-50 border-rose-200 text-rose-600 hover:bg-rose-100"
+                                        : "bg-rose-500/10 border-rose-500/30 text-rose-400 hover:bg-rose-500/20"
+                                    }`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )
+                              )}
                             </div>
                           </div>
                         );
@@ -7710,6 +7901,57 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                     </div>
                   );
                 })()}
+
+                {/* Account Logout Control */}
+                {onLogout && (
+                  <div className={`pt-3.5 border-t flex flex-wrap items-center justify-between gap-3 ${dividerBorder}`}>
+                    <div>
+                      <p className="text-xs sm:text-sm font-bold">Account Logout</p>
+                      <p className={`text-[11px] ${mutedText}`}>
+                        इस डिवाइस से अपने Parent / Student अकाउंट को सुरक्षित लॉगआउट करें
+                      </p>
+                    </div>
+                    {confirmLogoutOpen ? (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmLogoutOpen(false);
+                            onLogout();
+                          }}
+                          className="min-h-[38px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Confirm Logout</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmLogoutOpen(false)}
+                          className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold transition cursor-pointer ${
+                            isWhite
+                              ? "bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200"
+                              : "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
+                          }`}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmLogoutOpen(true)}
+                        className={`min-h-[40px] px-4 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                          isWhite
+                            ? "bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700"
+                            : "bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300"
+                        }`}
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Logout</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           );
@@ -7780,7 +8022,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
           fee={selectedFeeForReceipt}
           student={activeStudent}
           className={formatClassLabel(studentClassLabel)}
-          sessionName="2026-2027"
+          sessionName={activeSessionDisplayName}
           initialFormat={feeModalFormat}
           isStudentView={true}
           defaultMasked={maskSensitiveData}
@@ -7807,7 +8049,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
           student={activeStudent}
           application={enrichedData || activeStudent}
           className={formatClassLabel(studentClassLabel)}
-          sessionName={activeStudent.sessionId || "2026-27"}
+          sessionName={activeSessionDisplayName}
           feeRecord={selectedAdmissionModal.feeRecord || studentAdmissionFeeRecord}
           initialMode={selectedAdmissionModal.mode}
           isStudentView={true}
@@ -7836,7 +8078,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
           } as any}
           student={activeStudent}
           className={formatClassLabel(studentClassLabel)}
-          sessionName={activeStudent.sessionId || "2026-2027"}
+          sessionName={activeSessionDisplayName}
           allFees={allStudentFees}
           feeSummary={feeSummary}
           isStudentView={true}

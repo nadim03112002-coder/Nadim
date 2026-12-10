@@ -6623,7 +6623,27 @@ export const cancelSchoolFeeReceipt = async (
   const cancelledItems = Array.isArray(cleanBase.items)
     ? cleanBase.items.map((it: any) => ({ ...it, paid: 0 }))
     : undefined;
-  const restoredBalanceDue = Math.max(0, Number(cleanBase.amount || 0));
+  const itemsNetTotal =
+    Array.isArray(cancelledItems) && cancelledItems.length > 0
+      ? cancelledItems.reduce(
+          (sum: number, it: any) =>
+            sum + Math.max(0, Number(it?.due || 0) - Number(it?.con || 0)),
+          0
+        )
+      : 0;
+  const netCandidate = Number(cleanBase.netPayable ?? cleanBase.netTotal ?? 0);
+  const grossCandidate = Number(cleanBase.grossTotal ?? cleanBase.grossAmount ?? 0);
+  const discountCandidate = Number(cleanBase.discount ?? cleanBase.concession ?? 0);
+  const restoredBalanceDue = Math.max(
+    0,
+    itemsNetTotal > 0
+      ? itemsNetTotal
+      : netCandidate > 0
+      ? netCandidate
+      : grossCandidate > 0
+      ? Math.max(0, grossCandidate - discountCandidate)
+      : Number(cleanBase.amount || 0)
+  );
 
   const cancelledRecord: MonthlyFee & Record<string, any> = {
     ...(cleanBase as MonthlyFee),
