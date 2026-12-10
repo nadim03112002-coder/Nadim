@@ -1440,11 +1440,22 @@ export const SchoolEcosystem: React.FC<Props> = ({
     if (!raw) return;
 
     try {
-      const isHttpUrl = /^https?:\/\//i.test(raw);
+      const isHttpUrl =
+        /^https?:\/\//i.test(raw) ||
+        raw.startsWith("/?") ||
+        /[?&]verify=doc(?:&|#|$)/i.test(raw) ||
+        /[?&]type=idcard(?:&|#|$)/i.test(raw);
       let parsedUrl: URL | null = null;
       if (isHttpUrl) {
         try {
-          parsedUrl = new URL(raw);
+          const normalizedUrl = /^https?:\/\//i.test(raw)
+            ? raw
+            : raw.startsWith("/")
+            ? `https://nsta.app${raw}`
+            : raw.startsWith("?")
+            ? `https://nsta.app/${raw}`
+            : `https://${raw}`;
+          parsedUrl = new URL(normalizedUrl);
         } catch {}
       }
       const urlVerifyType = (parsedUrl?.searchParams.get("type") || "").toLowerCase();
@@ -1833,6 +1844,47 @@ export const SchoolEcosystem: React.FC<Props> = ({
           } catch {}
         }
 
+        // Helper to match a student record against a VT2-... token (including cards printed/downloaded without qrIssuedAt)
+        const matchesStudentVt2Local = (s: any, token: string): boolean => {
+          if (!token || !token.startsWith("VT2-") || !s?.id) return false;
+          const adms = Array.from(new Set([String(s.admissionNo || "").trim(), ""]));
+          const explicitDates = [s.qrIssuedAt, s.createdAt, s.updatedAt].filter(Boolean) as string[];
+          for (const admCand of adms) {
+            for (const dt of explicitDates) {
+              try {
+                if (
+                  buildStudentVerificationToken({
+                    schoolId: schId,
+                    studentId: s.id,
+                    admissionNo: admCand,
+                    issuedAt: dt,
+                    expiresAt: s.qrExpiresAt,
+                  }).token === token
+                ) {
+                  return true;
+                }
+              } catch {}
+            }
+            const nowMs = Date.now();
+            for (let offsetDays = -1; offsetDays <= 60; offsetDays++) {
+              try {
+                const dayIso = new Date(nowMs - offsetDays * 86_400_000).toISOString();
+                if (
+                  buildStudentVerificationToken({
+                    schoolId: schId,
+                    studentId: s.id,
+                    admissionNo: admCand,
+                    issuedAt: dayIso,
+                  }).token === token
+                ) {
+                  return true;
+                }
+              } catch {}
+            }
+          }
+          return false;
+        };
+
         // 1) Local cache lookup by ID, verificationToken, or admissionNo
         if (schId && isValidSafeEntityId(schId)) {
           const localList = getLocalStudents(schId);
@@ -1850,18 +1902,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
             if (studentId && s.id === studentId) return true;
             if (urlTokenParam && s.verificationToken === urlTokenParam) return true;
             if (admNo && s.admissionNo && String(s.admissionNo).trim().toLowerCase() === admNo.toLowerCase()) return true;
-            if (urlTokenParam) {
-              try {
-                const det = buildStudentVerificationToken({
-                  schoolId: schId,
-                  studentId: s.id,
-                  admissionNo: s.admissionNo,
-                  issuedAt: s.qrIssuedAt || s.createdAt,
-                  expiresAt: s.qrExpiresAt,
-                });
-                if (det.token === urlTokenParam) return true;
-              } catch {}
-            }
+            if (urlTokenParam && matchesStudentVt2Local(s, urlTokenParam)) return true;
             return false;
           });
           if (localMatch) {
@@ -1869,6 +1910,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
             studentId = localMatch.id;
             if (!admNo && localMatch.admissionNo) admNo = localMatch.admissionNo;
             if (!studentName && localMatch.name) studentName = localMatch.name;
+            if (!classId && localMatch.classId) classId = localMatch.classId;
           }
         }
 
@@ -1876,7 +1918,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
         if (urlTokenParam || studentId || urlVerifyType === "idcard") {
           try {
             const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-            const timer = ctrl ? window.setTimeout(() => ctrl.abort(), 4500) : null;
+            const timer = ctrl ? window.setTimeout(() => ctrl.abort(), 10000) : null;
             const vRes = await fetch("/api/qr/verify-id", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -1910,6 +1952,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
                 }
                 if (!studentName && serverVerifyResp.studentName) studentName = serverVerifyResp.studentName;
                 if ((!rollNo || rollNo === "01") && serverVerifyResp.rollNo) rollNo = serverVerifyResp.rollNo;
+                if (!classId && serverVerifyResp.classId && isValidSafeEntityId(serverVerifyResp.classId)) classId = serverVerifyResp.classId;
                 if (!extractedClassName && serverVerifyResp.className) extractedClassName = serverVerifyResp.className;
                 if (!extractedSchoolName && serverVerifyResp.schoolName) extractedSchoolName = serverVerifyResp.schoolName;
                 if (!resolvedQrToken && serverVerifyResp.verificationToken) resolvedQrToken = serverVerifyResp.verificationToken;
@@ -1940,18 +1983,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
               if (urlUserParam && s.id === urlUserParam) return true;
               if (urlTokenParam && s.verificationToken === urlTokenParam) return true;
               if (admNo && s.admissionNo && String(s.admissionNo).trim().toLowerCase() === admNo.toLowerCase()) return true;
-              if (urlTokenParam) {
-                try {
-                  const det = buildStudentVerificationToken({
-                    schoolId: schId,
-                    studentId: s.id,
-                    admissionNo: s.admissionNo,
-                    issuedAt: s.qrIssuedAt || s.createdAt,
-                    expiresAt: s.qrExpiresAt,
-                  });
-                  if (det.token === urlTokenParam) return true;
-                } catch {}
-              }
+              if (urlTokenParam && matchesStudentVt2Local(s, urlTokenParam)) return true;
               return false;
             });
             if (cloudMatch) {
@@ -1959,6 +1991,7 @@ export const SchoolEcosystem: React.FC<Props> = ({
               studentId = cloudMatch.id;
               if (!admNo && cloudMatch.admissionNo) admNo = cloudMatch.admissionNo;
               if (!studentName && cloudMatch.name) studentName = cloudMatch.name;
+              if (!classId && cloudMatch.classId) classId = cloudMatch.classId;
             }
           } catch {}
         }

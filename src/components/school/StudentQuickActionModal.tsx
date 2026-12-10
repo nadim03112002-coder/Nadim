@@ -789,6 +789,9 @@ export const StudentQuickActionModal: React.FC<Props> = ({
       monthlyFee: cur.monthlyFee || 0,
       className,
       schoolName,
+      verificationToken: cur.verificationToken,
+      qrIssuedAt: cur.qrIssuedAt || cur.createdAt,
+      qrExpiresAt: cur.qrExpiresAt,
     });
     const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=2&data=${encodeURIComponent(qrPayload)}`;
 
@@ -875,6 +878,9 @@ export const StudentQuickActionModal: React.FC<Props> = ({
         monthlyFee: cur.monthlyFee || 0,
         className,
         schoolName,
+        verificationToken: cur.verificationToken,
+        qrIssuedAt: cur.qrIssuedAt || cur.createdAt,
+        qrExpiresAt: cur.qrExpiresAt,
       });
       const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&margin=2&data=${encodeURIComponent(qrPayload)}`;
       const css = `
@@ -2238,6 +2244,9 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                         monthlyFee: cur.monthlyFee || 0,
                         className,
                         schoolName,
+                        verificationToken: cur.verificationToken,
+                        qrIssuedAt: cur.qrIssuedAt || cur.createdAt,
+                        qrExpiresAt: cur.qrExpiresAt,
                       })}
                       size={60}
                       level="L"
@@ -2283,6 +2292,9 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                     monthlyFee: cur.monthlyFee || 0,
                     className,
                     schoolName,
+                    verificationToken: cur.verificationToken,
+                    qrIssuedAt: cur.qrIssuedAt || cur.createdAt,
+                    qrExpiresAt: cur.qrExpiresAt,
                   })}
                   personName={cur.name || "Student"}
                   personRoleLabel={className}

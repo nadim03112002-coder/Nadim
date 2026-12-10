@@ -3071,7 +3071,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     className: studentClassLabel,
     schoolName: school?.name || (activeStudent as any)?.schoolName || "",
     verificationToken: activeStudent.verificationToken,
-    qrIssuedAt: activeStudent.qrIssuedAt,
+    qrIssuedAt: activeStudent.qrIssuedAt || activeStudent.createdAt,
     qrExpiresAt: activeStudent.qrExpiresAt,
   });
 

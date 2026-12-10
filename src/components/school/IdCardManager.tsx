@@ -486,6 +486,9 @@ export const IdCardManager: React.FC<Props> = ({
           monthlyFee: cleanMonthlyFee,
           className: cleanClassName,
           schoolName: cleanSchoolName,
+          verificationToken: item.verificationToken,
+          qrIssuedAt: item.qrIssuedAt || item.createdAt,
+          qrExpiresAt: item.qrExpiresAt,
         });
     const isLandscape = cardOrientation === "landscape";
 
@@ -2155,6 +2158,9 @@ export const IdCardManager: React.FC<Props> = ({
                           monthlyFee: activeItem.monthlyFee ?? "",
                           className: itemClassName,
                           schoolName: schoolDetails.schoolName || school?.name || "",
+                          verificationToken: activeItem.verificationToken,
+                          qrIssuedAt: activeItem.qrIssuedAt || activeItem.createdAt,
+                          qrExpiresAt: activeItem.qrExpiresAt,
                         });
                     return (
                       <div className="w-full mt-5 print:hidden">

@@ -7,6 +7,11 @@ import {
   rtdbAdminFetch,
   rtdbAdminPut,
 } from "./_firebaseAdminAuth.js";
+import {
+  getKvDocFromSupabase,
+  getSchoolFromSupabase,
+  queryKvCollectionFromSupabase,
+} from "./_supabaseServer.js";
 
 const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32).toString("hex");
 
@@ -106,6 +111,83 @@ function buildLegacyClientToken(input: {
     .padStart(6, "0")}`;
 }
 
+/**
+ * Checks whether a provided VT2-... token cryptographically matches this student record:
+ * 1) Using the student's stored qrIssuedAt / createdAt / updatedAt
+ * 2) Using any calendar date in the past 90 days (recovers ID cards printed/downloaded
+ *    when qrIssuedAt wasn't forwarded to buildStudentIdCardQrUrl).
+ */
+function matchesLegacyStudentVt2Token(params: {
+  providedToken: string;
+  schoolId: string;
+  studentId: string;
+  admissionNo?: string;
+  qrIssuedAt?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  qrExpiresAt?: string;
+  providedExp?: string;
+}): boolean {
+  const token = cleanPart(params.providedToken);
+  if (!token || !token.startsWith("VT2-") || !params.studentId) return false;
+
+  const admCandidates = Array.from(
+    new Set([cleanPart(params.admissionNo), ""])
+  );
+  const explicitDates = [
+    params.qrIssuedAt,
+    params.createdAt,
+    params.updatedAt,
+  ].filter(Boolean) as string[];
+
+  for (const adm of admCandidates) {
+    for (const dt of explicitDates) {
+      if (
+        token ===
+        buildLegacyClientToken({
+          schoolId: params.schoolId,
+          studentId: params.studentId,
+          admissionNo: adm,
+          issuedAt: dt,
+          expiresAt: params.providedExp || params.qrExpiresAt || undefined,
+        })
+      ) {
+        return true;
+      }
+      if (
+        params.qrExpiresAt &&
+        token ===
+          buildLegacyClientToken({
+            schoolId: params.schoolId,
+            studentId: params.studentId,
+            admissionNo: adm,
+            issuedAt: dt,
+          })
+      ) {
+        return true;
+      }
+    }
+
+    // Rolling 90-day window (+1 day for timezone drift) for cards generated without qrIssuedAt
+    const nowMs = Date.now();
+    for (let offsetDays = -1; offsetDays <= 90; offsetDays++) {
+      const dayIso = new Date(nowMs - offsetDays * 86_400_000).toISOString();
+      if (
+        token ===
+        buildLegacyClientToken({
+          schoolId: params.schoolId,
+          studentId: params.studentId,
+          admissionNo: adm,
+          issuedAt: dayIso,
+        })
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function createServerSignedProof(payload: string): string {
   return crypto
     .createHmac("sha256", getSigningSecret())
@@ -184,12 +266,16 @@ export async function verifyStudentIdServer(body: any): Promise<{
     };
   }
 
-  // Step 1: Opaque token registry check (supports ?verify=doc&type=idcard&t=VTR-...&s=... with zero PII in QR)
+  // Step 1: Opaque token registry check (RTDB + Supabase KV fallback)
   const safeTokenPath = providedToken ? providedToken.replace(/[.#$[\]/]/g, "_") : "";
-  const tokenRec =
+  const [rtdbTokenRec, sbTokenRec] =
     schoolId && safeTokenPath
-      ? await rtdbFetchJson<any>(`schools/${schoolId}/qr_tokens/${safeTokenPath}`)
-      : null;
+      ? await Promise.all([
+          rtdbFetchJson<any>(`schools/${schoolId}/qr_tokens/${safeTokenPath}`),
+          getKvDocFromSupabase<any>(`schools/${schoolId}/qr_tokens/${safeTokenPath}`).catch(() => null),
+        ])
+      : [null, null];
+  const tokenRec = rtdbTokenRec || sbTokenRec;
 
   if (tokenRec) {
     if (String(tokenRec.status || "").toUpperCase() === "REVOKED") {
@@ -211,35 +297,134 @@ export async function verifyStudentIdServer(body: any): Promise<{
     }
   }
 
-  // Fallback lookup by scanning qr_verifications / students in that school when only token is supplied
-  if (!studentId && schoolId && providedToken) {
-    const [allVerifications, allStudents] = await Promise.all([
+  // Step 2: Roster scan across BOTH RTDB AND Supabase KV when studentId isn't known yet
+  // (Supports VTR- random tokens, VT3- HMAC tokens, VT2- deterministic/printed cards, and admissionNo)
+  let matchedRosterRec: any = null;
+  if (!studentId && schoolId && (providedToken || admissionNo)) {
+    const [allVerifications, allRtdbStudents, sbStudentsRows] = await Promise.all([
       rtdbFetchJson<Record<string, any>>(`schools/${schoolId}/qr_verifications`),
       rtdbFetchJson<Record<string, any>>(`schools/${schoolId}/students`),
+      queryKvCollectionFromSupabase<any>(`schools/${schoolId}/students`, { schoolId, limit: 3000 }).catch(() => null),
     ]);
+
+    const mergedStudents = new Map<string, any>();
+    if (Array.isArray(sbStudentsRows)) {
+      for (const row of sbStudentsRows) {
+        const sid = cleanPart(row?.data?.id || row?.id);
+        if (sid && row?.data && typeof row.data === "object") {
+          mergedStudents.set(sid, { ...row.data, id: sid });
+        }
+      }
+    }
+    if (allRtdbStudents && typeof allRtdbStudents === "object") {
+      for (const [k, rec] of Object.entries(allRtdbStudents)) {
+        if (!rec || typeof rec !== "object") continue;
+        const sid = cleanPart(rec.id || k);
+        if (!sid) continue;
+        const prev = mergedStudents.get(sid);
+        mergedStudents.set(sid, prev ? { ...prev, ...rec, id: sid } : { ...rec, id: sid });
+      }
+    }
     if (allVerifications && typeof allVerifications === "object") {
-      for (const [sid, rec] of Object.entries(allVerifications)) {
-        if (rec && cleanPart(rec.verificationToken) === providedToken) {
+      for (const [k, rec] of Object.entries(allVerifications)) {
+        if (!rec || typeof rec !== "object") continue;
+        const sid = cleanPart(rec.studentId || k);
+        if (!sid) continue;
+        const prev = mergedStudents.get(sid);
+        mergedStudents.set(sid, prev ? { ...rec, ...prev, id: sid } : { ...rec, id: sid });
+      }
+    }
+
+    // 2A. Exact stored verificationToken match
+    if (providedToken) {
+      for (const [sid, rec] of mergedStudents.entries()) {
+        if (cleanPart(rec.verificationToken) === providedToken) {
           studentId = sid;
+          matchedRosterRec = rec;
           break;
         }
       }
     }
-    if (!studentId && allStudents && typeof allStudents === "object") {
-      for (const [sid, rec] of Object.entries(allStudents)) {
-        if (rec && cleanPart(rec.verificationToken) === providedToken) {
+
+    // 2B. Exact admissionNo match (if provided alongside QR)
+    if (!studentId && admissionNo) {
+      const admLower = admissionNo.toLowerCase();
+      for (const [sid, rec] of mergedStudents.entries()) {
+        if (cleanPart(rec.admissionNo).toLowerCase() === admLower) {
           studentId = sid;
+          matchedRosterRec = rec;
+          break;
+        }
+      }
+    }
+
+    // 2C. Deterministic VT3- / VT2- token matching (recovers printed & gallery ID cards)
+    if (!studentId && providedToken) {
+      for (const [sid, rec] of mergedStudents.entries()) {
+        if (providedToken.startsWith("VT3-")) {
+          const det = buildDeterministicVerificationToken({
+            schoolId,
+            studentId: sid,
+            admissionNo: rec.admissionNo,
+            issuedAt: rec.qrIssuedAt || rec.createdAt,
+            expiresAt: providedExp || rec.qrExpiresAt || undefined,
+          }).token;
+          if (det === providedToken) {
+            studentId = sid;
+            matchedRosterRec = rec;
+            break;
+          }
+        } else if (
+          providedToken.startsWith("VT2-") &&
+          matchesLegacyStudentVt2Token({
+            providedToken,
+            schoolId,
+            studentId: sid,
+            admissionNo: rec.admissionNo,
+            qrIssuedAt: rec.qrIssuedAt,
+            createdAt: rec.createdAt,
+            updatedAt: rec.updatedAt,
+            qrExpiresAt: rec.qrExpiresAt,
+            providedExp,
+          })
+        ) {
+          studentId = sid;
+          matchedRosterRec = rec;
+          break;
+        }
+      }
+    }
+
+    // 2D. Check revoked previousVerificationTokens so revoked tokens return REVOKED instead of NOT_FOUND
+    if (!studentId && providedToken) {
+      for (const [sid, rec] of mergedStudents.entries()) {
+        if (Array.isArray(rec.previousVerificationTokens) && rec.previousVerificationTokens.includes(providedToken)) {
+          studentId = sid;
+          matchedRosterRec = rec;
           break;
         }
       }
     }
   }
 
-  const [qrRegistry, studentRec, schoolRec] = await Promise.all([
+  const [qrRegistry, rtdbStudentRec, sbStudentRec, rtdbSchoolRec, sbSchoolRec] = await Promise.all([
     schoolId && studentId ? rtdbFetchJson<any>(`schools/${schoolId}/qr_verifications/${studentId}`) : null,
     schoolId && studentId ? rtdbFetchJson<any>(`schools/${schoolId}/students/${studentId}`) : null,
+    schoolId && studentId
+      ? getKvDocFromSupabase<any>(`schools/${schoolId}/students/${studentId}`).catch(() => null)
+      : null,
     schoolId ? rtdbFetchJson<any>(`schools/${schoolId}/info`) : null,
+    schoolId ? getSchoolFromSupabase(schoolId).catch(() => null) : null,
   ]);
+
+  const studentRec =
+    rtdbStudentRec && sbStudentRec
+      ? { ...sbStudentRec, ...rtdbStudentRec }
+      : rtdbStudentRec || sbStudentRec || matchedRosterRec;
+  const schoolRec =
+    rtdbSchoolRec && sbSchoolRec
+      ? { ...sbSchoolRec, ...rtdbSchoolRec }
+      : rtdbSchoolRec || sbSchoolRec;
 
   const effectiveRec = studentRec || qrRegistry;
 
@@ -306,17 +491,17 @@ export async function verifyStudentIdServer(body: any): Promise<{
         issuedAt: effectiveRec.qrIssuedAt || effectiveRec.createdAt,
         expiresAt: providedExp || dbExp || undefined,
       }).token;
-      // Allow legacy VT2 only if DB record has no explicit verificationToken yet
-      const legacyMatch =
-        !storedExpectedToken &&
-        providedToken ===
-          buildLegacyClientToken({
-            schoolId,
-            studentId,
-            admissionNo: effectiveRec.admissionNo || admissionNo,
-            issuedAt: effectiveRec.qrIssuedAt || effectiveRec.createdAt,
-            expiresAt: providedExp || dbExp || undefined,
-          });
+      const legacyMatch = matchesLegacyStudentVt2Token({
+        providedToken,
+        schoolId,
+        studentId,
+        admissionNo: effectiveRec.admissionNo || admissionNo,
+        qrIssuedAt: effectiveRec.qrIssuedAt,
+        createdAt: effectiveRec.createdAt,
+        updatedAt: effectiveRec.updatedAt,
+        qrExpiresAt: dbExp || undefined,
+        providedExp,
+      });
       if (providedToken !== recomputedHmac && !legacyMatch) {
         return {
           status: 200,
@@ -337,7 +522,7 @@ export async function verifyStudentIdServer(body: any): Promise<{
         ok: true,
         verified: true,
         status: "ACTIVE",
-        source: "server_rtdb",
+        source: rtdbStudentRec ? "server_rtdb" : "server_supabase",
         schoolId,
         schoolName: cleanPart(schoolRec?.name || effectiveRec.schoolName || ""),
         studentId,
@@ -345,6 +530,7 @@ export async function verifyStudentIdServer(body: any): Promise<{
         admissionNo: maskAdmissionNumber(effectiveRec.admissionNo || admissionNo),
         maskedAdmissionNo: maskAdmissionNumber(effectiveRec.admissionNo || admissionNo),
         rollNo: cleanPart(effectiveRec.rollNo || ""),
+        classId: cleanPart(effectiveRec.classId || ""),
         className: cleanPart(effectiveRec.className || ""),
         session: cleanPart(effectiveRec.sessionId || schoolRec?.session || ""),
         verificationToken: expectedToken,
@@ -508,7 +694,11 @@ export async function verifyStudentSecondFactorServer(
     };
   }
 
-  const studentRec = await rtdbFetchJson<any>(`schools/${schoolId}/students/${studentId}`);
+  const [rtdbSt, sbSt] = await Promise.all([
+    rtdbFetchJson<any>(`schools/${schoolId}/students/${studentId}`),
+    getKvDocFromSupabase<any>(`schools/${schoolId}/students/${studentId}`).catch(() => null),
+  ]);
+  const studentRec = rtdbSt && sbSt ? { ...sbSt, ...rtdbSt } : rtdbSt || sbSt;
   if (!studentRec) {
     return {
       status: 404,

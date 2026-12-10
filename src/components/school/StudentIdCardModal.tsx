@@ -108,7 +108,7 @@ export const StudentIdCardModal: React.FC<Props> = ({
     className,
     schoolName,
     verificationToken: student.verificationToken,
-    qrIssuedAt: student.qrIssuedAt,
+    qrIssuedAt: student.qrIssuedAt || student.createdAt,
     qrExpiresAt: student.qrExpiresAt,
   });
 

@@ -199,11 +199,12 @@ export function buildStudentIdCardQrUrl(input: StudentIdQrInput): string {
       });
 
   // Compact opaque QR verification URL: contains ZERO Admission No, name, phone, or PII.
-  // Low-density QR renders bold and scans effortlessly on CR80 cards and opens the official verify portal.
+  // Includes opaque schoolId (s), opaque studentId (u), and revocable token (t) so both main & standalone apps resolve instantly.
   const params = new URLSearchParams();
   params.set("verify", "doc");
   params.set("type", "idcard");
   if (input.schoolId) params.set("s", cleanPart(input.schoolId));
+  if (input.studentId) params.set("u", cleanPart(input.studentId));
   params.set("t", ver.token);
   return `${origin}/?${params.toString()}`;
 }
