@@ -1373,6 +1373,10 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
   const [smtpEmail, setSmtpEmail] = useState("");
   const [smtpAppPassword, setSmtpAppPassword] = useState("");
   const [smtpFromName, setSmtpFromName] = useState("");
+  const [smtpHost, setSmtpHost] = useState("smtp.gmail.com");
+  const [smtpPort, setSmtpPort] = useState("465");
+  const [smtpFromEmail, setSmtpFromEmail] = useState("");
+  const [showAdvancedSmtp, setShowAdvancedSmtp] = useState(false);
   const [smtpEnabled, setSmtpEnabled] = useState(true);
   const [smtpHasPassword, setSmtpHasPassword] = useState(false);
   const [smtpLoading, setSmtpLoading] = useState(false);
@@ -1585,6 +1589,10 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
     setSmtpEmail(school.smtpMaskedEmail || "");
     setSmtpAppPassword("");
     setSmtpFromName(school.name || "");
+    setSmtpHost("smtp.gmail.com");
+    setSmtpPort("465");
+    setSmtpFromEmail("");
+    setShowAdvancedSmtp(false);
     setSmtpEnabled(true);
     setSmtpHasPassword(Boolean(school.smtpConfigured));
     setSmtpFeedback(null);
@@ -1595,11 +1603,17 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
     authFetch(`/api/school-smtp-config?schoolId=${encodeURIComponent(school.id)}`)
       .then((r) => r.json().catch(() => null))
       .then((data) => {
-        if (data?.ok && data.config) {
-          setSmtpEmail(data.config.email || "");
-          setSmtpFromName(data.config.fromName || school.name || "");
-          setSmtpEnabled(data.config.enabled !== false);
-          setSmtpHasPassword(Boolean(data.config.hasAppPassword));
+        const cfg = data?.config || data;
+        if (data?.ok && cfg) {
+          setSmtpEmail(cfg.email || "");
+          setSmtpFromName(cfg.fromName || school.name || "");
+          const loadedHost = cfg.host || "smtp.gmail.com";
+          setSmtpHost(loadedHost);
+          setSmtpPort(String(cfg.port || (loadedHost === "smtp.gmail.com" ? 465 : 587)));
+          setSmtpFromEmail(cfg.fromEmail || "");
+          setShowAdvancedSmtp(loadedHost !== "smtp.gmail.com" || Boolean(cfg.fromEmail));
+          setSmtpEnabled(cfg.enabled !== false);
+          setSmtpHasPassword(Boolean(cfg.hasAppPassword));
         }
       })
       .catch(() => {})
@@ -1657,6 +1671,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
     setSmtpSaving(true);
     setSmtpFeedback(null);
     try {
+      const cleanHost = smtpHost.trim() || "smtp.gmail.com";
       const res = await authFetch("/api/school-smtp-config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1665,20 +1680,24 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
           email: smtpEmail.trim(),
           appPassword: smtpAppPassword.trim(),
           fromName: smtpFromName.trim() || selectedSchool.name,
+          host: cleanHost,
+          port: Number(smtpPort) || (cleanHost === "smtp.gmail.com" ? 465 : 587),
+          fromEmail: cleanHost === "smtp.gmail.com" ? "" : smtpFromEmail.trim(),
           enabled: smtpEnabled,
         }),
       });
       const data = await res.json().catch(() => ({}));
+      const savedCfg = data?.config || data;
       if (!res.ok || !data?.ok) {
-        setSmtpFeedback({ ok: false, msg: data?.message || "Failed to save Gmail OTP configuration." });
+        setSmtpFeedback({ ok: false, msg: data?.error || data?.message || "Failed to save SMTP configuration." });
       } else {
-        setSmtpHasPassword(Boolean(data.config?.hasAppPassword ?? smtpAppPassword.trim()));
+        setSmtpHasPassword(Boolean(savedCfg?.hasAppPassword ?? smtpAppPassword.trim()));
         setSmtpAppPassword("");
-        setSmtpFeedback({ ok: true, msg: data.message || "School Gmail OTP saved securely!" });
-        setSelectedSchool(prev => prev ? { ...prev, smtpConfigured: true, smtpMaskedEmail: data.config?.maskedEmail || smtpEmail.trim() } : null);
+        setSmtpFeedback({ ok: true, msg: data?.message || "School OTP SMTP saved securely!" });
+        setSelectedSchool(prev => prev ? { ...prev, smtpConfigured: true, smtpMaskedEmail: savedCfg?.maskedEmail || smtpEmail.trim() } : null);
       }
     } catch (e: any) {
-      setSmtpFeedback({ ok: false, msg: e?.message || "Network error saving Gmail config." });
+      setSmtpFeedback({ ok: false, msg: e?.message || "Network error saving SMTP config." });
     } finally {
       setSmtpSaving(false);
     }
@@ -1689,6 +1708,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
     setSmtpTesting(true);
     setSmtpFeedback(null);
     try {
+      const cleanHost = smtpHost.trim() || "smtp.gmail.com";
       const res = await authFetch("/api/school-smtp-config/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1696,10 +1716,15 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
           schoolId: selectedSchool.id,
           email: smtpEmail.trim() || undefined,
           appPassword: smtpAppPassword.trim() || undefined,
+          host: cleanHost,
+          port: Number(smtpPort) || (cleanHost === "smtp.gmail.com" ? 465 : 587),
         }),
       });
       const data = await res.json().catch(() => ({}));
-      setSmtpFeedback({ ok: Boolean(res.ok && data?.ok), msg: data?.message || (res.ok ? "Gmail SMTP verified!" : "Verification failed.") });
+      setSmtpFeedback({
+        ok: Boolean(res.ok && data?.ok),
+        msg: data?.message || data?.error || (res.ok ? "SMTP verified!" : "Verification failed."),
+      });
     } catch (e: any) {
       setSmtpFeedback({ ok: false, msg: e?.message || "Test connection failed." });
     } finally {
@@ -2583,6 +2608,56 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                     className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-white dark:bg-slate-950 text-slate-800 dark:text-white text-xs"
                   />
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedSmtp(v => !v)}
+                  className="text-left text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                >
+                  {showAdvancedSmtp ? "▾ Hide Custom Domain / Brevo SMTP Settings" : "▸ Optional: Custom Domain / Brevo SMTP (Best for 100% Inbox Delivery)"}
+                </button>
+                {showAdvancedSmtp && (
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 space-y-2">
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="col-span-2">
+                        <label className="text-[10px] text-slate-500 mb-0.5 block">SMTP Host</label>
+                        <input
+                          type="text"
+                          placeholder="smtp-relay.brevo.com"
+                          value={smtpHost}
+                          onChange={e => setSmtpHost(e.target.value)}
+                          className="w-full px-2.5 py-1.5 border dark:border-slate-600 rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-white text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-slate-500 mb-0.5 block">Port</label>
+                        <select
+                          value={smtpPort}
+                          onChange={e => setSmtpPort(e.target.value)}
+                          className="w-full px-2 py-1.5 border dark:border-slate-600 rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-white text-xs font-mono"
+                        >
+                          <option value="465">465 (SSL)</option>
+                          <option value="587">587 (TLS)</option>
+                          <option value="2525">2525</option>
+                        </select>
+                      </div>
+                    </div>
+                    {smtpHost.trim() !== "" && smtpHost.trim().toLowerCase() !== "smtp.gmail.com" && (
+                      <div>
+                        <label className="text-[10px] text-slate-500 mb-0.5 block">Verified Sender From Email (e.g. otp@yourschool.in)</label>
+                        <input
+                          type="email"
+                          placeholder="otp@yourschool.in"
+                          value={smtpFromEmail}
+                          onChange={e => setSmtpFromEmail(e.target.value)}
+                          className="w-full px-2.5 py-1.5 border dark:border-slate-600 rounded-lg bg-white dark:bg-slate-900 text-slate-800 dark:text-white text-xs"
+                        />
+                      </div>
+                    )}
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      Gmail SMTP ke liye host <code>smtp.gmail.com</code> (Port 465) rehne dein. Custom domain (SPF/DKIM verified) ke liye Brevo/Zoho/Resend SMTP use karein.
+                    </p>
+                  </div>
+                )}
                 <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
@@ -2590,7 +2665,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                     onChange={e => setSmtpEnabled(e.target.checked)}
                     className="w-3.5 h-3.5 accent-rose-600"
                   />
-                  <span>Enable this school&apos;s Gmail OTP sender</span>
+                  <span>Enable this school&apos;s OTP email sender</span>
                 </label>
               </div>
               {smtpFeedback && (

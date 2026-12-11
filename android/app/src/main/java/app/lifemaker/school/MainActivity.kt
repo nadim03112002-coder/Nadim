@@ -142,6 +142,7 @@ class MainActivity : AppCompatActivity() {
     private val trustedInternalHosts: Set<String> by lazy {
         setOf(
             appBaseHost,
+            "nsta20-xi.vercel.app",
             "accounts.google.com",
             "nst2512-6a2e4.firebaseapp.com",
             "apis.google.com",
@@ -463,20 +464,43 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                } else {
-                    val now = System.currentTimeMillis()
-                    if (now - lastBackPressedAt < 2000L) {
-                        finish()
-                    } else {
-                        lastBackPressedAt = now
-                        Toast.makeText(
-                            this@MainActivity,
-                            "बाहर निकलने के लिए फिर से Back दबाएं",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                if (offlineOverlay.visibility == View.VISIBLE) {
+                    handleRootDoubleBackExit()
+                    return
+                }
+                webView.evaluateJavascript(
+                    "(function(){try{return typeof window.__nstHandleBackPress==='function'?window.__nstHandleBackPress():'fallback';}catch(e){return 'fallback';}})()"
+                ) { rawResult ->
+                    val result = rawResult?.trim()?.trim('"') ?: "fallback"
+                    when (result) {
+                        "handled" -> {
+                            lastBackPressedAt = 0L
+                        }
+                        "root" -> {
+                            handleRootDoubleBackExit()
+                        }
+                        else -> {
+                            if (webView.canGoBack()) {
+                                webView.goBack()
+                            } else {
+                                handleRootDoubleBackExit()
+                            }
+                        }
                     }
+                }
+            }
+
+            private fun handleRootDoubleBackExit() {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressedAt < 2000L) {
+                    finish()
+                } else {
+                    lastBackPressedAt = now
+                    Toast.makeText(
+                        this@MainActivity,
+                        "बाहर निकलने के लिए फिर से Back दबाएं",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         })

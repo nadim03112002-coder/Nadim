@@ -1,9 +1,10 @@
 import crypto from "crypto";
-import fs from "fs";
-import path from "path";
-import nodemailer from "nodemailer";
-import { resolveSchoolAssetPayload, resolveSchoolBranding } from "./_schoolBranding.js";
-import { resolveEffectiveSmtpForSchool } from "./_schoolSmtp.js";
+import { resolveSchoolBranding } from "./_schoolBranding.js";
+import {
+  createSmtpTransport,
+  resolveEffectiveSmtpForSchool,
+  sanitizeHeaderValue,
+} from "./_schoolSmtp.js";
 import {
   SUPERADMIN_EMAIL,
   createFirebaseAuthUser,
@@ -148,6 +149,19 @@ function escapeHtml(text: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function formatReadableBrandName(raw: string): string {
+  const clean = sanitizeHeaderValue(raw);
+  if (!clean) return "School Portal";
+  const letters = clean.replace(/[^A-Za-z]/g, "");
+  // Avoid ALL-CAPS shouting in From/Subject (major Gmail spam trigger)
+  if (letters.length >= 4 && letters === letters.toUpperCase()) {
+    return clean
+      .toLowerCase()
+      .replace(/\b([a-z])/g, (_, ch: string) => ch.toUpperCase());
+  }
+  return clean;
 }
 
 function hashOtpCode(cid: string, email: string, purpose: OtpPurpose, otp: string): string {
@@ -308,28 +322,21 @@ export async function sendEmailOtpHandler(
     "https://lmps27.vercel.app"
   ).replace(/\/+$/, "");
   const schoolQuery = String(rawBody?.schoolId || rawBody?.school || "").trim();
-  const [branding, logoAsset] = await Promise.all([
-    resolveSchoolBranding({
-      origin: publicOrigin,
-      schoolQuery,
-      forceRefresh: Boolean(schoolQuery || requestOrigin),
-    }).catch(() => null),
-    resolveSchoolAssetPayload({
-      schoolQuery,
-      origin: publicOrigin,
-      type: "icon",
-    }).catch(() => null),
-  ]);
+  const branding = await resolveSchoolBranding({
+    origin: publicOrigin,
+    schoolQuery,
+    forceRefresh: Boolean(schoolQuery || requestOrigin),
+  }).catch(() => null);
 
   const resolvedSchoolId =
     branding?.matchedByDomain || branding?.matchedByQuery || schoolQuery
       ? branding?.school?.id || schoolQuery
       : "";
   const effectiveSmtp = await resolveEffectiveSmtpForSchool(resolvedSchoolId);
-  const { user, pass } = effectiveSmtp;
+  const { user, pass, host, port, fromEmail } = effectiveSmtp;
   const fromName =
     effectiveSmtp.source === "school"
-      ? effectiveSmtp.fromName || branding?.school?.name || "SCHOOL+ Digital Campus"
+      ? effectiveSmtp.fromName || branding?.school?.name || "School Digital Campus"
       : effectiveSmtp.fromName || getSmtpConfig().fromName;
 
   if (!user || !pass) {
@@ -405,234 +412,118 @@ export async function sendEmailOtpHandler(
     createdAt: now,
   };
 
-  const normalizeSocialUrlServer = (
-    raw: unknown,
-    platform: "facebook" | "instagram" | "youtube"
-  ): string => {
-    const trimmed = String(raw || "").trim();
-    if (!trimmed || /^(javascript|data|vbscript):/i.test(trimmed)) return "";
-    if (/^https?:\/\//i.test(trimmed)) return trimmed;
-    if (trimmed.startsWith("@")) {
-      const handle = trimmed.slice(1).trim();
-      if (!handle) return "";
-      if (platform === "instagram") return `https://instagram.com/${handle}`;
-      if (platform === "youtube") return `https://youtube.com/@${handle}`;
-      return `https://facebook.com/${handle}`;
-    }
-    return `https://${trimmed.replace(/^\/+/, "")}`;
-  };
-
   const schoolMeta = branding?.school;
-  const displaySchoolName = String(schoolMeta?.name || fromName || "LIFE MAKER PUBLIC SCHOOL").trim();
-  const displayTagline = String(schoolMeta?.tagline || "Bright Future... Together").trim();
-  const displayAddress = String(schoolMeta?.address || "DHARAKA MARKET AFFOUR NAGRA SARAN").trim();
-  const displayHelpline = String(schoolMeta?.phone || "9525400122,9835763641").trim();
+  const rawSchoolName = String(schoolMeta?.name || fromName || "Life Maker Public School").trim();
+  const displaySchoolName = formatReadableBrandName(rawSchoolName);
+  const cleanFromDisplayName = formatReadableBrandName(fromName || rawSchoolName);
+  const displayAddress = sanitizeHeaderValue(
+    schoolMeta?.address || "Dharaka Market, Affour, Nagra, Saran"
+  );
+  const displayHelpline = sanitizeHeaderValue(schoolMeta?.phone || "9525400122, 9835763641");
 
-  const websiteUrl = branding?.matchedByDomain
-    ? publicOrigin
-    : branding?.matchedByQuery && branding?.queryKey
-    ? `${publicOrigin}/?school=${encodeURIComponent(branding.queryKey)}`
-    : publicOrigin;
-  const websiteDisplayLabel = websiteUrl.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-
-  const isDefaultSchool =
-    !schoolMeta ||
-    schoolMeta.isDefaultPublicWebsite === true ||
-    schoolMeta.id === "MySyHGP5AguNdisdPKRu" ||
-    (schoolMeta.code || "").toUpperCase() === "LMPS" ||
-    displaySchoolName.toLowerCase().includes("life maker");
-
-  const facebookUrl =
-    normalizeSocialUrlServer(schoolMeta?.websiteConfig?.facebookUrl, "facebook") ||
-    (isDefaultSchool ? "https://www.facebook.com/share/1CJQaSqUYB/" : "");
-  const instagramUrl =
-    normalizeSocialUrlServer(schoolMeta?.websiteConfig?.instagramUrl, "instagram") ||
-    (isDefaultSchool ? "https://www.instagram.com/lmpsaffour?obrf=Z3hxbXE2dnZ3c3g3" : "");
-  const youtubeUrl =
-    normalizeSocialUrlServer(schoolMeta?.websiteConfig?.youtubeUrl, "youtube") ||
-    (isDefaultSchool ? "https://youtube.com/@lmps_affour?si=s7uW_2wSYdZO2tIx" : "");
-
-  let logoBuffer: Buffer | null = null;
-  let logoContentType = "image/png";
-  if (logoAsset && "buffer" in logoAsset && logoAsset.buffer?.length) {
-    logoBuffer = logoAsset.buffer;
-    logoContentType = logoAsset.contentType || "image/png";
-  } else {
-    try {
-      const fallbackPath = path.resolve(process.cwd(), "public", "icons", "icon-512.png");
-      if (fs.existsSync(fallbackPath)) {
-        logoBuffer = fs.readFileSync(fallbackPath);
-        logoContentType = "image/png";
-      }
-    } catch {}
-  }
-  const logoExt = logoContentType.includes("jpeg") || logoContentType.includes("jpg")
-    ? "jpg"
-    : logoContentType.includes("webp")
-    ? "webp"
-    : "png";
-  const logoCid = "school-logo@lifemaker";
-
-  const purposeTitle =
+  const senderAddress = fromEmail || user;
+  const purposeLabel =
     purpose === "signup"
-      ? "ACCOUNT REGISTRATION OTP"
+      ? "Account Registration"
       : purpose === "recovery"
-      ? "ACCOUNT RECOVERY OTP"
-      : "SECURE LOGIN VERIFICATION OTP";
+      ? "Password Reset"
+      : "Account Verification";
+
+  const subjectLine =
+    purpose === "signup"
+      ? `${otp} is your ${displaySchoolName} registration code`
+      : purpose === "recovery"
+      ? `${otp} is your ${displaySchoolName} password reset code`
+      : `${otp} is your ${displaySchoolName} verification code`;
+
+  const actionIntroText =
+    purpose === "signup"
+      ? `Use the verification code below to complete your new account registration on ${displaySchoolName}:`
+      : purpose === "recovery"
+      ? `Use the verification code below to reset your password for ${displaySchoolName}:`
+      : `Use the verification code below to verify your account on ${displaySchoolName}:`;
 
   const safeSchoolName = escapeHtml(displaySchoolName);
-  const safeTagline = escapeHtml(displayTagline);
+  const safePurposeLabel = escapeHtml(purposeLabel);
   const safeAddress = escapeHtml(displayAddress);
   const safeHelpline = escapeHtml(displayHelpline);
-  const safePurposeTitle = escapeHtml(purposeTitle);
-  const safeWebsiteUrl = escapeHtml(websiteUrl);
-  const safeWebsiteLabel = escapeHtml(websiteDisplayLabel);
+  const safeActionIntro = escapeHtml(actionIntroText);
 
-  const purposeMessageHtml =
-    purpose === "signup"
-      ? `Aapke <strong style="color: #ffffff;">${safeSchoolName}</strong> me naye account registration ko surakshit tarike se verify karne ke liye neeche diya gaya 6-digit One-Time Password (OTP) darj karein:`
-      : purpose === "recovery"
-      ? `Aapke <strong style="color: #ffffff;">${safeSchoolName}</strong> portal password reset ko surakshit tarike se verify karne ke liye neeche diya gaya 6-digit One-Time Password (OTP) darj karein:`
-      : `Aapke <strong style="color: #ffffff;">${safeSchoolName}</strong> portal ko surakshit tarike se verify karne ke liye neeche diya gaya 6-digit One-Time Password (OTP) darj karein:`;
+  const plainTextBody = [
+    `Hello,`,
+    ``,
+    actionIntroText,
+    ``,
+    `Verification Code: ${otp}`,
+    ``,
+    `This code is valid for 10 minutes and can only be used once.`,
+    `For your security, do not share this code with anyone.`,
+    ``,
+    `If you did not request this code, you can safely ignore this email.`,
+    ``,
+    `Regards,`,
+    displaySchoolName,
+    ...(displayAddress ? [displayAddress] : []),
+    ...(displayHelpline ? [`Helpline: ${displayHelpline}`] : []),
+  ].join("\n");
 
-  const otpDigitsHtml = otp
-    .split("")
-    .map(
-      (d) =>
-        `<td style="padding: 0 3px;"><div style="width: 42px; height: 52px; line-height: 52px; text-align: center; background: #131b2e; border: 1px solid #334155; border-bottom: 2.5px solid #60a5fa; border-radius: 12px; font-size: 23px; font-weight: 800; color: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, monospace;">${d}</div></td>`
-    )
-    .join("");
+  // Clean, lightweight, light-mode transactional HTML with zero binary attachments
+  // and zero external promotional/social links for maximum Primary Inbox placement.
+  const htmlBody = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subjectLine)}</title>
+</head>
+<body style="margin: 0; padding: 24px 12px; background-color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1f2937;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width: 520px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e5e7eb; border-radius: 12px;">
+    <tr>
+      <td style="padding: 24px 28px 16px; border-bottom: 1px solid #f1f5f9;">
+        <div style="font-size: 16px; font-weight: 700; color: #111827; line-height: 1.3;">${safeSchoolName}</div>
+        <div style="font-size: 12px; color: #6b7280; margin-top: 2px;">${safePurposeLabel}</div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 24px 28px;">
+        <p style="margin: 0 0 12px; font-size: 14px; line-height: 1.6; color: #111827;">Hello,</p>
+        <p style="margin: 0 0 20px; font-size: 14px; line-height: 1.6; color: #374151;">${safeActionIntro}</p>
+        <div style="margin: 0 0 20px; padding: 16px 20px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; text-align: center;">
+          <div style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color: #0f172a; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;">${otp}</div>
+        </div>
+        <p style="margin: 0 0 10px; font-size: 13px; line-height: 1.6; color: #4b5563;">
+          This code expires in <strong>10 minutes</strong> and can only be used once. Do not share this code with anyone.
+        </p>
+        <p style="margin: 0; font-size: 13px; line-height: 1.6; color: #6b7280;">
+          If you did not request this code, you can safely ignore this message.
+        </p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 16px 28px 22px; border-top: 1px solid #f1f5f9; font-size: 12px; line-height: 1.5; color: #6b7280;">
+        <div style="font-weight: 600; color: #374151;">${safeSchoolName}</div>
+        ${safeAddress ? `<div>${safeAddress}</div>` : ""}
+        ${safeHelpline ? `<div>Helpline: ${safeHelpline}</div>` : ""}
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
 
-  const socialButtonsList: Array<{ label: string; url: string; badgeBgCss: string; badgeGlyph: string }> = [
-    ...(facebookUrl
-      ? [{ label: "Facebook", url: facebookUrl, badgeBgCss: "background-color: #1877F2;", badgeGlyph: "f" }]
-      : []),
-    ...(instagramUrl
-      ? [
-          {
-            label: "Instagram",
-            url: instagramUrl,
-            badgeBgCss:
-              "background-color: #E1306C; background-image: linear-gradient(135deg, #f59e0b 0%, #ec4899 55%, #8b5cf6 100%);",
-            badgeGlyph: "IG",
-          },
-        ]
-      : []),
-    ...(youtubeUrl
-      ? [{ label: "YouTube", url: youtubeUrl, badgeBgCss: "background-color: #FF0000;", badgeGlyph: "&#9654;" }]
-      : []),
-  ];
-
-  const socialButtonsHtml =
-    socialButtonsList.length > 0
-      ? `
-              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 14px auto 0;">
-                <tr>
-                  ${socialButtonsList
-                    .map(
-                      (item) => `
-                  <td style="padding: 0 4px;">
-                    <a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; text-decoration: none; background-color: #111827; border: 1px solid #2b3548; border-radius: 10px; padding: 8px 11px; color: #f8fafc; font-size: 11.5px; font-weight: 700; white-space: nowrap;">
-                      <span style="display: inline-block; width: 18px; height: 18px; line-height: 18px; text-align: center; border-radius: 5px; ${item.badgeBgCss} color: #ffffff; font-size: 9.5px; font-weight: 800; vertical-align: middle; margin-right: 5px;">${item.badgeGlyph}</span><span style="vertical-align: middle; color: #f1f5f9;">${item.label}</span>
-                    </a>
-                  </td>`
-                    )
-                    .join("")}
-                </tr>
-              </table>`
-      : "";
-
-  const transporter = nodemailer.createTransport({
-    host: "smtp.gmail.com",
-    port: 465,
-    secure: true,
-    auth: {
-      user,
-      pass,
-    },
-    connectionTimeout: 10000,
-    greetingTimeout: 10000,
-    socketTimeout: 12000,
-  });
+  const transporter = createSmtpTransport({ user, pass, host, port });
 
   try {
     await transporter.sendMail({
-      from: `"${fromName.replace(/["\r\n]/g, "")}" <${user}>`,
+      from: `"${cleanFromDisplayName}" <${senderAddress}>`,
+      replyTo: senderAddress,
       to: email,
-      subject: `${otp} - ${displaySchoolName} Verification OTP`,
-      text: `${displaySchoolName} (${displayTagline})\n${purposeTitle}\n\nDear Student / Parent,\n\nYour 6-digit verification OTP is: ${otp}\n\nYeh OTP 10 minutes ke liye valid hai. Apna OTP kisi ke saath share na karein.\n\nOfficial Website: ${websiteUrl}${facebookUrl ? `\nFacebook: ${facebookUrl}` : ""}${instagramUrl ? `\nInstagram: ${instagramUrl}` : ""}${youtubeUrl ? `\nYouTube: ${youtubeUrl}` : ""}${displayAddress ? `\nAddress: ${displayAddress}` : ""}${displayHelpline ? `\nHelpline: ${displayHelpline}` : ""}`,
-      attachments: logoBuffer
-        ? [
-            {
-              filename: `school-logo.${logoExt}`,
-              content: logoBuffer,
-              contentType: logoContentType,
-              cid: logoCid,
-            },
-          ]
-        : [],
-      html: `
-        <div style="background: #070b14; padding: 26px 12px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
-          <div style="max-width: 500px; margin: 0 auto; background: #0f1420; border-radius: 22px; overflow: hidden; border: 1px solid #1e293b; box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55);">
-            <div style="height: 4px; background: linear-gradient(90deg, #2563eb 0%, #f59e0b 52%, #10b981 100%);"></div>
-
-            <div style="background: linear-gradient(180deg, #081229 0%, #102454 100%); padding: 28px 20px 24px; text-align: center; border-bottom: 1px solid rgba(148, 163, 184, 0.16);">
-              ${
-                logoBuffer
-                  ? `<div style="margin: 0 auto 14px; width: 78px; height: 78px; border-radius: 20px; background: #091020; padding: 6px; display: inline-block; border: 1.5px solid rgba(255,255,255,0.22);"><img src="cid:${logoCid}" alt="${safeSchoolName}" width="64" height="64" style="display: block; width: 64px; height: 64px; border-radius: 14px; object-fit: cover;" /></div>`
-                  : ""
-              }
-              <div style="font-size: 10px; font-weight: 800; letter-spacing: 2.2px; color: #fbbf24; text-transform: uppercase; margin-bottom: 5px;">OFFICIAL DIGITAL CAMPUS</div>
-              <div style="font-size: 20px; font-weight: 800; color: #ffffff; letter-spacing: 0.4px; line-height: 1.25;">${safeSchoolName}</div>
-              ${safeTagline ? `<div style="font-size: 12.5px; color: #cbd5e1; margin-top: 5px; letter-spacing: 0.2px;">${safeTagline}</div>` : ""}
-            </div>
-
-            <div style="padding: 26px 20px 22px; background: #0f1420; color: #e2e8f0;">
-              <div style="display: inline-block; padding: 4px 10px; border-radius: 999px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.28); font-size: 10px; font-weight: 800; letter-spacing: 1.3px; color: #34d399; text-transform: uppercase;">&#9679;&nbsp; ${safePurposeTitle}</div>
-
-              <div style="font-size: 21px; font-weight: 800; color: #ffffff; margin: 12px 0 10px; letter-spacing: -0.2px;">Dear Student / Parent,</div>
-
-              <p style="margin: 0 0 22px; font-size: 13.5px; line-height: 1.65; color: #cbd5e1;">
-                ${purposeMessageHtml}
-              </p>
-
-              <div style="background: #090e18; border: 1px solid #1e293b; border-radius: 16px; padding: 18px 10px 16px; margin-bottom: 18px; text-align: center;">
-                <div style="font-size: 10px; font-weight: 700; letter-spacing: 1.8px; color: #94a3b8; text-transform: uppercase; margin-bottom: 12px;">6-Digit One-Time Password</div>
-                <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 0 auto;">
-                  <tr>${otpDigitsHtml}</tr>
-                </table>
-                <div style="font-size: 12px; color: #94a3b8; margin-top: 14px;">
-                  Valid for <strong style="color: #f8fafc;">10 minutes</strong> only &nbsp;&bull;&nbsp; Single-use code
-                </div>
-              </div>
-
-              <div style="background: rgba(245, 158, 11, 0.09); border: 1px solid rgba(245, 158, 11, 0.28); border-left: 3px solid #f59e0b; border-radius: 12px; padding: 12px 14px; font-size: 12px; line-height: 1.6; color: #fcd34d;">
-                <strong style="color: #fde68a;">Suraksha Suchna:</strong> Apna OTP kisi bhi anjaan vyakti ya caller ke saath share na karein. Agar aapne yeh request nahi bheji hai, to is email ko ignore karein.
-              </div>
-            </div>
-
-            <div style="padding: 20px 20px 22px; border-top: 1px solid #1e293b; text-align: center; background: #0b101b;">
-              <div style="font-size: 10px; font-weight: 800; letter-spacing: 1.7px; color: #94a3b8; text-transform: uppercase; margin-bottom: 12px;">School Portal &amp; Social Connect</div>
-
-              <a href="${safeWebsiteUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background: #1d4ed8; border: 1px solid #3b82f6; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 800; letter-spacing: 0.3px; padding: 11px 24px; border-radius: 12px;">
-                Visit Official Website &nbsp;&rarr;
-              </a>
-              <div style="margin-top: 8px; font-size: 11.5px;">
-                <a href="${safeWebsiteUrl}" target="_blank" rel="noopener noreferrer" style="color: #93c5fd; text-decoration: underline;">${safeWebsiteLabel}</a>
-              </div>
-
-              ${socialButtonsHtml}
-
-              <div style="margin-top: 18px; padding-top: 16px; border-top: 1px solid #1a2334;">
-                <div style="font-size: 12.5px; font-weight: 800; color: #f8fafc; letter-spacing: 0.2px;">${safeSchoolName}</div>
-                ${safeAddress ? `<div style="font-size: 11px; color: #94a3b8; margin-top: 4px; line-height: 1.45;">${safeAddress}</div>` : ""}
-                ${safeHelpline ? `<div style="font-size: 11px; color: #cbd5e1; margin-top: 4px;">Helpline: <strong style="color: #ffffff;">${safeHelpline}</strong></div>` : ""}
-                <div style="font-size: 10px; color: #64748b; margin-top: 8px;">Automated Security Mail &bull; Please do not reply to this email</div>
-              </div>
-            </div>
-          </div>
-        </div>
-      `,
+      subject: subjectLine,
+      text: plainTextBody,
+      html: htmlBody,
+      headers: {
+        "Auto-Submitted": "auto-generated",
+        "X-Auto-Response-Suppress": "OOF, AutoReply",
+      },
     });
   } catch (err: any) {
     const rawMsg = String(err?.message || "");

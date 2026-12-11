@@ -237,6 +237,7 @@ import { autoSyncSchoolPushIfPermitted, sendSchoolPushNotification } from "../..
 import { subscribeUserToPush, syncNativeAndroidIdentity } from "../NotificationManager";
 import { useBackHandler } from "../../utils/backNavigation";
 import { setErrorLoggerContext, setErrorLoggerModule } from "../../utils/errorLogger";
+import { QuickExamLauncherButton } from "./QuickExamLauncherButton";
 
 interface Props {
   schoolId: string;
@@ -244,6 +245,9 @@ interface Props {
   isSuperAdmin?: boolean;
   onBack?: () => void;
   onOpenPlatformContent?: () => void;
+  onVisitWebsite?: () => void;
+  onOpenEntranceExam?: () => void;
+  onOpenBoardTest?: () => void;
   onLogout?: () => void;
   onLeaveSchool?: () => void;
   onPreviewTeacher?: () => void;
@@ -298,6 +302,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   isSuperAdmin = false,
   onBack,
   onOpenPlatformContent,
+  onVisitWebsite,
+  onOpenEntranceExam,
+  onOpenBoardTest,
   onLogout,
   onLeaveSchool,
   onPreviewTeacher,
@@ -4748,6 +4755,14 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900" />
               )}
             </button>
+
+            <QuickExamLauncherButton
+              onOpenEntranceExam={onOpenEntranceExam}
+              onOpenBoardTest={onOpenBoardTest}
+              onVisitWebsite={onVisitWebsite}
+              tone={appTheme}
+              compact
+            />
 
             {/* Desktop/Tablet Routine Button */}
             <button

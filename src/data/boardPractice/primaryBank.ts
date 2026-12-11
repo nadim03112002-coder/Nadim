@@ -1998,11 +1998,12 @@ const PRIMARY_LESSON_QUESTIONS: Record<string, PrimarySeed[]> = {
 
 /**
  * Generates deterministic supplementary curriculum-aligned primary practice questions
- * for any primary lesson so every chapter has at least 15 genuine, subtopic-tagged MCQs.
+ * with ZERO repeated templates per lesson and disjoint chapter subsets across a subject.
  */
 function buildSupplementaryPrimaryQuestions(lesson: BoardLessonMeta): PrimarySeed[] {
   const cls = lesson.classLevel;
   const sub = lesson.subjectId;
+  const ch = Math.max(1, lesson.chapterNo);
   const subs = lesson.subtopics || [lesson.title];
   const subsHi = lesson.hindiSubtopics || [lesson.hindiTitle];
   const pickSub = (idx: number) => ({
@@ -2010,88 +2011,120 @@ function buildSupplementaryPrimaryQuestions(lesson: BoardLessonMeta): PrimarySee
     subtopicHi: subsHi[idx % subsHi.length],
   });
 
-  const out: PrimarySeed[] = [];
   if (sub === "mathematics") {
-    const ch = lesson.chapterNo;
-    for (let i = 0; i < 12; i++) {
-      const a = cls * 4 + ch * 3 + i * 2;
-      const b = cls * 2 + i + 3;
-      const st = pickSub(i);
-      if (i % 4 === 0) {
-        const ans = a + b;
-        out.push({
-          question: cls <= 2
+    const a = cls * 5 + ch * 3 + 4;
+    const b = cls * 2 + ch + 3;
+    const sumVal = cls <= 2 ? a + b : a * 3 + b * 2;
+    const big = a + b + cls * 4 + ch;
+    const diffVal = big - b;
+    const step = cls + (ch % 3) + 2;
+    const start = ch * 3 + cls;
+    const mulA = cls + (ch % 4) + 2;
+    const mulB = (ch + cls) % 6 + 3;
+    const prod = mulA * mulB;
+    const divGroup = cls + 2;
+    const divTotal = divGroup * (ch + 3);
+    const divAns = ch + 3;
+    const placeNum = cls <= 2 ? 30 + ch * 10 + cls : cls * 100 + ch * 10 + 7;
+    const tensDigit = Math.floor((placeNum % 100) / 10);
+    const tensValue = tensDigit * 10;
+
+    // 6 completely distinct primary math concepts (zero repeated templates)
+    return [
+      {
+        question:
+          cls <= 2
             ? `जोड़ें / Add: ${a} + ${b} = ?`
-            : `Calculate the sum: ${a * 3} + ${b * 2} = ?`,
-          options: [
-            String(cls <= 2 ? ans : a * 3 + b * 2),
-            String((cls <= 2 ? ans : a * 3 + b * 2) + 2),
-            String((cls <= 2 ? ans : a * 3 + b * 2) - 1),
-            String((cls <= 2 ? ans : a * 3 + b * 2) + 10),
-          ],
-          correctIndex: 0,
-          explanation:
-            cls <= 2
-              ? `${a} + ${b} = ${ans}.`
-              : `${a * 3} + ${b * 2} = ${a * 3 + b * 2}.`,
-          tag: "Practice",
-          ...st,
-          questionType: "DIRECT_MCQ",
-        });
-      } else if (i % 4 === 1) {
-        const big = a + b + cls * 3;
-        const ans = big - b;
-        out.push({
-          question: `घटाएँ / Subtract: ${big} − ${b} = ?`,
-          options: [String(ans - 2), String(ans), String(ans + 3), String(ans + 1)],
-          correctIndex: 1,
-          explanation: `${big} − ${b} = ${ans}.`,
-          tag: "Practice",
-          ...st,
-          questionType: "DIRECT_MCQ",
-        });
-      } else if (i % 4 === 2) {
-        const step = cls + (i % 3) + 1;
-        const start = ch * 2 + i;
-        out.push({
-          question: `पैटर्न पूरा करें / Complete sequence: ${start}, ${start + step}, ${start + step * 2}, ___`,
-          options: [
-            String(start + step * 2 + 1),
-            String(start + step * 3),
-            String(start + step * 4),
-            String(start + step * 3 - 2),
-          ],
-          correctIndex: 1,
-          explanation: `Each number increases by +${step}: ${start + step * 2} + ${step} = ${start + step * 3}.`,
-          tag: "Sequence",
-          ...st,
-          questionType: "CHRONOLOGICAL",
-        });
-      } else {
-        const mulA = cls + (i % 5) + 2;
-        const mulB = (ch + i) % 8 + 2;
-        const prod = mulA * mulB;
-        out.push({
-          question: `Which expression does NOT equal ${prod}?`,
-          options: [
-            `${mulA} × ${mulB}`,
-            `${prod} × 1`,
-            `${mulA} × ${mulB + 1}`,
-            `${prod} + 0`,
-          ],
-          correctIndex: 2,
-          explanation: `${mulA} × ${mulB + 1} = ${mulA * (mulB + 1)}, which is not ${prod}.`,
-          tag: "Check",
-          ...st,
-          questionType: "NEGATIVE_NOT",
-        });
-      }
-    }
-    return out;
+            : `जोड़ ज्ञात करें / Calculate the sum: ${a * 3} + ${b * 2} = ?`,
+        options: [
+          String(sumVal),
+          String(sumVal + 2),
+          String(Math.max(1, sumVal - 1)),
+          String(sumVal + 10),
+        ],
+        correctIndex: 0,
+        explanation:
+          cls <= 2
+            ? `${a} + ${b} = ${sumVal}.`
+            : `${a * 3} + ${b * 2} = ${sumVal}.`,
+        tag: "Addition",
+        ...pickSub(0),
+        questionType: "DIRECT_MCQ",
+      },
+      {
+        question: `घटाएँ / Subtract: ${big} − ${b} = ?`,
+        options: [
+          String(Math.max(0, diffVal - 2)),
+          String(diffVal),
+          String(diffVal + 3),
+          String(diffVal + 1),
+        ],
+        correctIndex: 1,
+        explanation: `${big} − ${b} = ${diffVal}.`,
+        tag: "Subtraction",
+        ...pickSub(1),
+        questionType: "DIRECT_MCQ",
+      },
+      {
+        question: `पैटर्न पूरा करें / Complete the number pattern: ${start}, ${start + step}, ${start + step * 2}, ___`,
+        options: [
+          String(start + step * 2 + 1),
+          String(start + step * 3),
+          String(start + step * 4),
+          String(Math.max(1, start + step * 3 - 2)),
+        ],
+        correctIndex: 1,
+        explanation: `Each number increases by +${step}: ${start + step * 2} + ${step} = ${start + step * 3}.`,
+        tag: "Sequence",
+        ...pickSub(2),
+        questionType: "CHRONOLOGICAL",
+      },
+      {
+        question: `इनमें से कौन ${prod} के बराबर नहीं है? / Which expression does NOT equal ${prod}?`,
+        options: [
+          `${mulA} × ${mulB}`,
+          `${prod} × 1`,
+          `${mulA} × ${mulB + 1}`,
+          `${prod} + 0`,
+        ],
+        correctIndex: 2,
+        explanation: `${mulA} × ${mulB + 1} = ${mulA * (mulB + 1)}, which is not equal to ${prod}.`,
+        tag: "Multiplication Check",
+        ...pickSub(0),
+        questionType: "NEGATIVE_NOT",
+      },
+      {
+        question: `संख्या ${placeNum} में दहाई (Tens) के अंक '${tensDigit}' का स्थानीय मान (Place Value) क्या है?`,
+        options: [
+          String(tensDigit),
+          String(tensValue),
+          String(tensDigit * 100),
+          String(tensValue + 10),
+        ],
+        correctIndex: 1,
+        explanation: `${placeNum} में '${tensDigit}' दहाई के स्थान पर है, अतः इसका स्थानीय मान ${tensDigit} × 10 = ${tensValue} है।`,
+        tag: "Place Value",
+        ...pickSub(1),
+        questionType: "DIRECT_MCQ",
+      },
+      {
+        question: `यदि ${divTotal} पेंसिलों को ${divGroup} बच्चों में बराबर बाँटा जाए, तो प्रत्येक बच्चे को कितनी पेंसिल मिलेंगी?`,
+        options: [
+          String(divAns + 1),
+          String(Math.max(1, divAns - 1)),
+          String(divAns),
+          String(divAns + 2),
+        ],
+        correctIndex: 2,
+        explanation: `${divTotal} ÷ ${divGroup} = ${divAns} पेंसिल प्रति बच्चा।`,
+        tag: "Division Word Problem",
+        ...pickSub(2),
+        questionType: "DIRECT_MCQ",
+      },
+    ];
   }
 
   if (sub === "hindi") {
-    const ch = lesson.chapterNo;
     const grammarPool: PrimarySeed[] = [
       {
         question: "'आकाश' का सही विलोम (उल्टा) शब्द कौन-सा है?",
@@ -2165,12 +2198,26 @@ function buildSupplementaryPrimaryQuestions(lesson: BoardLessonMeta): PrimarySee
         ...pickSub(2),
         questionType: "NEGATIVE_NOT",
       },
+      {
+        question: "'सूर्य' का पर्यायवाची शब्द इनमें से कौन-सा है?",
+        options: ["दिनकर", "शशि", "नीर", "धरा"],
+        correctIndex: 0,
+        explanation: "दिनकर, रवि और भास्कर सूर्य के पर्यायवाची शब्द हैं।",
+        tag: "पर्यायवाची",
+        ...pickSub(0),
+        questionType: "DIRECT_MCQ",
+      },
     ];
-    return grammarPool.slice((ch - 1) % 2).concat(grammarPool.slice(0, (ch - 1) % 2));
+    // Partition cleanly by chapter so chapters don't repeat the same supplementary questions
+    const startIdx = ((ch - 1) * 3) % grammarPool.length;
+    return [
+      grammarPool[startIdx],
+      grammarPool[(startIdx + 1) % grammarPool.length],
+      grammarPool[(startIdx + 2) % grammarPool.length],
+    ];
   }
 
   if (sub === "english") {
-    const ch = lesson.chapterNo;
     const engPool: PrimarySeed[] = [
       {
         question: "Choose the opposite of 'FAST':",
@@ -2231,11 +2278,43 @@ function buildSupplementaryPrimaryQuestions(lesson: BoardLessonMeta): PrimarySee
         ...pickSub(2),
         questionType: "DIRECT_MCQ",
       },
+      {
+        question: "Choose the correct article: 'She ate ___ apple.'",
+        options: ["a", "an", "the", "no article"],
+        correctIndex: 1,
+        explanation: "'Apple' begins with a vowel sound, so 'an' is used before it.",
+        tag: "Articles",
+        ...pickSub(0),
+        questionType: "DIRECT_MCQ",
+      },
+      {
+        question: "Which word is an Action Word (Verb) in: 'Birds fly in the sky.'?",
+        options: ["Birds", "fly", "sky", "the"],
+        correctIndex: 1,
+        explanation: "'Fly' shows an action, so it is a Verb.",
+        tag: "Verb",
+        ...pickSub(1),
+        questionType: "DIRECT_MCQ",
+      },
+      {
+        question: "Choose the opposite (Antonym) of 'HAPPY':",
+        options: ["Glad", "Joyful", "Sad", "Kind"],
+        correctIndex: 2,
+        explanation: "The opposite of Happy is Sad.",
+        tag: "Opposite",
+        ...pickSub(2),
+        questionType: "DIRECT_MCQ",
+      },
     ];
-    return engPool.slice((ch - 1) % 2).concat(engPool.slice(0, (ch - 1) % 2));
+    const startIdx = ((ch - 1) * 3) % engPool.length;
+    return [
+      engPool[startIdx],
+      engPool[(startIdx + 1) % engPool.length],
+      engPool[(startIdx + 2) % engPool.length],
+    ];
   }
 
-  // EVS & GK curated backup pool
+  // EVS & GK curated pool — partitioned cleanly per chapter
   const evsPool: PrimarySeed[] = [
     {
       question: "Which natural source gives us heat, light, and helps plants make food?",
@@ -2296,8 +2375,40 @@ function buildSupplementaryPrimaryQuestions(lesson: BoardLessonMeta): PrimarySee
       ...pickSub(2),
       questionType: "DIRECT_MCQ",
     },
+    {
+      question: "Which part of a plant absorbs water and minerals from the soil?",
+      options: ["Leaf", "Root", "Flower", "Fruit"],
+      correctIndex: 1,
+      explanation: "Roots anchor the plant and absorb water and minerals from the soil.",
+      tag: "Plants",
+      ...pickSub(0),
+      questionType: "DIRECT_MCQ",
+    },
+    {
+      question: "How many colours are there in a rainbow?",
+      options: ["5", "6", "7", "8"],
+      correctIndex: 2,
+      explanation: "A rainbow has 7 colours (VIBGYOR).",
+      tag: "Nature",
+      ...pickSub(1),
+      questionType: "DIRECT_MCQ",
+    },
+    {
+      question: "Which sense organ helps us smell flowers and food?",
+      options: ["Eyes", "Ears", "Nose", "Tongue"],
+      correctIndex: 2,
+      explanation: "The nose is the sense organ for smell.",
+      tag: "Human Body",
+      ...pickSub(2),
+      questionType: "DIRECT_MCQ",
+    },
   ];
-  return evsPool;
+  const startIdx = ((ch - 1) * 3) % evsPool.length;
+  return [
+    evsPool[startIdx],
+    evsPool[(startIdx + 1) % evsPool.length],
+    evsPool[(startIdx + 2) % evsPool.length],
+  ];
 }
 
 export function getPrimaryQuestions(
@@ -2315,18 +2426,19 @@ export function getPrimaryQuestions(
   );
 
   const result: BoardMcqQuestion[] = [];
+  const globalSeen = new Set<string>();
   for (const lesson of targetLessons) {
     const baseKey = lesson.id.replace(/^bseb_/, "");
     const primarySeeds = PRIMARY_LESSON_QUESTIONS[baseKey] || [];
-    const extraSeeds = buildSupplementaryPrimaryQuestions(lesson);
+    const extraSeeds =
+      primarySeeds.length >= 6 ? [] : buildSupplementaryPrimaryQuestions(lesson);
     const combined = [...primarySeeds, ...extraSeeds];
-    const seen = new Set<string>();
 
     let idx = 0;
     for (const seed of combined) {
       const k = seed.question.trim().toLowerCase();
-      if (seen.has(k)) continue;
-      seen.add(k);
+      if (!k || globalSeen.has(k)) continue;
+      globalSeen.add(k);
       result.push(makePrimaryItem(lesson, seed, idx++));
     }
   }

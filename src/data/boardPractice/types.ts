@@ -1,7 +1,8 @@
 import { PRIMARY_BSEB_LESSONS, PRIMARY_CBSE_LESSONS } from "./primaryLessons";
+import { SENIOR_BSEB_LESSONS, SENIOR_CBSE_LESSONS } from "./seniorSecondaryLessons";
 import type { MCQQuestionType } from "../../types";
 
-export type BoardClassLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+export type BoardClassLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 
 export type BoardCategoryId =
   | "primary_core"
@@ -473,6 +474,7 @@ export const BOARD_LESSONS: BoardLessonMeta[] = [
   { id: "c6_math_3", classLevel: 6, subjectId: "mathematics", chapterNo: 3, title: "Fractions & Decimals", hindiTitle: "भिन्न एवं दशमलव", questionCount: 100 },
   { id: "c6_math_4", classLevel: 6, subjectId: "mathematics", chapterNo: 4, title: "Basic Geometry & Mensuration", hindiTitle: "आधारभूत ज्यामिति एवं क्षेत्रमिति", questionCount: 100 },
   { id: "c6_math_5", classLevel: 6, subjectId: "mathematics", chapterNo: 5, title: "Algebra, Ratio & Proportion", hindiTitle: "बीजगणित, अनुपात एवं समानुपात", questionCount: 100 },
+  ...SENIOR_CBSE_LESSONS,
 ];
 
 // ── BIHAR BOARD (BSEB / SCERT) CHAPTER CATALOG ──────────────────────────────
@@ -724,6 +726,7 @@ export const BSEB_LESSONS: BoardLessonMeta[] = [
   { id: "bseb_c6_math_3", classLevel: 6, subjectId: "mathematics", chapterNo: 3, title: "Fractions & Decimals (BSEB)", hindiTitle: "भिन्न एवं दशमलव", questionCount: 100 },
   { id: "bseb_c6_math_4", classLevel: 6, subjectId: "mathematics", chapterNo: 4, title: "Basic Geometry & Mensuration (BSEB)", hindiTitle: "ज्यामिति की प्रारंभिक अवधारणा एवं क्षेत्रमिति", questionCount: 100 },
   { id: "bseb_c6_math_5", classLevel: 6, subjectId: "mathematics", chapterNo: 5, title: "Algebra, Ratio & Proportion (BSEB)", hindiTitle: "बीजगणित, अनुपात एवं समानुपात", questionCount: 100 },
+  ...SENIOR_BSEB_LESSONS,
 ];
 
 export function getAllLessonsForBoard(board: BoardEdition = "cbse"): BoardLessonMeta[] {

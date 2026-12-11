@@ -135,16 +135,41 @@ export function makeNumericMcq(params: {
 }
 
 /**
- * Compiles a lesson blueprint into strictly 100 unique, non-repeating MCQs:
+ * Produces a normalized formula-template skeleton for a procedurally generated
+ * numerical question by collapsing numeric literals and signs to `#`.
+ * Used strictly on `numericalGenerator` outputs so repeated formula drills with
+ * swapped numbers (e.g., 16 identical P = F/A questions) collapse to 1 clean MCQ.
+ */
+export function getNumericalTemplateKey(question: string): string {
+  return String(question || "")
+    .toLowerCase()
+    .replace(/[−–-]\s*\d+(?:\.\d+)?/g, "#")
+    .replace(/\d+(?:\.\d+)?/g, "#")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function formatEnglishFactPrompt(term: string): string {
+  const clean = term.trim();
+  if (!clean) return "";
+  if (/[?:]$/.test(clean)) return clean;
+  if (/\b(is|are|was|were|equals|means|refers to|known as|called|defined as|of|in|for|by|on|at)$/i.test(clean)) {
+    return `${clean}:`;
+  }
+  return `${clean} — choose the correct answer:`;
+}
+
+/**
+ * Compiles a lesson blueprint into strictly genuine, non-repeating MCQs:
  * 1) Direct hand-crafted board MCQs
- * 2) Direct conceptual MCQs from lesson facts
- * 3) Reverse-recall & statement-verification MCQs from verified lesson facts
- * 4) Chapter-calibrated numerical / formula / scenario questions (via numericalGenerator)
- * Guarantees zero duplicate prompts and deterministically balanced 100-question sets.
+ * 2) Direct conceptual MCQs from verified lesson facts
+ * 3) At most ONE representative MCQ per distinct formula template from `numericalGenerator`
+ * Zero repetitive number-swapped clones and zero synthetic fact-matching padding.
  */
 export function compileLesson100Mcqs(bp: LessonBlueprint): BoardMcqQuestion[] {
   const out: BoardMcqQuestion[] = [];
   const seenPrompts = new Set<string>();
+  const seenNumericalTemplates = new Set<string>();
   const { classLevel, subjectId, lessonId, lessonTitle } = bp;
 
   const pushUnique = (q: BoardMcqQuestion) => {
@@ -174,13 +199,12 @@ export function compileLesson100Mcqs(bp: LessonBlueprint): BoardMcqQuestion[] {
   });
 
   const answerPool = bp.facts.map((f) => f.answer);
-  const termPool = bp.facts.map((f) => f.term);
 
-  // 2. Forward conceptual questions from facts
+  // 2. Forward conceptual questions from facts (each concept asked once)
   bp.facts.forEach((fact, idx) => {
     const wrongs =
       fact.wrongs || pickThreeDistinct(answerPool, fact.answer, `${lessonId}_f_${idx}`);
-    const prompt = fact.question || `${fact.term} is associated with / equal to:`;
+    const prompt = fact.question || formatEnglishFactPrompt(fact.term);
     pushUnique(
       makeMcq({
         id: `${lessonId}_f_${idx + 1}`,
@@ -199,155 +223,16 @@ export function compileLesson100Mcqs(bp: LessonBlueprint): BoardMcqQuestion[] {
     );
   });
 
-  // 3. Chapter-specific numerical / formula / application questions
+  // 3. Chapter-specific numerical / formula questions — max 1 per distinct formula template
   if (bp.numericalGenerator) {
-    const remainingFor100 = Math.max(25, 100 - out.length);
-    const numQs = bp.numericalGenerator(remainingFor100 + 15, `${lessonId}_num`);
+    const numQs = bp.numericalGenerator(48, `${lessonId}_num`);
     for (const q of numQs) {
-      if (out.length >= 100) break;
+      const tmplKey = getNumericalTemplateKey(q.question);
+      if (!tmplKey || seenNumericalTemplates.has(tmplKey)) continue;
+      seenNumericalTemplates.add(tmplKey);
       pushUnique(q);
     }
   }
 
-  // 4. Reverse-recall (Match Answer -> Concept) & True/False Statement Verification from verified facts
-  if (out.length < 100 && bp.facts.length >= 4) {
-    bp.facts.forEach((fact, idx) => {
-      if (out.length >= 100) return;
-      const wrongs = pickThreeDistinct(termPool, fact.term, `${lessonId}_rev_${idx}`);
-      pushUnique(
-        makeMcq({
-          id: `${lessonId}_rev_${idx + 1}`,
-          classLevel,
-          subjectId,
-          lessonId,
-          lessonTitle,
-          question: `In "${lessonTitle}", which concept corresponds to "${fact.answer}"?`,
-          answer: fact.term,
-          wrongs,
-          explanation: fact.explanation || `"${fact.answer}" directly refers to ${fact.term}.`,
-          tag: fact.tag || "Concept Recall",
-          seedStr: `${lessonId}_rev_${idx}`,
-        })
-      );
-    });
-  }
-
-  // 5. Assertion / Statement Verification pairs built strictly from real chapter facts
-  const n = bp.facts.length;
-  let stepIdx = 0;
-  const maxSteps = Math.max(240, n * n * 2);
-
-  while (out.length < 100 && n >= 4 && stepIdx < maxSteps) {
-    const base = stepIdx % n;
-    const cycle = Math.floor(stepIdx / n);
-    const s1 = (cycle % (n - 1)) + 1;
-    const s2 = ((cycle + 1) % (n - 1)) + 1;
-    const s3 = ((cycle + 2) % (n - 1)) + 1;
-
-    const f1 = bp.facts[base];
-    const f2 = bp.facts[(base + s1) % n];
-    const f3 = bp.facts[(base + (s2 === s1 ? (s2 % (n - 1)) + 1 : s2)) % n];
-    const f4 = bp.facts[(base + (s3 === s1 ? ((s3 + 1) % (n - 1)) + 1 : s3)) % n];
-
-    const variant = stepIdx % 4;
-
-    if (variant === 0) {
-      // Which pair is CORRECT
-      const setNo = Math.floor(stepIdx / 4) + 1;
-      const correctStmt = `${f1.term} → ${f1.answer}`;
-      const wrongs: [string, string, string] = [
-        `${f2.term} → ${f3.answer}`,
-        `${f3.term} → ${f4.answer}`,
-        `${f4.term} → ${f2.answer}`,
-      ];
-      pushUnique(
-        makeMcq({
-          id: `${lessonId}_ver_${stepIdx + 1}`,
-          classLevel,
-          subjectId,
-          lessonId,
-          lessonTitle,
-          question: `Which statement about ${lessonTitle} is factually CORRECT? (Q-Ref ${setNo})`,
-          answer: correctStmt,
-          wrongs,
-          explanation: f1.explanation || `${f1.term} correctly matches ${f1.answer}.`,
-          tag: "Statement Check",
-          seedStr: `${lessonId}_ver_${stepIdx}`,
-        })
-      );
-    } else if (variant === 1) {
-      // Identify the INCORRECT pair
-      const setNo = Math.floor(stepIdx / 4) + 1;
-      const oddStmt = `${f1.term} → ${f2.answer}`;
-      const wrongs: [string, string, string] = [
-        `${f2.term} → ${f2.answer}`,
-        `${f3.term} → ${f3.answer}`,
-        `${f4.term} → ${f4.answer}`,
-      ];
-      pushUnique(
-        makeMcq({
-          id: `${lessonId}_odd_${stepIdx + 1}`,
-          classLevel,
-          subjectId,
-          lessonId,
-          lessonTitle,
-          question: `Identify the INCORRECT match related to ${lessonTitle} (Set ${setNo}):`,
-          answer: oddStmt,
-          wrongs,
-          explanation: `Actually, ${f1.term} is ${f1.answer}, whereas the other three pairs are correct.`,
-          tag: "Odd Match Check",
-          seedStr: `${lessonId}_odd_${stepIdx}`,
-        })
-      );
-    } else if (variant === 2) {
-      // Quick Board Drill: Term -> Answer with distinct chapter distractors
-      const setNo = Math.floor(stepIdx / 4) + 1;
-      const wrongs: [string, string, string] = [f2.answer, f3.answer, f4.answer];
-      if (new Set([f1.answer, ...wrongs]).size === 4) {
-        pushUnique(
-          makeMcq({
-            id: `${lessonId}_dr_${stepIdx + 1}`,
-            classLevel,
-            subjectId,
-            lessonId,
-            lessonTitle,
-            question: `[Revision Drill #${setNo}] Regarding ${lessonTitle}, identify the accurate detail for "${f1.term}":`,
-            answer: f1.answer,
-            wrongs,
-            explanation: f1.explanation || `${f1.term}: ${f1.answer}.`,
-            tag: "Board Drill",
-            seedStr: `${lessonId}_dr_${stepIdx}`,
-          })
-        );
-      }
-    } else {
-      // Two-fact True Combination Check
-      const setNo = Math.floor(stepIdx / 4) + 1;
-      const correctCombo = `${f1.term} (${f1.answer}) AND ${f2.term} (${f2.answer})`;
-      const wrongs: [string, string, string] = [
-        `${f1.term} (${f3.answer}) AND ${f2.term} (${f4.answer})`,
-        `${f3.term} (${f1.answer}) AND ${f4.term} (${f2.answer})`,
-        `${f2.term} (${f3.answer}) AND ${f4.term} (${f1.answer})`,
-      ];
-      pushUnique(
-        makeMcq({
-          id: `${lessonId}_cmb_${stepIdx + 1}`,
-          classLevel,
-          subjectId,
-          lessonId,
-          lessonTitle,
-          question: `Which pair of facts from "${lessonTitle}" has BOTH items matched correctly? (Check #${setNo})`,
-          answer: correctCombo,
-          wrongs,
-          explanation: `Both ${f1.term} → ${f1.answer} and ${f2.term} → ${f2.answer} are accurate NCERT/BSEB facts.`,
-          tag: "Dual Fact Check",
-          seedStr: `${lessonId}_cmb_${stepIdx}`,
-        })
-      );
-    }
-
-    stepIdx++;
-  }
-
-  return out.slice(0, 100);
+  return out;
 }

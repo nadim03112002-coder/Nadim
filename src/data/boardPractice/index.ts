@@ -1,4 +1,4 @@
-import { seededRng } from "./generators";
+import { getNumericalTemplateKey, seededRng } from "./generators";
 import {
   BOARD_CATEGORIES,
   BOARD_LESSONS,
@@ -55,13 +55,66 @@ export type PracticeMode =
 export type PracticeFeedbackStyle = "instant" | "exam";
 
 const SYNTHETIC_PADDING_ID_RE = /_(?:rev|ver|odd|dr|cmb)_\d+$/;
+const NUMERICAL_ID_RE = /_num_/;
 
 /**
- * Returns true for genuine curated/conceptual/numerical MCQs and false for
- * synthetic reverse-recall / statement-matching padding added to reach 100.
+ * Returns true for genuine curated/conceptual/unique-numerical MCQs and false for
+ * synthetic reverse-recall / statement-matching padding.
  */
 export function isGenuineBoardQuestion(q: BoardMcqQuestion): boolean {
   return !SYNTHETIC_PADDING_ID_RE.test(String(q?.id || ""));
+}
+
+/**
+ * Computes a unique content signature for any question (including Assertion-Reason,
+ * Multi-Statement, Case Study, and Match Column payloads) so genuinely distinct
+ * competency items with shared stems never collide, while exact duplicates are removed.
+ */
+function getQuestionContentSignature(q: BoardMcqQuestion): string {
+  const parts = [
+    String(q.question || "").trim().toLowerCase(),
+    q.assertion ? `a:${q.assertion.trim().toLowerCase()}` : "",
+    q.reason ? `r:${q.reason.trim().toLowerCase()}` : "",
+    q.passage ? `p:${q.passage.trim().toLowerCase().slice(0, 80)}` : "",
+    Array.isArray(q.statements) && q.statements.length > 0
+      ? `s:${q.statements.map((x) => x.trim().toLowerCase()).join("|")}`
+      : "",
+    q.matchColumns?.rows?.length
+      ? `m:${q.matchColumns.rows.map((r) => `${r.leftText}=${r.rightText}`.toLowerCase()).join("|")}`
+      : "",
+  ];
+  return parts.filter(Boolean).join("||");
+}
+
+/**
+ * Guarantees strictly unique, non-repeating questions:
+ * - Removes synthetic padding clones
+ * - Removes exact duplicate prompts/payloads
+ * - Collapses repetitive number-swapped numerical templates to at most 1 per lesson
+ */
+export function deduplicateBoardQuestions(
+  questions: BoardMcqQuestion[]
+): BoardMcqQuestion[] {
+  const out: BoardMcqQuestion[] = [];
+  const seenContent = new Set<string>();
+  const seenNumTemplatesByLesson = new Set<string>();
+
+  for (const q of questions) {
+    if (!isGenuineBoardQuestion(q)) continue;
+    const contentSig = getQuestionContentSignature(q);
+    if (!contentSig || seenContent.has(contentSig)) continue;
+
+    if (NUMERICAL_ID_RE.test(String(q.id || ""))) {
+      const tmplKey = `${q.lessonId}::${getNumericalTemplateKey(q.question)}`;
+      if (seenNumTemplatesByLesson.has(tmplKey)) continue;
+      seenNumTemplatesByLesson.add(tmplKey);
+    }
+
+    seenContent.add(contentSig);
+    out.push(q);
+  }
+
+  return out;
 }
 
 /**
@@ -171,6 +224,24 @@ async function loadBaseSecondaryQuestions(
   lessonId: string | undefined,
   board: BoardEdition
 ): Promise<BoardMcqQuestion[]> {
+  if (classLevel === 12) {
+    if (board === "bseb") {
+      const mod = await import("./senior12BsebBank");
+      return mod.getSenior12BsebQuestions(subjectId, lessonId);
+    }
+    const mod = await import("./senior12CbseBank");
+    return mod.getSenior12CbseQuestions(subjectId, lessonId);
+  }
+
+  if (classLevel === 11) {
+    if (board === "bseb") {
+      const mod = await import("./senior11BsebBank");
+      return mod.getSenior11BsebQuestions(subjectId, lessonId);
+    }
+    const mod = await import("./senior11CbseBank");
+    return mod.getSenior11CbseQuestions(subjectId, lessonId);
+  }
+
   if (classLevel === 6 || classLevel === 7 || classLevel === 8) {
     if (board === "bseb") {
       const mod = await import("./middleBsebBank");
@@ -266,18 +337,24 @@ export async function loadSubjectQuestions(
   if (classLevel <= 5) {
     const mod = await import("./primaryBank");
     const primary = mod.getPrimaryQuestions(classLevel, subjectId, lessonId, board);
-    return attachSubtopicMetadata(primary, board);
+    return attachSubtopicMetadata(deduplicateBoardQuestions(primary), board);
   }
 
-  const [baseQuestions, compQuestions] = await Promise.all([
+  const validLessonIds = new Set(
+    getLessonsForClassSubject(classLevel, subjectId, board).map((l) => l.id)
+  );
+
+  const [baseQuestions, rawCompQuestions] = await Promise.all([
     loadBaseSecondaryQuestions(classLevel, subjectId, lessonId, board),
     Promise.resolve(getCompetencyPackQuestions(classLevel, subjectId, lessonId, board)),
   ]);
 
-  // Put curated 8-format competency questions ahead of synthetic fillers while avoiding duplicates
-  const genuine = baseQuestions.filter(isGenuineBoardQuestion);
-  const synthetic = baseQuestions.filter((q) => !isGenuineBoardQuestion(q));
-  const merged = [...compQuestions, ...genuine, ...synthetic];
+  const compQuestions = rawCompQuestions.filter(
+    (q) => validLessonIds.size === 0 || validLessonIds.has(q.lessonId)
+  );
+
+  // Put curated 8-format competency questions first, followed by genuine chapter MCQs, strictly deduplicated
+  const merged = deduplicateBoardQuestions([...compQuestions, ...baseQuestions]);
 
   return attachSubtopicMetadata(merged, board);
 }
@@ -290,7 +367,6 @@ export async function loadGenuineLessonCounts(
   const all = await loadSubjectQuestions(classLevel, subjectId, undefined, board);
   const counts: Record<string, number> = {};
   for (const q of all) {
-    if (!isGenuineBoardQuestion(q)) continue;
     counts[q.lessonId] = (counts[q.lessonId] || 0) + 1;
   }
   return counts;
@@ -303,16 +379,11 @@ export async function loadLessonQuestions(
   count: PracticeTestCount = 100,
   seedStr?: string,
   board: BoardEdition = "cbse",
-  genuineOnly = false
+  _genuineOnly = true
 ): Promise<BoardMcqQuestion[]> {
-  const all = await loadSubjectQuestions(classLevel, subjectId, lessonId, board);
-  const source = genuineOnly ? all.filter(isGenuineBoardQuestion) : all;
-  if (genuineOnly) {
-    return seedStr ? shuffleArray(source, seedStr) : source;
-  }
-  const seed = seedStr || `lesson_${lessonId}_${count}`;
-  const ordered = count === 100 && !seedStr ? source : shuffleArray(source, seed);
-  return ordered.slice(0, Math.min(count, source.length));
+  const source = await loadSubjectQuestions(classLevel, subjectId, lessonId, board);
+  const ordered = seedStr ? shuffleArray(source, seedStr) : source;
+  return ordered.slice(0, Math.min(count, ordered.length));
 }
 
 export async function loadSubjectMixQuestions(
@@ -321,14 +392,13 @@ export async function loadSubjectMixQuestions(
   count: PracticeTestCount = 100,
   seedStr?: string,
   board: BoardEdition = "cbse",
-  genuineOnly = false
+  _genuineOnly = true
 ): Promise<BoardMcqQuestion[]> {
   const all = await loadSubjectQuestions(classLevel, subjectId, undefined, board);
-  const filtered = genuineOnly ? all.filter(isGenuineBoardQuestion) : all;
   const lessons = getLessonsForClassSubject(classLevel, subjectId, board);
-  const buckets = lessons.map((l) => filtered.filter((q) => q.lessonId === l.id));
+  const buckets = lessons.map((l) => all.filter((q) => q.lessonId === l.id));
   const seed = seedStr || `submix_${board}_${classLevel}_${subjectId}_${Date.now()}`;
-  return sampleBalanced(buckets, count, seed);
+  return deduplicateBoardQuestions(sampleBalanced(buckets, count, seed));
 }
 
 export async function loadCategoryMixQuestions(
@@ -337,19 +407,16 @@ export async function loadCategoryMixQuestions(
   count: PracticeTestCount = 100,
   seedStr?: string,
   board: BoardEdition = "cbse",
-  genuineOnly = false
+  _genuineOnly = true
 ): Promise<BoardMcqQuestion[]> {
   const cats = getCategoriesForClass(classLevel);
   const cat = cats.find((c) => c.id === categoryId) || cats[0];
   if (!cat) return [];
-  const rawBuckets = await Promise.all(
+  const buckets = await Promise.all(
     cat.subjects.map((subId) => loadSubjectQuestions(classLevel, subId, undefined, board))
   );
-  const buckets = genuineOnly
-    ? rawBuckets.map((b) => b.filter(isGenuineBoardQuestion))
-    : rawBuckets;
   const seed = seedStr || `catmix_${board}_${classLevel}_${categoryId}_${Date.now()}`;
-  return sampleBalanced(buckets, count, seed);
+  return deduplicateBoardQuestions(sampleBalanced(buckets, count, seed));
 }
 
 export async function loadMegaMixQuestions(
@@ -357,17 +424,14 @@ export async function loadMegaMixQuestions(
   count: PracticeTestCount = 100,
   seedStr?: string,
   board: BoardEdition = "cbse",
-  genuineOnly = false
+  _genuineOnly = true
 ): Promise<BoardMcqQuestion[]> {
   const allSubjects = getAllSubjectIdsForClass(classLevel);
-  const rawBuckets = await Promise.all(
+  const buckets = await Promise.all(
     allSubjects.map((subId) => loadSubjectQuestions(classLevel, subId, undefined, board))
   );
-  const buckets = genuineOnly
-    ? rawBuckets.map((b) => b.filter(isGenuineBoardQuestion))
-    : rawBuckets;
   const seed = seedStr || `megamix_${board}_${classLevel}_${Date.now()}`;
-  return sampleBalanced(buckets, count, seed);
+  return deduplicateBoardQuestions(sampleBalanced(buckets, count, seed));
 }
 
 export async function loadQuestionsByIds(
@@ -411,9 +475,9 @@ export interface LessonMasteryStat {
   updatedAt: string;
 }
 
-export type BoardClassKey = "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10";
+export type BoardClassKey = "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11" | "12";
 
-const ALL_CLASS_KEYS: BoardClassKey[] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+const ALL_CLASS_KEYS: BoardClassKey[] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"];
 
 export interface BoardPracticeProgress {
   wrongIdsByClass: Record<BoardClassKey, string[]>;
@@ -451,6 +515,8 @@ function emptyClassMap(): Record<BoardClassKey, string[]> {
     "8": [],
     "9": [],
     "10": [],
+    "11": [],
+    "12": [],
   };
 }
 

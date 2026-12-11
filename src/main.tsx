@@ -208,7 +208,7 @@ async function clearStaleDevModuleCaches(): Promise<void> {
   try {
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.allSettled(regs.map((r) => r.update()));
+      await Promise.allSettled(regs.map((r) => r.unregister()));
     }
   } catch {}
 }
@@ -229,8 +229,9 @@ if (rootElement) {
     </React.StrictMode>
   );
 
-  // Register unified root PWA & Web Push Service Worker so offline app launch & WebAPK binding work immediately
-  if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  // Register unified root PWA & Web Push Service Worker in production builds only
+  // (avoid caching stale Vite dev modules inside AI Studio preview)
+  if (typeof window !== 'undefined' && !import.meta.env.DEV && 'serviceWorker' in navigator) {
     const registerOfflineSw = () => {
       navigator.serviceWorker
         .register('/sw.js', { scope: '/', updateViaCache: 'none' })

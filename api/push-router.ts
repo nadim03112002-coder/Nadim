@@ -1150,6 +1150,8 @@ export default async function handler(req: any, res: any) {
         schoolId,
         email: req.body?.email,
         appPassword: req.body?.appPassword,
+        host: req.body?.host,
+        port: req.body?.port,
       });
       return res.status(result.status).json(result.body);
     }

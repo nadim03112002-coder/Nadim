@@ -8,11 +8,18 @@ interface BackHandlerEntry {
   onBack: () => void;
 }
 
+declare global {
+  interface Window {
+    __nstHandleBackPress?: () => 'handled' | 'root';
+  }
+}
+
 const backStack: BackHandlerEntry[] = [];
 let seqCounter = 0;
 let initialized = false;
 let isExiting = false;
 let lastRootBackAt = 0;
+let lastHandledBackAt = 0;
 let lastKnownHref = typeof window !== 'undefined' ? window.location.href : '/';
 let routePopHandler: (() => void) | null = null;
 
@@ -21,11 +28,24 @@ function isOnRootPath(): boolean {
     const p = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
     const sp = new URLSearchParams(window.location.search);
     const hasSpecialVerify = Boolean(
-      sp.get('verify') || sp.get('verify-certificate') || sp.get('cNo') || sp.get('certNo') || sp.get('dispatchNo') || sp.get('v') === 'id'
+      sp.get('verify') ||
+        sp.get('verify-certificate') ||
+        sp.get('cNo') ||
+        sp.get('certNo') ||
+        sp.get('dispatchNo') ||
+        sp.get('v') === 'id'
     );
     return p === '/' && !hasSpecialVerify;
   } catch {
     return true;
+  }
+}
+
+function isInsideNativeAndroidWebView(): boolean {
+  try {
+    return Boolean((window as any).LifeMakerAndroid);
+  } catch {
+    return false;
   }
 }
 
@@ -35,16 +55,24 @@ export function syncCurrentUrlForBackNavigation(): void {
   lastRootBackAt = 0;
 }
 
-export function ensureBackTrapArmed(targetHref?: string): void {
+/**
+ * Ensures there is a guarded history entry on top of the stack so pressing
+ * browser/Android Back fires `popstate` instead of leaving the SPA immediately.
+ */
+export function ensureBackTrapArmed(targetHref?: string, forcePush: boolean = false): void {
   if (typeof window === 'undefined' || isExiting) return;
   try {
     const state = window.history.state;
-    if (state && state.__nstBackTrap === true) {
+    if (!forcePush && state && state.__nstBackTrap === true) {
       return;
     }
     const hrefToKeep = targetHref || window.location.href;
     window.history.pushState(
-      { ...(state && typeof state === 'object' ? state : {}), __nstBackTrap: true },
+      {
+        ...(state && typeof state === 'object' ? state : {}),
+        __nstBackTrap: true,
+        __nstTrapSeq: Date.now(),
+      },
       '',
       hrefToKeep
     );
@@ -67,7 +95,10 @@ function popHighestPriorityHandler(): BackHandlerEntry | null {
   for (let i = 1; i < backStack.length; i++) {
     const cur = backStack[i];
     const best = backStack[bestIdx];
-    if (cur.priority > best.priority || (cur.priority === best.priority && cur.seq > best.seq)) {
+    if (
+      cur.priority > best.priority ||
+      (cur.priority === best.priority && cur.seq > best.seq)
+    ) {
       bestIdx = i;
     }
   }
@@ -75,9 +106,63 @@ function popHighestPriorityHandler(): BackHandlerEntry | null {
   return picked || null;
 }
 
+/**
+ * Synchronous back handler invoked directly by Android native `MainActivity.kt`
+ * before WebView history or `finish()` is ever considered.
+ * Returns `'handled'` if an in-app layer/modal/tab/route stepped back,
+ * or `'root'` ONLY when genuinely on the root home screen with nothing open.
+ */
+export function handleAppBackPress(): 'handled' | 'root' {
+  if (typeof window === 'undefined') return 'root';
+
+  // 1. Always close the topmost registered modal / overlay / sub-view / tab first
+  if (backStack.length > 0) {
+    const top = popHighestPriorityHandler();
+    lastRootBackAt = 0;
+    lastHandledBackAt = Date.now();
+    ensureBackTrapArmed(window.location.href);
+    if (top) {
+      try {
+        top.onBack();
+      } catch (err) {
+        console.warn('[BackNav] Handler error:', err);
+      }
+    }
+    return 'handled';
+  }
+
+  // 2. If currently on a non-root route (e.g. /login, /admission, /verify), navigate cleanly back to root
+  if (!isOnRootPath()) {
+    lastRootBackAt = 0;
+    lastHandledBackAt = Date.now();
+    try {
+      window.history.replaceState({ __nstBackTrap: true }, '', '/');
+      lastKnownHref = window.location.href;
+      routePopHandler?.();
+      ensureBackTrapArmed(window.location.href, true);
+    } catch {
+      try {
+        routePopHandler?.();
+      } catch {}
+    }
+    return 'handled';
+  }
+
+  // 3. Guard against rapid accidental double-tap immediately after closing a sub-screen
+  if (Date.now() - lastHandledBackAt < 450) {
+    return 'handled';
+  }
+
+  return 'root';
+}
+
 export function initGlobalBackNavigation(onRoutePop?: () => void): () => void {
   routePopHandler = onRoutePop || null;
   if (typeof window === 'undefined') return () => {};
+
+  // Always expose the synchronous native hook for Android MainActivity
+  window.__nstHandleBackPress = handleAppBackPress;
+
   if (initialized) {
     return () => {
       routePopHandler = null;
@@ -86,7 +171,9 @@ export function initGlobalBackNavigation(onRoutePop?: () => void): () => void {
   initialized = true;
   lastKnownHref = window.location.href;
 
-  // Arm root back guard on first user interaction when at root URL or when sub-views are active
+  // Arm the history trap immediately on boot (don't wait only for pointerdown)
+  ensureBackTrapArmed();
+
   const onUserGesture = () => {
     if (isExiting) return;
     if (backStack.length > 0 || isOnRootPath()) {
@@ -102,12 +189,12 @@ export function initGlobalBackNavigation(onRoutePop?: () => void): () => void {
     const urlChanged = prevHref !== nextHref;
     lastKnownHref = nextHref;
 
-    // Priority 1: Always close the topmost active modal / sub-view / function tab first
+    // Priority 1: Always close the topmost active modal / sub-view / tab first
     if (backStack.length > 0) {
       const top = popHighestPriorityHandler();
-      // Keep user on the current screen URL and re-arm trap for subsequent Back presses
-      ensureBackTrapArmed(urlChanged ? prevHref : nextHref);
+      ensureBackTrapArmed(urlChanged ? prevHref : nextHref, true);
       lastRootBackAt = 0;
+      lastHandledBackAt = Date.now();
       if (top) {
         try {
           top.onBack();
@@ -121,25 +208,47 @@ export function initGlobalBackNavigation(onRoutePop?: () => void): () => void {
     // Priority 2: If URL actually changed (e.g., /login -> / or /admission -> /), let App router transition
     if (urlChanged) {
       lastRootBackAt = 0;
+      lastHandledBackAt = Date.now();
       try {
         routePopHandler?.();
       } catch {}
       if (isOnRootPath()) {
-        ensureBackTrapArmed();
+        ensureBackTrapArmed(window.location.href, true);
       }
       return;
     }
 
-    // Priority 3: On non-root routes (/login, /admission), let App navigate back cleanly if needed
+    // Priority 3: On non-root routes (/login, /admission, /verify), return to root instead of exiting
     if (!isOnRootPath()) {
+      lastRootBackAt = 0;
+      lastHandledBackAt = Date.now();
       try {
+        window.history.replaceState({ __nstBackTrap: true }, '', '/');
+        lastKnownHref = window.location.href;
         routePopHandler?.();
-      } catch {}
+        ensureBackTrapArmed(window.location.href, true);
+      } catch {
+        try {
+          routePopHandler?.();
+        } catch {}
+      }
       return;
     }
 
-    // Priority 4: At root Dashboard / Home -> Double-Back-to-Exit safety
+    // Prevent a fast double-tap right after closing a modal/sub-screen from exiting immediately
     const now = Date.now();
+    if (now - lastHandledBackAt < 500) {
+      ensureBackTrapArmed(window.location.href, true);
+      return;
+    }
+
+    // Inside Native Android APK, MainActivity handles root double-back exit directly
+    if (isInsideNativeAndroidWebView()) {
+      ensureBackTrapArmed(window.location.href, true);
+      return;
+    }
+
+    // Priority 4 (Browser / PWA): Double-Back-to-Exit safety ONLY at true root Home
     if (now - lastRootBackAt < 2200) {
       isExiting = true;
       try {
@@ -149,7 +258,6 @@ export function initGlobalBackNavigation(onRoutePop?: () => void): () => void {
         try {
           window.history.back();
         } catch {}
-        // Reset exit flag in case browser stayed open (e.g., desktop preview iframe)
         setTimeout(() => {
           isExiting = false;
           lastRootBackAt = 0;
@@ -159,9 +267,9 @@ export function initGlobalBackNavigation(onRoutePop?: () => void): () => void {
     }
 
     lastRootBackAt = now;
-    ensureBackTrapArmed();
+    ensureBackTrapArmed(window.location.href, true);
     try {
-      toast.info('App se bahar jaane ke liye dubara Back dabayein', {
+      toast.info('बाहर निकलने के लिए फिर से Back दबाएं', {
         id: 'nst-back-exit-toast',
         duration: 2000,
       });

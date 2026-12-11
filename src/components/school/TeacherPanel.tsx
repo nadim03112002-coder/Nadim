@@ -117,6 +117,7 @@ const WalkieTalkieModal = lazyWithRetry(() => import("./WalkieTalkieModal").then
 const PendingUpiApprovalsPanel = lazyWithRetry(() => import("./PendingUpiApprovalsPanel").then(m => ({ default: m.PendingUpiApprovalsPanel })), "UPI Approvals");
 const UpiProofVerificationPopup = lazyWithRetry(() => import("./UpiProofVerificationPopup").then(m => ({ default: m.UpiProofVerificationPopup })), "UPI Popup");
 const OfficialFeeReceiptModal = lazyWithRetry(() => import("./OfficialFeeReceiptModal").then(m => ({ default: m.OfficialFeeReceiptModal })), "Fee Receipt");
+import { QuickExamLauncherButton } from "./QuickExamLauncherButton";
 
 interface Props {
   schoolId: string;
@@ -125,6 +126,9 @@ interface Props {
   onBack?: () => void;
   onLogout?: () => void;
   onOpenPlatformContent?: () => void;
+  onVisitWebsite?: () => void;
+  onOpenEntranceExam?: () => void;
+  onOpenBoardTest?: () => void;
 }
 
 type TeacherView =
@@ -168,7 +172,10 @@ export const TeacherPanel: React.FC<Props> = ({
   teacherName,
   onBack,
   onLogout,
-  onOpenPlatformContent
+  onOpenPlatformContent,
+  onVisitWebsite,
+  onOpenEntranceExam,
+  onOpenBoardTest,
 }) => {
   useEffect(() => {
     return scheduleIdlePreload([loadNstaMessengerSuite], 4500);
@@ -1931,6 +1938,13 @@ export const TeacherPanel: React.FC<Props> = ({
 
         {/* Right: Quick Walkie + Desktop Profile Badge + 3-Dot More Controls Popup */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <QuickExamLauncherButton
+            onOpenEntranceExam={onOpenEntranceExam}
+            onOpenBoardTest={onOpenBoardTest}
+            onVisitWebsite={onVisitWebsite}
+            tone={appTheme}
+            compact
+          />
           <button
             type="button"
             onClick={() => setShowWalkieModal(true)}

@@ -227,6 +227,7 @@ import {
 } from "../../utils/schoolAttendanceSchedule";
 import { useBackHandler } from "../../utils/backNavigation";
 import { LanguageToggleButton } from "./LanguageToggleButton";
+import { QuickExamLauncherButton } from "./QuickExamLauncherButton";
 import type { FamilyPayChildOption } from "./StudentUpiPayUploadModal";
 const StudentUpiPayUploadModal = lazyWithRetry(() => import("./StudentUpiPayUploadModal").then(m => ({ default: m.StudentUpiPayUploadModal })), "UPI Upload");
 import { pickLang, useAppLang } from "../../utils/appLang";
@@ -248,6 +249,8 @@ interface Props {
   onSwitchStudent?: (studentKey: string) => void;
   onOpenPlatformContent?: () => void;
   onVisitWebsite?: () => void;
+  onOpenEntranceExam?: () => void;
+  onOpenBoardTest?: () => void;
   onBack?: () => void;
   onLogout?: () => void;
   // Backward compatibility props
@@ -324,6 +327,8 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   onSwitchStudent,
   onOpenPlatformContent,
   onVisitWebsite,
+  onOpenEntranceExam,
+  onOpenBoardTest,
   onBack,
   onLogout,
 }) => {
@@ -3745,7 +3750,14 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <QuickExamLauncherButton
+                  onOpenEntranceExam={onOpenEntranceExam}
+                  onOpenBoardTest={onOpenBoardTest || (() => setShowBoardPracticeModal(true))}
+                  onVisitWebsite={onVisitWebsite}
+                  tone={studentTheme}
+                  compact
+                />
                 <LanguageToggleButton tone={studentTheme} compact />
                 <ScreenInfoGuideButton portal="student" screenKey="overview" tone={studentTheme} />
                 <button
@@ -6860,7 +6872,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                     </p>
                   </div>
                 </div>
-                {(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"].includes(normalizeSchoolClassNumber(selectedClassLevel)) || isSelectedBoardClass) && (
+                {(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"].includes(normalizeSchoolClassNumber(selectedClassLevel)) || isSelectedBoardClass) && (
                   <button
                     type="button"
                     onClick={() => setShowBoardPracticeModal(true)}
@@ -6868,8 +6880,8 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                   >
                     <GraduationCap className="w-4 h-4" />
                     <span>
-                      1st–10th Quiz (Class{" "}
-                      {["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"].includes(normalizeSchoolClassNumber(selectedClassLevel))
+                      1st–12th Quiz (Class{" "}
+                      {["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"].includes(normalizeSchoolClassNumber(selectedClassLevel))
                         ? normalizeSchoolClassNumber(selectedClassLevel)
                         : "10"}
                       )
@@ -9345,7 +9357,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
             school={school}
             initialClassLevel={(() => {
               const n = Number(normalizeSchoolClassNumber(selectedClassLevel));
-              return n >= 1 && n <= 10 ? (n as any) : 10;
+              return n >= 1 && n <= 12 ? (n as any) : 10;
             })()}
             hideSchoolPromo={true}
           />

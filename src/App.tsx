@@ -200,9 +200,24 @@ const DriverTripConsole = lazyWithRetry(
   'Driver GPS Dashboard'
 );
 
+const PublicLaunchHub = lazyWithRetry(
+  () => import('./components/school/PublicLaunchHub').then(m => ({ default: m.PublicLaunchHub || (m as any).default })),
+  'App Launch Hub'
+);
+
 const PublicSchoolWebsite = lazyWithRetry(
   () => import('./components/school/PublicSchoolWebsite').then(m => ({ default: m.PublicSchoolWebsite || (m as any).default })),
   'School Website'
+);
+
+const EntranceTestModal = lazyWithRetry(
+  () => import('./components/school/EntranceTestModal').then(m => ({ default: m.EntranceTestModal || (m as any).default })),
+  'Entrance Exam'
+);
+
+const BoardPracticeModal = lazyWithRetry(
+  () => import('./components/school/BoardPracticeModal').then(m => ({ default: m.BoardPracticeModal || (m as any).default })),
+  '1st-12th Board Test'
 );
 
 const OnlineAdmissionManager = lazyWithRetry(
@@ -481,14 +496,25 @@ export function App() {
     try {
       const path = normalizeRoutePath(window.location.pathname);
       if (path === '/login') return false;
-      const sp = new URLSearchParams(window.location.search);
-      const isPortalLink = sp.get('schoolPortal') === '1' || Boolean(sp.get('schoolTab'));
-      if (isPortalLink && getInitialUser()) return false;
+      if (path === '/admission') return true;
+      // Already logged-in users (Admin, Teacher, Accountant, Driver, Parents/Students)
+      // go directly into their dashboard instead of stopping on the 3-card screen.
+      if (getInitialUser()) return false;
       return true;
     } catch {
-      return true;
+      return !getInitialUser();
     }
   });
+  const [publicView, setPublicView] = useState<'hub' | 'website'>(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('website') === '1') return 'website';
+      if (sessionStorage.getItem('nst_website_target_section')) return 'website';
+    } catch {}
+    return 'hub';
+  });
+  const [showGlobalEntranceTest, setShowGlobalEntranceTest] = useState<boolean>(false);
+  const [showGlobalBoardTest, setShowGlobalBoardTest] = useState<boolean>(false);
   const [publicSchools, setPublicSchools] = useState<SchoolEntity[]>(() => {
     try {
       const local = getLocalSchools();
@@ -625,6 +651,53 @@ export function App() {
   };
 
   useBackHandler(
+    showGlobalEntranceTest,
+    () => {
+      setShowGlobalEntranceTest(false);
+    },
+    26
+  );
+
+  useBackHandler(
+    showGlobalBoardTest,
+    () => {
+      setShowGlobalBoardTest(false);
+    },
+    25
+  );
+
+  useBackHandler(
+    Boolean(!user && routePath === '/' && publicView === 'website'),
+    () => {
+      setPublicView('hub');
+    },
+    1
+  );
+
+  useBackHandler(
+    Boolean(!user && routePath === '/login'),
+    () => {
+      setShowBootSplash(false);
+      setShowPublicWebsite(true);
+      setPublicView('hub');
+      navigateToPath('/', { clearSearch: true });
+    },
+    2
+  );
+
+  useBackHandler(
+    Boolean(routePath === '/admission' || routePath === '/verify'),
+    () => {
+      setShowBootSplash(false);
+      if (!user) {
+        setShowPublicWebsite(true);
+      }
+      navigateToPath('/', { clearSearch: true });
+    },
+    2
+  );
+
+  useBackHandler(
     Boolean(user && showPublicWebsite && routePath === '/'),
     () => {
       setShowPublicWebsite(false);
@@ -645,6 +718,9 @@ export function App() {
         setShowPublicWebsite(true);
       } else if (nextRoute === '/') {
         setShowBootSplash(false);
+        if (!getInitialUser()) {
+          setShowPublicWebsite(true);
+        }
       }
     });
   }, []);
@@ -719,7 +795,9 @@ export function App() {
     if (typeof window === 'undefined' || navigator.onLine === false) return;
     const cancelPreload = scheduleIdlePreload(
       [
+        () => import('./components/school/PublicLaunchHub'),
         () => import('./components/school/PublicSchoolWebsite'),
+        () => import('./components/school/EntranceTestModal'),
         () => import('./components/school/BoardPracticeModal'),
         () => import('./components/Auth'),
         () => import('./components/school/OnlineAdmissionManager'),
@@ -1443,6 +1521,9 @@ export function App() {
     } catch {}
     setUser(null);
     setShowBootSplash(false);
+    setShowGlobalEntranceTest(false);
+    setShowGlobalBoardTest(false);
+    setPublicView('hub');
     setShowPublicWebsite(true);
     navigateToPath('/', { clearSearch: true });
   };
@@ -1522,10 +1603,10 @@ export function App() {
           }
         } catch {}
         // If explicitly logged out recently, don't auto re-login unless actively on /login
-        const isLoginRoute = normalizeRoutePath(window.location.pathname) === '/login';
-        const sp = new URLSearchParams(window.location.search);
-        const isPortalDeepLink = sp.get('schoolPortal') === '1' || Boolean(sp.get('schoolTab'));
-        const shouldOpenPortal = isLoginRoute || isPortalDeepLink;
+        const curRoute = normalizeRoutePath(window.location.pathname);
+        const isLoginRoute = curRoute === '/login';
+        const isAdmissionRoute = curRoute === '/admission';
+        const shouldOpenPortal = !isAdmissionRoute;
         if (localStorage.getItem('nst_logged_out') === 'true' && !isLoginRoute) {
           return;
         }
@@ -2038,6 +2119,7 @@ export function App() {
       sessionStorage.setItem('nst_website_target_section', section);
     } catch {}
     setShowBootSplash(false);
+    setPublicView('website');
     setShowPublicWebsite(true);
     navigateToPath('/', { clearSearch: true });
     try {
@@ -2278,9 +2360,84 @@ export function App() {
       handleSelectPublicSchool(targetSchoolId);
     }
     triggerSplash('to_website');
+    setPublicView('website');
     setShowPublicWebsite(true);
     navigateToPath('/');
   };
+
+  const activeSchoolForExamModals: SchoolEntity =
+    (user?.schoolId
+      ? visiblePublicSchools.find((s) => s.id === user.schoolId)
+      : undefined) || activePublicSchool;
+
+  const renderGlobalExamModals = () => (
+    <>
+      {showGlobalEntranceTest && activeSchoolForExamModals && (
+        <ErrorBoundary fallbackLabel="Entrance Exam">
+          <Suspense
+            fallback={
+              <PremiumLoadingState
+                title="Loading Entrance Exam..."
+                subtitle="Preparing Class 1–8 Admission Assessment"
+                tone="dark"
+                variant="fullscreen"
+                accent="amber"
+                schoolId={activeSchoolForExamModals.id}
+                schoolName={activeSchoolForExamModals.name}
+              />
+            }
+          >
+            <EntranceTestModal
+              isOpen={true}
+              onClose={() => setShowGlobalEntranceTest(false)}
+              school={activeSchoolForExamModals}
+              onProceedToAdmission={() => {
+                setShowGlobalEntranceTest(false);
+                setShowBootSplash(false);
+                setShowPublicWebsite(true);
+                navigateToPath('/admission');
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+      {showGlobalBoardTest && activeSchoolForExamModals && (
+        <ErrorBoundary fallbackLabel="1st–12th Board Test">
+          <Suspense
+            fallback={
+              <PremiumLoadingState
+                title="Loading 1st–12th Board Test..."
+                subtitle="Preparing CBSE & BSEB Objective Quiz"
+                tone="dark"
+                variant="fullscreen"
+                accent="emerald"
+                schoolId={activeSchoolForExamModals.id}
+                schoolName={activeSchoolForExamModals.name}
+              />
+            }
+          >
+            <BoardPracticeModal
+              isOpen={true}
+              onClose={() => setShowGlobalBoardTest(false)}
+              school={activeSchoolForExamModals}
+              initialClassLevel={10}
+              hideSchoolPromo={Boolean(user)}
+              onOpenAdmission={() => {
+                setShowGlobalBoardTest(false);
+                setShowBootSplash(false);
+                setShowPublicWebsite(true);
+                navigateToPath('/admission');
+              }}
+              onViewFees={() => {
+                setShowGlobalBoardTest(false);
+                navigateToWebsiteSection('campus');
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+    </>
+  );
 
   const renderPublicAdmissionShell = (loggedInMode: boolean) => {
     const portalBtnLabel =
@@ -2402,6 +2559,53 @@ export function App() {
       return renderPublicAdmissionShell(false);
     }
 
+    if (publicView === 'hub') {
+      return (
+        <>
+        <div className={`min-h-screen min-h-[100dvh] w-full flex flex-col bg-[#F6F8FC] dark:bg-[#070D19] ${homeRevealActive ? 'nst-home-smooth-enter' : ''}`}>
+          <ErrorBoundary fallbackLabel="App Launch Hub">
+            <Suspense fallback={renderSchoolLoader('Loading Campus Hub...', true)}>
+              <PublicLaunchHub
+                school={activePublicSchool}
+                schools={publicWebsiteSchools}
+                sessions={publicAdmSessions}
+                onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
+                onOpenSchoolWebsite={() => {
+                  setShowBootSplash(false);
+                  setPublicView('website');
+                  try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
+                }}
+                onOpenAdmission={() => {
+                  setShowBootSplash(false);
+                  setShowPublicWebsite(true);
+                  navigateToPath('/admission');
+                }}
+                onOpenLogin={handleOpenAccountSection}
+                onOpenEntranceExam={() => setShowGlobalEntranceTest(true)}
+                onOpenBoardTest={() => setShowGlobalBoardTest(true)}
+                onOpenVerification={() => {
+                  navigateToPath('/verify', {
+                    searchParams: activePublicSchool?.id ? { school: activePublicSchool.id } : undefined,
+                  });
+                }}
+              />
+            </Suspense>
+          </ErrorBoundary>
+          <ErrorBoundary fallback={() => null} fallbackLabel="PWA Install Prompt">
+            <Suspense fallback={null}>
+              <PwaInstallPrompt
+                schoolName={activePublicSchool?.name}
+                schoolLogoUrl={activePublicSchool?.logoUrl}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        </div>
+        {renderGlobalExamModals()}
+        {renderBootSplash()}
+        </>
+      );
+    }
+
     return (
       <>
       <div className={`min-h-screen min-h-[100dvh] w-full flex flex-col bg-[#F8F9FB] ${homeRevealActive ? 'nst-home-smooth-enter' : ''}`}>
@@ -2415,6 +2619,10 @@ export function App() {
               classes={publicAdmClasses}
               sessions={publicAdmSessions}
               isAuthenticated={false}
+              onBackToHub={() => {
+                setPublicView('hub');
+                try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
+              }}
               onOpenAccount={handleOpenAccountSection}
               onOpenAdmission={() => {
                 setShowBootSplash(false);
@@ -2442,6 +2650,7 @@ export function App() {
           </Suspense>
         </ErrorBoundary>
       </div>
+      {renderGlobalExamModals()}
       {renderBootSplash()}
       </>
     );
@@ -2562,6 +2771,9 @@ export function App() {
                     : undefined
                 }
                 standaloneMode={true}
+                onOpenEntranceExam={() => setShowGlobalEntranceTest(true)}
+                onOpenBoardTest={() => setShowGlobalBoardTest(true)}
+                onVisitWebsite={() => handleVisitWebsiteFromPortal(user.schoolId)}
                 onLogout={handleLogout}
               />
             ) : (
@@ -2576,6 +2788,8 @@ export function App() {
                 defaultSchoolId={user.schoolId || ''}
                 forceAdminView={user.role === 'SCHOOL_ADMIN' || user.role === 'ADMIN' || user.role === 'SUPERADMIN' || user.role === 'PRINCIPAL'}
                 onVisitWebsite={handleVisitWebsiteFromPortal}
+                onOpenEntranceExam={() => setShowGlobalEntranceTest(true)}
+                onOpenBoardTest={() => setShowGlobalBoardTest(true)}
                 onOpenPublicAdmission={(sid) => {
                   if (sid) handleSelectPublicSchool(sid, { skipSplash: true });
                   setShowBootSplash(false);
@@ -2601,6 +2815,7 @@ export function App() {
         </Suspense>
       </ErrorBoundary>
     </div>
+    {renderGlobalExamModals()}
     {renderBootSplash()}
     </>
   );

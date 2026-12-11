@@ -245,6 +245,8 @@ interface Props {
   onOpenAdminDashboard?: () => void;
   onVisitWebsite?: (schoolId?: string) => void;
   onOpenPublicAdmission?: (schoolId?: string) => void;
+  onOpenEntranceExam?: () => void;
+  onOpenBoardTest?: () => void;
 }
 
 const isSuperAdminEmail = (emailStr?: string | null): boolean => {
@@ -297,6 +299,8 @@ export const SchoolEcosystem: React.FC<Props> = ({
   onOpenAdminDashboard,
   onVisitWebsite,
   onOpenPublicAdmission,
+  onOpenEntranceExam,
+  onOpenBoardTest,
 }) => {
   const [profile, setProfile] = useState<SchoolUserProfile | null | undefined>(undefined);
   const [loading, setLoading] = useState<boolean>(() => {
@@ -2547,6 +2551,8 @@ export const SchoolEcosystem: React.FC<Props> = ({
                 sessionId={profile?.sessionId || getLocalSchools().find((s) => s.id === effectiveSchoolId)?.activeSessionId || ""}
                 onOpenPlatformContent={onOpenPlatformContent}
                 onVisitWebsite={onVisitWebsite ? () => onVisitWebsite(effectiveSchoolId) : undefined}
+                onOpenEntranceExam={onOpenEntranceExam}
+                onOpenBoardTest={onOpenBoardTest}
                 onBack={() => setAdminPreviewRole("ADMIN")}
               />
             </Suspense>
@@ -2583,6 +2589,8 @@ export const SchoolEcosystem: React.FC<Props> = ({
                 teacherName={profile?.name || user?.name || displayName}
                 onBack={() => setAdminPreviewRole("ADMIN")}
                 onOpenPlatformContent={onOpenPlatformContent}
+                onOpenEntranceExam={onOpenEntranceExam}
+                onOpenBoardTest={onOpenBoardTest}
               />
             </Suspense>
           </PanelErrorBoundary>
@@ -2616,6 +2624,8 @@ export const SchoolEcosystem: React.FC<Props> = ({
                 schoolId={effectiveSchoolId}
                 onBack={() => setAdminPreviewRole("ADMIN")}
                 onOpenPlatformContent={onOpenPlatformContent}
+                onOpenEntranceExam={onOpenEntranceExam}
+                onOpenBoardTest={onOpenBoardTest}
               />
             </Suspense>
           </PanelErrorBoundary>
@@ -2677,6 +2687,9 @@ export const SchoolEcosystem: React.FC<Props> = ({
               onBack={isSuperAdmin ? (onOpenAdminDashboard || onBack) : undefined}
               onLeaveSchool={isSuperAdmin ? handleLeaveSchoolForAdmin : undefined}
               onOpenPlatformContent={onOpenPlatformContent}
+              onVisitWebsite={onVisitWebsite ? () => onVisitWebsite(effectiveSchoolId) : undefined}
+              onOpenEntranceExam={onOpenEntranceExam}
+              onOpenBoardTest={onOpenBoardTest}
               onLogout={onLogout}
               onPreviewTeacher={() => setAdminPreviewRole("TEACHER")}
               onPreviewAccountant={() => setAdminPreviewRole("ACCOUNTANT")}
@@ -3196,6 +3209,9 @@ export const SchoolEcosystem: React.FC<Props> = ({
                 accountantId={dualRoleMatch.accountantRec?.id || uid}
                 onLogout={onLogout || onBack}
                 onOpenPlatformContent={onOpenPlatformContent}
+                onVisitWebsite={onVisitWebsite ? () => onVisitWebsite(effectiveSchoolId) : undefined}
+                onOpenEntranceExam={onOpenEntranceExam}
+                onOpenBoardTest={onOpenBoardTest}
               />
             </Suspense>
           </PanelErrorBoundary>
@@ -3214,6 +3230,9 @@ export const SchoolEcosystem: React.FC<Props> = ({
               teacherName={dualRoleMatch.teacherRec?.name || linkedEntity?.name || profile?.name || user?.name || displayName}
               onLogout={handleTeacherExit}
               onOpenPlatformContent={onOpenPlatformContent}
+              onVisitWebsite={onVisitWebsite ? () => onVisitWebsite(effectiveSchoolId) : undefined}
+              onOpenEntranceExam={onOpenEntranceExam}
+              onOpenBoardTest={onOpenBoardTest}
             />
           </Suspense>
         </PanelErrorBoundary>
@@ -3252,6 +3271,8 @@ export const SchoolEcosystem: React.FC<Props> = ({
             }}
             onOpenPlatformContent={onOpenPlatformContent}
             onVisitWebsite={onVisitWebsite ? () => onVisitWebsite(linkedEntity?.schoolId || effectiveSchoolId) : undefined}
+            onOpenEntranceExam={onOpenEntranceExam}
+            onOpenBoardTest={onOpenBoardTest}
             onLogout={handleStudentExit}
           />
         </Suspense>

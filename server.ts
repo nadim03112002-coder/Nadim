@@ -2901,6 +2901,8 @@ async function startServer() {
         schoolId,
         email: req.body?.email,
         appPassword: req.body?.appPassword,
+        host: req.body?.host,
+        port: req.body?.port,
       });
       return res.status(result.status).json(result.body);
     } catch (err: any) {

@@ -11,6 +11,9 @@ export interface SchoolSmtpConfigRaw {
   user: string;
   pass: string;
   fromName: string;
+  host?: string;
+  port?: number;
+  fromEmail?: string;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -21,11 +24,78 @@ interface EncryptedSmtpEnvelope {
   enabled: boolean;
   user: string;
   fromName: string;
+  host?: string;
+  port?: number;
+  fromEmail?: string;
   iv: string;
   tag: string;
   ciphertext: string;
   updatedAt: string;
   updatedBy?: string;
+}
+
+const ALLOWED_SMTP_PORTS = new Set([465, 587, 2525]);
+
+export function sanitizeHeaderValue(raw: unknown): string {
+  return String(raw ?? "")
+    .replace(/[\r\n<>"]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function validatePublicSmtpHost(raw: unknown): { ok: true; host: string } | { ok: false; error: string } {
+  const host = String(raw ?? "")
+    .trim()
+    .toLowerCase();
+  if (!host) return { ok: true, host: "smtp.gmail.com" };
+  if (host.length > 180 || !/^[a-z0-9.-]+$/.test(host) || !host.includes(".") || host.startsWith(".") || host.endsWith(".")) {
+    return { ok: false, error: "Valid public SMTP host daalein (jaise smtp.gmail.com ya smtp-relay.brevo.com)." };
+  }
+  // Reject raw IPv4/IPv6 or local/private hosts to prevent SSRF
+  if (
+    /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".lan")
+  ) {
+    return { ok: false, error: "Private ya local SMTP host allowed nahi hai." };
+  }
+  return { ok: true, host };
+}
+
+export function normalizeSmtpPort(raw: unknown, host = "smtp.gmail.com"): number {
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && ALLOWED_SMTP_PORTS.has(parsed)) {
+    return parsed;
+  }
+  return host === "smtp.gmail.com" ? 465 : 587;
+}
+
+export function createSmtpTransport(cfg: {
+  user: string;
+  pass: string;
+  host?: string;
+  port?: number;
+}) {
+  const hostCheck = validatePublicSmtpHost(cfg.host);
+  const host = hostCheck.ok ? hostCheck.host : "smtp.gmail.com";
+  const port = normalizeSmtpPort(cfg.port, host);
+  const secure = port === 465;
+  return nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    ...(port === 587 ? { requireTLS: true } : {}),
+    auth: {
+      user: cfg.user,
+      pass: cfg.pass,
+    },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 12000,
+  });
 }
 
 function cleanRtdbKey(raw: string): string {
@@ -80,13 +150,28 @@ export function maskEmailSafe(email?: string | null): string {
   return `${visible}${"*".repeat(Math.max(4, Math.min(8, local.length - visible.length + 4)))}@${domain}`;
 }
 
-export function getGlobalFallbackSmtp(): { user: string; pass: string; fromName: string } {
+export function getGlobalFallbackSmtp(): {
+  user: string;
+  pass: string;
+  fromName: string;
+  host: string;
+  port: number;
+  fromEmail: string;
+} {
   const user = String(process.env.SMTP_USER || process.env.GMAIL_USER || "").trim();
   const pass = String(process.env.SMTP_PASS || process.env.GMAIL_APP_PASSWORD || "")
     .replace(/\s+/g, "")
     .trim();
-  const fromName = String(process.env.SMTP_FROM_NAME || "SCHOOL+ Digital Campus").trim();
-  return { user, pass, fromName };
+  const fromName = String(process.env.SMTP_FROM_NAME || "School Digital Campus").trim();
+  const hostCheck = validatePublicSmtpHost(process.env.SMTP_HOST);
+  const host = hostCheck.ok ? hostCheck.host : "smtp.gmail.com";
+  const port = normalizeSmtpPort(process.env.SMTP_PORT, host);
+  const rawFromEmail = String(process.env.SMTP_FROM_EMAIL || "").trim().toLowerCase();
+  const fromEmail =
+    host !== "smtp.gmail.com" && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawFromEmail)
+      ? rawFromEmail
+      : user;
+  return { user, pass, fromName, host, port, fromEmail };
 }
 
 export async function getSchoolSmtpConfigRaw(
@@ -113,6 +198,9 @@ export async function getSchoolSmtpConfigRaw(
         user: rtdbEnc.user,
         pass: plainPass,
         fromName: rtdbEnc.fromName || "",
+        host: rtdbEnc.host,
+        port: rtdbEnc.port,
+        fromEmail: rtdbEnc.fromEmail,
         updatedAt: rtdbEnc.updatedAt || "",
         updatedBy: rtdbEnc.updatedBy,
       };
@@ -126,16 +214,30 @@ export async function resolveEffectiveSmtpForSchool(schoolId?: string | null): P
   user: string;
   pass: string;
   fromName: string;
+  host: string;
+  port: number;
+  fromEmail: string;
   source: "school" | "global" | "none";
 }> {
   const cleanId = String(schoolId || "").trim();
   if (cleanId) {
     const schoolCfg = await getSchoolSmtpConfigRaw(cleanId);
     if (schoolCfg?.enabled && schoolCfg.user && schoolCfg.pass) {
+      const hostCheck = validatePublicSmtpHost(schoolCfg.host);
+      const host = hostCheck.ok ? hostCheck.host : "smtp.gmail.com";
+      const port = normalizeSmtpPort(schoolCfg.port, host);
+      const rawFrom = String(schoolCfg.fromEmail || "").trim().toLowerCase();
+      const fromEmail =
+        host !== "smtp.gmail.com" && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawFrom)
+          ? rawFrom
+          : schoolCfg.user;
       return {
         user: schoolCfg.user,
         pass: schoolCfg.pass,
         fromName: schoolCfg.fromName || "",
+        host,
+        port,
+        fromEmail,
         source: "school",
       };
     }
@@ -146,10 +248,21 @@ export async function resolveEffectiveSmtpForSchool(schoolId?: string | null): P
       user: globalCfg.user,
       pass: globalCfg.pass,
       fromName: globalCfg.fromName,
+      host: globalCfg.host,
+      port: globalCfg.port,
+      fromEmail: globalCfg.fromEmail,
       source: "global",
     };
   }
-  return { user: "", pass: "", fromName: "SCHOOL+ Digital Campus", source: "none" };
+  return {
+    user: "",
+    pass: "",
+    fromName: "School Digital Campus",
+    host: "smtp.gmail.com",
+    port: 465,
+    fromEmail: "",
+    source: "none",
+  };
 }
 
 export async function getSchoolSmtpPublicConfig(schoolId: string) {
@@ -159,6 +272,8 @@ export async function getSchoolSmtpPublicConfig(schoolId: string) {
   }
   const cfg = await getSchoolSmtpConfigRaw(cleanId);
   const globalCfg = getGlobalFallbackSmtp();
+  const host = cfg?.host || "smtp.gmail.com";
+  const port = normalizeSmtpPort(cfg?.port, host);
   return {
     status: 200,
     body: {
@@ -168,6 +283,9 @@ export async function getSchoolSmtpPublicConfig(schoolId: string) {
       email: cfg?.user || "",
       maskedEmail: cfg?.user ? maskEmailSafe(cfg.user) : "",
       fromName: cfg?.fromName || "",
+      host,
+      port,
+      fromEmail: cfg?.fromEmail || "",
       hasAppPassword: Boolean(cfg?.pass),
       globalFallbackConfigured: Boolean(globalCfg.user && globalCfg.pass),
       globalFallbackMasked: globalCfg.user ? maskEmailSafe(globalCfg.user) : "",
@@ -182,6 +300,9 @@ export async function saveSchoolSmtpConfig(input: {
   email?: string;
   appPassword?: string;
   fromName?: string;
+  host?: string;
+  port?: number | string;
+  fromEmail?: string;
   updatedBy?: string;
 }) {
   const cleanId = String(input.schoolId || "").trim();
@@ -195,27 +316,55 @@ export async function saveSchoolSmtpConfig(input: {
     input.email !== undefined
       ? String(input.email || "").trim().toLowerCase()
       : String(existing?.user || "").trim().toLowerCase();
-  const rawNewPass = String(input.appPassword || "").replace(/\s+/g, "").trim();
-  const nextPass = rawNewPass || String(existing?.pass || "").trim();
-  const nextFromName =
-    input.fromName !== undefined
-      ? String(input.fromName || "").trim()
-      : String(existing?.fromName || "").trim();
+  const rawNewPass = String(input.appPassword || "").trim();
+  const hostInput = input.host !== undefined ? input.host : existing?.host;
+  const hostCheck = validatePublicSmtpHost(hostInput);
+  if (!hostCheck.ok) {
+    return { status: 400, body: { ok: false, error: hostCheck.error } };
+  }
+  const nextHost = hostCheck.host;
+  const nextPort = normalizeSmtpPort(
+    input.port !== undefined && String(input.port).trim() !== "" ? input.port : existing?.port,
+    nextHost
+  );
+  const nextPass =
+    (nextHost === "smtp.gmail.com" ? rawNewPass.replace(/\s+/g, "") : rawNewPass) ||
+    String(existing?.pass || "").trim();
+  const nextFromName = sanitizeHeaderValue(
+    input.fromName !== undefined ? input.fromName : existing?.fromName || ""
+  );
+  const rawFromEmail =
+    input.fromEmail !== undefined
+      ? String(input.fromEmail || "").trim().toLowerCase()
+      : String(existing?.fromEmail || "").trim().toLowerCase();
+  if (rawFromEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawFromEmail)) {
+    return { status: 400, body: { ok: false, error: "Kripya valid Sender From Email address daalein." } };
+  }
+  const nextFromEmail = nextHost === "smtp.gmail.com" ? "" : rawFromEmail;
   const enabled = typeof input.enabled === "boolean" ? input.enabled : Boolean(nextEmail && nextPass);
 
   if (enabled) {
-    if (!nextEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(nextEmail)) {
+    if (!nextEmail) {
+      return {
+        status: 400,
+        body: { ok: false, error: "Kripya valid SMTP Login / Gmail ID daalein." },
+      };
+    }
+    if (nextHost === "smtp.gmail.com" && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(nextEmail)) {
       return {
         status: 400,
         body: { ok: false, error: "Kripya valid Gmail / Email address daalein." },
       };
     }
-    if (!nextPass || nextPass.length < 12) {
+    if (!nextPass || (nextHost === "smtp.gmail.com" && nextPass.length < 12)) {
       return {
         status: 400,
         body: {
           ok: false,
-          error: "16-digit Google App Password daalein (spaces bina bhi chalega).",
+          error:
+            nextHost === "smtp.gmail.com"
+              ? "16-digit Google App Password daalein (spaces bina bhi chalega)."
+              : "Valid SMTP Password / API Key daalein.",
         },
       };
     }
@@ -228,6 +377,9 @@ export async function saveSchoolSmtpConfig(input: {
     user: nextEmail,
     pass: nextPass,
     fromName: nextFromName,
+    host: nextHost,
+    port: nextPort,
+    ...(nextFromEmail ? { fromEmail: nextFromEmail } : {}),
     updatedAt: nowIso,
     updatedBy: input.updatedBy || "school_admin",
   };
@@ -239,6 +391,9 @@ export async function saveSchoolSmtpConfig(input: {
     enabled,
     user: nextEmail,
     fromName: nextFromName,
+    host: nextHost,
+    port: nextPort,
+    ...(nextFromEmail ? { fromEmail: nextFromEmail } : {}),
     iv: enc.iv,
     tag: enc.tag,
     ciphertext: enc.ciphertext,
@@ -261,7 +416,7 @@ export async function saveSchoolSmtpConfig(input: {
   // Save safe non-secret indicator flags on school profile
   const publicPatch = {
     smtpConfigured: Boolean(enabled && nextEmail && nextPass),
-    smtpMaskedEmail: enabled && nextEmail ? maskEmailSafe(nextEmail) : "",
+    smtpMaskedEmail: enabled && (nextFromEmail || nextEmail) ? maskEmailSafe(nextFromEmail || nextEmail) : "",
   };
   await Promise.allSettled([
     rtdbAdminPut(`schools/${cleanId}/smtpConfigured`, publicPatch.smtpConfigured),
@@ -279,6 +434,9 @@ export async function saveSchoolSmtpConfig(input: {
       email: nextEmail,
       maskedEmail: publicPatch.smtpMaskedEmail,
       fromName: nextFromName,
+      host: nextHost,
+      port: nextPort,
+      fromEmail: nextFromEmail,
       hasAppPassword: Boolean(nextPass),
       updatedAt: nowIso,
     },
@@ -289,30 +447,32 @@ export async function testSchoolSmtpConnection(input: {
   schoolId: string;
   email?: string;
   appPassword?: string;
+  host?: string;
+  port?: number | string;
 }) {
   const cleanId = String(input.schoolId || "").trim();
   const existing = cleanId ? await getSchoolSmtpConfigRaw(cleanId) : null;
+  const hostCheck = validatePublicSmtpHost(input.host !== undefined ? input.host : existing?.host);
+  if (!hostCheck.ok) {
+    return { status: 400, body: { ok: false, verified: false, error: hostCheck.error } };
+  }
+  const host = hostCheck.host;
+  const port = normalizeSmtpPort(
+    input.port !== undefined && String(input.port).trim() !== "" ? input.port : existing?.port,
+    host
+  );
   const user = String(input.email || existing?.user || "").trim().toLowerCase();
-  const pass = String(input.appPassword || existing?.pass || "")
-    .replace(/\s+/g, "")
-    .trim();
+  const rawPass = String(input.appPassword || existing?.pass || "").trim();
+  const pass = host === "smtp.gmail.com" ? rawPass.replace(/\s+/g, "") : rawPass;
 
   if (!user || !pass) {
     return {
       status: 400,
-      body: { ok: false, error: "Test karne ke liye Gmail ID aur 16-digit App Password daalein." },
+      body: { ok: false, error: "Test karne ke liye SMTP / Gmail ID aur Password daalein." },
     };
   }
 
-  const transporter = nodemailer.createTransport({
-    host: "smtp.gmail.com",
-    port: 465,
-    secure: true,
-    auth: { user, pass },
-    connectionTimeout: 9000,
-    greetingTimeout: 9000,
-    socketTimeout: 10000,
-  });
+  const transporter = createSmtpTransport({ user, pass, host, port });
 
   try {
     await transporter.verify();
@@ -321,7 +481,7 @@ export async function testSchoolSmtpConnection(input: {
       body: {
         ok: true,
         verified: true,
-        message: `✅ ${maskEmailSafe(user)} ka Gmail SMTP connection bilkul sahi kaam kar raha hai!`,
+        message: `✅ ${maskEmailSafe(user)} (${host}:${port}) ka SMTP connection bilkul sahi kaam kar raha hai!`,
       },
     };
   } catch (err: any) {
@@ -339,8 +499,10 @@ export async function testSchoolSmtpConnection(input: {
         ok: false,
         verified: false,
         error: isAuthFail
-          ? `Gmail App Password reject hua (${maskEmailSafe(user)}). Check karein ki 2-Step Verification ON ho aur usi account ka 16-digit App Password dala gaya ho.`
-          : `SMTP connection error: ${rawMsg || "Network timeout"}`,
+          ? host === "smtp.gmail.com"
+            ? `Gmail App Password reject hua (${maskEmailSafe(user)}). Check karein ki 2-Step Verification ON ho aur usi account ka 16-digit App Password dala gaya ho.`
+            : `SMTP login/password reject hua (${host}). Credentials verify karein.`
+          : `SMTP connection error (${host}:${port}): ${rawMsg || "Network timeout"}`,
       },
     };
   }

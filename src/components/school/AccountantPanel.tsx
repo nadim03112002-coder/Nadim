@@ -169,6 +169,7 @@ import { useSchoolWalkieChannel } from "../../utils/schoolWalkieService";
 import { WalkieTalkieModal } from "./WalkieTalkieModal";
 import { syncNativeAndroidIdentity } from "../NotificationManager";
 import { EliteFeatureLockCard } from "./EliteFeatureLockCard";
+import { QuickExamLauncherButton } from "./QuickExamLauncherButton";
 
 interface Props {
   schoolId: string;
@@ -176,6 +177,9 @@ interface Props {
   onBack?: () => void;
   onLogout?: () => void;
   onOpenPlatformContent?: () => void;
+  onVisitWebsite?: () => void;
+  onOpenEntranceExam?: () => void;
+  onOpenBoardTest?: () => void;
 }
 
 type AccountantTab =
@@ -222,7 +226,10 @@ export const AccountantPanel: React.FC<Props> = ({
   accountantId,
   onBack,
   onLogout,
-  onOpenPlatformContent
+  onOpenPlatformContent,
+  onVisitWebsite,
+  onOpenEntranceExam,
+  onOpenBoardTest,
 }) => {
   useEffect(() => {
     return scheduleIdlePreload([loadFeeManager, loadOnlineAdmissionManager, loadNstaMessengerSuite], 700);
@@ -1086,6 +1093,13 @@ export const AccountantPanel: React.FC<Props> = ({
 
             {/* Action Controls */}
             <div className="flex items-center gap-2 shrink-0">
+              <QuickExamLauncherButton
+                onOpenEntranceExam={onOpenEntranceExam}
+                onOpenBoardTest={onOpenBoardTest}
+                onVisitWebsite={onVisitWebsite}
+                tone={appTheme}
+                compact
+              />
               <button
                 type="button"
                 onClick={() => setShowWalkieModal(true)}

@@ -41,6 +41,7 @@ import { sendSchoolPushNotification } from "../../utils/schoolPushClient";
 import { safeOpenExternalUrl } from "../../utils/safeBrowserActions";
 import { ScreenInfoGuideButton } from "./ScreenInfoGuideButton";
 import { LanguageToggleButton } from "./LanguageToggleButton";
+import { QuickExamLauncherButton } from "./QuickExamLauncherButton";
 import {
   applyErpThemeToDocument,
   applySchoolBrandThemeToDocument,
@@ -93,6 +94,9 @@ interface Props {
   school: School;
   onBack?: () => void;
   onLogout?: () => void;
+  onOpenEntranceExam?: () => void;
+  onOpenBoardTest?: () => void;
+  onVisitWebsite?: () => void;
   initialBusId?: string;
   initialBusMeta?: Partial<DriverBusConfig>;
   standaloneMode?: boolean;
@@ -177,6 +181,9 @@ export const DriverTripConsole: React.FC<Props> = ({
   school,
   onBack,
   onLogout,
+  onOpenEntranceExam,
+  onOpenBoardTest,
+  onVisitWebsite,
   initialBusId,
   initialBusMeta,
   standaloneMode = false,
@@ -1629,6 +1636,13 @@ export const DriverTripConsole: React.FC<Props> = ({
               <Palette size={14} className="text-sky-400 shrink-0" />
             )}
           </button>
+          <QuickExamLauncherButton
+            onOpenEntranceExam={onOpenEntranceExam}
+            onOpenBoardTest={onOpenBoardTest}
+            onVisitWebsite={onVisitWebsite}
+            tone={driverTheme}
+            compact
+          />
           <LanguageToggleButton tone={driverTheme} compact />
           <ScreenInfoGuideButton portal="driver" screenKey="driver_console" tone={driverTheme} />
           {onLogout && (
