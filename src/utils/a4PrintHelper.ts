@@ -47,42 +47,189 @@ function sanitizePrintPagesCached(pagesHtml: string[]): string {
   return clean;
 }
 
-export function scopeCssToContainer(rawCss: string, containerSelector: string): string {
-  const cacheKey = `${containerSelector}::${fastStringHash(rawCss || "")}`;
-  const cached = scopedCssCache.get(cacheKey);
-  if (cached !== undefined) return cached;
+function stripCssComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, "");
+}
 
-  const withoutComments = rawCss.replace(/\/\*[\s\S]*?\*\//g, "");
+function splitTopLevelSelectors(selectorText: string): string[] {
+  const result: string[] = [];
+  let current = "";
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote: string | null = null;
+
+  for (let i = 0; i < selectorText.length; i++) {
+    const ch = selectorText[i];
+    if (quote) {
+      current += ch;
+      if (ch === "\\" && i + 1 < selectorText.length) {
+        current += selectorText[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+    } else if (ch === "(") {
+      parenDepth++;
+      current += ch;
+    } else if (ch === ")" && parenDepth > 0) {
+      parenDepth--;
+      current += ch;
+    } else if (ch === "[") {
+      bracketDepth++;
+      current += ch;
+    } else if (ch === "]" && bracketDepth > 0) {
+      bracketDepth--;
+      current += ch;
+    } else if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
+      if (current.trim()) result.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) result.push(current.trim());
+  return result;
+}
+
+function scopeRegularSelector(sel: string, containerSelector: string): string | null {
+  const s = sel.trim();
+  if (!s) return null;
+  if (
+    s.includes("#root") ||
+    s.includes("#pre-react-splash") ||
+    s.includes('[role="dialog"]') ||
+    s.includes("[data-sonner") ||
+    /^body\s*>/.test(s)
+  ) {
+    return null;
+  }
+  if (s === "*" || s === "*, ::before, ::after" || s === "*, :before, :after") {
+    return `${containerSelector}, ${containerSelector} *`;
+  }
+  if (s === ":root" || s === "html" || s === "body") {
+    return containerSelector;
+  }
+  if (/^(html|body)(\.[A-Za-z0-9_-]+|\[[^\]]+\])+$/i.test(s)) {
+    return containerSelector;
+  }
+  if (/^(html|body)\s+/i.test(s)) {
+    return `${containerSelector} ${s.replace(/^(html|body)\s+/i, "")}`;
+  }
+  if (/^:root\s+/i.test(s)) {
+    return `${containerSelector} ${s.replace(/^:root\s+/i, "")}`;
+  }
+  return `${containerSelector} ${s}`;
+}
+
+function scopeCssBlocksInternal(css: string, containerSelector: string): string {
   const rules: string[] = [];
-  let cursor = 0;
+  const len = css.length;
+  let i = 0;
 
-  while (cursor < withoutComments.length) {
-    const openIdx = withoutComments.indexOf("{", cursor);
-    if (openIdx === -1) break;
-    const closeIdx = withoutComments.indexOf("}", openIdx);
-    if (closeIdx === -1) break;
+  while (i < len) {
+    while (i < len && /\s/.test(css[i])) i++;
+    if (i >= len) break;
 
-    const rawSelectors = withoutComments.slice(cursor, openIdx).trim();
-    const body = withoutComments.slice(openIdx + 1, closeIdx);
-    cursor = closeIdx + 1;
+    // Scan prelude until '{' or ';' (respecting quotes/parens)
+    let preludeStart = i;
+    let quote: string | null = null;
+    let parenDepth = 0;
+    let foundChar = "";
+    while (i < len) {
+      const ch = css[i];
+      if (quote) {
+        if (ch === "\\") i++;
+        else if (ch === quote) quote = null;
+      } else if (ch === "'" || ch === '"') {
+        quote = ch;
+      } else if (ch === "(") {
+        parenDepth++;
+      } else if (ch === ")" && parenDepth > 0) {
+        parenDepth--;
+      } else if (parenDepth === 0 && (ch === "{" || ch === ";")) {
+        foundChar = ch;
+        break;
+      }
+      i++;
+    }
 
-    if (!rawSelectors || rawSelectors.startsWith("@")) continue;
+    const prelude = css.slice(preludeStart, i).trim();
+    if (!foundChar) break;
+    i++; // consume '{' or ';'
 
-    const scopedSelectors = rawSelectors
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map((sel) => {
-        if (sel === "*" || sel === "html" || sel === "body" || sel === "html, body") {
-          return sel === "*"
-            ? `${containerSelector}, ${containerSelector} *`
-            : containerSelector;
+    if (foundChar === ";") {
+      // Skip @charset, @import, @namespace, @layer ordering statements
+      continue;
+    }
+
+    // Read balanced '{ ... }' block body
+    const bodyStart = i;
+    let braceDepth = 1;
+    quote = null;
+    while (i < len && braceDepth > 0) {
+      const ch = css[i];
+      if (quote) {
+        if (ch === "\\") i++;
+        else if (ch === quote) quote = null;
+      } else if (ch === "'" || ch === '"') {
+        quote = ch;
+      } else if (ch === "{") {
+        braceDepth++;
+      } else if (ch === "}") {
+        braceDepth--;
+        if (braceDepth === 0) break;
+      }
+      i++;
+    }
+    const body = css.slice(bodyStart, i);
+    if (i < len && css[i] === "}") i++;
+
+    if (!prelude) continue;
+
+    if (prelude.startsWith("@")) {
+      const lower = prelude.toLowerCase();
+      if (lower.startsWith("@page") || lower.startsWith("@property")) {
+        continue;
+      }
+      if (
+        lower.startsWith("@font-face") ||
+        lower.startsWith("@keyframes") ||
+        lower.startsWith("@-webkit-keyframes")
+      ) {
+        rules.push(`${prelude} {${body}}`);
+        continue;
+      }
+      if (lower.startsWith("@media")) {
+        if (/\bscreen\b/i.test(lower) && !/\bprint\b/i.test(lower)) {
+          continue;
         }
-        if (sel.startsWith("body ")) {
-          return `${containerSelector} ${sel.slice(5)}`;
+        const innerScoped = scopeCssBlocksInternal(body, containerSelector);
+        if (!innerScoped.trim()) continue;
+        // Unwrap @media print directly (caller places output inside @media print)
+        if (/^@media\s+print\b/i.test(lower)) {
+          rules.push(innerScoped);
+        } else {
+          rules.push(`${prelude} {\n${innerScoped}\n}`);
         }
-        return `${containerSelector} ${sel}`;
-      })
+        continue;
+      }
+      if (lower.startsWith("@supports") || lower.startsWith("@layer")) {
+        const innerScoped = scopeCssBlocksInternal(body, containerSelector);
+        if (innerScoped.trim()) {
+          rules.push(`${prelude} {\n${innerScoped}\n}`);
+        }
+        continue;
+      }
+      continue;
+    }
+
+    const scopedSelectors = splitTopLevelSelectors(prelude)
+      .map((sel) => scopeRegularSelector(sel, containerSelector))
+      .filter((sel): sel is string => Boolean(sel))
       .join(", ");
 
     if (scopedSelectors) {
@@ -90,7 +237,17 @@ export function scopeCssToContainer(rawCss: string, containerSelector: string): 
     }
   }
 
-  const out = rules.join("\n");
+  return rules.join("\n");
+}
+
+export function scopeCssToContainer(rawCss: string, containerSelector: string): string {
+  const cleanInput = String(rawCss || "");
+  if (!cleanInput.trim()) return "";
+  const cacheKey = `${containerSelector}::${fastStringHash(cleanInput)}`;
+  const cached = scopedCssCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const out = scopeCssBlocksInternal(stripCssComments(cleanInput), containerSelector);
   if (scopedCssCache.size > 24) scopedCssCache.clear();
   scopedCssCache.set(cacheKey, out);
   return out;
@@ -287,7 +444,7 @@ export function mountA4PrintPortal(
   documentTitle?: string,
   orientation: "portrait" | "landscape" = "portrait",
   options?: A4PrintPortalOptions
-): { previousTitle: string } {
+): { previousTitle: string; portalEl: HTMLDivElement } {
   if (typeof window === "undefined" || typeof document === "undefined") {
     throw new Error("Print is only supported in browser environment.");
   }
@@ -298,20 +455,21 @@ export function mountA4PrintPortal(
   (window as any).__lmNextPrintOrientation = orientation;
   (window as any).__lmNextPrintTitle = documentTitle || document.title || "";
 
-  const existingPortal = document.getElementById(PORTAL_ID);
+  const existingPortal = document.getElementById(PORTAL_ID) as HTMLDivElement | null;
   const existingStyle = document.getElementById(STYLE_ID);
   const previousTitle =
     existingPortal?.dataset.prevTitle !== undefined
       ? existingPortal.dataset.prevTitle
       : document.title;
 
-  const signature = `${orientation}:${documentTitle || ""}:${pagesHtml.length}:${fastStringHash(pagesHtml[0] || "")}:${fastStringHash(rawCss || "")}`;
+  const joinedPages = pagesHtml.join("\n");
+  const signature = `${orientation}:${documentTitle || ""}:${pagesHtml.length}:${fastStringHash(joinedPages)}:${fastStringHash(rawCss || "")}`;
   if (existingPortal && existingStyle && existingPortal.dataset.signature === signature) {
     clearPendingCleanupListeners();
     if (options?.managedByOverlay) {
       existingPortal.dataset.managedByOverlay = "1";
     }
-    return { previousTitle };
+    return { previousTitle, portalEl: existingPortal };
   }
 
   unmountA4PrintPortal();
@@ -338,7 +496,7 @@ export function mountA4PrintPortal(
         overflow: visible !important;
         width: 100% !important;
         min-width: 0 !important;
-        max-width: 100% !important;
+        max-width: none !important;
         height: auto !important;
         min-height: 0 !important;
         margin: 0 !important;
@@ -365,16 +523,22 @@ export function mountA4PrintPortal(
         position: static !important;
         width: 100% !important;
         min-width: 0 !important;
-        max-width: 100% !important;
+        max-width: none !important;
         margin: 0 !important;
         padding: 0 !important;
         background: #ffffff !important;
         color: #0f172a !important;
+        color-scheme: light !important;
       }
       #${PORTAL_ID}, #${PORTAL_ID} * {
         -webkit-print-color-adjust: exact !important;
         print-color-adjust: exact !important;
         box-sizing: border-box;
+      }
+      #${PORTAL_ID} .no-print,
+      #${PORTAL_ID} .print\\:hidden {
+        display: none !important;
+        visibility: hidden !important;
       }
       ${scopedCss}
       ${orientationSpecificRules}
@@ -383,6 +547,8 @@ export function mountA4PrintPortal(
 
   const portalEl = document.createElement("div");
   portalEl.id = PORTAL_ID;
+  // Exempt portal from Dark Mode and White Theme CSS overrides in src/app.css
+  portalEl.className = "nst-isolated-print-light nst-isolated-modal nst-doc-preview";
   portalEl.dataset.prevTitle = previousTitle;
   portalEl.dataset.managedByOverlay = options?.managedByOverlay ? "1" : "0";
   portalEl.dataset.signature = signature;
@@ -409,7 +575,7 @@ export function mountA4PrintPortal(
     document.title = documentTitle;
   }
 
-  return { previousTitle };
+  return { previousTitle, portalEl };
 }
 
 function buildIsolatedIframeHtml(
@@ -434,6 +600,7 @@ function buildIsolatedIframeHtml(
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=${isLandscape ? "1160" : "860"}, initial-scale=1.0" />
     <title>${safeTitle}</title>
     <style>
       ${pageRule}
@@ -455,6 +622,7 @@ function buildIsolatedIframeHtml(
         color-scheme: light !important;
         font-family: Arial, Helvetica, "Noto Sans Devanagari", sans-serif;
       }
+      .no-print, .print\\:hidden { display: none !important; }
       @media print {
         html, body {
           overflow: visible !important;
@@ -467,6 +635,215 @@ function buildIsolatedIframeHtml(
     ${safeBodyHtml}
   </body>
 </html>`;
+}
+
+/**
+ * Waits briefly for images inside the mounted portal + 2 animation frames so
+ * Android WebView layout & bitmaps settle before PrintManager snapshots pages.
+ */
+async function waitForPortalImagesAndPaint(
+  portalEl: HTMLElement,
+  maxImgWaitMs = 650
+): Promise<void> {
+  try {
+    const imgs = Array.from(portalEl.querySelectorAll("img")) as HTMLImageElement[];
+    const pending = imgs.filter((img) => !img.complete);
+    if (pending.length > 0) {
+      await Promise.race([
+        Promise.all(
+          pending.map(
+            (img) =>
+              new Promise<void>((resolve) => {
+                if (img.complete) return resolve();
+                img.addEventListener("load", () => resolve(), { once: true });
+                img.addEventListener("error", () => resolve(), { once: true });
+              })
+          )
+        ),
+        new Promise<void>((resolve) => setTimeout(resolve, maxImgWaitMs)),
+      ]);
+    }
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+  } catch {
+    // ignore wait error
+  }
+}
+
+function armPortalCleanupListeners(
+  previousTitle: string,
+  isOverlayManaged: boolean,
+  invokedAt: number
+): void {
+  if (isOverlayManaged) return;
+
+  let cleaned = false;
+  const finishCleanup = () => {
+    if (cleaned) return;
+    const portal = document.getElementById(PORTAL_ID);
+    if (portal?.dataset.managedByOverlay === "1") return;
+    cleaned = true;
+    unmountA4PrintPortal(previousTitle);
+  };
+
+  activeAfterPrintHandler = () => {
+    const elapsed = Date.now() - invokedAt;
+    if (elapsed < 3500) {
+      if (activeCleanupTimer) clearTimeout(activeCleanupTimer);
+      activeCleanupTimer = setTimeout(finishCleanup, 5000);
+      return;
+    }
+    finishCleanup();
+  };
+  window.addEventListener("afterprint", activeAfterPrintHandler);
+
+  activeFocusHandler = () => {
+    const elapsed = Date.now() - invokedAt;
+    if (elapsed >= 3500) {
+      if (activeCleanupTimer) clearTimeout(activeCleanupTimer);
+      activeCleanupTimer = setTimeout(finishCleanup, 1200);
+    }
+  };
+  window.addEventListener("focus", activeFocusHandler);
+
+  activeCleanupTimer = setTimeout(finishCleanup, 120000);
+}
+
+function invokeNativePrintBridge(
+  orientation: "portrait" | "landscape",
+  documentTitle?: string
+): boolean {
+  try {
+    const bridge = (window as any).LifeMakerAndroid;
+    const cleanTitle = documentTitle || "SCHOOL+ Document";
+    (window as any).__lmNextPrintOrientation = orientation;
+    (window as any).__lmNextPrintTitle = cleanTitle;
+
+    if (typeof bridge?.printCurrentPageWithOptions === "function") {
+      bridge.printCurrentPageWithOptions(orientation, cleanTitle);
+      return true;
+    }
+    if (typeof bridge?.printCurrentPage === "function") {
+      bridge.printCurrentPage();
+      return true;
+    }
+    window.print();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function ensureStandaloneHtmlViewportAndPrintCss(
+  htmlDocument: string,
+  orientation: "portrait" | "landscape"
+): string {
+  const isLandscape = orientation === "landscape";
+  const injectHead = `<meta name="viewport" content="width=${isLandscape ? "1160" : "860"}, initial-scale=1.0" />
+<style>@page { size: A4 ${orientation}; } html, body { background: #ffffff !important; color: #0f172a !important; color-scheme: light !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }</style>`;
+
+  if (/<head[^>]*>/i.test(htmlDocument)) {
+    return htmlDocument.replace(/<head([^>]*)>/i, `<head$1>\n${injectHead}`);
+  }
+  return `<!DOCTYPE html><html><head><meta charset="utf-8" />${injectHead}</head><body>${htmlDocument}</body></html>`;
+}
+
+/**
+ * Unified Android APK printer for any full standalone HTML document (receipts, marksheets,
+ * quick ID cards, reports, entrance forms, etc.).
+ * 1. New APKs: uses isolated offscreen desktop WebView via LifeMakerAndroid.printHtml(...)
+ * 2. Already-installed APKs: mounts clean portal into #lmps-a4-print-portal, waits for images
+ *    & layout paint, and triggers Android PrintManager (printCurrentPageWithOptions / printCurrentPage).
+ */
+export async function printHtmlDocumentViaAndroidApk(
+  htmlDocument: string,
+  title = "SCHOOL_Document",
+  orientation: "portrait" | "landscape" = "portrait"
+): Promise<boolean> {
+  if (typeof window === "undefined" || typeof document === "undefined") return false;
+  const bridge = (window as any).LifeMakerAndroid;
+  if (!bridge) return false;
+
+  if (typeof bridge.printHtml === "function") {
+    try {
+      const normalizedHtml = ensureStandaloneHtmlViewportAndPrintCss(htmlDocument, orientation);
+      bridge.printHtml(normalizedHtml, orientation, title);
+      return true;
+    } catch {
+      // fall through to in-page portal
+    }
+  }
+
+  try {
+    const parser = new DOMParser();
+    const parsed = parser.parseFromString(htmlDocument, "text/html");
+    const stylesCss = Array.from(parsed.querySelectorAll("style"))
+      .map((s) => s.textContent || "")
+      .filter(Boolean)
+      .join("\n");
+    const bodyStyle = parsed.body?.getAttribute("style") || "";
+    const bodyClass = parsed.body?.getAttribute("class") || "";
+    const rawBodyInner = parsed.body ? parsed.body.innerHTML : htmlDocument;
+    const wrappedBody =
+      bodyStyle || bodyClass
+        ? `<div class="${bodyClass.replace(/"/g, "")}" style="${bodyStyle.replace(/"/g, "&quot;")}">${rawBodyInner}</div>`
+        : rawBodyInner;
+
+    const { previousTitle, portalEl } = mountA4PrintPortal(
+      [wrappedBody],
+      stylesCss,
+      title,
+      orientation
+    );
+    const invokedAt = Date.now();
+    armPortalCleanupListeners(previousTitle, false, invokedAt);
+    await waitForPortalImagesAndPaint(portalEl, 700);
+    return invokeNativePrintBridge(orientation, title);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Android APK printer for a DOM element already styled by the app's active Tailwind stylesheets
+ * (avoiding re-parsing 300KB+ of Tailwind CSS when mounting in-page on already-installed APKs).
+ */
+export async function printDomHtmlViaAndroidApk(
+  elementOuterHtml: string,
+  fullStandaloneHtml: string,
+  extraCss = "",
+  title = "SCHOOL_Document",
+  orientation: "portrait" | "landscape" = "portrait"
+): Promise<boolean> {
+  if (typeof window === "undefined" || typeof document === "undefined") return false;
+  const bridge = (window as any).LifeMakerAndroid;
+  if (!bridge) return false;
+
+  if (typeof bridge.printHtml === "function") {
+    try {
+      bridge.printHtml(fullStandaloneHtml, orientation, title);
+      return true;
+    } catch {
+      // fall through to in-page portal
+    }
+  }
+
+  try {
+    const stageHtml = `<div class="print-center-stage" style="display:flex;flex-direction:column;align-items:center;justify-content:flex-start;width:100%;">${elementOuterHtml}</div>`;
+    const { previousTitle, portalEl } = mountA4PrintPortal(
+      [stageHtml],
+      extraCss,
+      title,
+      orientation
+    );
+    const invokedAt = Date.now();
+    armPortalCleanupListeners(previousTitle, false, invokedAt);
+    await waitForPortalImagesAndPaint(portalEl, 700);
+    return invokeNativePrintBridge(orientation, title);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -654,7 +1031,10 @@ export async function openA4PrintInChrome(
 
 /**
  * Synchronous print trigger inside user click stack.
- * - Native Android APK: calls printCurrentPageWithOptions(orientation, docTitle) with portal mounted
+ * - Native Android APK:
+ *   - New APKs with printHtml: sends isolated desktop-width HTML directly to Android PrintManager
+ *   - Already-installed APKs: mounts #lmps-a4-print-portal, waits briefly for images & paint,
+ *     and triggers printCurrentPageWithOptions(orientation, docTitle) / printCurrentPage()
  * - Preview Iframe (when preferChromeTabInIframe !== false): opens clean Chrome print tab so Print always works
  * - Regular Browser / Chrome / PWA: prints via isolated off-screen iframe (zero app UI)
  */
@@ -665,65 +1045,46 @@ export function mountAndPrintA4Sync(
   orientation: "portrait" | "landscape" = "portrait",
   options?: A4PrintPortalOptions
 ): { invoked: boolean; insideIframe: boolean; openedChromeTab?: boolean } {
-  const { previousTitle } = mountA4PrintPortal(
-    pagesHtml,
-    rawCss,
-    documentTitle,
-    orientation,
-    options
-  );
-
   const isOverlayManaged = Boolean(options?.managedByOverlay);
   const insideIframe = isRunningInsideIframe();
   const inNativeApk = isNativeAndroidWebView();
-  const invokedAt = Date.now();
-  let cleaned = false;
-
-  const finishCleanup = () => {
-    if (cleaned || isOverlayManaged) return;
-    const portal = document.getElementById(PORTAL_ID);
-    if (portal?.dataset.managedByOverlay === "1") return;
-    cleaned = true;
-    unmountA4PrintPortal(previousTitle);
-  };
-
-  if (!isOverlayManaged) {
-    activeAfterPrintHandler = () => {
-      const elapsed = Date.now() - invokedAt;
-      if (elapsed < 2500) {
-        if (activeCleanupTimer) clearTimeout(activeCleanupTimer);
-        activeCleanupTimer = setTimeout(finishCleanup, 5000);
-        return;
-      }
-      finishCleanup();
-    };
-    window.addEventListener("afterprint", activeAfterPrintHandler);
-
-    activeFocusHandler = () => {
-      const elapsed = Date.now() - invokedAt;
-      if (elapsed >= 2500) {
-        if (activeCleanupTimer) clearTimeout(activeCleanupTimer);
-        activeCleanupTimer = setTimeout(finishCleanup, 1200);
-      }
-    };
-    window.addEventListener("focus", activeFocusHandler);
-
-    activeCleanupTimer = setTimeout(finishCleanup, 120000);
-  }
+  const docTitle = documentTitle || "SCHOOL+ Document";
 
   if (inNativeApk) {
-    try {
-      const bridge = (window as any).LifeMakerAndroid;
-      if (typeof bridge?.printCurrentPageWithOptions === "function") {
-        bridge.printCurrentPageWithOptions(orientation, documentTitle || "SCHOOL+ Document");
+    const bridge = (window as any).LifeMakerAndroid;
+    if (typeof bridge?.printHtml === "function") {
+      try {
+        const standaloneHtml = buildIsolatedIframeHtml(pagesHtml, rawCss, docTitle, orientation);
+        bridge.printHtml(standaloneHtml, orientation, docTitle);
         return { invoked: true, insideIframe };
+      } catch {
+        // fall through to portal mount
       }
-      window.print();
-      return { invoked: true, insideIframe };
-    } catch {
-      return { invoked: false, insideIframe };
     }
+
+    const { previousTitle, portalEl } = mountA4PrintPortal(
+      pagesHtml,
+      rawCss,
+      docTitle,
+      orientation,
+      options
+    );
+    const invokedAt = Date.now();
+    armPortalCleanupListeners(previousTitle, isOverlayManaged, invokedAt);
+    void waitForPortalImagesAndPaint(portalEl, 650).then(() => {
+      invokeNativePrintBridge(orientation, docTitle);
+    });
+    return { invoked: true, insideIframe };
   }
+
+  const { previousTitle } = mountA4PrintPortal(
+    pagesHtml,
+    rawCss,
+    docTitle,
+    orientation,
+    options
+  );
+  armPortalCleanupListeners(previousTitle, isOverlayManaged, Date.now());
 
   // Inside sandboxed preview iframes, window.print() is commonly ignored; open clean Chrome tab when allowed
   if (insideIframe && options?.preferChromeTabInIframe) {

@@ -104,7 +104,7 @@
   [data-sonner-toaster],
   [data-sonner-toast],
   [role="dialog"].no-print,
-  [role="dialog"] > div:first-child {
+  [role="dialog"] > div:first-child:not(.nst-print-keep) {
     display: none !important;
     visibility: hidden !important;
   }
@@ -112,6 +112,15 @@
   body:has(#lmps-a4-print-portal) > *:not(#lmps-a4-print-portal) {
     display: none !important;
     visibility: hidden !important;
+  }
+
+  #lmps-a4-print-portal,
+  .nst-isolated-print-light {
+    display: block !important;
+    visibility: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    color-scheme: light !important;
   }
 
   /* Force display of the print-only container (supports multi-page documents) */

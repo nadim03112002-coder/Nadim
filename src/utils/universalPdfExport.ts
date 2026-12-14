@@ -2,6 +2,7 @@
 import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
 import { renderHtmlToCanvasSafe } from "./safePdfCapture";
+import { printHtmlDocumentViaAndroidApk } from "./a4PrintHelper";
 
 export type PdfExportFormat = "a4" | "cr80";
 export type PdfExportOrientation = "portrait" | "landscape";
@@ -1020,9 +1021,10 @@ function parseHtmlDocParts(htmlDocument: string): { css: string; bodyHtml: strin
 
 /**
  * Routes print requests cleanly:
- * - On Native Android APK: uploads clean document HTML to `/api/print-document` and launches Chrome
- *   (which renders at full A4 desktop width instead of zoomed 360px mobile WebView!).
- * - On Desktop / Mobile Browser: prints inside an offscreen isolated iframe with explicit width & `@page`.
+ * - On Native Android APK: invokes native Android PrintManager directly via printHtmlDocumentViaAndroidApk
+ *   (desktop-width WebView on new APKs, or clean #lmps-a4-print-portal on existing APKs),
+ *   with binary PDF download & Chrome `/api/print-document` fallbacks.
+ * - On Desktop / Mobile Browser: handled by caller's offscreen isolated iframe with `@page`.
  */
 export async function smartPrintHtmlDocument(
   htmlDocument: string,
@@ -1035,6 +1037,34 @@ export async function smartPrintHtmlDocument(
   const inNativeApk = isNativeAndroidApp();
 
   if (inNativeApk && bridge) {
+    // 1. Primary APK Path: Direct Android PrintManager (instant native Print / Save PDF dialog)
+    try {
+      const printedNatively = await printHtmlDocumentViaAndroidApk(
+        htmlDocument,
+        title,
+        orientation
+      );
+      if (printedNatively) {
+        return true;
+      }
+    } catch {
+      // fall through to secondary PDF / Chrome fallbacks
+    }
+
+    // 2. Secondary Fallback: Generate clean offline PDF directly into Downloads
+    try {
+      const { css, bodyHtml } = parseHtmlDocParts(htmlDocument);
+      await exportHtmlDocumentToPdf(bodyHtml, css, {
+        filename: title,
+        format: "a4",
+        orientation,
+      });
+      return true;
+    } catch {
+      // fall through to Chrome endpoint
+    }
+
+    // 3. Final Fallback: External Chrome via /api/print-document
     try {
       const { css, bodyHtml } = parseHtmlDocParts(htmlDocument);
       const res = await fetch("/api/print-document", {
@@ -1057,25 +1087,7 @@ export async function smartPrintHtmlDocument(
         }
       }
     } catch {
-      // Offline / network fallback -> generate binary PDF directly into Downloads!
-    }
-
-    try {
-      const { css, bodyHtml } = parseHtmlDocParts(htmlDocument);
-      await exportHtmlDocumentToPdf(bodyHtml, css, {
-        filename: title,
-        format: "a4",
-        orientation,
-      });
-      return true;
-    } catch {
-      // Last-resort WebView native print with orientation flag
-      (window as any).__lmNextPrintOrientation = orientation;
-      (window as any).__lmNextPrintTitle = title;
-      if (typeof bridge.printCurrentPageWithOptions === "function") {
-        bridge.printCurrentPageWithOptions(orientation, title);
-        return true;
-      }
+      // ignore Chrome fallback error
     }
   }
 

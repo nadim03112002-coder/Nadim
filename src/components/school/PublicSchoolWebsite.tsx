@@ -153,9 +153,9 @@ import {
   resolveEffectiveClassForAdmission,
   type AdmissionPaymentPlanType,
 } from "../../utils/schoolFeeChart2027";
-import campusHeroImg from "../../assets/images/school_campus_hero_1794756374517.jpg";
-import smartLabImg from "../../assets/images/smart_classroom_lab_1794756374079.jpg";
-import sportsArenaImg from "../../assets/images/school_sports_arena_1794756373791.jpg";
+const campusHeroImg = "/images/school_campus_hero_1794756374517.jpg";
+const smartLabImg = "/images/smart_classroom_lab_1794756374079.jpg";
+const sportsArenaImg = "/images/school_sports_arena_1794756373791.jpg";
 import { resolveTelegramUrl } from "../../services/telegramStorageService";
 import { SchoolOfficialAppSection } from "./SchoolOfficialAppSection";
 import {

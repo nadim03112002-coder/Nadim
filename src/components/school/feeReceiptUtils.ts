@@ -2,6 +2,7 @@
 // Matches the authentic Delhi Public School fee receipt layout with pixel precision,
 // student photo, high-definition vector QR, and 4-in-1 A4 sheet printing (4 receipts per A4 page).
 
+import { toast } from 'sonner';
 import type { Student, SchoolConfig } from '../../types';
 import type { FamilySlipMemberSummary, DpsSignatoryMode } from '../../school-types';
 import { getSchoolCacheSync } from '../../utils/schoolIndexedDb';
@@ -3648,9 +3649,13 @@ export const DPS_RECEIPT_CSS = `
 export function printReceiptHtmlInIframe(htmlContent: string, title = "Fee Receipt"): void {
   if (typeof document === "undefined" || typeof window === "undefined") return;
 
-  // 1. Native Android APK WebView -> route via Chrome /api/print-document or instant PDF fallback
+  // 1. Native Android APK WebView -> native PrintManager (printHtml or clean portal)
   if (isNativeAndroidApp()) {
-    void smartPrintHtmlDocument(htmlContent, title, "portrait");
+    void smartPrintHtmlDocument(htmlContent, title, "portrait").then((handled) => {
+      if (!handled) {
+        toast.error("Fee receipt print start nahi ho paya — kripya dubara try karein.");
+      }
+    });
     return;
   }
 

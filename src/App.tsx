@@ -247,14 +247,53 @@ const COLD_BOOT_VIDEO_SESSION_KEY = 'nst_cold_boot_video_played_v1';
 import { PublicWebsiteTopBar, type WebsiteTopNavSection } from './components/school/PublicWebsiteTopBar';
 
 export type AppViewMode = 'SCHOOL_ERP' | 'DRIVER';
-export type PublicRoutePath = '/' | '/admission' | '/login' | '/verify';
+export type PublicRoutePath = '/' | '/admission' | '/login' | '/verify' | '/quiz';
 
 const normalizeRoutePath = (pathname?: string): PublicRoutePath => {
   const clean = (pathname || '/').trim().toLowerCase();
   if (clean.startsWith('/admission')) return '/admission';
   if (clean.startsWith('/login')) return '/login';
   if (clean.startsWith('/verify')) return '/verify';
+  if (clean.startsWith('/quiz')) return '/quiz';
   return '/';
+};
+
+const getStandaloneQuizParams = (): {
+  active: boolean;
+  classLevel: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
+  lang?: 'hi' | 'en';
+} => {
+  try {
+    if (typeof window === 'undefined') return { active: false, classLevel: 10 };
+    const cleanPath = window.location.pathname.trim().toLowerCase();
+    const sp = new URLSearchParams(window.location.search);
+    const mode = (sp.get('mode') || sp.get('view') || '').trim().toLowerCase();
+    const active =
+      cleanPath.startsWith('/quiz') ||
+      sp.get('quiz') === '1' ||
+      sp.get('quiz') === 'true' ||
+      mode === 'quiz';
+    if (!active) return { active: false, classLevel: 10 };
+
+    const rawClass = parseInt((sp.get('class') || sp.get('c') || '10').trim(), 10);
+    const clamped = Number.isFinite(rawClass)
+      ? Math.max(1, Math.min(12, rawClass))
+      : 10;
+    const rawBoard = (sp.get('board') || sp.get('lang') || '').trim().toLowerCase();
+    const lang: 'hi' | 'en' | undefined =
+      rawBoard === 'bseb' || rawBoard === 'hi' || rawBoard === 'hindi'
+        ? 'hi'
+        : rawBoard === 'cbse' || rawBoard === 'en' || rawBoard === 'english'
+        ? 'en'
+        : undefined;
+    return {
+      active: true,
+      classLevel: clamped as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12,
+      lang,
+    };
+  } catch {
+    return { active: false, classLevel: 10 };
+  }
 };
 
 const getSchoolParamFromUrl = (): string => {
@@ -559,6 +598,9 @@ export function App() {
   });
   const [showBootSplash, setShowBootSplash] = useState<boolean>(() => {
     try {
+      if (getStandaloneQuizParams().active) {
+        return false;
+      }
       if ((window as any)?.LifeMakerAndroid?.wasNativeBootSplashPlayed?.()) {
         sessionStorage.setItem(COLD_BOOT_VIDEO_SESSION_KEY, '1');
         return false;
@@ -2208,6 +2250,38 @@ export function App() {
           </ErrorBoundary>
         </div>
       </div>
+    );
+  }
+
+  // Dedicated Standalone Objective Quiz View (/quiz or ?quiz=1&class=10&board=bseb) for external app embeds
+  const standaloneQuizParams = getStandaloneQuizParams();
+  if (standaloneQuizParams.active || routePath === '/quiz') {
+    return (
+      <ErrorBoundary fallbackLabel="Objective Quiz">
+        <Suspense
+          fallback={
+            <PremiumLoadingState
+              title="Loading Objective Quiz..."
+              subtitle="Preparing 1st–12th CBSE & BSEB Quiz"
+              tone="dark"
+              variant="fullscreen"
+              accent="emerald"
+              schoolId={activePublicSchool?.id}
+              schoolName={activePublicSchool?.name}
+            />
+          }
+        >
+          <BoardPracticeModal
+            isOpen={true}
+            standalone={true}
+            hideSchoolPromo={true}
+            onClose={() => {}}
+            school={activePublicSchool}
+            initialClassLevel={standaloneQuizParams.classLevel}
+            initialLang={standaloneQuizParams.lang}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 

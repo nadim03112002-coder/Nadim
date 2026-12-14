@@ -3,6 +3,7 @@ import { jsPDF } from "jspdf";
 import html2canvas from "html2canvas";
 import { renderHtmlToCanvasSafe } from "../../utils/safePdfCapture";
 import { isNativeAndroidApp, smartPrintHtmlDocument, type PdfExportOrientation } from "../../utils/universalPdfExport";
+import { printDomHtmlViaAndroidApk } from "../../utils/a4PrintHelper";
 import {
   X,
   Printer,
@@ -300,6 +301,7 @@ export function printElementInIframe(
       padding: 8px !important;
       background: #ffffff !important;
       color: #0f172a !important;
+      color-scheme: light !important;
       -webkit-print-color-adjust: exact !important;
       print-color-adjust: exact !important;
     }
@@ -318,6 +320,23 @@ export function printElementInIframe(
   <div class="print-center-stage">${element.outerHTML}</div>
 </body>
 </html>`;
+
+  if (isNativeAndroidApp()) {
+    void printDomHtmlViaAndroidApk(
+      element.outerHTML,
+      html,
+      extraCss,
+      title,
+      orientation
+    ).then(async (handled) => {
+      if (handled) return;
+      const fallbackOk = await smartPrintHtmlDocument(html, title, orientation);
+      if (!fallbackOk) {
+        toast.error("Print start nahi ho paya — kripya dubara try karein.");
+      }
+    });
+    return;
+  }
 
   printHtmlInIframe(html, title, orientation);
 }

@@ -102,6 +102,7 @@ class MainActivity : AppCompatActivity() {
     private var hasMainFrameError: Boolean = false
     private var triedOfflineCacheFallback: Boolean = false
     private var lastRequestedMainUrl: String = ""
+    private var activePrintWebView: WebView? = null
     @Volatile
     var wasNativeBootVideoPlayedThisLaunch: Boolean = false
     @Volatile
@@ -1538,20 +1539,40 @@ class MainActivity : AppCompatActivity() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(chromeIntent)
-        } catch (_: Exception) {
-            try {
+            return
+        } catch (_: Exception) {}
+
+        try {
+            // Avoid autoVerify App Link looping back into MainActivity by picking an external browser package
+            val baseIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+            }
+            val candidates = packageManager.queryIntentActivities(baseIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            val externalBrowser = candidates.firstOrNull { info ->
+                val pkg = info.activityInfo?.packageName
+                !pkg.isNullOrBlank() && pkg != packageName
+            }?.activityInfo?.packageName
+
+            if (!externalBrowser.isNullOrBlank()) {
                 startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
+                    setPackage(externalBrowser)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 })
-            } catch (_: Exception) {
-                Toast.makeText(this, "Chrome / Browser unavailable", Toast.LENGTH_SHORT).show()
+                return
             }
-        }
+        } catch (_: Exception) {}
+
+        Toast.makeText(this, "Chrome / Browser unavailable", Toast.LENGTH_SHORT).show()
     }
 
     fun printWebView(orientation: String? = null, customJobName: String? = null) {
         try {
-            val printManager = getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+            if (isFinishing || isDestroyed) return
+            val printManager = getSystemService(Context.PRINT_SERVICE) as? PrintManager
+            if (printManager == null) {
+                Toast.makeText(this, "Print service unavailable on this device", Toast.LENGTH_SHORT).show()
+                return
+            }
             val jobName = customJobName?.trim()?.takeIf { it.isNotEmpty() }
                 ?: "${getString(R.string.app_name)} Document"
             val adapter = webView.createPrintDocumentAdapter(jobName)
@@ -1566,7 +1587,95 @@ class MainActivity : AppCompatActivity() {
                 .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
                 .build()
             printManager.print(jobName, adapter, attrs)
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            Toast.makeText(this, "Print start nahi ho paya — dubara try karein", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun printHtmlDocument(
+        htmlContent: String?,
+        orientation: String? = null,
+        customJobName: String? = null
+    ) {
+        val rawHtml = htmlContent?.trim().orEmpty()
+        if (rawHtml.isEmpty()) {
+            printWebView(orientation, customJobName)
+            return
+        }
+        try {
+            if (isFinishing || isDestroyed) return
+            val printManager = getSystemService(Context.PRINT_SERVICE) as? PrintManager
+            if (printManager == null) {
+                Toast.makeText(this, "Print service unavailable on this device", Toast.LENGTH_SHORT).show()
+                return
+            }
+
+            try {
+                activePrintWebView?.stopLoading()
+                activePrintWebView?.destroy()
+            } catch (_: Exception) {}
+            activePrintWebView = null
+
+            val isLandscape = orientation?.equals("landscape", ignoreCase = true) == true
+            val desktopWidthPx = if (isLandscape) 1160 else 860
+            val desktopHeightPx = if (isLandscape) 860 else 1160
+            val jobName = customJobName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "${getString(R.string.app_name)} Document"
+
+            val printWv = WebView(this)
+            activePrintWebView = printWv
+            printWv.settings.apply {
+                javaScriptEnabled = false
+                domStorageEnabled = true
+                useWideViewPort = true
+                loadWithOverviewMode = false
+                defaultTextEncodingName = "UTF-8"
+                allowFileAccess = false
+                allowContentAccess = false
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            }
+            printWv.measure(
+                View.MeasureSpec.makeMeasureSpec(desktopWidthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(desktopHeightPx, View.MeasureSpec.EXACTLY)
+            )
+            printWv.layout(0, 0, desktopWidthPx, desktopHeightPx)
+
+            var printStarted = false
+            val triggerPrintManager = {
+                if (!printStarted && !isFinishing && !isDestroyed && activePrintWebView === printWv) {
+                    printStarted = true
+                    try {
+                        val mediaSize = if (isLandscape) {
+                            PrintAttributes.MediaSize.ISO_A4.asLandscape()
+                        } else {
+                            PrintAttributes.MediaSize.ISO_A4.asPortrait()
+                        }
+                        val attrs = PrintAttributes.Builder()
+                            .setMediaSize(mediaSize)
+                            .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+                            .build()
+                        val adapter = printWv.createPrintDocumentAdapter(jobName)
+                        printManager.print(jobName, adapter, attrs)
+                    } catch (_: Exception) {
+                        printWebView(orientation, customJobName)
+                    }
+                }
+            }
+
+            printWv.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    printWv.postDelayed({ triggerPrintManager() }, 250L)
+                }
+            }
+
+            val baseUrl = BuildConfig.APP_BASE_URL.ifBlank { "https://lmps27.vercel.app/" }
+            printWv.loadDataWithBaseURL(baseUrl, rawHtml, "text/html", "UTF-8", null)
+            printWv.postDelayed({ triggerPrintManager() }, 1800L)
+        } catch (_: Exception) {
+            printWebView(orientation, customJobName)
+        }
     }
 
     private fun pushFcmTokenToWebView(token: String) {
@@ -2640,6 +2749,11 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {}
         unregisterBatteryReceiver()
         unregisterNetworkObserver()
+        try {
+            activePrintWebView?.stopLoading()
+            activePrintWebView?.destroy()
+        } catch (_: Exception) {}
+        activePrintWebView = null
         webView.destroy()
         super.onDestroy()
     }

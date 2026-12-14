@@ -36,9 +36,9 @@ import {
 import { toast } from "sonner";
 import type { School } from "../../school-types";
 import { getAppLang, setAppLang } from "../../utils/appLang";
-import campusHeroImg from "../../assets/images/school_campus_hero_1794756374517.jpg";
-import smartLabImg from "../../assets/images/smart_classroom_lab_1794756374079.jpg";
-import sportsArenaImg from "../../assets/images/school_sports_arena_1794756373791.jpg";
+const campusHeroImg = "/images/school_campus_hero_1794756374517.jpg";
+const smartLabImg = "/images/smart_classroom_lab_1794756374079.jpg";
+const sportsArenaImg = "/images/school_sports_arena_1794756373791.jpg";
 import { resolveTelegramUrl } from "../../services/telegramStorageService";
 import { getSavedSchoolLogo, isAppLogo } from "../../utils/schoolLogoUtils";
 import {
@@ -93,6 +93,8 @@ interface Props {
   school: School;
   initialClassLevel?: BoardClassLevel;
   initialCategory?: BoardCategoryId;
+  initialLang?: PracticeLang;
+  standalone?: boolean;
   hideSchoolPromo?: boolean;
   onOpenAdmission?: () => void;
   onViewFees?: () => void;
@@ -182,13 +184,16 @@ export const BoardPracticeModal: React.FC<Props> = ({
   school,
   initialClassLevel = 10,
   initialCategory = "science",
+  initialLang,
+  standalone = false,
   hideSchoolPromo = false,
   onOpenAdmission,
   onViewFees,
 }) => {
+  const effectiveHideSchoolPromo = Boolean(hideSchoolPromo || standalone);
   const [stage, setStage] = useState<ModalStage>("setup");
   const [practiceLang, setPracticeLang] = useState<PracticeLang>(() =>
-    getAppLang() === "HI" ? "hi" : "en"
+    initialLang || (getAppLang() === "HI" ? "hi" : "en")
   );
   const [classLevel, setClassLevel] = useState<BoardClassLevel>(initialClassLevel);
   const [activeCategory, setActiveCategory] = useState<BoardCategoryId>(initialCategory);
@@ -400,7 +405,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
   }, [isOpen, tickerEnabled, tickerItems, websiteCfg.topTickerSpeed]);
 
   useEffect(() => {
-    if (!isOpen || stage !== "result" || hideSchoolPromo || promoCampusSlides.length === 0) return;
+    if (!isOpen || stage !== "result" || effectiveHideSchoolPromo || promoCampusSlides.length === 0) return;
     const el = campusStripRef.current;
     if (!el) return;
     let rafId = 0;
@@ -428,7 +433,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
       if (rafId) window.cancelAnimationFrame(rafId);
       if (campusResumeTimerRef.current) window.clearTimeout(campusResumeTimerRef.current);
     };
-  }, [isOpen, stage, hideSchoolPromo, promoCampusSlides]);
+  }, [isOpen, stage, effectiveHideSchoolPromo, promoCampusSlides]);
 
   const pauseTopTicker = (resumeAfterMs?: number) => {
     tickerPausedRef.current = true;
@@ -932,14 +937,24 @@ export const BoardPracticeModal: React.FC<Props> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[120] bg-slate-950/70 backdrop-blur-sm flex items-stretch sm:items-center justify-center sm:p-4"
-      role="dialog"
-      aria-modal="true"
+      className={
+        standalone
+          ? "min-h-screen min-h-[100dvh] w-full bg-[#FAFBFD] dark:bg-[#090E1A] flex items-stretch justify-center"
+          : "fixed inset-0 z-[120] bg-slate-950/70 backdrop-blur-sm flex items-stretch sm:items-center justify-center sm:p-4"
+      }
+      role={standalone ? "main" : "dialog"}
+      aria-modal={standalone ? undefined : true}
       aria-label={tr("1st–12th Quiz · कक्षा 1 से 12 तैयारी", "1st–12th Quiz · CBSE & BSEB Prep")}
     >
-      <div className="w-full sm:max-w-4xl bg-white dark:bg-[#0B111E] sm:rounded-2xl border-0 sm:border border-slate-200/90 dark:border-slate-800 shadow-2xl flex flex-col max-h-[100dvh] sm:max-h-[92vh] overflow-hidden">
-        {/* ── SLIM AUTO-SLIDE SCHOOL BAR AT THE VERY TOP (VISIBLE ACROSS SETUP, QUESTION-SOLVING & RESULT) ── */}
-        {tickerEnabled && tickerItems.length > 0 && (
+      <div
+        className={
+          standalone
+            ? "w-full max-w-5xl bg-white dark:bg-[#0B111E] sm:border-x border-slate-200/80 dark:border-slate-800 flex flex-col min-h-[100dvh]"
+            : "w-full sm:max-w-4xl bg-white dark:bg-[#0B111E] sm:rounded-2xl border-0 sm:border border-slate-200/90 dark:border-slate-800 shadow-2xl flex flex-col max-h-[100dvh] sm:max-h-[92vh] overflow-hidden"
+        }
+      >
+        {/* ── SLIM AUTO-SLIDE SCHOOL BAR AT THE VERY TOP (HIDDEN IN STANDALONE EMBED MODE) ── */}
+        {!standalone && tickerEnabled && tickerItems.length > 0 && (
           <div className="shrink-0 bg-[#0B1324] text-slate-200 border-b border-slate-800/90 flex items-center gap-2 px-2.5 sm:px-4 h-8 text-[11px]">
             <span className="inline-flex items-center gap-1 text-amber-400 font-semibold whitespace-nowrap shrink-0 pr-2 border-r border-white/10">
               <Megaphone className="w-3 h-3 shrink-0" />
@@ -973,7 +988,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
                       );
                       const isAdmissionItem =
                         !isPhoneItem &&
-                        !hideSchoolPromo &&
+                        !effectiveHideSchoolPromo &&
                         admissionsOpen &&
                         Boolean(onOpenAdmission) &&
                         (lower.includes("admission") ||
@@ -1056,7 +1071,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {stage === "setup" && (
+            {!standalone && stage === "setup" && (
               <button
                 type="button"
                 onClick={() => setPaperMakerOpen(true)}
@@ -1098,14 +1113,16 @@ export const BoardPracticeModal: React.FC<Props> = ({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-9 h-9 rounded-lg text-slate-500 hover:text-slate-950 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer"
-              aria-label={tr("बंद करें", "Close practice modal")}
-            >
-              <X className="w-4.5 h-4.5" />
-            </button>
+            {!standalone && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-9 h-9 rounded-lg text-slate-500 hover:text-slate-950 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors cursor-pointer"
+                aria-label={tr("बंद करें", "Close practice modal")}
+              >
+                <X className="w-4.5 h-4.5" />
+              </button>
+            )}
           </div>
         </header>
 
@@ -2097,7 +2114,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
             </section>
 
             {/* Upgraded Compact School Branding & Auto-Sliding Campus Card */}
-            {!hideSchoolPromo && (
+            {!effectiveHideSchoolPromo && (
               <section className="rounded-xl overflow-hidden border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0F172A] shadow-sm">
                 {/* Compact Header Band with Real School Logo + Live Session / Offer */}
                 <div className="px-3.5 sm:px-4 py-2.5 bg-[#0F172A] dark:bg-[#090F1E] border-b border-amber-400/20 flex items-center justify-between gap-2.5">

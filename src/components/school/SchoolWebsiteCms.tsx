@@ -45,9 +45,9 @@ import { LoadingVideoPreview } from "./LoadingVideoPreview";
 import { SchoolThemeStudioModal } from "./SchoolThemeStudioModal";
 import { TeacherParticleRevealModal } from "./ParticleRevealStage";
 import { resolveWebsiteTheme } from "../../utils/schoolThemeEngine";
-import campusHeroImg from "../../assets/images/school_campus_hero_1794756374517.jpg";
-import smartLabImg from "../../assets/images/smart_classroom_lab_1794756374079.jpg";
-import sportsArenaImg from "../../assets/images/school_sports_arena_1794756373791.jpg";
+const campusHeroImg = "/images/school_campus_hero_1794756374517.jpg";
+const smartLabImg = "/images/smart_classroom_lab_1794756374079.jpg";
+const sportsArenaImg = "/images/school_sports_arena_1794756373791.jpg";
 import {
   hasCustomWebsiteCmsAccess,
   isSchoolUltraPlan,

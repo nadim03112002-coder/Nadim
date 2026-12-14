@@ -53,17 +53,106 @@ function oklchToRgbaSafe(rawOklch: string): string {
   return `rgb(${r}, ${g}, ${bl})`;
 }
 
+let cachedNormalizeCtx: CanvasRenderingContext2D | null = null;
+function getSafeColorCtx(): CanvasRenderingContext2D | null {
+  if (typeof document === "undefined") return null;
+  if (cachedNormalizeCtx) return cachedNormalizeCtx;
+  try {
+    const c = document.createElement("canvas");
+    c.width = 1;
+    c.height = 1;
+    cachedNormalizeCtx = c.getContext("2d");
+  } catch {
+    cachedNormalizeCtx = null;
+  }
+  return cachedNormalizeCtx;
+}
+
+function resolveColorFnSafely(fnName: string, fullExpr: string): string {
+  const lower = fnName.toLowerCase();
+  if (lower === "oklch") {
+    const ctx = getSafeColorCtx();
+    if (ctx) {
+      try {
+        ctx.fillStyle = "#010203";
+        ctx.fillStyle = fullExpr;
+        const resolved = ctx.fillStyle;
+        if (resolved && !/oklch|oklab|color-mix|color\(|lch\(|lab\(/i.test(resolved)) {
+          return resolved;
+        }
+      } catch {}
+    }
+    return oklchToRgbaSafe(fullExpr);
+  }
+  const ctx = getSafeColorCtx();
+  if (ctx) {
+    try {
+      ctx.fillStyle = "#010203";
+      ctx.fillStyle = fullExpr;
+      const resolved = ctx.fillStyle;
+      if (resolved && !/oklch|oklab|color-mix|color\(|lch\(|lab\(/i.test(resolved)) {
+        return resolved;
+      }
+    } catch {}
+  }
+  return "rgba(30, 58, 138, 0.9)";
+}
+
 /**
- * Sanitizes any oklch(...) / oklab(...) / color-mix(...) colors in a CSS string
- * using deterministic OKLCH -> sRGB conversion so gradients & borders keep exact colors
- * while preventing html2canvas from crashing.
+ * Sanitizes oklch(...) / oklab(...) / lch(...) / lab(...) / color-mix(...) / color(...) colors in CSS
+ * with balanced parenthesis scanning so nested functions never crash html2canvas.
  */
 function sanitizeOklchInString(str: string): string {
   if (!str) return "";
-  let out = str.replace(/oklch\([^)]+\)/gi, (match) => oklchToRgbaSafe(match));
-  if (/oklab\(|color-mix\(/i.test(out)) {
-    out = out.replace(/(?:oklab|color-mix)\([^()]*(?:\([^()]*\)[^()]*)*\)/gi, "rgba(30, 58, 138, 0.9)");
+  let input = str.replace(/@property\s+[^{]+\{[^}]*\}/gi, "");
+  const fnRe = /(oklch|oklab|color-mix|lch|lab|color)\(/gi;
+  if (!fnRe.test(input)) return input;
+
+  let out = "";
+  let cursor = 0;
+  fnRe.lastIndex = 0;
+
+  while (cursor < input.length) {
+    fnRe.lastIndex = cursor;
+    const match = fnRe.exec(input);
+    if (!match) {
+      out += input.slice(cursor);
+      break;
+    }
+
+    const startIdx = match.index;
+    const fnName = match[1];
+    // Avoid matching identifiers like background-color( or var(--my-color(
+    if (startIdx > 0 && /[a-z0-9_-]/i.test(input[startIdx - 1])) {
+      out += input.slice(cursor, startIdx + fnName.length + 1);
+      cursor = startIdx + fnName.length + 1;
+      continue;
+    }
+
+    out += input.slice(cursor, startIdx);
+    let depth = 0;
+    let endIdx = -1;
+    for (let i = startIdx + fnName.length; i < input.length; i++) {
+      const ch = input[i];
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth === 0) {
+          endIdx = i;
+          break;
+        }
+      }
+    }
+    if (endIdx === -1) {
+      out += input.slice(startIdx);
+      break;
+    }
+
+    const fullExpr = input.slice(startIdx, endIdx + 1);
+    out += resolveColorFnSafely(fnName, fullExpr);
+    cursor = endIdx + 1;
   }
+
   return out;
 }
 

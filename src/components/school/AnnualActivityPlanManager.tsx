@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Bell,
@@ -39,6 +39,7 @@ import { getDynamicAcademicSessionLabel } from "../../utils/safeBrowserActions";
 import { sendSchoolPushNotification } from "../../utils/schoolPushClient";
 import { getSavedSchoolLogo, isAppLogo } from "../../utils/schoolLogoUtils";
 import { resolveTelegramUrl } from "../../services/telegramStorageService";
+import { printElementInIframe } from "./AdmissionFormPrintModal";
 import {
   ACADEMIC_MONTHS,
   ANNUAL_CATEGORY_META,
@@ -543,7 +544,22 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
     }
   };
 
+  const printProspectusRef = useRef<HTMLDivElement>(null);
+
   const handlePrintPdf = () => {
+    if (printProspectusRef.current) {
+      const title =
+        activeSection === "exams"
+          ? `${school.name || "School"} - Exam Schedule`
+          : `${school.name || "School"} - Annual Activity Plan`;
+      printElementInIframe(
+        printProspectusRef.current,
+        title,
+        ".annual-plan-print-sheet { display: block !important; width: 100% !important; }",
+        "portrait"
+      );
+      return;
+    }
     try {
       window.print();
     } catch {
@@ -1275,7 +1291,7 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
       </div>
 
       {/* ── CLEAN PRINTABLE A4 ANNUAL PROSPECTUS (Shown strictly when printing) ── */}
-      <div className="hidden print:block bg-white text-black p-4 text-xs">
+      <div ref={printProspectusRef} className="annual-plan-print-sheet hidden print:block bg-white text-black p-4 text-xs">
         <div className="border-b-2 border-slate-900 pb-3 mb-4 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             {hasLogo && (

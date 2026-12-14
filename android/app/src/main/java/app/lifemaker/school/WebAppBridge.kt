@@ -476,6 +476,15 @@ class WebAppBridge(private val activity: MainActivity) {
     }
 
     @JavascriptInterface
+    fun printHtml(htmlContent: String?, orientation: String?, jobName: String?) {
+        if (!isTrustedHostActive) return
+        val raw = htmlContent ?: ""
+        activity.runOnUiThread {
+            activity.printHtmlDocument(raw, orientation, jobName)
+        }
+    }
+
+    @JavascriptInterface
     fun openInChrome(url: String?) {
         if (!isTrustedHostActive) return
         val target = url?.trim().orEmpty()

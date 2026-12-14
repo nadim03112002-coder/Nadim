@@ -2581,16 +2581,38 @@ async function startServer() {
     }
     const dlToken = String(req.query?.dlToken || "").trim();
     const tokenExpiry = dlToken ? devSourceZipTokens.get(dlToken) : undefined;
-    const hasValidDlToken = Boolean(tokenExpiry && Date.now() <= tokenExpiry);
+    let hasValidDlToken = Boolean(tokenExpiry && Date.now() <= tokenExpiry);
+    if (!hasValidDlToken && dlToken) {
+      const tempTokenPath = "/tmp/lmps-dev-zip-token.json";
+      try {
+        if (fs.existsSync(tempTokenPath)) {
+          const parsed = JSON.parse(fs.readFileSync(tempTokenPath, "utf-8"));
+          const expected = String(parsed?.token || "");
+          const exp = Number(parsed?.expiresAt || 0);
+          if (!exp || Date.now() > exp) {
+            try {
+              fs.unlinkSync(tempTokenPath);
+            } catch {}
+          } else if (
+            expected.length >= 32 &&
+            expected.length === dlToken.length &&
+            crypto.timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(dlToken, "utf8"))
+          ) {
+            hasValidDlToken = true;
+          }
+        }
+      } catch {}
+    }
     const caller = hasValidDlToken ? null : await authenticateRequest(req);
     if (!hasValidDlToken && (!caller || caller.isAnonymous || !caller.isSuperAdmin)) {
       return res.status(403).json({ error: "Source export is restricted to SuperAdmin in dev" });
     }
     try {
-      const liteMode = req.query?.lite === "1";
-      const includeModels = !liteMode && req.query?.includeModels !== "0";
-      const includeWasm = !liteMode && req.query?.includeWasm !== "0";
-      const includeAssets = req.query?.includeAssets === "1";
+      const onlyModels = req.query?.onlyModels === "1";
+      const liteMode = !onlyModels && req.query?.lite === "1";
+      const includeModels = onlyModels || (!liteMode && req.query?.includeModels !== "0");
+      const includeWasm = onlyModels || (!liteMode && req.query?.includeWasm !== "0");
+      const includeAssets = !onlyModels && req.query?.includeAssets === "1";
       const zip = new JSZip();
 
       const excludedDirs = new Set([
@@ -2633,12 +2655,29 @@ async function startServer() {
 
           if (entry.isDirectory()) {
             if (excludedDirs.has(entry.name) || excludedRelPaths.has(relPath)) continue;
-            if (!includeModels && relPath === "public/models") continue;
-            if (!includeWasm && relPath === "public/onnx-wasm") continue;
+            if (onlyModels) {
+              const isModelBranch =
+                relPath === "public" ||
+                relPath === "public/models" ||
+                relPath.startsWith("public/models/") ||
+                relPath === "public/onnx-wasm" ||
+                relPath.startsWith("public/onnx-wasm/");
+              if (!isModelBranch) continue;
+            } else {
+              if (!includeModels && relPath === "public/models") continue;
+              if (!includeWasm && relPath === "public/onnx-wasm") continue;
+            }
             walkDir(fullPath, relPath);
           } else if (entry.isFile()) {
             if (isSensitiveOrArchive(entry.name)) continue;
-            if (
+            if (onlyModels) {
+              if (
+                !relPath.startsWith("public/models/") &&
+                !relPath.startsWith("public/onnx-wasm/")
+              ) {
+                continue;
+              }
+            } else if (
               !includeAssets &&
               relPath.startsWith("public/assets/aistudio/") &&
               !referencedAiStudioAssets.has(relPath)
@@ -2653,15 +2692,16 @@ async function startServer() {
       walkDir(ROOT_DIR);
 
       const dateTag = new Date().toISOString().slice(0, 10);
-      const zipName =
-        includeModels && includeWasm
-          ? `school-plus-full-${dateTag}.zip`
-          : `school-plus-source-${dateTag}.zip`;
+      const zipName = onlyModels
+        ? `school-plus-models-${dateTag}.zip`
+        : includeModels && includeWasm
+        ? `school-plus-full-${dateTag}.zip`
+        : `school-plus-source-${dateTag}.zip`;
 
       const zipBuffer = await zip.generateAsync({
         type: "nodebuffer",
         compression: "DEFLATE",
-        compressionOptions: { level: 1 },
+        compressionOptions: { level: 6 },
       });
 
       res.setHeader("Content-Type", "application/zip");
