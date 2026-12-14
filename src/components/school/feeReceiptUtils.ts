@@ -23,6 +23,10 @@ import {
   resolveActiveDocumentTemplate,
   type DocumentTemplateConfig,
 } from '../../utils/schoolDocumentTemplates';
+import {
+  isNativeAndroidApp,
+  smartPrintHtmlDocument,
+} from '../../utils/universalPdfExport';
 
 export const DEFAULT_SCHOOL_CONFIG: SchoolConfig = {
   name: "Life Maker Public School",
@@ -3642,7 +3646,60 @@ export const DPS_RECEIPT_CSS = `
  * If multiple students: chunks them into 4 per A4 page!
  */
 export function printReceiptHtmlInIframe(htmlContent: string, title = "Fee Receipt"): void {
-  if (typeof document === "undefined") return;
+  if (typeof document === "undefined" || typeof window === "undefined") return;
+
+  // 1. Native Android APK WebView -> route via Chrome /api/print-document or instant PDF fallback
+  if (isNativeAndroidApp()) {
+    void smartPrintHtmlDocument(htmlContent, title, "portrait");
+    return;
+  }
+
+  // 2. Sandboxed preview iframe -> synchronous form POST to /api/print-document?direct=1 opens clean printable Chrome tab
+  let insideIframe = false;
+  try {
+    insideIframe = window.self !== window.top;
+  } catch {
+    insideIframe = true;
+  }
+  if (insideIframe) {
+    try {
+      const parser = new DOMParser();
+      const parsed = parser.parseFromString(htmlContent, "text/html");
+      const css = Array.from(parsed.querySelectorAll("style"))
+        .map((s) => s.textContent || "")
+        .filter(Boolean)
+        .join("\n");
+      const bodyHtml = parsed.body ? parsed.body.innerHTML : htmlContent;
+      const form = document.createElement("form");
+      form.method = "POST";
+      form.action = "/api/print-document?direct=1";
+      form.target = "_blank";
+      form.style.display = "none";
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = "payload";
+      input.value = JSON.stringify({
+        pagesHtml: [bodyHtml],
+        css,
+        title,
+        orientation: "portrait",
+        autoPrint: true,
+      });
+      form.appendChild(input);
+      document.body.appendChild(form);
+      form.submit();
+      setTimeout(() => {
+        try {
+          if (form.parentNode) form.parentNode.removeChild(form);
+        } catch {}
+      }, 400);
+      return;
+    } catch {
+      // Fall through to offscreen iframe print below
+    }
+  }
+
+  // 3. Regular Desktop / Mobile Chrome / PWA -> real A4-sized offscreen iframe with synchronous click-gesture print
   const existing = document.getElementById("nst-receipt-print-iframe");
   if (existing && existing.parentNode) {
     existing.parentNode.removeChild(existing);
@@ -3652,39 +3709,67 @@ export function printReceiptHtmlInIframe(htmlContent: string, title = "Fee Recei
   iframe.id = "nst-receipt-print-iframe";
   iframe.title = title;
   iframe.style.position = "fixed";
-  iframe.style.right = "0";
-  iframe.style.bottom = "0";
-  iframe.style.width = "0";
-  iframe.style.height = "0";
+  iframe.style.left = "-12000px";
+  iframe.style.top = "0";
+  iframe.style.width = "860px";
+  iframe.style.height = "1160px";
   iframe.style.border = "0";
   iframe.style.opacity = "0";
   iframe.style.pointerEvents = "none";
   document.body.appendChild(iframe);
 
-  const doc = iframe.contentWindow?.document;
-  if (!doc) return;
+  const doc = iframe.contentDocument || iframe.contentWindow?.document;
+  const win = iframe.contentWindow;
+  if (!doc || !win) return;
   doc.open();
   doc.write(htmlContent);
   doc.close();
 
   let printed = false;
+  const cleanup = () => {
+    try {
+      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+    } catch {}
+  };
+
   const runPrint = () => {
     if (printed) return;
     printed = true;
     try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
+      win.onafterprint = () => {
+        setTimeout(cleanup, 600);
+      };
+      win.focus();
+      win.print();
     } catch (err) {
       console.warn("Iframe receipt print warning:", err);
+      try {
+        window.print();
+      } catch {}
     } finally {
-      setTimeout(() => {
-        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-      }, 4500);
+      setTimeout(cleanup, 60000);
     }
   };
 
-  iframe.onload = () => setTimeout(runPrint, 350);
-  setTimeout(runPrint, 900);
+  // Trigger synchronously when inline SVG/images are ready so Android Chrome preserves the user tap gesture
+  const imgs = Array.from(doc.images || []);
+  const pendingImgs = imgs.filter((img) => !img.complete);
+  if (pendingImgs.length === 0) {
+    runPrint();
+    return;
+  }
+
+  Promise.all(
+    pendingImgs.map(
+      (img) =>
+        new Promise<void>((resolve) => {
+          if (img.complete) return resolve();
+          img.addEventListener("load", () => resolve(), { once: true });
+          img.addEventListener("error", () => resolve(), { once: true });
+        })
+    )
+  ).finally(runPrint);
+  setTimeout(runPrint, 450);
 }
 
 /**

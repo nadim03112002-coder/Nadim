@@ -6,13 +6,13 @@ import {
   Building2,
   ChevronDown,
   ClipboardCheck,
-  Globe,
   GraduationCap,
   Loader2,
   LogIn,
   Megaphone,
   Phone,
   Sparkles,
+  UserPlus,
   X,
 } from "lucide-react";
 import type { School, SchoolSession } from "../../school-types";
@@ -89,7 +89,6 @@ export const PublicLaunchHub: React.FC<Props> = ({
   const [nstaClickShield, setNstaClickShield] = useState(false);
   const clickShieldTimerRef = useRef<number | null>(null);
 
-  // Invisible left-side 25% swipe-back gesture state for 100% full-screen NSTA
   const [swipeFeedback, setSwipeFeedback] = useState<{
     active: boolean;
     progress: number;
@@ -103,7 +102,6 @@ export const PublicLaunchHub: React.FC<Props> = ({
     triggered: boolean;
   } | null>(null);
 
-  // Auto-scrolling & touch-swipeable top slim announcement ticker
   const tickerScrollRef = useRef<HTMLDivElement | null>(null);
   const tickerPausedRef = useRef<boolean>(false);
   const tickerResumeTimerRef = useRef<number | null>(null);
@@ -140,7 +138,6 @@ export const PublicLaunchHub: React.FC<Props> = ({
     }, 350);
   };
 
-  // Unified global Back handler (Android hardware Back & browser Back)
   useBackHandler(isNstaOpen, closeNstaSafely, 35);
   useBackHandler(isSchoolPickerOpen, () => setIsSchoolPickerOpen(false), 15);
 
@@ -152,9 +149,7 @@ export const PublicLaunchHub: React.FC<Props> = ({
   const handleNstaSwipePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore capture restrictions
-    }
+    } catch {}
     swipeStartRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -174,7 +169,6 @@ export const PublicLaunchHub: React.FC<Props> = ({
 
     if (!st.lockedHorizontal) {
       if (absY > 18 && absY > absX) {
-        // Vertical gesture — abort horizontal back tracking
         swipeStartRef.current = null;
         setSwipeFeedback({ active: false, progress: 0, y: e.clientY });
         return;
@@ -194,9 +188,7 @@ export const PublicLaunchHub: React.FC<Props> = ({
     const st = swipeStartRef.current;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      // Ignore release restrictions
-    }
+    } catch {}
     if (!st || st.pointerId !== e.pointerId) {
       setSwipeFeedback({ active: false, progress: 0, y: 240 });
       return;
@@ -220,8 +212,13 @@ export const PublicLaunchHub: React.FC<Props> = ({
     [webTheme.fontMood]
   );
   const primaryInk = getContrastInk(webTheme.primaryColor);
+  const isLightPrimaryHero = primaryInk.toLowerCase() !== "#ffffff";
+  const heroDarkEnd = useMemo(
+    () => darkenHex(webTheme.primaryColor, 0.34),
+    [webTheme.primaryColor]
+  );
   const tickerBgColor = useMemo(
-    () => darkenHex(webTheme.primaryColor, 0.25),
+    () => darkenHex(webTheme.primaryColor, 0.28),
     [webTheme.primaryColor]
   );
 
@@ -248,6 +245,12 @@ export const PublicLaunchHub: React.FC<Props> = ({
   const regNo = school ? getVisibleSchoolRegNo(school) : "";
   const schoolDisplayName = (school?.name || "SCHOOL+").trim();
   const schoolInitials = schoolDisplayName.slice(0, 2).toUpperCase();
+  const schoolSubtitle = (
+    school?.tagline ||
+    rawWebsiteCfg?.heroSubheadline ||
+    school?.address ||
+    pickLang(lang, "स्कूल पोर्टल · फीस · नोटिस · एडमिशन", "School Portal · Fees · Notices · Admissions")
+  ).trim();
 
   const topTickerEnabled = rawWebsiteCfg.topTickerEnabled ?? true;
   const topTickerSpeed = rawWebsiteCfg.topTickerSpeed || "slow";
@@ -316,106 +319,12 @@ export const PublicLaunchHub: React.FC<Props> = ({
     }
   };
 
-  // Exact 5 Flagship Satin Luxury Cards: Website -> Student Portal -> Entrance Exam -> Quiz -> NSTA
-  const cards = useMemo(
-    () => [
-      {
-        id: "website",
-        num: "01",
-        title: pickLang(lang, "वेबसाइट", "Website"),
-        subtitle: pickLang(
-          lang,
-          "स्कूल जानकारी · फीस · नोटिस",
-          "School Info · Fees · Notices"
-        ),
-        cta: pickLang(lang, "वेबसाइट खोलें", "Explore Campus"),
-        icon: Globe,
-        surface:
-          "linear-gradient(145deg, #0D1426 0%, #16203A 55%, #1E2E58 100%)",
-        glowColor: "rgba(99, 102, 241, 0.34)",
-        accentText: "text-indigo-200",
-        iconRing: "bg-indigo-400/15 ring-indigo-300/25 text-indigo-200",
-        onClick: onOpenSchoolWebsite,
-      },
-      {
-        id: "student-portal",
-        num: "02",
-        title: pickLang(lang, "स्टूडेंट पोर्टल", "Student Portal"),
-        subtitle: pickLang(
-          lang,
-          "स्कूल लॉगिन · पैरेंट्स · स्टाफ",
-          "School Login · Parents · Staff"
-        ),
-        cta: pickLang(lang, "पोर्टल लॉगिन", "Sign In to Portal"),
-        icon: GraduationCap,
-        surface:
-          "linear-gradient(145deg, #091826 0%, #0E273F 55%, #0C3F63 100%)",
-        glowColor: "rgba(56, 189, 248, 0.32)",
-        accentText: "text-sky-200",
-        iconRing: "bg-sky-400/15 ring-sky-300/25 text-sky-200",
-        onClick: onOpenLogin,
-      },
-      {
-        id: "entrance",
-        num: "03",
-        title: pickLang(lang, "एंट्रेंस एग्जाम", "Entrance Exam"),
-        subtitle: pickLang(
-          lang,
-          "कक्षा 1 से 8 · टेस्ट के बाद एडमिशन",
-          "Class 1 to 8 · Admission After Test"
-        ),
-        cta: pickLang(lang, "परीक्षा शुरू करें", "Start Entrance Exam"),
-        icon: ClipboardCheck,
-        surface:
-          "linear-gradient(145deg, #1B140C 0%, #2B1F11 55%, #442C12 100%)",
-        glowColor: "rgba(245, 158, 11, 0.32)",
-        accentText: "text-amber-200",
-        iconRing: "bg-amber-400/15 ring-amber-300/25 text-amber-200",
-        onClick: onOpenEntranceExam,
-      },
-      {
-        id: "quiz",
-        num: "04",
-        title: pickLang(lang, "क्विज़", "Quiz"),
-        subtitle: pickLang(
-          lang,
-          "1वीं–12वीं बोर्ड टेस्ट · CBSE & BSEB",
-          "1st–12th Board Test · CBSE & BSEB"
-        ),
-        cta: pickLang(lang, "प्रैक्टिस शुरू करें", "Start Board Practice"),
-        icon: BookOpenCheck,
-        surface:
-          "linear-gradient(145deg, #071D18 0%, #0C2E26 55%, #0B4638 100%)",
-        glowColor: "rgba(16, 185, 129, 0.32)",
-        accentText: "text-emerald-200",
-        iconRing: "bg-emerald-400/15 ring-emerald-300/25 text-emerald-200",
-        onClick: onOpenBoardTest,
-      },
-      {
-        id: "nsta",
-        num: "05",
-        title: "NSTA",
-        subtitle: "National Study & Tracking App",
-        cta: pickLang(lang, "NSTA खोलें", "Launch NSTA"),
-        icon: Sparkles,
-        logoSrc: "/branding/nsta-study-app-logo.png",
-        surface:
-          "linear-gradient(145deg, #140E26 0%, #211640 55%, #37206B 100%)",
-        glowColor: "rgba(167, 139, 250, 0.35)",
-        accentText: "text-violet-200",
-        iconRing: "bg-violet-400/15 ring-violet-300/25 text-violet-200",
-        onClick: handleOpenNsta,
-      },
-    ],
-    [lang, onOpenSchoolWebsite, onOpenLogin, onOpenEntranceExam, onOpenBoardTest]
-  );
-
   return (
     <div
-      className="min-h-[100dvh] w-full flex flex-col bg-[#EEF1F7] dark:bg-[#060911] text-slate-900 dark:text-slate-100 antialiased"
+      className="min-h-[100dvh] w-full flex flex-col bg-[#F1F5F9] dark:bg-[#070B14] text-slate-900 dark:text-slate-100 antialiased"
       style={{ fontFamily: webFonts.body }}
     >
-      {/* Sticky Top Chrome: Slim Auto-Scrolling Bar + Executive Header */}
+      {/* Sticky Top Chrome: Slim Auto-Scrolling Bar + Clean School Header */}
       <div className="sticky top-0 z-30 shrink-0">
         {topTickerEnabled && topTickerItems.length > 0 && (
           <div
@@ -475,7 +384,7 @@ export const PublicLaunchHub: React.FC<Props> = ({
                                 <span>{itemText}</span>
                               </button>
                             ) : (
-                              <span className="inline-flex items-center gap-1.5 text-white/92 font-medium whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1.5 text-white/95 font-medium whitespace-nowrap">
                                 {itemText}
                               </span>
                             )}
@@ -496,9 +405,9 @@ export const PublicLaunchHub: React.FC<Props> = ({
           </div>
         )}
 
-        <header className="h-14 sm:h-16 bg-white/95 dark:bg-[#0B101D]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 relative">
+        <header className="h-14 bg-white/95 dark:bg-[#0B101D]/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 relative">
           <div className="max-w-5xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-3">
-            {/* Brand Emblem + School Name */}
+            {/* School Emblem + Full Readable School Name */}
             <button
               type="button"
               onClick={
@@ -506,11 +415,11 @@ export const PublicLaunchHub: React.FC<Props> = ({
                   ? () => setIsSchoolPickerOpen((p) => !p)
                   : onOpenSchoolWebsite
               }
-              className="group flex items-center gap-2.5 min-w-0 text-left rounded-xl py-1 pr-1.5 cursor-pointer transition-colors hover:bg-slate-100/70 dark:hover:bg-slate-800/60"
+              className="group flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-xl py-1 pr-1.5 cursor-pointer transition-colors hover:bg-slate-100/70 dark:hover:bg-slate-800/60"
               title={
                 hasMultipleSchools
                   ? pickLang(lang, "स्कूल बदलें", "Switch Campus")
-                  : pickLang(lang, "स्कूल वेबसाइट", "School Website")
+                  : schoolDisplayName
               }
             >
               <div
@@ -538,9 +447,9 @@ export const PublicLaunchHub: React.FC<Props> = ({
                 )}
               </div>
 
-              <div className="min-w-0 flex items-center gap-1">
+              <div className="min-w-0 flex items-center gap-1 flex-1">
                 <span
-                  className="text-[13.5px] sm:text-[15px] font-bold tracking-tight text-slate-950 dark:text-white truncate max-w-[160px] sm:max-w-[320px]"
+                  className="text-sm sm:text-[15px] font-bold tracking-tight text-slate-950 dark:text-white truncate"
                   style={{ fontFamily: webFonts.display }}
                 >
                   {schoolDisplayName}
@@ -555,13 +464,12 @@ export const PublicLaunchHub: React.FC<Props> = ({
               </div>
             </button>
 
-            {/* Language Toggle + Clean Login CTA */}
             <div className="flex items-center gap-2 shrink-0">
               <LanguageToggleButton tone="auto" compact />
               <button
                 type="button"
                 onClick={onOpenLogin}
-                className="min-h-[38px] px-3.5 sm:px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-950 dark:hover:bg-slate-100 font-semibold text-xs sm:text-sm whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer"
+                className="min-h-[40px] px-3.5 sm:px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-950 dark:hover:bg-slate-100 font-semibold text-xs sm:text-sm whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all active:scale-[0.98] cursor-pointer"
               >
                 <LogIn className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>{pickLang(lang, "लॉगिन", "Login")}</span>
@@ -569,7 +477,6 @@ export const PublicLaunchHub: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Optional Campus Switcher Dropdown */}
           {isSchoolPickerOpen && hasMultipleSchools && onSelectSchool && (
             <div className="absolute left-0 right-0 top-full bg-white dark:bg-[#0B101D] border-b border-slate-200 dark:border-slate-800 shadow-xl px-4 py-3.5 z-40">
               <div className="max-w-5xl mx-auto">
@@ -612,82 +519,237 @@ export const PublicLaunchHub: React.FC<Props> = ({
         </header>
       </div>
 
-      {/* Main Scrollable Deck — 5 Large, Flagship Satin Luxury Showcase Cards */}
-      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-8 pb-10">
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
-          {cards.map((card) => {
-            const Icon = card.icon;
-            return (
-              <button
-                key={card.id}
-                type="button"
-                onClick={card.onClick}
-                style={{ background: card.surface }}
-                className="group relative w-full min-h-[214px] sm:min-h-[234px] text-left rounded-[28px] overflow-hidden p-6 sm:p-7 flex flex-col justify-between text-white ring-1 ring-inset ring-white/12 shadow-[0_16px_38px_-16px_rgba(9,13,26,0.55)] cursor-pointer transition-all duration-250 active:scale-[0.985] lg:hover:-translate-y-1 lg:hover:shadow-[0_24px_48px_-18px_rgba(9,13,26,0.68)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-slate-900 dark:focus-visible:ring-white"
+      {/* Main Bento Launch Layout — Single Viewport Mobile Fit + Clean Desktop Presence */}
+      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-7 pb-8 flex flex-col gap-3.5 sm:gap-5">
+        {/* 1. Primary Focal Anchor: School-Branded Hero Card (Replaces generic "Website" card) */}
+        <section
+          style={{
+            background: `linear-gradient(135deg, ${webTheme.primaryColor} 0%, ${heroDarkEnd} 100%)`,
+            color: primaryInk,
+          }}
+          className="relative rounded-3xl p-5 sm:p-7 shadow-lg ring-1 ring-black/10 dark:ring-white/15 overflow-hidden"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 sm:gap-6">
+            <div className="flex items-start sm:items-center gap-3.5 sm:gap-4 min-w-0">
+              <div
+                className="relative w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white text-slate-900 font-extrabold text-lg flex items-center justify-center shrink-0 overflow-hidden shadow-md ring-2 ring-white/40"
               >
-                {/* Soft Studio Ambient Lighting Glow */}
+                <span aria-hidden={hasValidLogo && logoLoaded}>{schoolInitials}</span>
+                {hasValidLogo && (
+                  <img
+                    src={resolvedLogoUrl}
+                    alt={schoolDisplayName}
+                    referrerPolicy="no-referrer"
+                    onLoad={(e) => {
+                      if (e.currentTarget.naturalWidth > 0) setLogoLoaded(true);
+                      else setLogoFailed(true);
+                    }}
+                    onError={() => setLogoFailed(true)}
+                    className={`absolute inset-0 w-full h-full object-contain bg-white p-1 transition-opacity duration-200 ${
+                      logoLoaded ? "opacity-100" : "opacity-0"
+                    }`}
+                  />
+                )}
+              </div>
+
+              <div className="min-w-0">
                 <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute -top-16 -right-12 w-56 h-56 rounded-full blur-3xl opacity-85 transition-opacity duration-300 group-hover:opacity-100"
-                  style={{ background: card.glowColor }}
-                />
-
-                {/* Oversized Subtle Architectural Watermark Emblem */}
-                <Icon
-                  aria-hidden="true"
-                  className="pointer-events-none select-none absolute -right-5 -bottom-6 w-36 h-36 sm:w-40 sm:h-40 text-white opacity-[0.055] stroke-[1.1] transition-transform duration-500 ease-out group-hover:scale-105"
-                />
-
-                {/* Top Row: Official Emblem / Frosted Glass Icon + Quiet Swiss Index */}
-                <div className="relative z-10 flex items-center justify-between gap-3">
-                  {"logoSrc" in card && card.logoSrc && !nstaLogoFailed ? (
-                    <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl bg-white/95 ring-1 ring-white/30 shadow-md overflow-hidden flex items-center justify-center shrink-0 transition-transform duration-250 group-hover:scale-[1.05]">
-                      <img
-                        src={card.logoSrc}
-                        alt={card.title}
-                        onError={() => setNstaLogoFailed(true)}
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                  ) : (
-                    <div
-                      className={`w-13 h-13 sm:w-14 sm:h-14 rounded-2xl ring-1 backdrop-blur-md flex items-center justify-center shrink-0 transition-transform duration-250 group-hover:scale-[1.05] ${card.iconRing}`}
-                    >
-                      <Icon className="w-6 h-6 sm:w-7 sm:h-7 stroke-[1.8]" />
-                    </div>
+                  className={`text-xs font-medium tracking-wide flex flex-wrap items-center gap-x-2 gap-y-0.5 ${
+                    isLightPrimaryHero ? "text-slate-700" : "text-white/80"
+                  }`}
+                >
+                  <span>
+                    {pickLang(lang, `सत्र ${sessionLabel}`, `Session ${sessionLabel}`)}
+                  </span>
+                  {regNo && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{regNo}</span>
+                    </>
                   )}
-
-                  <span className="font-mono text-xs font-medium tracking-[0.22em] text-white/35 tabular-nums select-none">
-                    {card.num}
-                  </span>
                 </div>
 
-                {/* Middle Block: Bold Flagship Title + Clean Single Subtitle */}
-                <div className="relative z-10 mt-6 mb-4">
-                  <h2
-                    className="text-[26px] sm:text-[29px] font-bold tracking-tight text-white leading-[1.12] truncate"
-                    style={{ fontFamily: webFonts.display }}
-                  >
-                    {card.title}
-                  </h2>
-                  <p className="mt-1.5 text-[13.5px] sm:text-sm font-medium text-white/70 truncate">
-                    {card.subtitle}
-                  </p>
-                </div>
+                <h1
+                  className="mt-1 text-xl sm:text-3xl font-extrabold tracking-tight leading-snug text-balance"
+                  style={{ fontFamily: webFonts.display }}
+                >
+                  {schoolDisplayName}
+                </h1>
 
-                {/* Bottom Quiet Specular Action Row (Single Arrow, Zero Clutter) */}
-                <div className="relative z-10 pt-3.5 border-t border-white/10 flex items-center justify-between gap-3">
-                  <span
-                    className={`text-xs sm:text-[13px] font-semibold tracking-wide ${card.accentText}`}
-                  >
-                    {card.cta}
-                  </span>
-                  <ArrowRight className="w-4 h-4 text-white/80 shrink-0 transition-transform duration-200 group-hover:translate-x-1" />
+                <p
+                  className={`mt-1 text-xs sm:text-sm line-clamp-2 ${
+                    isLightPrimaryHero ? "text-slate-800/90" : "text-white/85"
+                  }`}
+                >
+                  {schoolSubtitle}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Primary Action Row: Student/Staff Portal Login + School Info & Fees */}
+          <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+            <button
+              type="button"
+              onClick={onOpenLogin}
+              className={`min-h-[48px] px-4 py-3 rounded-2xl font-bold text-sm flex items-center justify-between gap-2.5 shadow-sm transition-transform active:scale-[0.985] cursor-pointer ${
+                isLightPrimaryHero
+                  ? "bg-slate-950 text-white hover:bg-slate-900"
+                  : "bg-white text-slate-950 hover:bg-slate-100"
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5 min-w-0">
+                <GraduationCap className="w-5 h-5 shrink-0" />
+                <span className="truncate">
+                  {pickLang(lang, "स्टूडेंट / स्कूल पोर्टल लॉगिन", "Student & Staff Portal Login")}
+                </span>
+              </span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenSchoolWebsite}
+              className={`min-h-[48px] px-4 py-3 rounded-2xl font-semibold text-sm flex items-center justify-between gap-2.5 border transition-colors active:scale-[0.985] cursor-pointer ${
+                isLightPrimaryHero
+                  ? "bg-slate-950/10 hover:bg-slate-950/15 border-slate-950/20 text-slate-950"
+                  : "bg-white/15 hover:bg-white/22 border-white/25 text-white backdrop-blur-sm"
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5 min-w-0">
+                <Building2 className="w-4.5 h-4.5 shrink-0" />
+                <span className="truncate">
+                  {pickLang(lang, "स्कूल जानकारी, फीस व नोटिस", "School Info, Fees & Notices")}
+                </span>
+              </span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
+            </button>
+          </div>
+
+          {admissionsOpen && (
+            <button
+              type="button"
+              onClick={onOpenAdmission}
+              className={`mt-3 w-full min-h-[44px] pt-3 border-t flex items-center justify-between gap-2 text-xs sm:text-sm font-semibold cursor-pointer transition-opacity hover:opacity-90 ${
+                isLightPrimaryHero
+                  ? "border-slate-950/15 text-slate-900"
+                  : "border-white/20 text-white/95"
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <UserPlus className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  {pickLang(
+                    lang,
+                    `ऑनलाइन एडमिशन ${sessionLabel} · अभी आवेदन करें`,
+                    `Online Admission ${sessionLabel} · Apply Now`
+                  )}
+                </span>
+              </span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
+            </button>
+          )}
+        </section>
+
+        {/* 2. Middle Row: 2 Distinct Side-by-Side Academic Cards (Clean Elevated Light/Dark Surface) */}
+        <section className="grid grid-cols-2 gap-3 sm:gap-4">
+          <button
+            type="button"
+            onClick={onOpenEntranceExam}
+            className="group min-h-[146px] sm:min-h-[156px] text-left rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between shadow-xs hover:border-amber-300 dark:hover:border-amber-700/80 transition-all active:scale-[0.985] cursor-pointer"
+          >
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200/70 dark:border-amber-800/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <ClipboardCheck className="w-5 h-5" />
+            </div>
+
+            <div className="mt-3">
+              <h2
+                className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white leading-snug"
+                style={{ fontFamily: webFonts.display }}
+              >
+                {pickLang(lang, "एंट्रेंस एग्जाम", "Entrance Exam")}
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                {pickLang(lang, "कक्षा 1 से 8 · एडमिशन टेस्ट", "Class 1 to 8 · Admission Test")}
+              </p>
+            </div>
+
+            <div className="mt-3 flex items-center justify-between text-xs font-semibold text-amber-700 dark:text-amber-400">
+              <span>{pickLang(lang, "परीक्षा दें", "Start Test")}</span>
+              <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenBoardTest}
+            className="group min-h-[146px] sm:min-h-[156px] text-left rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between shadow-xs hover:border-emerald-300 dark:hover:border-emerald-700/80 transition-all active:scale-[0.985] cursor-pointer"
+          >
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/70 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+              <BookOpenCheck className="w-5 h-5" />
+            </div>
+
+            <div className="mt-3">
+              <h2
+                className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white leading-snug"
+                style={{ fontFamily: webFonts.display }}
+              >
+                {pickLang(lang, "बोर्ड क्विज़", "Board Quiz")}
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                {pickLang(lang, "1वीं–12वीं · CBSE & BSEB", "1st–12th · CBSE & BSEB")}
+              </p>
+            </div>
+
+            <div className="mt-3 flex items-center justify-between text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+              <span>{pickLang(lang, "अभ्यास करें", "Practice Now")}</span>
+              <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+            </div>
+          </button>
+        </section>
+
+        {/* 3. Bottom Row: Slim Horizontal NSTA Strip */}
+        <section>
+          <button
+            type="button"
+            onClick={handleOpenNsta}
+            className="group w-full min-h-[68px] text-left rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200/90 dark:border-slate-800 px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between gap-3.5 shadow-xs hover:border-violet-300 dark:hover:border-violet-700/80 transition-all active:scale-[0.99] cursor-pointer"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              {!nstaLogoFailed ? (
+                <div className="w-11 h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                  <img
+                    src="/branding/nsta-study-app-logo.png"
+                    alt="NSTA"
+                    onError={() => setNstaLogoFailed(true)}
+                    className="w-full h-full object-cover"
+                  />
                 </div>
-              </button>
-            );
-          })}
-        </div>
+              ) : (
+                <div className="w-11 h-11 rounded-xl bg-violet-50 dark:bg-violet-950/60 border border-violet-200/70 dark:border-violet-800/60 text-violet-700 dark:text-violet-300 flex items-center justify-center shrink-0">
+                  <Sparkles className="w-5 h-5" />
+                </div>
+              )}
+
+              <div className="min-w-0">
+                <h2
+                  className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug truncate"
+                  style={{ fontFamily: webFonts.display }}
+                >
+                  NSTA
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  National Study &amp; Tracking App
+                </p>
+              </div>
+            </div>
+
+            <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-violet-700 dark:text-violet-400 whitespace-nowrap shrink-0">
+              <span>{pickLang(lang, "खोलें", "Launch")}</span>
+              <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
+            </span>
+          </button>
+        </section>
       </main>
 
       {/* 100% Edge-to-Edge Full-Screen NSTA Overlay (Zero Buttons + Left-25% Swipe Back) */}
@@ -711,7 +773,6 @@ export const PublicLaunchHub: React.FC<Props> = ({
             className="w-full h-full border-0 block"
           />
 
-          {/* Invisible Left-25% Edge Swipe-to-Back Sensor (Leaves NSTA Top Header & Bottom Nav 100% Free) */}
           <div
             role="region"
             aria-label={pickLang(lang, "बाएँ स्वाइप करके होम पर वापस जाएं", "Swipe left side to go back home")}
@@ -725,7 +786,6 @@ export const PublicLaunchHub: React.FC<Props> = ({
             className="fixed left-0 top-[84px] bottom-[76px] w-[25%] z-[130] touch-pan-y select-none"
           />
 
-          {/* Tactile Edge Swipe Visual Feedback Pill (Appears ONLY While Swiping) */}
           {swipeFeedback.active && (
             <div
               aria-hidden="true"
@@ -742,7 +802,6 @@ export const PublicLaunchHub: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Brief 350ms Ghost-Click Shield After Closing NSTA so Underlying Cards Are Never Accidentally Clicked */}
       {nstaClickShield && (
         <div
           aria-hidden="true"

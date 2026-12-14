@@ -3750,7 +3750,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <div className="flex items-center gap-1 sm:gap-2 shrink-0">
                 <QuickExamLauncherButton
                   onOpenEntranceExam={onOpenEntranceExam}
                   onOpenBoardTest={onOpenBoardTest || (() => setShowBoardPracticeModal(true))}
@@ -3763,7 +3763,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setShowNotificationModal(true)}
-                  className={`w-11 h-11 rounded-xl border flex items-center justify-center transition cursor-pointer active:scale-95 shrink-0 ${
+                  className={`w-9 h-9 sm:w-11 sm:h-11 rounded-xl border flex items-center justify-center transition cursor-pointer active:scale-95 shrink-0 ${
                     pushEnabled
                       ? studentTheme === "white"
                         ? "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
@@ -3780,9 +3780,9 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                   title={pushEnabled ? "Notifications ON · Tap to manage" : "Notifications OFF · Tap to enable"}
                 >
                   {pushEnabled ? (
-                    <Bell className="w-5 h-5" />
+                    <Bell className="w-4 h-4 sm:w-5 sm:h-5" />
                   ) : (
-                    <BellOff className="w-5 h-5" />
+                    <BellOff className="w-4 h-4 sm:w-5 sm:h-5" />
                   )}
                 </button>
               </div>

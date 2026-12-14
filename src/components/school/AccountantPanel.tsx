@@ -1035,19 +1035,19 @@ export const AccountantPanel: React.FC<Props> = ({
         }
 
         return (
-          <header className={`nst-portal-header sticky top-0 z-40 border-b backdrop-blur-md px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2 shadow-2xs ${
+          <header className={`nst-portal-header sticky top-0 z-40 border-b backdrop-blur-md px-2.5 sm:px-5 py-2 sm:py-2.5 flex items-center justify-between gap-1.5 sm:gap-2 flex-wrap shadow-2xs ${
             isWhite
               ? "bg-white/95 border-slate-200 text-slate-900"
               : isBlack
               ? "bg-black/95 border-neutral-800 text-white"
               : "bg-[#0a1935]/95 border-[#1b3564] text-white"
           }`}>
-            <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               {!isEffectiveLandscape && (
                 <button
                   type="button"
                   onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-                  className={`md:hidden min-w-[40px] min-h-[40px] rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                  className={`md:hidden min-w-[36px] min-h-[36px] sm:min-w-[40px] sm:min-h-[40px] rounded-xl border flex items-center justify-center transition cursor-pointer shrink-0 ${
                     isWhite
                       ? "bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200"
                       : "bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700"
@@ -1092,7 +1092,7 @@ export const AccountantPanel: React.FC<Props> = ({
             </div>
 
             {/* Action Controls */}
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center flex-wrap justify-end gap-1.5 sm:gap-2 min-w-0 max-w-full">
               <QuickExamLauncherButton
                 onOpenEntranceExam={onOpenEntranceExam}
                 onOpenBoardTest={onOpenBoardTest}

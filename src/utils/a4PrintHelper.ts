@@ -252,24 +252,31 @@ function getOrientationPrintRules(
     }
     ${prefix}.qp-sheet {
       width: 100% !important;
-      height: auto !important;
-      min-height: 266mm !important;
+      height: 280mm !important;
+      min-height: 280mm !important;
+      max-height: 282mm !important;
       padding: 0 !important;
+      overflow: hidden !important;
     }
-    ${prefix}.ak-sheet {
+    ${prefix}.ak-sheet,
+    ${prefix}.qp-sheet.ak-sheet {
       height: auto !important;
       min-height: 262mm !important;
+      max-height: none !important;
+      overflow: visible !important;
       page-break-inside: auto !important;
       break-inside: auto !important;
     }
     ${prefix}.qp-page-frame-tbl {
       width: 100% !important;
-      height: 266mm !important;
-      min-height: 266mm !important;
+      height: 279mm !important;
+      min-height: 279mm !important;
+      max-height: 280mm !important;
     }
     ${prefix}.ak-sheet .qp-page-frame-tbl {
       height: auto !important;
       min-height: 262mm !important;
+      max-height: none !important;
     }
   `;
 }
@@ -380,6 +387,20 @@ export function mountA4PrintPortal(
   portalEl.dataset.managedByOverlay = options?.managedByOverlay ? "1" : "0";
   portalEl.dataset.signature = signature;
   portalEl.innerHTML = sanitizePrintPagesCached(pagesHtml);
+  Array.from(portalEl.querySelectorAll("img")).forEach((imgEl) => {
+    const img = imgEl as HTMLImageElement;
+    if (img.complete && img.naturalWidth === 0) {
+      img.style.display = "none";
+    } else {
+      img.addEventListener(
+        "error",
+        () => {
+          img.style.display = "none";
+        },
+        { once: true }
+      );
+    }
+  });
 
   document.head.appendChild(styleEl);
   document.body.appendChild(portalEl);
@@ -493,11 +514,31 @@ function printCleanA4InIframe(
       } catch {}
     };
 
+    const imgs = Array.from(doc.images || []);
+    for (const img of imgs) {
+      if (img.complete && img.naturalWidth === 0) {
+        img.style.display = "none";
+      } else {
+        img.addEventListener(
+          "error",
+          () => {
+            img.style.display = "none";
+          },
+          { once: true }
+        );
+      }
+    }
+
     let triggered = false;
     const invokePrint = () => {
       if (triggered) return;
       triggered = true;
       try {
+        for (const img of imgs) {
+          if (!img.complete || img.naturalWidth === 0) {
+            img.style.display = "none";
+          }
+        }
         win.onafterprint = () => {
           setTimeout(cleanup, 600);
         };
@@ -510,7 +551,6 @@ function printCleanA4InIframe(
       }
     };
 
-    const imgs = Array.from(doc.images || []);
     const allImgsReady = imgs.length === 0 || imgs.every((img) => img.complete);
 
     if (allImgsReady) {
@@ -527,7 +567,7 @@ function printCleanA4InIframe(
             })
         )
       ).finally(invokePrint);
-      setTimeout(invokePrint, 350);
+      setTimeout(invokePrint, 750);
     }
     return true;
   } catch {

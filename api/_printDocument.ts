@@ -244,24 +244,31 @@ export function buildCleanStandalonePrintDocument(input: PrintDocumentPayload): 
         }
         .qp-sheet {
           width: 100% !important;
-          height: auto !important;
-          min-height: 266mm !important;
+          height: 280mm !important;
+          min-height: 280mm !important;
+          max-height: 282mm !important;
           padding: 0 !important;
+          overflow: hidden !important;
         }
-        .ak-sheet {
+        .ak-sheet,
+        .qp-sheet.ak-sheet {
           height: auto !important;
           min-height: 262mm !important;
+          max-height: none !important;
+          overflow: visible !important;
           page-break-inside: auto !important;
           break-inside: auto !important;
         }
         .qp-page-frame-tbl {
           width: 100% !important;
-          height: 266mm !important;
-          min-height: 266mm !important;
+          height: 279mm !important;
+          min-height: 279mm !important;
+          max-height: 280mm !important;
         }
         .ak-sheet .qp-page-frame-tbl {
           height: auto !important;
           min-height: 262mm !important;
+          max-height: none !important;
         }
       }
     `;
@@ -408,13 +415,28 @@ export function buildCleanStandalonePrintDocument(input: PrintDocumentPayload): 
         ${
           autoPrint
             ? `
+        var allImgs = Array.prototype.slice.call(document.images || []);
+        allImgs.forEach(function(img) {
+          if (img.complete && img.naturalWidth === 0) {
+            img.style.display = "none";
+          } else {
+            img.addEventListener("error", function() {
+              img.style.display = "none";
+            }, { once: true });
+          }
+        });
         var printedOnce = false;
         function runAutoPrint() {
           if (printedOnce) return;
           printedOnce = true;
+          allImgs.forEach(function(img) {
+            if (!img.complete || img.naturalWidth === 0) {
+              img.style.display = "none";
+            }
+          });
           try { window.focus(); window.print(); } catch (e) {}
         }
-        var pendingImgs = Array.prototype.slice.call(document.images || []).filter(function(img) {
+        var pendingImgs = allImgs.filter(function(img) {
           return !img.complete;
         });
         if (pendingImgs.length === 0) {
@@ -429,7 +451,7 @@ export function buildCleanStandalonePrintDocument(input: PrintDocumentPayload): 
             img.addEventListener("load", doneImg, { once: true });
             img.addEventListener("error", doneImg, { once: true });
           });
-          setTimeout(runAutoPrint, 380);
+          setTimeout(runAutoPrint, 650);
         }
         `
             : ""

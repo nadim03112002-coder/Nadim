@@ -91,8 +91,8 @@ export const QuickExamLauncherButton: React.FC<Props> = ({
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
-        className={`inline-flex items-center justify-center gap-1 min-h-[36px] ${
-          compact ? "px-2 py-1.5" : "px-2.5 py-1.5"
+        className={`inline-flex items-center justify-center gap-0.5 sm:gap-1 min-h-[32px] sm:min-h-[36px] ${
+          compact ? "px-1.5 sm:px-2 py-1 sm:py-1.5" : "px-2.5 py-1.5"
         } rounded-xl border text-xs font-semibold transition-colors cursor-pointer active:scale-95 whitespace-nowrap shrink-0 ${triggerToneClass}`}
         title={pickLang(
           lang,

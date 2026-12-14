@@ -4572,7 +4572,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     const isBlack = appTheme === "black";
     return (
       <>
-        <header className={`nst-portal-header sticky top-0 z-20 print:hidden px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2.5 shadow-xs border-b ${
+        <header className={`nst-portal-header sticky top-0 z-20 print:hidden px-2 sm:px-6 py-2 sm:py-2.5 flex items-center justify-between gap-1 sm:gap-2.5 flex-wrap shadow-xs border-b ${
           isWhite
             ? "bg-white border-slate-200 text-slate-900"
             : isBlack
@@ -4580,12 +4580,12 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             : "bg-[#0b1b3a] border-[#1c3566] text-white"
         }`}>
           {/* Left: Mobile Menu Trigger, Back Home & Academic Session (Overflow-Safe) */}
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0 sm:flex-1">
+          <div className="flex items-center gap-1 sm:gap-2 min-w-0 shrink-0 sm:flex-1">
             {!isEffectiveLandscape && (
               <button
                 type="button"
                 onClick={() => setIsSidebarOpen(true)}
-                className={`md:hidden inline-flex items-center justify-center min-w-[36px] min-h-[36px] p-1.5 rounded-xl border transition cursor-pointer shrink-0 ${
+                className={`md:hidden inline-flex items-center justify-center min-w-[32px] min-h-[32px] sm:min-w-[36px] sm:min-h-[36px] p-1 sm:p-1.5 rounded-xl border transition cursor-pointer shrink-0 ${
                   isWhite
                     ? "bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700"
                     : "bg-white/10 hover:bg-white/15 border-white/15 text-slate-200"
@@ -4593,7 +4593,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 aria-label="Open Navigation Menu"
                 title="मेनू खोलें"
               >
-                <Menu className="w-5 h-5" />
+                <Menu className="w-4 h-4 sm:w-5 sm:h-5" />
               </button>
             )}
 
@@ -4601,7 +4601,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setView("dashboard")}
-                className={`inline-flex items-center justify-center gap-1 min-w-[34px] min-h-[34px] sm:min-w-[36px] sm:min-h-[36px] px-2 sm:px-2.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 ${
+                className={`inline-flex items-center justify-center gap-1 min-w-[32px] min-h-[32px] sm:min-w-[36px] sm:min-h-[36px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 ${
                   isWhite
                     ? "bg-slate-100 hover:bg-slate-200 text-slate-700"
                     : "bg-slate-800 hover:bg-slate-700 text-slate-200"
@@ -4615,7 +4615,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={onBack}
-                className={`inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1.5 rounded-xl text-xs font-black transition cursor-pointer shrink-0 border ${
+                className={`inline-flex items-center gap-1 min-w-[32px] min-h-[32px] sm:min-h-[36px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl text-xs font-black transition cursor-pointer shrink-0 border ${
                   isWhite
                     ? "bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-300"
                     : "bg-indigo-600/25 hover:bg-indigo-600/40 text-indigo-200 border-indigo-400/40"
@@ -4631,7 +4631,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setShowSessionModal(true)}
-              className={`inline-flex items-center gap-1 min-h-[34px] px-2 py-1 rounded-xl border text-[11px] font-black transition cursor-pointer active:scale-95 shadow-xs shrink-0 ${
+              className={`inline-flex items-center gap-1 min-h-[32px] sm:min-h-[34px] px-1.5 sm:px-2 py-1 rounded-xl border text-[10.5px] sm:text-[11px] font-black transition cursor-pointer active:scale-95 shadow-xs shrink-0 ${
                 isWhite
                   ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300"
                   : "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border-emerald-500/35"
@@ -4639,7 +4639,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               title="सत्र बदलें, नया सत्र जोड़ें या एडिट करें (Click to Switch/Edit Academic Session)"
             >
               <Calendar className={`w-3 h-3 shrink-0 ${isWhite ? "text-emerald-700" : "text-emerald-400"}`} />
-              <span className="tabular-nums font-mono text-[11px] leading-none whitespace-nowrap">
+              <span className="tabular-nums font-mono text-[10.5px] sm:text-[11px] leading-none whitespace-nowrap">
                 {isDemoSessionId(activeSession?.id)
                   ? "Demo"
                   : (activeSession?.name || getDynamicAcademicSessionLabel())
@@ -4717,7 +4717,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           </div>
 
           {/* Right: Active Admin Chip + Search + Alerts + Walkie + Settings */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap justify-end max-w-full">
             {/* Active Admin Identity & Quick Switcher Icon Button */}
             <button
               type="button"
@@ -4730,7 +4730,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   openAdminProfilesManager();
                 }
               }}
-              className={`relative inline-flex items-center justify-center min-w-[36px] min-h-[36px] p-1.5 rounded-xl border transition cursor-pointer active:scale-95 shrink-0 ${
+              className={`relative inline-flex items-center justify-center min-w-[32px] min-h-[32px] sm:min-w-[36px] sm:min-h-[36px] p-1 sm:p-1.5 rounded-xl border transition cursor-pointer active:scale-95 shrink-0 ${
                 activeAdminProfile
                   ? isWhite
                     ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300"
@@ -4785,7 +4785,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setShowCompactSearch((prev) => !prev)}
-              className={`flex items-center justify-center gap-1 min-w-[38px] min-h-[38px] px-2 sm:px-2.5 py-1.5 rounded-xl font-semibold text-xs transition cursor-pointer active:scale-95 ${
+              className={`flex items-center justify-center gap-1 min-w-[32px] min-h-[32px] sm:min-w-[38px] sm:min-h-[38px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl font-semibold text-xs transition cursor-pointer active:scale-95 ${
                 showCompactSearch || universalSearchQuery.trim()
                   ? "bg-blue-600 text-white"
                   : isWhite
@@ -4890,7 +4890,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                       if (pendingSyncCount > 0) void handleSyncPendingFromDigest();
                     }
                   }}
-                  className={`relative shrink-0 inline-flex items-center justify-center min-w-[36px] min-h-[36px] p-1.5 rounded-xl border transition cursor-pointer active:scale-95 ${
+                  className={`relative shrink-0 inline-flex items-center justify-center min-w-[32px] min-h-[32px] sm:min-w-[36px] sm:min-h-[36px] p-1 sm:p-1.5 rounded-xl border transition cursor-pointer active:scale-95 ${
                     isCloudSyncing
                       ? "bg-indigo-600 text-white border-indigo-500"
                       : !isCloudOnline
@@ -4949,7 +4949,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 setShowHeaderSettingsMenu(false);
                 setView((prev) => (prev === "fee_alerts" ? "dashboard" : "fee_alerts"));
               }}
-              className={`relative shrink-0 inline-flex items-center justify-center min-w-[36px] min-h-[36px] p-1.5 rounded-xl transition cursor-pointer active:scale-95 ${
+              className={`relative shrink-0 inline-flex items-center justify-center min-w-[32px] min-h-[32px] sm:min-w-[36px] sm:min-h-[36px] p-1 sm:p-1.5 rounded-xl transition cursor-pointer active:scale-95 ${
                 view === "fee_alerts"
                   ? "bg-amber-500 text-slate-950"
                   : isWhite
@@ -4985,7 +4985,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 onClick={() => {
                   setShowHeaderSettingsMenu((prev) => !prev);
                 }}
-                className={`inline-flex items-center justify-center p-1.5 rounded-xl transition cursor-pointer active:scale-95 shadow-sm border ${
+                className={`inline-flex items-center justify-center min-w-[32px] min-h-[32px] sm:min-w-[36px] sm:min-h-[36px] p-1 sm:p-1.5 rounded-xl transition cursor-pointer active:scale-95 shadow-sm border ${
                   showHeaderSettingsMenu || view === "school_profile" || view === "receipt_header" || view === "razorpay_setup"
                     ? "bg-blue-600 text-white border-blue-500 ring-2 ring-blue-400/40"
                     : isWhite
@@ -7078,7 +7078,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 className={`min-h-[46px] py-2.5 px-3 rounded-xl font-bold text-xs sm:text-sm transition cursor-pointer text-center flex items-center justify-center gap-1.5 shadow-xs ${
                   hasFaceAttendanceAccess(school)
                     ? "bg-purple-600 hover:bg-purple-500 text-white"
-                    : "bg-slate-800 hover:bg-slate-700 text-amber-300"
+                    : "bg-slate-900 hover:bg-slate-800 text-white border border-amber-400/50"
                 }`}
               >
                 {hasFaceAttendanceAccess(school) ? <Camera className="w-4 h-4 shrink-0" /> : <Lock className="w-4 h-4 text-amber-400 shrink-0" />}
@@ -10630,7 +10630,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           isEffectiveLandscape ? "overflow-x-auto" : "overflow-x-hidden"
         }`}>
               {view === "dashboard" && renderTopHeader()}
-          <main className={`flex-1 flex flex-col w-full max-w-full mx-auto pb-20 md:pb-8 print:p-0 print:m-0 print:max-w-none print:min-w-0 ${
+          <main className={`flex-1 flex flex-col w-full max-w-full mx-auto pb-24 md:pb-8 print:p-0 print:m-0 print:max-w-none print:min-w-0 ${
             view === "subscription" ? "px-1.5 py-2 sm:p-4 lg:p-6" : "px-2 py-2.5 sm:p-4 lg:p-6"
           } ${
             isEffectiveLandscape ? "min-w-[980px] sm:min-w-0 max-w-7xl" : "min-w-0 max-w-7xl overflow-x-hidden"

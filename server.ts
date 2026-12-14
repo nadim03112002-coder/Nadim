@@ -120,6 +120,7 @@ import {
   revokeDeviceSessionHandler,
 } from "./api/_deviceSession.js";
 import { handleSchoolKvSync, handleSchoolKvQuery } from "./api/_schoolSync.js";
+import { handleGetObjectiveBook, handleExpandObjectiveBook } from "./api/_boardObjectiveBook.js";
 
 function sanitizePushUrl(raw?: unknown): string {
   const s = String(raw || "/").trim();
@@ -1064,6 +1065,9 @@ async function startServer() {
   });
 
   // 1. Public VAPID key for browser PushManager.subscribe()
+  app.get("/api/board-practice/objective-book", handleGetObjectiveBook);
+  app.post("/api/board-practice/objective-book", handleExpandObjectiveBook);
+
   app.get("/api/supabase-keepalive", async (_req, res) => {
     const ping = await supabaseServerKeepalive();
     res.status(200).json({ ok: ping.ok, status: ping.status, service: "supabase-keepalive" });

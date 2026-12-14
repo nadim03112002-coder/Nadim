@@ -3,6 +3,8 @@ import { renderHtmlToCanvasSafe } from "./safePdfCapture";
 import { mountAndPrintA4Sync } from "./a4PrintHelper";
 import { saveJsPdfDocument } from "./universalPdfExport";
 import { FORMAT_DISPLAY_LABEL } from "./entranceTestEngine";
+import { cleanLogoUrl, getSavedSchoolLogo, isAppLogo } from "./schoolLogoUtils";
+import { resolveTelegramUrl } from "../services/telegramStorageService";
 import {
   renderPrePrimaryIconSvg,
   type PrePrimaryPaperSet,
@@ -72,6 +74,170 @@ function normalizeWebsiteDisplay(raw?: string, isLifeMaker = false): string {
   return val.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
 }
 
+const LOGO_DATA_URI_CACHE = new Map<string, string>();
+const LOGO_FAILED_CACHE = new Set<string>();
+const LOGO_WARM_INFLIGHT = new Map<string, Promise<string>>();
+
+function resolveCandidateSchoolLogoUrl(school?: Partial<School> | null): string {
+  const preferredRaw =
+    String(school?.logoUrl || "").trim() ||
+    String((school as any)?.websiteConfig?.logoUrl || "").trim();
+  const saved = getSavedSchoolLogo(preferredRaw, school?.id);
+  const candidate = saved || cleanLogoUrl(preferredRaw);
+  if (!candidate || isAppLogo(candidate)) return "";
+  const resolved = resolveTelegramUrl(candidate).trim();
+  if (!resolved || resolved.startsWith("fbmedia://") || resolved.startsWith("rtdbmedia://")) {
+    return "";
+  }
+  if (
+    resolved.startsWith("/") &&
+    typeof window !== "undefined" &&
+    window.location?.origin
+  ) {
+    return `${window.location.origin}${resolved}`;
+  }
+  return resolved;
+}
+
+export async function warmPaperLogoDataUri(
+  rawUrl?: string,
+  schoolId?: string
+): Promise<string> {
+  const syntheticSchool = { id: schoolId, logoUrl: rawUrl } as Partial<School>;
+  const resolved = resolveCandidateSchoolLogoUrl(syntheticSchool) || String(rawUrl || "").trim();
+  if (!resolved) return "";
+  if (resolved.startsWith("data:image/")) {
+    LOGO_DATA_URI_CACHE.set(resolved, resolved);
+    return resolved;
+  }
+  const cached = LOGO_DATA_URI_CACHE.get(resolved);
+  if (cached) return cached;
+  if (LOGO_FAILED_CACHE.has(resolved)) return "";
+  if (typeof window === "undefined" || typeof document === "undefined") return resolved;
+
+  const existingInflight = LOGO_WARM_INFLIGHT.get(resolved);
+  if (existingInflight) return existingInflight;
+
+  const task = (async (): Promise<string> => {
+    // Attempt 1: fetch blob directly (fast for same-origin /api/telegram/file and CORS-enabled CDNs)
+    try {
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 3800) : null;
+      const res = await fetch(resolved, {
+        mode: resolved.startsWith(window.location.origin) ? "same-origin" : "cors",
+        signal: controller?.signal,
+      }).catch(() => null);
+      if (timer) clearTimeout(timer);
+      if (res && res.ok) {
+        const blob = await res.blob();
+        if (blob && blob.size > 32 && (!blob.type || blob.type.startsWith("image/"))) {
+          const dataUri = await new Promise<string>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+            reader.onerror = () => resolve("");
+            reader.readAsDataURL(blob);
+          });
+          if (dataUri.startsWith("data:image/")) {
+            LOGO_DATA_URI_CACHE.set(resolved, dataUri);
+            return dataUri;
+          }
+        }
+      }
+    } catch {
+      // fall through to Image + canvas attempt
+    }
+
+    // Attempt 2: Image element + canvas serialization
+    try {
+      const dataUri = await new Promise<string>((resolve) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        let settled = false;
+        const finish = (val: string) => {
+          if (settled) return;
+          settled = true;
+          resolve(val);
+        };
+        const timeout = setTimeout(() => finish(""), 3500);
+        img.onload = () => {
+          clearTimeout(timeout);
+          try {
+            if (!img.naturalWidth || !img.naturalHeight) return finish("");
+            const maxDim = 256;
+            const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+            const w = Math.max(1, Math.round(img.naturalWidth * scale));
+            const h = Math.max(1, Math.round(img.naturalHeight * scale));
+            const canvas = document.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            if (!ctx) return finish("");
+            ctx.drawImage(img, 0, 0, w, h);
+            const urlOut = canvas.toDataURL("image/png");
+            finish(urlOut.startsWith("data:image/") ? urlOut : "");
+          } catch {
+            // Tainted cross-origin image still renders via original URL in browser
+            finish("__URL_LOADED_TAINTED__");
+          }
+        };
+        img.onerror = () => {
+          clearTimeout(timeout);
+          finish("");
+        };
+        img.src = resolved;
+      });
+
+      if (dataUri && dataUri.startsWith("data:image/")) {
+        LOGO_DATA_URI_CACHE.set(resolved, dataUri);
+        return dataUri;
+      }
+      if (dataUri === "__URL_LOADED_TAINTED__") {
+        LOGO_DATA_URI_CACHE.set(resolved, resolved);
+        return resolved;
+      }
+    } catch {
+      // ignore
+    }
+
+    LOGO_FAILED_CACHE.add(resolved);
+    return "";
+  })();
+
+  LOGO_WARM_INFLIGHT.set(resolved, task);
+  try {
+    return await task;
+  } finally {
+    LOGO_WARM_INFLIGHT.delete(resolved);
+  }
+}
+
+export function buildSchoolMonogramCrestSvg(
+  schoolName: string,
+  sizePx = 76,
+  navyTheme = false
+): string {
+  const words = String(schoolName || "SCHOOL")
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length > 0 && !/^(of|and|the|&)$/i.test(w));
+  const initials = (
+    words.length >= 2
+      ? words.slice(0, 4).map((w) => w[0]).join("")
+      : String(schoolName || "SC").slice(0, 3)
+  ).toUpperCase();
+  const stroke = navyTheme ? "#0f294a" : "#0f172a";
+  const accent = navyTheme ? "#1e3a8a" : "#334155";
+  const fontSize = initials.length >= 4 ? 17 : initials.length === 3 ? 20 : 24;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${sizePx}" height="${sizePx}" viewBox="0 0 80 80" style="display:block;margin:0 auto;">
+    <circle cx="40" cy="40" r="37" fill="#ffffff" stroke="${stroke}" stroke-width="2.4"/>
+    <circle cx="40" cy="40" r="31.5" fill="#f8fafc" stroke="${accent}" stroke-width="1" stroke-dasharray="2.5 1.8"/>
+    <path d="M22 25 Q40 16 58 25" fill="none" stroke="${stroke}" stroke-width="1.3"/>
+    <text x="40" y="47" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="${fontSize}" font-weight="900" letter-spacing="0.8" fill="${stroke}">${escapeHtml(initials)}</text>
+    <path d="M25 56 Q40 62 55 56" fill="none" stroke="${stroke}" stroke-width="1.4"/>
+    <circle cx="40" cy="18" r="2.2" fill="${stroke}"/>
+  </svg>`;
+}
+
 export function resolveExamPaperMasthead(
   school?: Partial<School> | null,
   overrides?: PaperMastheadOverrides
@@ -121,8 +287,23 @@ export function resolveExamPaperMasthead(
       ? overrides.schoolContactOverride.trim()
       : defaultContactLine;
 
+  const candidateLogo = resolveCandidateSchoolLogoUrl(school);
+  let resolvedLogo = "";
+  if (candidateLogo) {
+    if (candidateLogo.startsWith("data:image/")) {
+      resolvedLogo = candidateLogo;
+    } else if (LOGO_DATA_URI_CACHE.has(candidateLogo)) {
+      resolvedLogo = LOGO_DATA_URI_CACHE.get(candidateLogo) || "";
+    } else if (!LOGO_FAILED_CACHE.has(candidateLogo)) {
+      resolvedLogo = candidateLogo;
+      if (typeof window !== "undefined") {
+        void warmPaperLogoDataUri(candidateLogo, school?.id);
+      }
+    }
+  }
+
   return {
-    logoUrl: String(school?.logoUrl || "").trim(),
+    logoUrl: resolvedLogo,
     schoolName,
     tagline,
     address: rawAddress,
@@ -161,67 +342,67 @@ const SHARED_PDF_CSS = `
     table-layout: fixed;
   }
   .std-logo {
-    width: 48px;
-    height: 48px;
+    width: 68px;
+    height: 68px;
     object-fit: contain;
     display: block;
     filter: grayscale(100%) contrast(1.25) brightness(0.96);
   }
   .school-title {
-    font-size: 16.5px;
+    font-size: 20px;
     font-weight: 900;
-    letter-spacing: 0.45px;
+    letter-spacing: 0.55px;
     color: #0f172a;
     text-align: center;
     text-transform: uppercase;
-    line-height: 1.2;
+    line-height: 1.18;
   }
   .school-tagline {
-    font-size: 9.5px;
+    font-size: 10.5px;
     font-weight: 700;
     font-style: italic;
     color: #1e293b;
     text-align: center;
-    margin-top: 1.5px;
+    margin-top: 2px;
     line-height: 1.25;
   }
   .school-sub {
-    font-size: 8.8px;
+    font-size: 9.8px;
     font-weight: 600;
     color: #334155;
     text-align: center;
-    margin-top: 1.5px;
+    margin-top: 2px;
     line-height: 1.28;
   }
   .school-contact {
-    font-size: 8.5px;
+    font-size: 9.5px;
     font-weight: 700;
     color: #0f172a;
     text-align: center;
-    margin-top: 1.5px;
+    margin-top: 2px;
     line-height: 1.28;
   }
   .meta-bar {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-top: 6px;
-    padding-top: 5px;
+    margin-top: 7px;
+    padding-top: 6px;
     border-top: 1px dashed #94a3b8;
-    font-size: 9.5px;
+    font-size: 10.5px;
     font-weight: 700;
     color: #0f172a;
   }
   .student-strip {
     display: flex;
     gap: 12px;
-    margin-top: 5px;
-    padding-top: 5px;
+    margin-top: 6px;
+    padding-top: 6px;
     border-top: 1px solid #cbd5e1;
-    font-size: 9px;
+    font-size: 10.5px;
     color: #1e293b;
   }
-  .student-field { flex: 1; border-bottom: 1px dotted #94a3b8; padding-bottom: 1px; }
+  .student-field { flex: 1; border-bottom: 1.2px dotted #64748b; padding-bottom: 4px; }
   .cont-bar {
     display: flex;
     justify-content: space-between;
@@ -504,8 +685,8 @@ function buildEntrancePaperPagesHtml(params: StandardEntrancePaperExportParams):
   const masthead = resolveExamPaperMasthead(school);
   const schoolName = masthead.schoolName;
   const stdLogoHtml = masthead.logoUrl
-    ? `<img src="${escapeHtml(masthead.logoUrl)}" alt="" class="std-logo" onerror="this.style.display='none'" />`
-    : "";
+    ? `<img src="${escapeHtml(masthead.logoUrl)}" alt="" class="std-logo" />`
+    : buildSchoolMonogramCrestSvg(masthead.schoolName, 68, false);
 
   const questionPages = paginateQuestionsForA4(paper.questions);
   const totalPart1Pages = questionPages.length;
@@ -546,14 +727,14 @@ function buildEntrancePaperPagesHtml(params: StandardEntrancePaperExportParams):
         <div class="page-header">
           <table class="std-masthead-tbl">
             <tr>
-              <td style="width:54px;vertical-align:middle;text-align:left;">${stdLogoHtml}</td>
+              <td style="width:78px;vertical-align:middle;text-align:left;">${stdLogoHtml}</td>
               <td style="vertical-align:middle;text-align:center;">
                 <div class="school-title">${escapeHtml(masthead.schoolName)}</div>
                 ${masthead.tagline ? `<div class="school-tagline">${escapeHtml(masthead.tagline)}</div>` : ""}
                 ${masthead.address ? `<div class="school-sub">${escapeHtml(masthead.address)}</div>` : ""}
                 ${masthead.contactLine ? `<div class="school-contact">${escapeHtml(masthead.contactLine)}</div>` : ""}
               </td>
-              <td style="width:54px;vertical-align:middle;text-align:right;"></td>
+              <td style="width:78px;vertical-align:middle;text-align:right;"></td>
             </tr>
           </table>
           <div class="meta-bar">
@@ -1135,21 +1316,23 @@ export function resolveCbseBoardRules(params: {
 
 function estimateCbseRulesBoxPx(resolved: ResolvedCbseBoardRules): number {
   if (resolved.layout === "none") return 0;
-  const lineHeightPx = 10.6;
+  const lineHeightPx = 12.2;
   const calcColHeight = (rules: string[], charsPerLine: number) =>
     rules.reduce((sum, r) => {
-      const lines = Math.max(1, Math.ceil((r.length + 4) / charsPerLine));
-      return sum + lines * lineHeightPx + 1.8;
+      const devCount = (r.match(DEVANAGARI_CHAR_RE) || []).length;
+      const effLen = r.length + Math.round(devCount * 0.14);
+      const lines = Math.max(1, Math.ceil((effLen + 4) / charsPerLine));
+      return sum + lines * lineHeightPx + 2.0;
     }, 0);
 
   if (resolved.layout === "bilingual") {
-    const hiH = calcColHeight(resolved.hi, 52);
-    const enH = calcColHeight(resolved.en, 56);
-    return Math.ceil(Math.max(hiH, enH) + 18);
+    const hiH = calcColHeight(resolved.hi, 46);
+    const enH = calcColHeight(resolved.en, 50);
+    return Math.ceil(Math.max(hiH, enH) + 20);
   }
   const list = resolved.hi.length > 0 ? resolved.hi : resolved.en;
-  const charsPerLine = resolved.hi.length > 0 ? 102 : 112;
-  return Math.ceil(calcColHeight(list, charsPerLine) + 16);
+  const charsPerLine = resolved.hi.length > 0 ? 88 : 98;
+  return Math.ceil(calcColHeight(list, charsPerLine) + 18);
 }
 
 export interface CustomNumberedItem {
@@ -1166,6 +1349,8 @@ export interface CustomPaperSheetPlan {
   usedHeightPx: number;
   capacityPx: number;
   utilizationPct: number;
+  effectiveTwoColObjective?: boolean;
+  effectiveFontSizePx?: number;
 }
 
 export interface CustomPaperLayoutSummary {
@@ -1206,7 +1391,9 @@ function estimateMultilineWrappedLines(text: string, charsPerLine: number): numb
   return clean.split("\n").reduce((sum, line) => {
     const trimmed = line.trim();
     if (!trimmed) return sum + 0.5;
-    return sum + Math.max(1, Math.ceil((trimmed.length + 4) / charsPerLine));
+    const devCount = (trimmed.match(DEVANAGARI_CHAR_RE) || []).length;
+    const effLen = trimmed.length + Math.round(devCount * 0.14);
+    return sum + Math.max(1, Math.ceil((effLen + 4) / charsPerLine));
   }, 0);
 }
 
@@ -1247,31 +1434,42 @@ function estimateObjectiveRowPx(
   twoCol: boolean
 ): number {
   const charsPerLine = twoCol
-    ? Math.max(36, Math.round(46 * (9.5 / fontSizePx)))
-    : Math.max(76, Math.round(104 * (9.5 / fontSizePx)));
-  const lineH = Math.max(7.2, fontSizePx * 1.32);
-  const optLineH = Math.max(7.6, fontSizePx * 0.92 * 1.32 + 1.4);
-  const fourColThreshold = fontSizePx <= 8.0 ? 25 : fontSizePx <= 10.5 ? 20 : 15;
+    ? Math.max(30, Math.round(39 * (9.5 / fontSizePx)))
+    : Math.max(66, Math.round(88 * (9.5 / fontSizePx)));
+  const lineH = Math.max(7.5, fontSizePx * 1.38);
+  const optLineH = Math.max(7.8, fontSizePx * 0.92 * 1.36 + 2.4);
+  const fourColThreshold = fontSizePx <= 8.0 ? 22 : fontSizePx <= 10.5 ? 18 : 14;
+  const singleColThreshold = twoCol ? 24 : 36;
 
   const itemHeight = (item: CustomNumberedItem): number => {
     const q = item.q;
     const promptLines = Math.max(1, estimateMultilineWrappedLines(q.question || "", charsPerLine));
     const passageLines = q.passage
-      ? estimateMultilineWrappedLines(q.passage, Math.round(charsPerLine * 1.1)) + 0.35
+      ? estimateMultilineWrappedLines(q.passage, Math.round(charsPerLine * 1.05)) + 0.45
       : 0;
-    const maxOptLen = Math.max(
-      ...q.options.map((o) => sanitizePaperText(String(o || "")).length),
-      4
-    );
-    const optRows =
-      !twoCol && maxOptLen <= fourColThreshold ? 1 : maxOptLen > (twoCol ? 20 : 36) ? 4 : 2;
-    const optHeight = optRows * optLineH + 1.2;
-    const pad = Math.max(2.5, fontSizePx * 0.52);
+    const cleanOpts = q.options.map((o) => sanitizePaperText(String(o || "")));
+    const maxOptLen = Math.max(...cleanOpts.map((o) => o.length), 4);
+    const hasDevOpts = cleanOpts.some((o) => DEVANAGARI_CHAR_RE.test(o));
+    const effMaxOptLen = hasDevOpts ? Math.round(maxOptLen * 1.12) : maxOptLen;
+
+    let optRows: number;
+    if (!twoCol && effMaxOptLen <= fourColThreshold) {
+      optRows = 1;
+    } else if (effMaxOptLen > singleColThreshold) {
+      optRows = 4;
+    } else {
+      const wrapThreshold = twoCol ? 16 : 30;
+      const topWraps = Math.max(cleanOpts[0]?.length || 0, cleanOpts[1]?.length || 0) > wrapThreshold;
+      const botWraps = Math.max(cleanOpts[2]?.length || 0, cleanOpts[3]?.length || 0) > wrapThreshold;
+      optRows = 2 + (topWraps ? 0.85 : 0) + (botWraps ? 0.85 : 0);
+    }
+    const optHeight = optRows * optLineH + 2.0;
+    const pad = Math.max(3.8, fontSizePx * 0.65);
     return (promptLines + passageLines) * lineH + optHeight + pad;
   };
 
   if (pair.length === 1) return itemHeight(pair[0]);
-  return Math.max(itemHeight(pair[0]), itemHeight(pair[1]));
+  return Math.max(itemHeight(pair[0]), itemHeight(pair[1])) + (twoCol ? 4 : 0);
 }
 
 function estimateSubjectiveRowPx(
@@ -1281,32 +1479,32 @@ function estimateSubjectiveRowPx(
   showWritingLines: boolean
 ): number {
   const charsPerLine = twoCol
-    ? Math.max(36, Math.round(46 * (9.5 / fontSizePx)))
-    : Math.max(76, Math.round(104 * (9.5 / fontSizePx)));
-  const lineH = Math.max(7.2, fontSizePx * 1.32);
+    ? Math.max(30, Math.round(39 * (9.5 / fontSizePx)))
+    : Math.max(66, Math.round(88 * (9.5 / fontSizePx)));
+  const lineH = Math.max(7.5, fontSizePx * 1.38);
 
   const itemHeight = (item: CustomNumberedItem): number => {
     const q = item.q;
     const promptLines = Math.max(1, estimateMultilineWrappedLines(q.question || "", charsPerLine));
     const passageLines = q.passage
-      ? estimateMultilineWrappedLines(q.passage, Math.round(charsPerLine * 1.1)) + 0.35
+      ? estimateMultilineWrappedLines(q.passage, Math.round(charsPerLine * 1.05)) + 0.45
       : 0;
     const cleanOrQ = q.orQuestion ? sanitizePaperText(q.orQuestion) : "";
     const orLines = cleanOrQ
       ? Math.max(1, estimateMultilineWrappedLines(cleanOrQ, charsPerLine)) +
         (q.orPassage
-          ? estimateMultilineWrappedLines(q.orPassage, Math.round(charsPerLine * 1.1)) + 0.35
+          ? estimateMultilineWrappedLines(q.orPassage, Math.round(charsPerLine * 1.05)) + 0.45
           : 0) +
-        1.15
+        1.25
       : 0;
     const answerLineCount = getSubjectiveWritingLineCount(q, item.marks, showWritingLines);
     const answerLinesHeight = answerLineCount > 0 ? answerLineCount * 22 + 5 : 0;
-    const pad = Math.max(3.5, fontSizePx * 0.68);
+    const pad = Math.max(4.5, fontSizePx * 0.72);
     return (promptLines + passageLines + orLines) * lineH + answerLinesHeight + pad;
   };
 
   if (pair.length === 1) return itemHeight(pair[0]);
-  return Math.max(itemHeight(pair[0]), itemHeight(pair[1]));
+  return Math.max(itemHeight(pair[0]), itemHeight(pair[1])) + (twoCol ? 4 : 0);
 }
 
 function estimateItemsSectionHeight(params: {
@@ -1328,8 +1526,8 @@ function estimateItemsSectionHeight(params: {
     distinctSubjectCount,
   } = params;
   if (items.length === 0) return 0;
-  const SECTION_BANNER_H = 26;
-  const SUBJ_GROUP_H = 19;
+  const SECTION_BANNER_H = 30;
+  const SUBJ_GROUP_H = 21;
   let total = includeBanner ? SECTION_BANNER_H : 0;
   const step = twoCol ? 2 : 1;
   let lastGroup = "";
@@ -1354,6 +1552,7 @@ function packIntoPagesInternal(params: {
   twoColObjective: boolean;
   twoColSubjective: boolean;
   showWritingLines: boolean;
+  printOrientation?: PaperPrintOrientation;
   hasInstructions?: boolean;
   hasStudentStrip?: boolean;
   cbseRulesOverheadPx?: number;
@@ -1369,18 +1568,26 @@ function packIntoPagesInternal(params: {
     twoColObjective,
     twoColSubjective,
     showWritingLines,
+    printOrientation = "portrait",
     hasInstructions = true,
     hasStudentStrip = true,
     cbseRulesOverheadPx = 0,
     manualPageOverrides,
   } = params;
 
+  // Accurate physical A4 printable heights after enlarged masthead/logo/student strip
+  const PAGE1_MASTHEAD_BASE_PX = 186;
+  const CONT_HEADER_PX = 38;
+  const SAFE_TOP_CELL_BUDGET_PX = 955;
   const mastheadOverhead =
-    (hasStudentStrip ? 36 : 0) + cbseRulesOverheadPx + (hasInstructions ? 32 : 0);
-  const PAGE1_CAPACITY = Math.max(420, 890 - mastheadOverhead);
-  const CONT_PAGE_CAPACITY = 993;
-  const SECTION_BANNER_H = 26;
-  const SUBJ_GROUP_H = 19;
+    PAGE1_MASTHEAD_BASE_PX +
+    (hasStudentStrip ? 46 : 0) +
+    cbseRulesOverheadPx +
+    (hasInstructions ? 38 : 0);
+  const PAGE1_CAPACITY = Math.max(340, SAFE_TOP_CELL_BUDGET_PX - mastheadOverhead);
+  const CONT_PAGE_CAPACITY = SAFE_TOP_CELL_BUDGET_PX - CONT_HEADER_PX;
+  const SECTION_BANNER_H = 30;
+  const SUBJ_GROUP_H = 21;
 
   const distinctSubjectCount = new Set(
     [...objectiveQuestions, ...subjectiveQuestions].map((q) => String(q.subject || "").trim())
@@ -1406,6 +1613,8 @@ function packIntoPagesInternal(params: {
     usedHeightPx: 0,
     capacityPx: pageNum === 1 ? PAGE1_CAPACITY : CONT_PAGE_CAPACITY,
     utilizationPct: 0,
+    effectiveTwoColObjective: twoColObjective,
+    effectiveFontSizePx: fontSizePx,
   });
 
   const activeOverrides = manualPageOverrides || {};
@@ -1413,6 +1622,295 @@ function packIntoPagesInternal(params: {
     const pg = Number(activeOverrides[id]);
     return Number.isFinite(pg) && pg >= 1;
   });
+
+  const totalCount = objItems.length + subjItems.length;
+
+  // Smart Percentage Distribution when no manual per-question pins are active:
+  // 1) >= 65 questions (e.g. 80–100+ MCQs): Page 1 = 10%, Pages 2..4 = 30% / 30% / 30% (2-col on Pages 2+)
+  // 2) Portrait mode 10–64 questions (e.g. 20–50 questions): Page 1 = 40%, Page 2 = 60% (or split across 2–3 if needed)
+  if (!hasManualOverrides && totalCount >= 10) {
+    const allStream: CustomNumberedItem[] = [...objItems, ...subjItems];
+
+    const measureSlice = (
+      slice: CustomNumberedItem[],
+      fs: number,
+      useTwoColObj: boolean
+    ): number => {
+      const sObj = slice.filter((x) => x.section === "A");
+      const sSubj = slice.filter((x) => x.section === "B");
+      return (
+        estimateItemsSectionHeight({
+          items: sObj,
+          isSubjective: false,
+          fontSizePx: fs,
+          twoCol: useTwoColObj,
+          showWritingLines: false,
+          includeBanner: sObj.length > 0,
+          distinctSubjectCount,
+        }) +
+        estimateItemsSectionHeight({
+          items: sSubj,
+          isSubjective: true,
+          fontSizePx: fs,
+          twoCol: twoColSubjective,
+          showWritingLines,
+          includeBanner: sSubj.length > 0,
+          distinctSubjectCount,
+        })
+      );
+    };
+
+    const fitSliceOnSheet = (opts: {
+      startIdx: number;
+      targetCount: number;
+      capacity: number;
+      preferTwoColObj: boolean;
+      allowAutoTwoCol: boolean;
+      allowFontStepDown: boolean;
+      minStepFontPx: number;
+    }): {
+      slice: CustomNumberedItem[];
+      usedH: number;
+      effTwoColObj: boolean;
+      effFontPx: number;
+    } => {
+      const available = allStream.length - opts.startIdx;
+      const desired = Math.max(1, Math.min(available, opts.targetCount));
+      const candidateSlice = allStream.slice(opts.startIdx, opts.startIdx + desired);
+      const hasObj = candidateSlice.some((x) => x.section === "A");
+
+      const tryFitConfig = (slice: CustomNumberedItem[]): {
+        ok: boolean;
+        usedH: number;
+        effTwoColObj: boolean;
+        effFontPx: number;
+      } => {
+        let twoColChoice = opts.preferTwoColObj;
+        let h = measureSlice(slice, fontSizePx, twoColChoice);
+        if (h <= opts.capacity) {
+          return { ok: true, usedH: h, effTwoColObj: twoColChoice, effFontPx: fontSizePx };
+        }
+        if (opts.allowAutoTwoCol && hasObj && !twoColChoice) {
+          const h2 = measureSlice(slice, fontSizePx, true);
+          if (h2 <= opts.capacity) {
+            return { ok: true, usedH: h2, effTwoColObj: true, effFontPx: fontSizePx };
+          }
+          twoColChoice = true;
+          h = h2;
+        }
+        if (opts.allowFontStepDown) {
+          for (
+            let fs = Math.round((fontSizePx - 0.3) * 10) / 10;
+            fs >= opts.minStepFontPx;
+            fs = Math.round((fs - 0.3) * 10) / 10
+          ) {
+            const hStep = measureSlice(slice, fs, twoColChoice);
+            if (hStep <= opts.capacity) {
+              return { ok: true, usedH: hStep, effTwoColObj: twoColChoice, effFontPx: fs };
+            }
+          }
+        }
+        return { ok: false, usedH: h, effTwoColObj: twoColChoice, effFontPx: fontSizePx };
+      };
+
+      const fullAttempt = tryFitConfig(candidateSlice);
+      if (fullAttempt.ok) {
+        return {
+          slice: candidateSlice,
+          usedH: fullAttempt.usedH,
+          effTwoColObj: fullAttempt.effTwoColObj,
+          effFontPx: fullAttempt.effFontPx,
+        };
+      }
+
+      // Overflow guard: shrink item count until this sheet fits 100% inside A4 height
+      for (let cnt = desired - 1; cnt >= 1; cnt--) {
+        const subSlice = allStream.slice(opts.startIdx, opts.startIdx + cnt);
+        const subAttempt = tryFitConfig(subSlice);
+        if (subAttempt.ok) {
+          return {
+            slice: subSlice,
+            usedH: subAttempt.usedH,
+            effTwoColObj: subAttempt.effTwoColObj,
+            effFontPx: subAttempt.effFontPx,
+          };
+        }
+      }
+
+      const fallbackSingle = allStream.slice(opts.startIdx, opts.startIdx + 1);
+      const twoColSingle = opts.allowAutoTwoCol ? true : opts.preferTwoColObj;
+      return {
+        slice: fallbackSingle,
+        usedH: measureSlice(fallbackSingle, fontSizePx, twoColSingle),
+        effTwoColObj: twoColSingle,
+        effFontPx: fontSizePx,
+      };
+    };
+
+    const isLargeQuotaMode = totalCount >= 65;
+    const isPortraitTwoPageMode = !isLargeQuotaMode && printOrientation !== "landscape_booklet";
+
+    if (isLargeQuotaMode || isPortraitTwoPageMode) {
+      const plannedPages: CustomPaperSheetPlan[] = [];
+      let cursor = 0;
+
+      if (isLargeQuotaMode) {
+        // Page 1: 10% questions with big masthead + clean single-column default (or user preference)
+        const p1Target = Math.max(1, Math.round(totalCount * 0.1));
+        const p1Fit = fitSliceOnSheet({
+          startIdx: 0,
+          targetCount: p1Target,
+          capacity: PAGE1_CAPACITY,
+          preferTwoColObj: twoColObjective,
+          allowAutoTwoCol: p1Target > 12,
+          allowFontStepDown: false,
+          minStepFontPx: fontSizePx,
+        });
+        const p1Sheet = makePage(1);
+        p1Sheet.objectiveItems = p1Fit.slice.filter((x) => x.section === "A");
+        p1Sheet.subjectiveItems = p1Fit.slice.filter((x) => x.section === "B");
+        p1Sheet.effectiveTwoColObjective = p1Fit.effTwoColObj;
+        p1Sheet.effectiveFontSizePx = p1Fit.effFontPx;
+        p1Sheet.usedHeightPx = p1Fit.usedH;
+        p1Sheet.utilizationPct = Math.min(100, Math.round((p1Fit.usedH / PAGE1_CAPACITY) * 100));
+        plannedPages.push(p1Sheet);
+        cursor += p1Fit.slice.length;
+
+        // Continuation pages: 30% / 30% / 30% (2-column auto-enabled so 30 MCQs fit per A4 sheet!)
+        let pageNum = 2;
+        const contDefaultTarget =
+          totalCount <= 115
+            ? Math.ceil((totalCount - cursor) / 3)
+            : Math.max(1, Math.round(totalCount * 0.3));
+
+        while (cursor < allStream.length) {
+          const remaining = allStream.length - cursor;
+          const remainingStdPages = pageNum <= 4 ? 5 - pageNum : 1;
+          const targetHere =
+            totalCount <= 115 && pageNum <= 4
+              ? Math.ceil(remaining / remainingStdPages)
+              : Math.min(remaining, contDefaultTarget);
+          const fit = fitSliceOnSheet({
+            startIdx: cursor,
+            targetCount: targetHere,
+            capacity: CONT_PAGE_CAPACITY,
+            preferTwoColObj: true,
+            allowAutoTwoCol: true,
+            allowFontStepDown: true,
+            minStepFontPx: Math.max(7.2, Math.round((fontSizePx - 2.0) * 10) / 10),
+          });
+          const sheet = makePage(pageNum);
+          sheet.objectiveItems = fit.slice.filter((x) => x.section === "A");
+          sheet.subjectiveItems = fit.slice.filter((x) => x.section === "B");
+          sheet.effectiveTwoColObjective = fit.effTwoColObj;
+          sheet.effectiveFontSizePx = fit.effFontPx;
+          sheet.usedHeightPx = fit.usedH;
+          sheet.utilizationPct = Math.min(
+            100,
+            Math.round((fit.usedH / CONT_PAGE_CAPACITY) * 100)
+          );
+          plannedPages.push(sheet);
+          cursor += fit.slice.length;
+          pageNum++;
+        }
+      } else {
+        // Portrait 10–64 items: Page 1 = 40%, Page 2 = 60% (if Page 3 needed, balance the ~60% cleanly)
+        const p1Target = Math.max(1, Math.round(totalCount * 0.4));
+        const p1Fit = fitSliceOnSheet({
+          startIdx: 0,
+          targetCount: p1Target,
+          capacity: PAGE1_CAPACITY,
+          preferTwoColObj: twoColObjective,
+          allowAutoTwoCol: true,
+          allowFontStepDown: p1Target >= 14,
+          minStepFontPx: Math.max(7.4, Math.round((fontSizePx - 1.6) * 10) / 10),
+        });
+        const p1Sheet = makePage(1);
+        p1Sheet.objectiveItems = p1Fit.slice.filter((x) => x.section === "A");
+        p1Sheet.subjectiveItems = p1Fit.slice.filter((x) => x.section === "B");
+        p1Sheet.effectiveTwoColObjective = p1Fit.effTwoColObj;
+        p1Sheet.effectiveFontSizePx = p1Fit.effFontPx;
+        p1Sheet.usedHeightPx = p1Fit.usedH;
+        p1Sheet.utilizationPct = Math.min(100, Math.round((p1Fit.usedH / PAGE1_CAPACITY) * 100));
+        plannedPages.push(p1Sheet);
+        cursor += p1Fit.slice.length;
+
+        const remainingAfterP1 = allStream.length - cursor;
+        if (remainingAfterP1 > 0) {
+          // First attempt: place the full remaining 60% onto Page 2
+          const p2FullFit = fitSliceOnSheet({
+            startIdx: cursor,
+            targetCount: remainingAfterP1,
+            capacity: CONT_PAGE_CAPACITY,
+            preferTwoColObj: remainingAfterP1 > 12 ? true : twoColObjective,
+            allowAutoTwoCol: true,
+            allowFontStepDown: remainingAfterP1 >= 14,
+            minStepFontPx: Math.max(7.2, Math.round((fontSizePx - 1.8) * 10) / 10),
+          });
+
+          if (p2FullFit.slice.length === remainingAfterP1) {
+            const p2Sheet = makePage(2);
+            p2Sheet.objectiveItems = p2FullFit.slice.filter((x) => x.section === "A");
+            p2Sheet.subjectiveItems = p2FullFit.slice.filter((x) => x.section === "B");
+            p2Sheet.effectiveTwoColObjective = p2FullFit.effTwoColObj;
+            p2Sheet.effectiveFontSizePx = p2FullFit.effFontPx;
+            p2Sheet.usedHeightPx = p2FullFit.usedH;
+            p2Sheet.utilizationPct = Math.min(
+              100,
+              Math.round((p2FullFit.usedH / CONT_PAGE_CAPACITY) * 100)
+            );
+            plannedPages.push(p2Sheet);
+            cursor += p2FullFit.slice.length;
+          } else {
+            // Remaining 60% needs Pages 2 & 3+ (distribute evenly without overflow)
+            let pageNum = 2;
+            while (cursor < allStream.length) {
+              const remNow = allStream.length - cursor;
+              const targetHere =
+                pageNum === 2 && remNow > p2FullFit.slice.length
+                  ? Math.min(p2FullFit.slice.length, Math.ceil(remNow / 2))
+                  : remNow;
+              const fit = fitSliceOnSheet({
+                startIdx: cursor,
+                targetCount: targetHere,
+                capacity: CONT_PAGE_CAPACITY,
+                preferTwoColObj: remNow > 12 ? true : twoColObjective,
+                allowAutoTwoCol: true,
+                allowFontStepDown: remNow >= 14,
+                minStepFontPx: Math.max(7.2, Math.round((fontSizePx - 1.8) * 10) / 10),
+              });
+              const sheet = makePage(pageNum);
+              sheet.objectiveItems = fit.slice.filter((x) => x.section === "A");
+              sheet.subjectiveItems = fit.slice.filter((x) => x.section === "B");
+              sheet.effectiveTwoColObjective = fit.effTwoColObj;
+              sheet.effectiveFontSizePx = fit.effFontPx;
+              sheet.usedHeightPx = fit.usedH;
+              sheet.utilizationPct = Math.min(
+                100,
+                Math.round((fit.usedH / CONT_PAGE_CAPACITY) * 100)
+              );
+              plannedPages.push(sheet);
+              cursor += fit.slice.length;
+              pageNum++;
+            }
+          }
+        }
+      }
+
+      let serialNo = 1;
+      plannedPages.forEach((pg, idx) => {
+        pg.pageNumber = idx + 1;
+        pg.objectiveItems.forEach((it) => {
+          it.displayNo = serialNo++;
+        });
+        pg.subjectiveItems.forEach((it) => {
+          it.displayNo = serialNo++;
+        });
+      });
+
+      return { pages: plannedPages, overflowItems: [] };
+    }
+  }
 
   const getPinnedPage = (id: string): number | null => {
     const raw = Number(activeOverrides[id]);
@@ -1654,6 +2152,8 @@ function packIntoPagesInternal(params: {
   finalPages.forEach((pg, idx) => {
     pg.pageNumber = idx + 1;
     pg.capacityPx = idx === 0 ? PAGE1_CAPACITY : CONT_PAGE_CAPACITY;
+    pg.effectiveTwoColObjective = twoColObjective;
+    pg.effectiveFontSizePx = fontSizePx;
     pg.objectiveItems.forEach((it) => {
       it.displayNo = serialCounter++;
     });
@@ -1691,6 +2191,7 @@ export function findAutoFitFontSize(params: {
   twoColObjective?: boolean;
   twoColSubjective?: boolean;
   showWritingLines?: boolean;
+  printOrientation?: PaperPrintOrientation;
   preferredFontSizePx?: number;
   cbseRulesOverheadPx?: number;
 }): number {
@@ -1703,6 +2204,7 @@ export function findAutoFitFontSize(params: {
       twoColObjective: params.twoColObjective ?? false,
       twoColSubjective: params.twoColSubjective ?? false,
       showWritingLines: params.showWritingLines ?? false,
+      printOrientation: params.printOrientation,
       cbseRulesOverheadPx: params.cbseRulesOverheadPx ?? 0,
     });
     if (res.pages.length <= 2) return fs;
@@ -1722,6 +2224,7 @@ export function estimateCustomPaperLayout(
   const twoColObjective = input.twoColObjective ?? false;
   const twoColSubjective = input.twoColSubjective ?? false;
   const showWritingLines = input.showWritingLines ?? false;
+  const printOrientation = input.printOrientation ?? "portrait";
   const fontSizePx = Math.min(14, Math.max(5.5, Number(input.fontSizePx || 10.0)));
 
   const resolvedCbseRules = resolveCbseBoardRules({
@@ -1745,6 +2248,7 @@ export function estimateCustomPaperLayout(
     twoColObjective,
     twoColSubjective,
     showWritingLines,
+    printOrientation,
     hasInstructions: (input.generalInstructions?.length ?? 2) > 0,
     hasStudentStrip: input.showStudentStrip !== false,
     cbseRulesOverheadPx,
@@ -1760,6 +2264,7 @@ export function estimateCustomPaperLayout(
         twoColObjective,
         twoColSubjective,
         showWritingLines,
+        printOrientation,
         preferredFontSizePx: fontSizePx,
         cbseRulesOverheadPx,
       });
@@ -1889,15 +2394,22 @@ function buildCustomQuestionPageHtml(params: {
       ? sheet.subjectiveItems[0].q.subject
       : "All Subjects (Combined)"
   ).trim();
+  const effectiveFontPx = sheet.effectiveFontSizePx ?? fontSizePx;
+  const effectiveTwoColObj = sheet.effectiveTwoColObjective ?? twoColObjective;
   const displayTime = formatDurationDisplay(durationMinutes);
   const logoClass =
     paperTheme === "classic_bw" ? "qp-logo qp-logo-mono" : "qp-logo";
+  const logoFallbackSvg = buildSchoolMonogramCrestSvg(
+    masthead.schoolName,
+    logoPosition === "center" ? 60 : 76,
+    paperTheme === "heritage_navy"
+  );
   const logoHtml = masthead.logoUrl
-    ? `<img src="${escapeHtml(masthead.logoUrl)}" alt="" class="${logoClass}" onerror="this.style.display='none'" />`
-    : "";
+    ? `<img src="${escapeHtml(masthead.logoUrl)}" alt="" class="${logoClass}" />`
+    : logoFallbackSvg;
 
   const centerTextBlockHtml = `
-    ${logoPosition === "center" && logoHtml ? `<div class="qp-logo-center-wrap">${logoHtml}</div>` : ""}
+    ${logoPosition === "center" ? `<div class="qp-logo-center-wrap">${logoHtml}</div>` : ""}
     <div class="qp-school-name">${escapeHtml(masthead.schoolName)}</div>
     ${masthead.tagline ? `<div class="qp-school-tagline">${escapeHtml(masthead.tagline)}</div>` : ""}
     ${masthead.address ? `<div class="qp-school-address">${escapeHtml(masthead.address)}</div>` : ""}
@@ -1915,13 +2427,13 @@ function buildCustomQuestionPageHtml(params: {
         <div class="qp-masthead ${paperTheme === "heritage_navy" ? "qp-masthead-navy" : ""}">
           <table class="qp-tbl qp-masthead-top-tbl">
             <tr>
-              <td style="width:62px;vertical-align:middle;text-align:left;">
+              <td style="width:92px;vertical-align:middle;text-align:left;">
                 ${logoPosition === "left" ? logoHtml : ""}
               </td>
               <td style="vertical-align:middle;text-align:center;">
                 ${centerTextBlockHtml}
               </td>
-              <td style="width:62px;vertical-align:middle;text-align:right;">
+              <td style="width:92px;vertical-align:middle;text-align:right;">
                 ${
                   paperCode
                     ? `<div class="qp-code-box"><span>CODE</span><strong>${escapeHtml(paperCode)}</strong></div>`
@@ -1948,19 +2460,19 @@ function buildCustomQuestionPageHtml(params: {
               <tr>
                 <td style="width:39%;padding-right:10px;vertical-align:middle;">
                   <table class="qp-tbl"><tr>
-                    <td style="width:36px;font-weight:700;white-space:nowrap;vertical-align:bottom;">Name:</td>
+                    <td style="width:44px;font-weight:800;white-space:nowrap;vertical-align:bottom;">Name:</td>
                     <td class="qp-dotted-fill"></td>
                   </tr></table>
                 </td>
                 <td style="width:22%;padding-right:10px;vertical-align:middle;">
                   <table class="qp-tbl"><tr>
-                    <td style="width:46px;font-weight:700;white-space:nowrap;vertical-align:bottom;">Roll No.:</td>
+                    <td style="width:56px;font-weight:800;white-space:nowrap;vertical-align:bottom;">Roll No.:</td>
                     <td class="qp-dotted-fill"></td>
                   </tr></table>
                 </td>
                 <td style="width:13%;padding-right:10px;vertical-align:middle;">
                   <table class="qp-tbl"><tr>
-                    <td style="width:26px;font-weight:700;white-space:nowrap;vertical-align:bottom;">Sec:</td>
+                    <td style="width:32px;font-weight:800;white-space:nowrap;vertical-align:bottom;">Sec:</td>
                     <td class="qp-dotted-fill"></td>
                   </tr></table>
                 </td>
@@ -2045,9 +2557,9 @@ function buildCustomQuestionPageHtml(params: {
     const optLettersLower = ["a", "b", "c", "d"] as const;
     const cleanOpts = q.options.map((o) => sanitizePaperText(o));
     const maxOptLen = Math.max(...cleanOpts.map((o) => o.length), 0);
-    const fourColThreshold = fontSizePx <= 10.5 ? 20 : 15;
-    const fourColOpts = !twoColObjective && maxOptLen <= fourColThreshold;
-    const singleColOpts = maxOptLen > (twoColObjective ? 20 : 36);
+    const fourColThreshold = effectiveFontPx <= 10.5 ? 18 : 14;
+    const fourColOpts = !effectiveTwoColObj && maxOptLen <= fourColThreshold;
+    const singleColOpts = maxOptLen > (effectiveTwoColObj ? 24 : 36);
 
     const optCellHtml = (opt: string, oi: number) =>
       `<span class="qp-opt-key">(${optLettersLower[oi]})</span>${
@@ -2204,7 +2716,7 @@ function buildCustomQuestionPageHtml(params: {
               <td style="text-align:right;white-space:nowrap;">${continuedObjFromPrevPage ? "[Continued]" : `[${objectiveMarks} Marks]`}</td>
             </tr>
           </table>
-          ${renderGroupedSection(sheet.objectiveItems, twoColObjective, renderObjectiveItem)}
+          ${renderGroupedSection(sheet.objectiveItems, effectiveTwoColObj, renderObjectiveItem)}
         </div>
       `
       : "";
@@ -2227,7 +2739,7 @@ function buildCustomQuestionPageHtml(params: {
   const isLastQPage = sheet.pageNumber === totalQuestionPages;
 
   return `
-    <div class="exam-sheet qp-sheet" style="--qfs:${fontSizePx}px;">
+    <div class="exam-sheet qp-sheet" style="--qfs:${effectiveFontPx}px;">
       <table class="qp-tbl qp-page-frame-tbl">
         <tr>
           <td class="qp-frame-top-cell">
@@ -2506,18 +3018,23 @@ const CUSTOM_PDF_EXTRA_CSS = `
   .qp-sheet {
     width: 794px;
     min-height: 1122px;
-    height: auto;
-    padding: 16px 22px 16px 22px;
+    height: 1122px;
+    overflow: hidden;
+    padding: 14px 20px 14px 20px;
     background: #ffffff;
     color: #0f172a;
     font-family: Georgia, 'Times New Roman', 'Noto Sans Devanagari', serif;
+  }
+  .qp-sheet.ak-sheet {
+    height: auto;
+    overflow: visible;
   }
   .booklet-sheet .qp-sheet {
     height: 1122px;
   }
   .qp-page-frame-tbl {
     width: 100%;
-    height: 1088px;
+    height: 1092px;
     border: 1.5px solid #1e293b;
   }
   .ak-sheet .qp-page-frame-tbl {
@@ -2530,7 +3047,7 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-frame-foot-cell {
     vertical-align: bottom;
-    height: 24px;
+    height: 26px;
     padding: 3px 14px 7px 14px;
   }
   .qp-body {
@@ -2538,8 +3055,8 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-masthead {
     border-bottom: 2px double #0f172a;
-    padding-bottom: 8px;
-    margin-bottom: 8px;
+    padding-bottom: 9px;
+    margin-bottom: 9px;
   }
   .qp-masthead-navy {
     border-bottom: 2px solid #0f294a;
@@ -2548,8 +3065,8 @@ const CUSTOM_PDF_EXTRA_CSS = `
     padding: 0;
   }
   .qp-logo {
-    width: 52px;
-    height: 52px;
+    width: 78px;
+    height: 78px;
     object-fit: contain;
     display: block;
   }
@@ -2557,28 +3074,28 @@ const CUSTOM_PDF_EXTRA_CSS = `
     filter: grayscale(100%) contrast(1.28) brightness(0.95);
   }
   .qp-logo-center-wrap {
-    margin-bottom: 3px;
+    margin-bottom: 4px;
   }
   .qp-logo-center-wrap .qp-logo {
     margin: 0 auto;
-    width: 44px;
-    height: 44px;
+    width: 62px;
+    height: 62px;
   }
   .qp-school-name {
     font-family: Georgia, 'Times New Roman', 'Noto Sans Devanagari', serif;
-    font-size: 18px;
+    font-size: 23px;
     font-weight: 900;
-    letter-spacing: 0.6px;
+    letter-spacing: 0.65px;
     text-transform: uppercase;
     color: #0f172a;
-    line-height: 1.2;
+    line-height: 1.18;
   }
   .qp-masthead-navy .qp-school-name {
     color: #0f294a;
   }
   .qp-school-tagline {
     font-family: Georgia, 'Times New Roman', 'Noto Sans Devanagari', serif;
-    font-size: 9.8px;
+    font-size: 11px;
     font-weight: 700;
     font-style: italic;
     color: #1e293b;
@@ -2587,39 +3104,39 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-school-address {
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 8.8px;
+    font-size: 10px;
     font-weight: 600;
     color: #334155;
-    margin-top: 2px;
+    margin-top: 2.5px;
     line-height: 1.3;
   }
   .qp-school-contact {
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 8.5px;
+    font-size: 9.8px;
     font-weight: 700;
     color: #0f172a;
-    margin-top: 1.5px;
+    margin-top: 2px;
     line-height: 1.3;
   }
   .qp-school-sub {
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 8.5px;
+    font-size: 9.2px;
     color: #475569;
     margin-top: 2px;
     line-height: 1.3;
   }
   .qp-exam-banner-wrap {
-    margin-top: 5px;
+    margin-top: 6px;
   }
   .qp-exam-banner {
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 10px;
+    font-size: 11.5px;
     font-weight: 800;
-    letter-spacing: 0.55px;
+    letter-spacing: 0.6px;
     color: #0f172a;
     background: #f8fafc;
-    border: 1px solid #64748b;
-    padding: 4px 12px;
+    border: 1.2px solid #475569;
+    padding: 5px 14px;
     display: inline-block;
     line-height: 1.35;
   }
@@ -2629,63 +3146,63 @@ const CUSTOM_PDF_EXTRA_CSS = `
     border-color: #0f294a;
   }
   .qp-code-box {
-    border: 1.2px solid #0f172a;
-    padding: 4px 6px;
+    border: 1.3px solid #0f172a;
+    padding: 5px 8px;
     text-align: center;
     font-family: Arial, Helvetica, sans-serif;
-    font-size: 8px;
+    font-size: 8.5px;
     line-height: 1.3;
     display: inline-block;
   }
   .qp-code-box span { display: block; color: #475569; font-weight: 700; }
-  .qp-code-box strong { font-size: 10px; color: #0f172a; }
+  .qp-code-box strong { font-size: 11px; color: #0f172a; }
   .qp-meta-tbl {
-    margin-top: 7px;
-    border-top: 1px solid #94a3b8;
-    border-bottom: 1px solid #94a3b8;
+    margin-top: 8px;
+    border-top: 1.2px solid #64748b;
+    border-bottom: 1.2px solid #64748b;
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 9.5px;
+    font-size: 11px;
     color: #0f172a;
   }
   .qp-meta-tbl td {
-    padding: 5px 2px;
+    padding: 6px 3px;
     vertical-align: middle;
     line-height: 1.35;
   }
   .qp-student-tbl {
-    margin-top: 6px;
-    border: 1px solid #94a3b8;
+    margin-top: 7px;
+    border: 1.2px solid #64748b;
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 9px;
+    font-size: 10.8px;
     color: #0f172a;
   }
   .qp-student-tbl > tbody > tr > td,
   .qp-student-tbl > tr > td {
-    padding: 5px 7px;
+    padding: 6px 8px;
   }
   .qp-dotted-fill {
-    border-bottom: 1px dotted #475569;
-    height: 12px;
+    border-bottom: 1.2px dotted #334155;
+    height: 18px;
   }
   .qp-marks-obt {
-    border: 1.2px solid #0f172a;
-    padding: 4px 8px;
+    border: 1.3px solid #0f172a;
+    padding: 5px 10px;
     font-weight: 800;
-    font-size: 8.5px;
+    font-size: 9.8px;
     line-height: 1.35;
     display: inline-block;
     white-space: nowrap;
     background: #f8fafc;
   }
   .qp-cbse-rules-box {
-    margin-top: 5px;
+    margin-top: 6px;
     border: 1px solid #475569;
     background: #fafbfc;
-    padding: 4px 7px;
+    padding: 5px 8px;
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 7.5px;
+    font-size: 8.8px;
     color: #0f172a;
-    line-height: 1.28;
+    line-height: 1.34;
   }
   .qp-cbse-rules-tbl {
     width: 100%;
@@ -2705,27 +3222,27 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-cbse-rules-list {
     margin: 0;
-    padding-left: 11px;
+    padding-left: 12px;
     list-style-type: disc;
   }
   .qp-cbse-rules-list li {
-    margin-bottom: 1.5px;
+    margin-bottom: 1.8px;
   }
   .qp-cbse-rules-list li:last-child {
     margin-bottom: 0;
   }
   .qp-instructions {
-    margin-top: 5px;
+    margin-top: 6px;
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 8.3px;
-    color: #334155;
-    line-height: 1.4;
+    font-size: 9.4px;
+    color: #1e293b;
+    line-height: 1.42;
   }
   .qp-cont-header-tbl {
     border-bottom: 1.5px double #0f172a;
     margin-bottom: 8px;
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 9px;
+    font-size: 9.8px;
     font-weight: 700;
     color: #1e293b;
   }
@@ -3115,6 +3632,7 @@ function buildCustomPaperPagesHtml(input: CustomPaperBuildInput): {
     twoColObjective,
     twoColSubjective,
     showWritingLines,
+    printOrientation,
     generalInstructions,
     cbseRulesMode,
     customBoardRulesHi,
@@ -3141,6 +3659,7 @@ function buildCustomPaperPagesHtml(input: CustomPaperBuildInput): {
       twoColObjective,
       twoColSubjective,
       showWritingLines,
+      printOrientation,
       generalInstructions,
       cbseRulesMode,
       customBoardRulesHi,
@@ -3873,8 +4392,8 @@ export function buildPrePrimaryScreeningHtmlBundle(
   const ppLogoHtml = masthead.logoUrl
     ? `<img src="${escapeHtml(masthead.logoUrl)}" alt="" class="std-logo" style="${
         bwPrint ? "filter:grayscale(100%) contrast(1.3);" : "filter:grayscale(100%) contrast(1.22);"
-      }" onerror="this.style.display='none'" />`
-    : "";
+      }" />`
+    : buildSchoolMonogramCrestSvg(masthead.schoolName, 68, false);
 
   const p1Questions = paper.questions.slice(0, 6);
   const p2Questions = paper.questions.slice(6);
@@ -3897,14 +4416,14 @@ export function buildPrePrimaryScreeningHtmlBundle(
       <div class="pp-header">
         <table class="std-masthead-tbl">
           <tr>
-            <td style="width:54px;vertical-align:middle;text-align:left;">${ppLogoHtml}</td>
+            <td style="width:78px;vertical-align:middle;text-align:left;">${ppLogoHtml}</td>
             <td style="vertical-align:middle;text-align:center;">
               <div class="school-title">${escapeHtml(masthead.schoolName)}</div>
               ${masthead.tagline ? `<div class="school-tagline">${escapeHtml(masthead.tagline)}</div>` : ""}
               ${masthead.address ? `<div class="school-sub">${escapeHtml(masthead.address)}</div>` : ""}
               ${masthead.contactLine ? `<div class="school-contact">${escapeHtml(masthead.contactLine)}</div>` : ""}
             </td>
-            <td style="width:54px;vertical-align:middle;text-align:right;"></td>
+            <td style="width:78px;vertical-align:middle;text-align:right;"></td>
           </tr>
         </table>
         <div class="meta-bar">

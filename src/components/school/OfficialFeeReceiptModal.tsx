@@ -572,10 +572,26 @@ export const OfficialFeeReceiptModal: React.FC<Props> = ({
               type="button"
               onClick={handlePrint}
               className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 active:scale-95 text-white text-xs font-black rounded-xl shadow-xs transition cursor-pointer"
-              title="रसीद प्रिंट करें"
+              title="रसीद / स्लिप प्रिंट करें"
             >
-              <Printer className="w-3.5 h-3.5 text-amber-200" />
-              <span className="hidden sm:inline">Print</span>
+              <Printer className="w-3.5 h-3.5 text-amber-100" />
+              <span>Print</span>
+            </button>
+
+            {/* 3. Download PDF */}
+            <button
+              type="button"
+              disabled={isDownloadingPdf}
+              onClick={handleDownloadPdf}
+              className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white text-xs font-black rounded-xl shadow-xs transition cursor-pointer disabled:opacity-60"
+              title="रसीद / स्लिप PDF डाउनलोड करें"
+            >
+              {isDownloadingPdf ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>PDF</span>
             </button>
 
             {/* Close */}

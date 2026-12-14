@@ -70,6 +70,7 @@ import {
   resolveExamPaperMasthead,
   resolveItemGroupHeading,
   sanitizePaperText,
+  warmPaperLogoDataUri,
   type CustomNumberedItem,
   type PaperPrintTheme,
 } from "../../utils/entrancePaperPdf";
@@ -80,6 +81,16 @@ import {
   EXAM_CATEGORY_OPTIONS,
   type ImportedPaperMetadata,
 } from "./BulkQuestionUploadModal";
+import {
+  BoardMcqPaperPickerModal,
+  type ImportedMcqPaperPayload,
+} from "./BoardMcqPaperPickerModal";
+import {
+  deduplicateBoardQuestions,
+  formatBoardMcqPromptText,
+  type BoardClassLevel,
+  type BoardSubjectId,
+} from "../../data/boardPractice";
 
 export interface CustomBuilderPresetPayload {
   key: number;
@@ -383,8 +394,27 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
 
   // Print-Only / Transient Session Questions (from JSON/File upload — NEVER persisted to storage/Firebase)
   const [sessionOnlyQuestions, setSessionOnlyQuestions] = useState<EntranceTestQuestion[]>([]);
+  const [showBoardMcqModal, setShowBoardMcqModal] = useState<boolean>(false);
 
   const skipNextAutoSeedRef = React.useRef<boolean>(Boolean(externalPreset));
+  const [logoWarmTick, setLogoWarmTick] = useState<number>(0);
+  const [previewLogoFailed, setPreviewLogoFailed] = useState<boolean>(false);
+
+  useEffect(() => {
+    setPreviewLogoFailed(false);
+    const rawLogo =
+      school?.logoUrl || (school as any)?.websiteConfig?.logoUrl || "";
+    if (!rawLogo) return;
+    let alive = true;
+    warmPaperLogoDataUri(rawLogo, school?.id).then((dataUri) => {
+      if (alive && dataUri) {
+        setLogoWarmTick((t) => t + 1);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [school?.id, school?.logoUrl]);
 
   useEffect(() => {
     const sid = school?.id || "";
@@ -695,6 +725,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         customBoardRulesHi,
         customBoardRulesEn,
         showStudentStrip,
+        printOrientation,
         manualPageOverrides,
       }),
     [
@@ -712,6 +743,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
       customBoardRulesHi,
       customBoardRulesEn,
       showStudentStrip,
+      printOrientation,
       manualPageOverrides,
     ]
   );
@@ -1259,6 +1291,100 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
     }
   };
 
+  const handleBoardMcqImported = (payload: ImportedMcqPaperPayload) => {
+    const mappedClass = (
+      payload.classLevel >= 1 && payload.classLevel <= 10 ? payload.classLevel : 10
+    ) as EntranceClassNumber;
+
+    const mapBoardSubjectToEntrance = (subId: BoardSubjectId): EntranceTestSubject => {
+      switch (subId) {
+        case "mathematics":
+          return "Mathematics";
+        case "hindi":
+          return "Hindi";
+        case "english":
+          return "English";
+        case "physics":
+        case "chemistry":
+        case "biology":
+          return "Science";
+        case "history":
+        case "geography":
+        case "polity":
+        case "economics":
+          return "Social Science";
+        case "evs":
+        case "gk":
+        default:
+          return "EVS / GK";
+      }
+    };
+
+    const mappedSubject = mapBoardSubjectToEntrance(payload.subjectId);
+    const uniqueBoardQuestions = deduplicateBoardQuestions(payload.questions);
+    const ts = Date.now();
+    const isHindiPaper = payload.board === "bseb";
+    const converted: EntranceTestQuestion[] = uniqueBoardQuestions.map((q, idx) => {
+      const opts: [string, string, string, string] = [
+        q.options[0] || "",
+        q.options[1] || "",
+        q.options[2] || "",
+        q.options[3] || "",
+      ];
+      const fullPrompt = formatBoardMcqPromptText(q, {
+        includePassage: false,
+        isHindi: isHindiPaper,
+      });
+      return {
+        id: `board_mcq_${ts}_${idx}_${q.id}`,
+        classLevel: mappedClass,
+        subject: mappedSubject,
+        questionKind: "OBJECTIVE",
+        examCategory,
+        format: q.passage ? "MINI_PASSAGE" : "MCQ",
+        question: fullPrompt || q.question,
+        passage: q.passage ? q.passage.trim() : undefined,
+        options: opts,
+        correctIndex: q.correctIndex,
+        explanation: q.explanation || "",
+        marks: payload.marksPerQuestion,
+        topicTag:
+          payload.lessonTitles.length === 1 ? payload.lessonTitles[0] : payload.subjectLabel,
+        isCustom: true,
+        isTempSessionOnly: true,
+        createdAt: new Date().toISOString(),
+      };
+    });
+
+    const totalImportedMarks = converted.reduce((sum, q) => sum + (q.marks || 1), 0);
+    const displaySubjectLabel =
+      payload.classLevel > 10
+        ? `Class ${payload.classLevel} · ${payload.subjectLabel}`
+        : payload.subjectLabel;
+
+    handleBulkSaved(converted, true, false, {
+      classLevel: mappedClass,
+      subjectLabel: displaySubjectLabel,
+      maximumMarks: payload.mode === "replace" ? totalImportedMarks : undefined,
+      replacePaper: payload.mode === "replace",
+      generalInstructions:
+        payload.mode === "replace" && payload.lessonTitles.length > 0
+          ? [
+              `शामिल अध्याय (Chapters): ${payload.lessonTitles.join(" • ")}`,
+              "सभी वस्तुनिष्ठ प्रश्न अनिवार्य हैं। (All objective questions are compulsory.)",
+              `प्रत्येक सही उत्तर के लिए ${payload.marksPerQuestion} अंक निर्धारित हैं।`,
+            ]
+          : undefined,
+    });
+
+    setShowBoardMcqModal(false);
+    toast.success(
+      payload.mode === "replace"
+        ? `${converted.length} लेसन-वाइज़ MCQ प्रश्नों से पेपर तैयार हो गया (${totalImportedMarks} Marks)!`
+        : `${converted.length} लेसन-वाइज़ MCQ प्रश्न पेपर में जोड़ दिए गए!`
+    );
+  };
+
   const getPaperBuildInput = (mode: "full" | "questions_only") => ({
     school,
     classLevel: selectedClass,
@@ -1613,12 +1739,23 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
   const p1Plan = layout.pages[0];
   const p2Plan = layout.pages[1];
 
-  const previewMasthead = resolveExamPaperMasthead(school, {
-    schoolNameOverride,
-    schoolTaglineOverride,
-    schoolAddressOverride,
-    schoolContactOverride,
-  });
+  const previewMasthead = useMemo(
+    () =>
+      resolveExamPaperMasthead(school, {
+        schoolNameOverride,
+        schoolTaglineOverride,
+        schoolAddressOverride,
+        schoolContactOverride,
+      }),
+    [
+      school,
+      schoolNameOverride,
+      schoolTaglineOverride,
+      schoolAddressOverride,
+      schoolContactOverride,
+      logoWarmTick,
+    ]
+  );
   const previewSchoolName = previewMasthead.schoolName;
   const previewSubjectLabel =
     subjectLabel.trim() ||
@@ -1677,6 +1814,15 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
           </div>
 
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowBoardMcqModal(true)}
+              className="col-span-2 sm:col-span-auto h-9 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-sm shadow-indigo-600/25 transition-colors"
+              title="Class 1–12 BSEB/CBSE अध्याय-वार MCQ बैंक (80–100 प्रश्न/पाठ) से स्कूल पेपर बनाएं"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span>Lesson-Wise MCQ Bank (Class 1–12)</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowBulkModal(true)}
@@ -3141,9 +3287,61 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                   const seenSubjBefore = layout.pages.some(
                     (pg) => pg.pageNumber < sheet.pageNumber && pg.subjectiveItems.length > 0
                   );
+                  const sheetFontPx = sheet.effectiveFontSizePx ?? fontSizePx;
+                  const sheetTwoColObj = sheet.effectiveTwoColObjective ?? twoColObjective;
                   const effectivePreviewFontPx = isCompactHalf
-                    ? Math.max(5.0, Math.round(fontSizePx * 0.72 * 10) / 10)
-                    : fontSizePx;
+                    ? Math.max(5.0, Math.round(sheetFontPx * 0.72 * 10) / 10)
+                    : sheetFontPx;
+                  const renderPreviewLogoOrCrest = (sizePx: number) => {
+                    if (previewMasthead.logoUrl && !previewLogoFailed) {
+                      return (
+                        <img
+                          src={previewMasthead.logoUrl}
+                          alt=""
+                          onError={() => setPreviewLogoFailed(true)}
+                          className={`object-contain shrink-0 ${
+                            paperTheme === "classic_bw"
+                              ? "grayscale contrast-125 brightness-95"
+                              : "bg-white rounded-full p-0.5"
+                          }`}
+                          style={{ width: `${sizePx}px`, height: `${sizePx}px` }}
+                        />
+                      );
+                    }
+                    const words = String(previewMasthead.schoolName || "SCHOOL")
+                      .trim()
+                      .split(/\s+/)
+                      .filter((w) => w.length > 0 && !/^(of|and|the|&)$/i.test(w));
+                    const initials = (
+                      words.length >= 2
+                        ? words.slice(0, 4).map((w) => w[0]).join("")
+                        : String(previewMasthead.schoolName || "SC").slice(0, 3)
+                    ).toUpperCase();
+                    const strokeColor = paperTheme === "heritage_navy" ? "#0f294a" : "#0f172a";
+                    return (
+                      <svg
+                        viewBox="0 0 80 80"
+                        width={sizePx}
+                        height={sizePx}
+                        className="shrink-0"
+                        aria-hidden="true"
+                      >
+                        <circle cx="40" cy="40" r="37" fill="#ffffff" stroke={strokeColor} strokeWidth="2.4" />
+                        <circle cx="40" cy="40" r="31.5" fill="#f8fafc" stroke="#334155" strokeWidth="1" strokeDasharray="2.5 1.8" />
+                        <text
+                          x="40"
+                          y="47"
+                          textAnchor="middle"
+                          fontFamily="Georgia, serif"
+                          fontSize={initials.length >= 4 ? 17 : initials.length === 3 ? 20 : 24}
+                          fontWeight="900"
+                          fill={strokeColor}
+                        >
+                          {initials}
+                        </text>
+                      </svg>
+                    );
+                  };
                   const renderGrouped = (
                     items: CustomNumberedItem[],
                     twoCol: boolean,
@@ -3173,9 +3371,9 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                               : 0;
                             const cleanOpts = item.q.options.map((o) => sanitizePaperText(o));
                             const maxOptLen = Math.max(...cleanOpts.map((o) => o.length), 0);
-                            const fourColThreshold = fontSizePx <= 10.5 ? 20 : 15;
+                            const fourColThreshold = sheetFontPx <= 10.5 ? 18 : 14;
                             const fourColOpts = !twoCol && maxOptLen <= fourColThreshold;
-                            const singleColOpts = maxOptLen > (twoCol ? 20 : 36);
+                            const singleColOpts = maxOptLen > (twoCol ? 24 : 36);
 
                             const isManuallyPinned = manualPageOverrides[item.q.id] !== undefined;
 
@@ -3362,37 +3560,27 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                             >
                               {logoPosition === "center" ? (
                                 <>
-                                  {previewMasthead.logoUrl && (
-                                    <img
-                                      src={previewMasthead.logoUrl}
-                                      alt=""
-                                      className={`w-11 h-11 object-contain shrink-0 ${
-                                        paperTheme === "classic_bw"
-                                          ? "grayscale contrast-125 brightness-95"
-                                          : "bg-white rounded-full p-0.5"
-                                      }`}
-                                    />
-                                  )}
+                                  {renderPreviewLogoOrCrest(56)}
                                   <div className="text-center w-full min-w-0">
-                                    <div className="font-black uppercase tracking-wider text-[15px] leading-tight">
+                                    <div className="font-black uppercase tracking-wider text-[20px] leading-tight">
                                       {previewMasthead.schoolName}
                                     </div>
                                     {previewMasthead.tagline && (
-                                      <div className="text-[9.5px] font-bold italic opacity-90 mt-0.5">
+                                      <div className="text-[10.5px] font-bold italic opacity-90 mt-0.5">
                                         {previewMasthead.tagline}
                                       </div>
                                     )}
                                     {previewMasthead.address && (
-                                      <div className="text-[9px] opacity-90 mt-0.5">
+                                      <div className="text-[9.8px] opacity-90 mt-0.5">
                                         {previewMasthead.address}
                                       </div>
                                     )}
                                     {previewMasthead.contactLine && (
-                                      <div className="text-[8.5px] font-bold opacity-95 mt-0.5">
+                                      <div className="text-[9.2px] font-bold opacity-95 mt-0.5">
                                         {previewMasthead.contactLine}
                                       </div>
                                     )}
-                                    <div className="mt-1.5 inline-flex items-center gap-2 border border-current px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide">
+                                    <div className="mt-1.5 inline-flex items-center gap-2 border-[1.5px] border-current px-3 py-0.5 text-[11px] font-extrabold uppercase tracking-wide">
                                       <span>
                                         {paperTitle || "Examination"}
                                         {sessionLabel ? ` • SESSION ${sessionLabel}` : ""}
@@ -3405,59 +3593,47 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                                 </>
                               ) : (
                                 <>
-                                  {previewMasthead.logoUrl ? (
-                                    <img
-                                      src={previewMasthead.logoUrl}
-                                      alt=""
-                                      className={`w-12 h-12 object-contain shrink-0 ${
-                                        paperTheme === "classic_bw"
-                                          ? "grayscale contrast-125 brightness-95"
-                                          : "bg-white rounded-full p-0.5"
-                                      }`}
-                                    />
-                                  ) : (
-                                    <div className="w-12 shrink-0" />
-                                  )}
+                                  {renderPreviewLogoOrCrest(68)}
                                   <div className="text-center flex-1 min-w-0">
-                                    <div className="font-black uppercase tracking-wider text-[15px] leading-tight">
+                                    <div className="font-black uppercase tracking-wider text-[20px] leading-tight">
                                       {previewMasthead.schoolName}
                                     </div>
                                     {previewMasthead.tagline && (
-                                      <div className="text-[9.5px] font-bold italic opacity-90 mt-0.5">
+                                      <div className="text-[10.5px] font-bold italic opacity-90 mt-0.5">
                                         {previewMasthead.tagline}
                                       </div>
                                     )}
                                     {previewMasthead.address && (
-                                      <div className="text-[9px] opacity-90 mt-0.5">
+                                      <div className="text-[9.8px] opacity-90 mt-0.5">
                                         {previewMasthead.address}
                                       </div>
                                     )}
                                     {previewMasthead.contactLine && (
-                                      <div className="text-[8.5px] font-bold opacity-95 mt-0.5">
+                                      <div className="text-[9.2px] font-bold opacity-95 mt-0.5">
                                         {previewMasthead.contactLine}
                                       </div>
                                     )}
-                                    <div className="mt-1 inline-block border border-current px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wide">
+                                    <div className="mt-1.5 inline-block border-[1.5px] border-current px-3 py-0.5 text-[11px] font-extrabold uppercase tracking-wide">
                                       {paperTitle || "Examination"}
                                       {sessionLabel ? ` • SESSION ${sessionLabel}` : ""}
                                     </div>
                                   </div>
                                   {paperCode ? (
-                                    <div className="border border-current px-1.5 py-0.5 text-center shrink-0">
-                                      <div className="text-[7px] uppercase">Code</div>
-                                      <div className="text-[10px] font-black font-mono">
+                                    <div className="border-[1.4px] border-current px-2 py-1 text-center shrink-0 min-w-[68px]">
+                                      <div className="text-[7.5px] uppercase font-bold">Code</div>
+                                      <div className="text-[11px] font-black font-mono">
                                         {paperCode}
                                       </div>
                                     </div>
                                   ) : (
-                                    <div className="w-12 shrink-0" />
+                                    <div className="w-[68px] shrink-0" />
                                   )}
                                 </>
                               )}
                             </div>
 
                             {/* Metadata Strip */}
-                            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-t border-b border-slate-700 py-1 text-[10px] tabular-nums">
+                            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-t border-b border-slate-700 py-1.5 text-[11px] tabular-nums">
                               <span>
                                 <strong>Class:</strong> {formatEntranceClassLabel(selectedClass)}
                               </span>
@@ -3479,17 +3655,17 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
 
                             {/* Student Strip */}
                             {showStudentStrip && (
-                              <div className="grid grid-cols-12 gap-2 pt-0.5 text-[9.5px]">
-                                <div className="col-span-5 border-b border-dotted border-slate-500 pb-0.5">
+                              <div className="grid grid-cols-12 gap-2.5 pt-1 text-[10.5px]">
+                                <div className="col-span-5 border-b-[1.3px] border-dotted border-slate-600 pb-2">
                                   <strong>Name:</strong>
                                 </div>
-                                <div className="col-span-3 border-b border-dotted border-slate-500 pb-0.5">
+                                <div className="col-span-3 border-b-[1.3px] border-dotted border-slate-600 pb-2">
                                   <strong>Roll No.:</strong>
                                 </div>
-                                <div className="col-span-1 border-b border-dotted border-slate-500 pb-0.5">
+                                <div className="col-span-1 border-b-[1.3px] border-dotted border-slate-600 pb-2">
                                   <strong>Sec:</strong>
                                 </div>
-                                <div className="col-span-3 border border-slate-700 px-1.5 py-0.5 text-center font-bold tabular-nums">
+                                <div className="col-span-3 border-[1.2px] border-slate-800 px-2 py-1 text-center font-bold tabular-nums flex items-center justify-center">
                                   {isPrimaryQuestionCumAnswer
                                     ? `Marks Obt.: ____ / ${fullMarksDisplay}`
                                     : "Invigilator Sign:"}
@@ -3499,7 +3675,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
 
                             {/* CBSE Board Front-Page Verification Rules */}
                             {previewCbseRules.layout !== "none" && (
-                              <div className="border border-slate-600 bg-slate-50/70 px-2 py-1 text-[7.8px] leading-snug text-slate-900">
+                              <div className="border border-slate-600 bg-slate-50/70 px-2.5 py-1 text-[8.5px] leading-snug text-slate-900">
                                 {previewCbseRules.layout === "bilingual" ? (
                                   <div className="grid grid-cols-2 gap-2 divide-x divide-slate-300">
                                     <ul className="list-disc pl-3 space-y-0.5 pr-1">
@@ -3528,7 +3704,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
 
                             {/* General Instructions */}
                             {parsedInstructions.length > 0 && (
-                              <div className="text-[8.8px] text-slate-700 leading-snug pt-0.5">
+                              <div className="text-[9.2px] text-slate-700 leading-snug pt-0.5">
                                 <strong>General Instructions:</strong>{" "}
                                 {parsedInstructions
                                   .map((line, i) => `(${i + 1}) ${sanitizePaperText(line)}`)
@@ -3567,7 +3743,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                                 {seenObjBefore ? "[Continued]" : `[${layout.objectiveMarks} Marks]`}
                               </span>
                             </div>
-                            {renderGrouped(sheet.objectiveItems, twoColObjective, false)}
+                            {renderGrouped(sheet.objectiveItems, sheetTwoColObj, false)}
                           </div>
                         )}
 
@@ -4091,6 +4267,16 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         docTitle={printPreviewData?.docTitle || "Question_Paper_A4"}
         orientation={printPreviewData?.orientation || "portrait"}
         onClose={() => setPrintPreviewData(null)}
+      />
+
+      <BoardMcqPaperPickerModal
+        isOpen={showBoardMcqModal}
+        onClose={() => setShowBoardMcqModal(false)}
+        school={school}
+        initialClassLevel={
+          (selectedClass >= 1 && selectedClass <= 12 ? selectedClass : 10) as BoardClassLevel
+        }
+        onImportQuestions={handleBoardMcqImported}
       />
     </div>
   );

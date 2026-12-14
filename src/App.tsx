@@ -266,6 +266,19 @@ const getSchoolParamFromUrl = (): string => {
   }
 };
 
+const isAppLaunchHubEnabled = (): boolean => {
+  try {
+    if (typeof window === 'undefined') return false;
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get('website') === '1') return false;
+    if (sp.get('hub') === '1' || sp.get('app') === '1') return true;
+    if ((window as any).LifeMakerAndroid) return true;
+    if (window.matchMedia?.('(display-mode: standalone)')?.matches) return true;
+    if ((window.navigator as any)?.standalone === true) return true;
+  } catch {}
+  return false;
+};
+
 export const isSuperAdminEmail = (emailStr?: string | null): boolean => {
   if (!emailStr) return false;
   return emailStr.trim().toLowerCase() === 'nadimanwar794@gmail.com';
@@ -510,8 +523,9 @@ export function App() {
       const sp = new URLSearchParams(window.location.search);
       if (sp.get('website') === '1') return 'website';
       if (sessionStorage.getItem('nst_website_target_section')) return 'website';
+      if (isAppLaunchHubEnabled()) return 'hub';
     } catch {}
-    return 'hub';
+    return 'website';
   });
   const [showGlobalEntranceTest, setShowGlobalEntranceTest] = useState<boolean>(false);
   const [showGlobalBoardTest, setShowGlobalBoardTest] = useState<boolean>(false);
@@ -667,7 +681,7 @@ export function App() {
   );
 
   useBackHandler(
-    Boolean(!user && routePath === '/' && publicView === 'website'),
+    Boolean(!user && routePath === '/' && publicView === 'website' && isAppLaunchHubEnabled()),
     () => {
       setPublicView('hub');
     },
@@ -679,7 +693,7 @@ export function App() {
     () => {
       setShowBootSplash(false);
       setShowPublicWebsite(true);
-      setPublicView('hub');
+      setPublicView(isAppLaunchHubEnabled() ? 'hub' : 'website');
       navigateToPath('/', { clearSearch: true });
     },
     2
@@ -1523,7 +1537,7 @@ export function App() {
     setShowBootSplash(false);
     setShowGlobalEntranceTest(false);
     setShowGlobalBoardTest(false);
-    setPublicView('hub');
+    setPublicView(isAppLaunchHubEnabled() ? 'hub' : 'website');
     setShowPublicWebsite(true);
     navigateToPath('/', { clearSearch: true });
   };
@@ -2619,10 +2633,14 @@ export function App() {
               classes={publicAdmClasses}
               sessions={publicAdmSessions}
               isAuthenticated={false}
-              onBackToHub={() => {
-                setPublicView('hub');
-                try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
-              }}
+              onBackToHub={
+                isAppLaunchHubEnabled()
+                  ? () => {
+                      setPublicView('hub');
+                      try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
+                    }
+                  : undefined
+              }
               onOpenAccount={handleOpenAccountSection}
               onOpenAdmission={() => {
                 setShowBootSplash(false);

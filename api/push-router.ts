@@ -118,6 +118,7 @@ import {
   restoreDeviceSessionHandler,
   revokeDeviceSessionHandler,
 } from "./_deviceSession.js";
+import { handleGetObjectiveBook, handleExpandObjectiveBook } from "./_boardObjectiveBook.js";
 import {
   DEFAULT_RULES,
   authorizeRuleStaffOrAdmin,
@@ -919,6 +920,11 @@ export default async function handler(req: any, res: any) {
         );
         return res.status(200).send(doc.html);
       }
+    }
+
+    if (rawPath === "board-practice/objective-book") {
+      if (method === "GET") return await handleGetObjectiveBook(req, res);
+      if (method === "POST") return await handleExpandObjectiveBook(req, res);
     }
 
     if (method === "GET" && rawPath === "supabase-keepalive") {

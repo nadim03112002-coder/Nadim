@@ -97,6 +97,7 @@ export const SiblingProfileManager: React.FC<Props> = ({
     student: SchoolStudent;
     initialFormat: "4in1" | "a6" | "pos";
   } | null>(null);
+  const [disablingAllDiscounts, setDisablingAllDiscounts] = useState<boolean>(false);
 
   const reloadFeeData = useCallback(async () => {
     if (!school?.id) return;
@@ -387,6 +388,48 @@ export const SiblingProfileManager: React.FC<Props> = ({
     });
   };
 
+  const handleOpenSingleChildSlip = (family: SiblingFamilyGroup, student: SchoolStudent) => {
+    const snap = getChildFeeSnapshot(student);
+    const clsName = classById.get(student.classId)?.name || student.className || "Class";
+    const isUnpaid = snap.totalDue > 0;
+    const paidNow = snap.isPaid ? Math.max(snap.netRate, Number(snap.mf?.paidAmount || 0)) : Number(snap.mf?.paidAmount || 0);
+
+    const singleFee: MonthlyFee = {
+      ...(snap.mf || {}),
+      schoolId: school.id,
+      sessionId: student.sessionId || activeSession?.id || "2026-27",
+      studentId: student.id,
+      studentName: student.name,
+      classId: student.classId,
+      className: clsName,
+      rollNo: student.rollNo || "",
+      month: activeMonth,
+      monthlyAmount: snap.baseTuition,
+      includeBusFee: Boolean(snap.mf?.includeBusFee || student.usesBus),
+      busFeeAmount: snap.busAmt,
+      concession: snap.permDisc,
+      amount: isUnpaid ? snap.totalDue : snap.netRate,
+      paid: !isUnpaid,
+      paidAmount: paidNow,
+      balanceDue: snap.totalDue,
+      receiptNo: isUnpaid
+        ? `SLIP-${activeMonth}-${student.rollNo || student.id.slice(-4)}`
+        : (snap.mf?.receiptNo || `RCP-${activeMonth}-${student.rollNo || student.id.slice(-4)}`),
+      familyGroupId: family.id,
+      advanceCoveredMonths: snap.advMeta.advanceCoveredMonths,
+      advancePaidAt: snap.advMeta.advancePaidAt,
+      nextFeeSlipMonth: snap.advMeta.nextFeeSlipMonth,
+      lastBakayaAmount: snap.advMeta.lastBakayaAmount,
+      paidDate: isUnpaid ? undefined : (snap.mf?.paidDate || new Date().toISOString()),
+    } as MonthlyFee;
+
+    setPreviewFamilyReceipt({
+      fee: singleFee,
+      student,
+      initialFormat: isUnpaid ? "a6" : "4in1",
+    });
+  };
+
   const handleSaveCombinedFamilyPayment = async (openReceiptAfter: boolean) => {
     if (!collectFamilyTarget || savingFamilyFee) return;
     const { selectedIds } = getOrderedSelectedForFamily(collectFamilyTarget);
@@ -621,14 +664,22 @@ export const SiblingProfileManager: React.FC<Props> = ({
     targetStudent: SchoolStudent,
     discountType: "FREE" | "50_PCT" | "25_PCT" | "CUSTOM_AMT" | "NONE",
     customAmt?: number,
-    familyGroupId?: string
+    familyGroupId?: string,
+    opts?: { skipReload?: boolean }
   ) => {
     setSavingStudentId(targetStudent.id);
     try {
-      const baseFee = Number(targetStudent.baseMonthlyFee ?? targetStudent.monthlyFee ?? 0);
+      const cls = classById.get(targetStudent.classId);
+      const baseFee = Number(
+        targetStudent.baseMonthlyFee ??
+          targetStudent.monthlyFee ??
+          cls?.feeStructure?.tuitionFee ??
+          cls?.defaultFee ??
+          0
+      );
       let isFreeEducation = false;
-      let siblingDiscountPct: number | undefined = undefined;
-      let siblingDiscountAmount: number | undefined = undefined;
+      let siblingDiscountPct = 0;
+      let siblingDiscountAmount = 0;
       let concessionType: any = "NONE";
       let concessionReason = "";
 
@@ -655,8 +706,8 @@ export const SiblingProfileManager: React.FC<Props> = ({
         concessionReason = `भाई-बहन ₹${customAmt} मासिक छूट`;
       } else {
         isFreeEducation = false;
-        siblingDiscountPct = undefined;
-        siblingDiscountAmount = undefined;
+        siblingDiscountPct = 0;
+        siblingDiscountAmount = 0;
         concessionType = "NONE";
         concessionReason = "";
       }
@@ -673,6 +724,33 @@ export const SiblingProfileManager: React.FC<Props> = ({
 
       await updateStudent(school.id, targetStudent.id, updatePayload);
 
+      // Sync current month's unpaid fee record so Due / Slip reflects the updated (or turned-OFF) discount immediately
+      const existingFee = feeByStudentId.get(targetStudent.id);
+      if (existingFee && !existingFee.paid) {
+        const mfBase = Number(existingFee.monthlyAmount ?? baseFee);
+        const mfBus = existingFee.includeBusFee || targetStudent.usesBus
+          ? Number(existingFee.busFeeAmount || targetStudent.busFee || cls?.feeStructure?.busFee || 0)
+          : 0;
+        const mfArrears = Number(existingFee.arrearsAmount || 0);
+        const mfExtra = Number(existingFee.termCampaignAmount || 0) + Number(existingFee.deferredAdmissionHeadsAmount || 0);
+        const newConcession = discountType === "NONE" ? 0 : siblingDiscountAmount;
+        const newCurrentBill = Math.max(0, mfBase - newConcession + mfBus + mfExtra);
+        const alreadyPaid = Number(existingFee.paidAmount || 0);
+        const newTotalBill = newCurrentBill + mfArrears;
+        const newBalanceDue = Math.max(0, newTotalBill - alreadyPaid);
+        await saveFee({
+          ...existingFee,
+          concession: newConcession,
+          earlyDiscount: discountType === "NONE" ? 0 : existingFee.earlyDiscount,
+          amount: newCurrentBill,
+          balanceDue: newBalanceDue,
+          paid: newBalanceDue === 0 && (alreadyPaid > 0 || isFreeEducation),
+        } as MonthlyFee).catch(() => {});
+        if (!opts?.skipReload) {
+          void reloadFeeData();
+        }
+      }
+
       if (onUpdateStudent) {
         onUpdateStudent({ ...targetStudent, ...updatePayload });
       }
@@ -687,6 +765,40 @@ export const SiblingProfileManager: React.FC<Props> = ({
     }
   };
 
+  // 1-Tap Turn OFF Discount for ALL Sibling Families Across School
+  const handleTurnOffAllSchoolSiblingDiscounts = async () => {
+    const key = "all_families_off";
+    if (confirmActionKey !== key) {
+      setConfirmActionKey(key);
+      return;
+    }
+    setConfirmActionKey(null);
+    setDisablingAllDiscounts(true);
+    try {
+      let count = 0;
+      for (const fam of families) {
+        for (const st of fam.students) {
+          const hasDisc =
+            Boolean(st.isFreeEducation) ||
+            Number(st.siblingDiscountPct || 0) > 0 ||
+            Number(st.siblingDiscountAmount || 0) > 0;
+          if (hasDisc) {
+            await handleUpdateStudentDiscount(st, "NONE", undefined, fam.id, { skipReload: true });
+            count++;
+          }
+        }
+      }
+      await reloadFeeData();
+      toast.success(
+        count > 0
+          ? `सभी भाई-बहन (${count} छात्रों) का डिस्काउंट बंद (OFF) कर दिया गया!`
+          : "किसी भी भाई-बहन पर कोई डिस्काउंट चालू नहीं था।"
+      );
+    } finally {
+      setDisablingAllDiscounts(false);
+    }
+  };
+
   // 1-Tap Smart Preset: 1st Child Normal, 2nd Child 50% Off, 3rd Child 100% Free
   const handleApplyFamilyStandardPreset = async (family: SiblingFamilyGroup) => {
     const key = `preset:${family.id}`;
@@ -698,13 +810,14 @@ export const SiblingProfileManager: React.FC<Props> = ({
     for (let idx = 0; idx < family.students.length; idx++) {
       const st = family.students[idx];
       if (idx === 0) {
-        await handleUpdateStudentDiscount(st, "NONE", undefined, family.id);
+        await handleUpdateStudentDiscount(st, "NONE", undefined, family.id, { skipReload: true });
       } else if (idx === 1) {
-        await handleUpdateStudentDiscount(st, "50_PCT", undefined, family.id);
+        await handleUpdateStudentDiscount(st, "50_PCT", undefined, family.id, { skipReload: true });
       } else {
-        await handleUpdateStudentDiscount(st, "FREE", undefined, family.id);
+        await handleUpdateStudentDiscount(st, "FREE", undefined, family.id, { skipReload: true });
       }
     }
+    await reloadFeeData();
     toast.success(`${family.familyName} पर मानक छूट नियम लागू किया गया!`);
   };
 
@@ -717,12 +830,13 @@ export const SiblingProfileManager: React.FC<Props> = ({
     }
     setConfirmActionKey(null);
     for (const st of family.students) {
-      await handleUpdateStudentDiscount(st, "FREE", undefined, family.id);
+      await handleUpdateStudentDiscount(st, "FREE", undefined, family.id, { skipReload: true });
     }
+    await reloadFeeData();
     toast.success(`${family.familyName} के सभी बच्चों को 100% नि:शुल्क किया गया!`);
   };
 
-  // 1-Tap Reset to Normal
+  // 1-Tap Turn OFF Discount for Entire Family (All Siblings in Family)
   const handleResetFamilyToNormal = async (family: SiblingFamilyGroup) => {
     const key = `reset:${family.id}`;
     if (confirmActionKey !== key) {
@@ -731,9 +845,10 @@ export const SiblingProfileManager: React.FC<Props> = ({
     }
     setConfirmActionKey(null);
     for (const st of family.students) {
-      await handleUpdateStudentDiscount(st, "NONE", undefined, family.id);
+      await handleUpdateStudentDiscount(st, "NONE", undefined, family.id, { skipReload: true });
     }
-    toast.success(`${family.familyName} की फीस सामान्य कर दी गई।`);
+    await reloadFeeData();
+    toast.success(`${family.familyName} के सभी बच्चों का डिस्काउंट बंद (OFF) कर दिया गया!`);
   };
 
   // Unlink a student from a family group
@@ -749,8 +864,8 @@ export const SiblingProfileManager: React.FC<Props> = ({
         isSiblingMarked: false,
         familyGroupId: "",
         siblingStudentIds: [],
-        siblingDiscountPct: undefined,
-        siblingDiscountAmount: undefined,
+        siblingDiscountPct: 0,
+        siblingDiscountAmount: 0,
         isFreeEducation: false,
         concessionType: "NONE",
         concessionReason: "",
@@ -994,25 +1109,60 @@ export const SiblingProfileManager: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* Search Bar */}
-        <div className="relative w-full md:w-80">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="छात्र, पिता, माता, आधार या मोबाइल खोजें..."
-            className="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery("")}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs cursor-pointer"
-            >
-              ✕
-            </button>
+        {/* Search Bar + Global All-Discount-OFF Button */}
+        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+          {stats.discountedStudents > 0 && (
+            confirmActionKey === "all_families_off" ? (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={disablingAllDiscounts}
+                  onClick={handleTurnOffAllSchoolSiblingDiscounts}
+                  className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs cursor-pointer disabled:opacity-60 flex items-center gap-1"
+                >
+                  {disablingAllDiscounts && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Confirm सभी का छूट OFF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmActionKey(null)}
+                  className="px-2.5 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold text-xs cursor-pointer"
+                >
+                  रद्द
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={disablingAllDiscounts}
+                onClick={handleTurnOffAllSchoolSiblingDiscounts}
+                className="px-3 py-2 rounded-xl bg-rose-950/90 hover:bg-rose-700 border border-rose-600/70 text-rose-200 hover:text-white font-black text-xs transition cursor-pointer shrink-0 whitespace-nowrap"
+                title="पूरे स्कूल के सभी भाई-बहन परिवारों का डिस्काउंट एक साथ बंद (OFF) करें"
+              >
+                सभी का छूट बंद (All OFF)
+              </button>
+            )
           )}
+
+          <div className="relative flex-1 md:w-72">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="छात्र, पिता, माता, आधार या मोबाइल खोजें..."
+              className="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs cursor-pointer"
+              >
+                ✕
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1230,9 +1380,9 @@ export const SiblingProfileManager: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => handleResetFamilyToNormal(family)}
-                          className="px-2.5 py-1.5 rounded-xl bg-amber-600 text-white font-black text-[11px] cursor-pointer"
+                          className="px-2.5 py-1.5 rounded-xl bg-rose-600 text-white font-black text-[11px] cursor-pointer"
                         >
-                          Confirm रीसेट
+                          Confirm सबका छूट OFF
                         </button>
                         <button
                           type="button"
@@ -1246,10 +1396,10 @@ export const SiblingProfileManager: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => handleResetFamilyToNormal(family)}
-                        className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white font-bold text-[11px] transition flex items-center gap-1 cursor-pointer"
-                        title="सभी बच्चों की छूट हटाकर सामान्य फीस करें"
+                        className="px-2.5 py-1.5 rounded-xl bg-rose-950/90 hover:bg-rose-700 border border-rose-600/60 text-rose-200 hover:text-white font-bold text-[11px] transition flex items-center gap-1 cursor-pointer"
+                        title="इस परिवार के सभी बच्चों का डिस्काउंट एक साथ बंद (OFF) करें"
                       >
-                        <span>रीसेट</span>
+                        <span>सबका छूट बंद (All OFF)</span>
                       </button>
                     )}
 
@@ -1536,12 +1686,24 @@ export const SiblingProfileManager: React.FC<Props> = ({
                                       onClick={() => handleUpdateStudentDiscount(student, "NONE", undefined, family.id)}
                                       className={`px-2 py-1.5 rounded-xl text-[10px] font-black border transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                                         !isFree && currentPct === 0 && currentAmt === 0
-                                          ? "bg-slate-700 text-white border-slate-500 shadow-md"
-                                          : "bg-slate-900 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-white"
+                                          ? "bg-rose-700 text-white border-rose-400 shadow-md"
+                                          : "bg-rose-950/70 text-rose-300 border-rose-700/60 hover:bg-rose-700 hover:text-white"
                                       }`}
+                                      title="इस बच्चे का डिस्काउंट अलग से बंद (OFF) करें"
                                     >
-                                      <span>Normal</span>
-                                      <span className="text-[9px] opacity-80">सामान्य</span>
+                                      <span>छूट बंद (OFF)</span>
+                                      <span className="text-[9px] opacity-85">No Discount</span>
+                                    </button>
+                                  </div>
+                                  <div className="pt-1 flex items-center justify-end">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenSingleChildSlip(family, student)}
+                                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-indigo-700 border border-slate-700 hover:border-indigo-500 text-indigo-200 hover:text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition"
+                                      title="इस बच्चे की अलग फीस स्लिप देखें व प्रिंट करें"
+                                    >
+                                      <Printer className="w-3 h-3 text-amber-300" />
+                                      <span>Slip Print</span>
                                     </button>
                                   </div>
                                 </div>

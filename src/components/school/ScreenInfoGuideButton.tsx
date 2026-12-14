@@ -50,12 +50,18 @@ export const ScreenInfoGuideButton: React.FC<ScreenInfoGuideButtonProps> = ({
       ? "bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border-sky-400/35"
       : "bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-400/35";
 
+  const hasExplicitDisplay = /\b(hidden|block|inline-block|flex|inline-flex|grid|inline-grid)\b/.test(
+    className
+  );
+
   return (
     <>
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className={`inline-flex items-center justify-center min-w-[34px] min-h-[34px] sm:min-w-[36px] sm:min-h-[36px] p-1.5 rounded-xl border transition cursor-pointer active:scale-95 shrink-0 ${btnStyle} ${className}`}
+        className={`${
+          hasExplicitDisplay ? "" : "inline-flex "
+        }items-center justify-center min-w-[32px] min-h-[32px] sm:min-w-[36px] sm:min-h-[36px] p-1.5 rounded-xl border transition cursor-pointer active:scale-95 shrink-0 ${btnStyle} ${className}`}
         title={isHi ? "इस पेज की जानकारी देखें (i)" : "View guide for this page (i)"}
         aria-label={`${guide.title} ${isHi ? "जानकारी गाइड" : "info guide"}`}
       >

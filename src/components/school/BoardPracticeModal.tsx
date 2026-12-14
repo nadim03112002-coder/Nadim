@@ -15,6 +15,7 @@ import {
   Clock,
   Copy,
   Eye,
+  FileText,
   Flame,
   FlaskConical,
   Globe2,
@@ -54,6 +55,7 @@ import {
   clearClassWrongQuestions,
   getAllLessonsForBoard,
   getCategoriesForClass,
+  getClassObjectiveTarget,
   getLessonSubtopics,
   getLessonsForClassSubject,
   loadActivePracticeSession,
@@ -83,6 +85,7 @@ import {
   type PracticeMode,
 } from "../../data/boardPractice";
 import { CompetencyQuestionBody } from "./CompetencyQuestionBody";
+import { BoardMcqPaperPickerModal } from "./BoardMcqPaperPickerModal";
 
 interface Props {
   isOpen: boolean;
@@ -129,8 +132,8 @@ function getSavedSessionHiTitles(saved: ActivePracticeSession): {
 } {
   if (saved.mode === "lesson" && saved.lessonId) {
     const lesson =
-      BSEB_LESSONS.find((l) => l.id === saved.lessonId) ||
-      BOARD_LESSONS.find((l) => l.id === saved.lessonId);
+      getAllLessonsForBoard("bseb").find((l) => l.id === saved.lessonId) ||
+      getAllLessonsForBoard("cbse").find((l) => l.id === saved.lessonId);
     if (lesson) {
       return {
         titleHi: `कक्षा ${saved.classLevel} · ${BOARD_SUBJECTS[lesson.subjectId].hindiName}`,
@@ -192,6 +195,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
   const [activeSubject, setActiveSubject] = useState<BoardSubjectId>(
     BOARD_CATEGORIES.find((c) => c.id === initialCategory)?.subjects[0] || "physics"
   );
+  const [paperMakerOpen, setPaperMakerOpen] = useState(false);
   const [feedbackStyle, setFeedbackStyle] = useState<PracticeFeedbackStyle>("instant");
   const [showClassDrawer, setShowClassDrawer] = useState(false);
   const [genuineCountsByLesson, setGenuineCountsByLesson] = useState<Record<string, number>>({});
@@ -481,11 +485,13 @@ export const BoardPracticeModal: React.FC<Props> = ({
   useEffect(() => {
     if (!isOpen || stage !== "setup") return;
     let cancelled = false;
+
     loadGenuineLessonCounts(classLevel, activeSubject, boardEdition)
       .then((counts) => {
         if (!cancelled) setGenuineCountsByLesson(counts);
       })
       .catch(() => {});
+
     return () => {
       cancelled = true;
     };
@@ -640,6 +646,7 @@ export const BoardPracticeModal: React.FC<Props> = ({
         boardEdition,
         true
       );
+
       startSession({
         mode: "lesson",
         titleEn: `Class ${classLevel} · ${BOARD_SUBJECTS[lesson.subjectId].name}`,
@@ -1049,6 +1056,18 @@ export const BoardPracticeModal: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {stage === "setup" && (
+              <button
+                type="button"
+                onClick={() => setPaperMakerOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] sm:text-xs font-bold shadow-sm transition cursor-pointer whitespace-nowrap"
+                title={tr("लेसन-वाइज़ स्कूल क्वेश्चन पेपर बनाएं", "Create Lesson-Wise School Question Paper")}
+              >
+                <FileText className="w-3.5 h-3.5 shrink-0" />
+                <span>{tr("स्कूल पेपर", "Paper Maker")}</span>
+              </button>
+            )}
+
             {/* Compact Board / Medium Switcher (BSEB हिन्दी | CBSE EN) */}
             <div
               className="inline-flex items-center bg-slate-100 dark:bg-slate-800/90 p-0.5 rounded-lg border border-slate-200/70 dark:border-slate-700/70"
@@ -1404,12 +1423,24 @@ export const BoardPracticeModal: React.FC<Props> = ({
                               `Chapter ${String(lesson.chapterNo).padStart(2, "0")}`
                             )}{" "}
                             ·{" "}
-                            {genuineCountsByLesson[lesson.id] !== undefined
-                              ? tr(
-                                  `${genuineCountsByLesson[lesson.id]} प्रश्न`,
-                                  `${genuineCountsByLesson[lesson.id]} MCQs`
-                                )
-                              : tr("चुनिंदा प्रश्न", "Curated MCQs")}
+                            {(() => {
+                              const effectiveCnt = genuineCountsByLesson[lesson.id];
+                              const targetMin = getClassObjectiveTarget(classLevel);
+                              if (effectiveCnt !== undefined && effectiveCnt >= targetMin) {
+                                return (
+                                  <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                                    {tr(`${effectiveCnt} प्रश्न · फुल बुक`, `${effectiveCnt} MCQs · Full Book`)}
+                                  </span>
+                                );
+                              }
+                              if (effectiveCnt !== undefined) {
+                                return tr(
+                                  `${effectiveCnt} प्रश्न उपलब्ध`,
+                                  `${effectiveCnt} MCQs Available`
+                                );
+                              }
+                              return tr("ऑब्जेक्टिव बुक", "Objective Book");
+                            })()}
                           </span>
                           {masteryPct !== null ? (
                             <span
@@ -2347,6 +2378,14 @@ export const BoardPracticeModal: React.FC<Props> = ({
             </div>
           </div>
         )}
+        <BoardMcqPaperPickerModal
+          isOpen={paperMakerOpen}
+          onClose={() => setPaperMakerOpen(false)}
+          school={school}
+          initialBoard={boardEdition}
+          initialClassLevel={classLevel}
+          initialSubjectId={activeSubject}
+        />
       </div>
     </div>
   );

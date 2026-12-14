@@ -1,5 +1,6 @@
 import { PRIMARY_BSEB_LESSONS, PRIMARY_CBSE_LESSONS } from "./primaryLessons";
 import { SENIOR_BSEB_LESSONS, SENIOR_CBSE_LESSONS } from "./seniorSecondaryLessons";
+import { expandLessonsWithSplits } from "./chapterSplits";
 import type { MCQQuestionType } from "../../types";
 
 export type BoardClassLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
@@ -729,8 +730,20 @@ export const BSEB_LESSONS: BoardLessonMeta[] = [
   ...SENIOR_BSEB_LESSONS,
 ];
 
+let cachedExpandedCbseLessons: BoardLessonMeta[] | null = null;
+let cachedExpandedBsebLessons: BoardLessonMeta[] | null = null;
+
 export function getAllLessonsForBoard(board: BoardEdition = "cbse"): BoardLessonMeta[] {
-  return board === "bseb" ? BSEB_LESSONS : BOARD_LESSONS;
+  if (board === "bseb") {
+    if (!cachedExpandedBsebLessons) {
+      cachedExpandedBsebLessons = expandLessonsWithSplits(BSEB_LESSONS);
+    }
+    return cachedExpandedBsebLessons;
+  }
+  if (!cachedExpandedCbseLessons) {
+    cachedExpandedCbseLessons = expandLessonsWithSplits(BOARD_LESSONS);
+  }
+  return cachedExpandedCbseLessons;
 }
 
 export function getLessonsForClassSubject(

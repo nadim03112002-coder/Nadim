@@ -580,11 +580,16 @@ export const QuestionPaperBuilder: React.FC<Props> = ({ school, activeSession })
               onChange={(e) => handleClassChange(e.target.value)}
               className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold"
             >
-              <option value="Class 10">Class 10 (दसवीं)</option>
-              <option value="Class 9">Class 9 (नौवीं)</option>
-              <option value="Class 8">Class 8 (आठवीं)</option>
-              <option value="Class 7">Class 7 (सातवीं)</option>
+              <option value="Class 1">Class 1 (पहली)</option>
+              <option value="Class 2">Class 2 (दूसरी)</option>
+              <option value="Class 3">Class 3 (तीसरी)</option>
+              <option value="Class 4">Class 4 (चौथी)</option>
+              <option value="Class 5">Class 5 (पाँचवीं)</option>
               <option value="Class 6">Class 6 (छठी)</option>
+              <option value="Class 7">Class 7 (सातवीं)</option>
+              <option value="Class 8">Class 8 (आठवीं)</option>
+              <option value="Class 9">Class 9 (नौवीं)</option>
+              <option value="Class 10">Class 10 (दसवीं)</option>
               <option value="Class 11">Class 11 (ग्यारहवीं)</option>
               <option value="Class 12">Class 12 (बारहवीं)</option>
             </select>
@@ -602,10 +607,19 @@ export const QuestionPaperBuilder: React.FC<Props> = ({ school, activeSession })
               className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold"
             >
               <option value="Science">Science (विज्ञान)</option>
+              <option value="Physics">Physics (भौतिकी)</option>
+              <option value="Chemistry">Chemistry (रसायन शास्त्र)</option>
+              <option value="Biology">Biology (जीव विज्ञान)</option>
               <option value="Mathematics">Mathematics (गणित)</option>
               <option value="Social Science">Social Science (सामाजिक विज्ञान)</option>
+              <option value="History">History (इतिहास)</option>
+              <option value="Geography">Geography (भूगोल)</option>
+              <option value="Polity">Polity (नागरिक / राजनीति शास्त्र)</option>
+              <option value="Economics">Economics (अर्थशास्त्र)</option>
               <option value="Hindi">Hindi (हिंदी)</option>
               <option value="English">English</option>
+              <option value="EVS">EVS (पर्यावरण अध्ययन)</option>
+              <option value="General Knowledge">General Knowledge (सामान्य ज्ञान)</option>
             </select>
           </div>
 
