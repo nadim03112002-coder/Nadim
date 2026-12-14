@@ -2970,6 +2970,7 @@ export const TeacherPanel: React.FC<Props> = ({
             sessions={sessions}
             activeSession={activeSession}
             isAdmin={true}
+            allowJsonHelper={Boolean(teacherPerms.canUseAdmissionJsonHelper)}
             viewMode="admissions_only"
             initialTab="new_form"
             onBack={() => setView("dashboard")}
@@ -4443,6 +4444,7 @@ export const TeacherPanel: React.FC<Props> = ({
           adminUid={teacherId}
           userRole="TEACHER"
           actorName={currentTeacher?.name || teacherName}
+          allowJsonHelper={Boolean(teacherPerms.canUseAdmissionJsonHelper)}
           onSuccess={(newStudent, admFee) => {
             setShowDirectAdmissionModal(false);
             setAllStudents((prev) => [newStudent, ...prev.filter((s) => s.id !== newStudent.id)]);

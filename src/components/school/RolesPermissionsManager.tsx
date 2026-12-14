@@ -159,6 +159,12 @@ const TEACHER_PERMISSION_ITEMS: Array<{
     desc: "सुरक्षा हेतु डिफ़ॉल्ट बंद — नया छात्र प्रवेश फॉर्म भरना",
     category: "admin_safeguard",
   },
+  {
+    key: "canUseAdmissionJsonHelper",
+    label: "Admission JSON Upload & Live Helper (JSON एडमिशन हेल्पर)",
+    desc: "डिफ़ॉल्ट केवल एडमिन के पास — चालू करने पर शिक्षक JSON से auto-fill व डेटा कॉपी कर सकेंगे",
+    category: "admin_safeguard",
+  },
 ];
 
 const ACCOUNTANT_PERMISSION_ITEMS: Array<{

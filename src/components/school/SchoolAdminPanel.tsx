@@ -9295,6 +9295,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             adminUid={adminUid}
             userRole={activeAdminProfile?.role === "accountant" ? "ACCOUNTANT" : "SCHOOL_ADMIN"}
             actorName={activeAdminDisplayName}
+            allowJsonHelper={activeAdminProfile?.role !== "accountant"}
             onSuccess={(newStudent, admFee) => {
               setShowDirectAdmissionModal(false);
               setStudents(prev => [newStudent, ...prev.filter(s => s.id !== newStudent.id)]);
@@ -12583,6 +12584,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           sessions={sessions}
           activeSession={activeSession}
           isAdmin={true}
+          allowJsonHelper={activeAdminProfile?.role !== "accountant"}
           viewMode="admissions_only"
           onBack={() => setView("dashboard")}
         />

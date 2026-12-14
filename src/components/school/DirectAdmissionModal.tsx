@@ -96,6 +96,14 @@ import {
   getDefaultSubjectsForClass,
 } from "../../school-types";
 import { getGroupNetItems, getMonthlyFeeFromStructure } from "../../utils/feeStructureUtils";
+import { toast } from "sonner";
+import {
+  AdmissionJsonUploadBar,
+  AdmissionJsonLiveSupporter,
+  buildAdmissionJsonSession,
+  type AdmissionJsonSessionState,
+} from "./AdmissionJsonHelperPanel";
+import type { MappedAdmissionValues } from "../../utils/admissionJsonHelper";
 
 interface FeeLineDraft {
   id: string;
@@ -121,6 +129,7 @@ interface Props {
   adminUid?: string;
   userRole?: string;
   actorName?: string;
+  allowJsonHelper?: boolean;
   onSuccess: (student: SchoolStudent, admissionFee?: MonthlyFee | null) => void;
 }
 
@@ -162,10 +171,20 @@ export const DirectAdmissionModal: React.FC<Props> = ({
   adminUid = "admin",
   userRole = "SCHOOL_ADMIN",
   actorName = "School Admin",
+  allowJsonHelper,
   onSuccess,
 }) => {
+  const canUseJsonHelper = useMemo(
+    () =>
+      allowJsonHelper !== undefined
+        ? Boolean(allowJsonHelper)
+        : /^(school_admin|admin|principal|manager|director)$/i.test(String(userRole || "").trim()),
+    [allowJsonHelper, userRole]
+  );
   const canGiveDiscount = useMemo(() => canRoleGiveDiscount(userRole), [userRole]);
   const sortedClasses = useMemo(() => sortSchoolClasses(classes), [classes]);
+  const [jsonSession, setJsonSession] = useState<AdmissionJsonSessionState | null>(null);
+  const [jsonHelperOpen, setJsonHelperOpen] = useState<boolean>(true);
   const [entryMode, setEntryMode] = useState<"quick" | "full">("full");
   const [classId, setClassId] = useState<string>(defaultClassId || classes[0]?.id || "");
   const [stream, setStream] = useState<SeniorStream>("Science");
@@ -290,6 +309,97 @@ export const DirectAdmissionModal: React.FC<Props> = ({
 
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  const applyMappedJsonToDirectForm = (mapped: MappedAdmissionValues, autoCount: number) => {
+    if (mapped.studentName) setName(toUpperFormText(mapped.studentName));
+    if (mapped.classId) setClassId(mapped.classId);
+    if (mapped.stream) setStream(mapped.stream);
+    if (mapped.admissionNo) setAdmissionNo(mapped.admissionNo);
+    if (mapped.admissionDate) setAdmissionDate(mapped.admissionDate);
+    if (mapped.rollNo) setRollNo(mapped.rollNo);
+    if (mapped.gender) setGender(mapped.gender);
+    if (mapped.dateOfBirth) setDateOfBirth(mapped.dateOfBirth);
+    if (mapped.bloodGroup) setBloodGroup(mapped.bloodGroup);
+    if (mapped.category) setCategory(mapped.category);
+    if (mapped.religion) setReligion(mapped.religion);
+    if (mapped.nationality) setNationality(mapped.nationality);
+    if (mapped.apaarId) setApaarId(mapped.apaarId);
+    if (mapped.aadhaarNo) {
+      setAadhaarNo(mapped.aadhaarNo);
+      setStudentIdProofMode("aadhaar");
+    } else if (mapped.birthCertificateNo) {
+      setBirthCertificateNo(mapped.birthCertificateNo);
+      setStudentIdProofMode("birth_certificate");
+    }
+    if (mapped.photoUrl) setPhotoUrl(mapped.photoUrl);
+    if (mapped.fatherName) setFatherName(toUpperFormText(mapped.fatherName));
+    if (mapped.fatherOccupation) setFatherOccupation(mapped.fatherOccupation);
+    if (mapped.fatherAadhaar) setFatherAadhaar(mapped.fatherAadhaar);
+    if (mapped.fatherPhone) setFatherPhone(mapped.fatherPhone);
+    if (mapped.fatherWhatsapp) setFatherWhatsapp(mapped.fatherWhatsapp);
+    if (mapped.motherName) setMotherName(toUpperFormText(mapped.motherName));
+    if (mapped.motherOccupation) setMotherOccupation(mapped.motherOccupation);
+    if (mapped.motherAadhaar) setMotherAadhaar(mapped.motherAadhaar);
+    if (mapped.motherPhone) setMotherPhone(mapped.motherPhone);
+    if (mapped.motherWhatsapp) setMotherWhatsapp(mapped.motherWhatsapp);
+    if (mapped.phone) setPhone(mapped.phone);
+    if (mapped.whatsappNo) setWhatsappNo(mapped.whatsappNo);
+    if (mapped.email) setEmail(mapped.email);
+    if (mapped.annualIncome) setAnnualIncome(mapped.annualIncome);
+    if (mapped.identificationMark) setIdentificationMark(mapped.identificationMark);
+    if (mapped.medicalHistory) setMedicalHistory(mapped.medicalHistory);
+    if (mapped.emergencyContact) setEmergencyContact(toUpperFormText(mapped.emergencyContact));
+    if (mapped.emergencyPhone) setEmergencyPhone(mapped.emergencyPhone);
+    if (mapped.emergencyRelation) setEmergencyRelation(mapped.emergencyRelation);
+    if (mapped.address) setAddress(toUpperFormText(mapped.address));
+    if (mapped.city) setCity(toUpperFormText(mapped.city));
+    if (mapped.pincode) setPincode(mapped.pincode);
+    if (mapped.previousSchool) setPreviousSchool(toUpperFormText(mapped.previousSchool));
+    if (mapped.previousMarks) setPreviousMarks(mapped.previousMarks);
+    if (mapped.usesBus !== undefined) setUsesBus(Boolean(mapped.usesBus));
+    if (mapped.busRoute) setBusRoute(mapped.busRoute);
+    if (mapped.busStop) setBusStop(mapped.busStop);
+
+    if (
+      mapped.aadhaarNo ||
+      mapped.dateOfBirth ||
+      mapped.address ||
+      mapped.fatherAadhaar ||
+      mapped.previousSchool
+    ) {
+      setEntryMode("full");
+    }
+
+    toast.success(
+      autoCount > 0
+        ? `JSON से ${autoCount} जानकारी अपने आप भर दी गई! बाकी सभी डेटा Live Helper पर Copy के लिए तैयार हैं।`
+        : "JSON लोड हो गया — Live Helper पर सभी डेटा Copy के लिए तैयार हैं।"
+    );
+  };
+
+  const handleDirectJsonLoaded = (next: AdmissionJsonSessionState) => {
+    const built = buildAdmissionJsonSession(
+      next.records,
+      next.fileName,
+      next.selectedIndex,
+      effectiveTargetClasses.length > 0 ? effectiveTargetClasses : sortedClasses
+    );
+    setJsonSession(built);
+    setJsonHelperOpen(true);
+    applyMappedJsonToDirectForm(built.mapped, built.autoFilledCount);
+  };
+
+  const handleDirectJsonRecordSwitch = (idx: number) => {
+    if (!jsonSession) return;
+    const built = buildAdmissionJsonSession(
+      jsonSession.records,
+      jsonSession.fileName,
+      idx,
+      effectiveTargetClasses.length > 0 ? effectiveTargetClasses : sortedClasses
+    );
+    setJsonSession(built);
+    applyMappedJsonToDirectForm(built.mapped, built.autoFilledCount);
+  };
 
   useEffect(() => {
     if (!isOpen || admissionType !== "READMISSION" || !school?.id) return;
@@ -1723,7 +1833,11 @@ export const DirectAdmissionModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-[9995] flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-150">
-      <div className="bg-white dark:bg-slate-900 rounded-2xl w-full max-w-3xl max-h-[94vh] flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+      <div
+        className={`bg-white dark:bg-slate-900 rounded-2xl w-full ${
+          canUseJsonHelper && jsonSession && jsonHelperOpen ? "max-w-6xl" : "max-w-3xl"
+        } max-h-[94vh] flex flex-col shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden transition-all`}
+      >
         {/* Header */}
         <div className="shrink-0 bg-gradient-to-r from-blue-50 via-indigo-50 to-sky-50 dark:from-slate-900 dark:via-indigo-950 dark:to-slate-900 text-slate-900 dark:text-white border-b-2 border-blue-700 dark:border-blue-500 px-4 sm:px-5 py-3.5 sm:py-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -1804,14 +1918,46 @@ export const DirectAdmissionModal: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Form Body */}
-        <form onSubmit={handleSaveAdmission} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
-          {error && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
+        {/* Form + Optional Live JSON Supporter Split */}
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+          {canUseJsonHelper && jsonSession && jsonHelperOpen && (
+            <div className="lg:hidden shrink-0 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-2.5 max-h-[42vh] overflow-y-auto">
+              <AdmissionJsonLiveSupporter
+                session={jsonSession}
+                onSelectRecordIndex={handleDirectJsonRecordSwitch}
+                onReapplyAutoFill={() =>
+                  applyMappedJsonToDirectForm(jsonSession.mapped, jsonSession.autoFilledCount)
+                }
+                onClose={() => setJsonHelperOpen(false)}
+              />
             </div>
           )}
+
+          {/* Form Body */}
+          <form onSubmit={handleSaveAdmission} className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-5 space-y-5">
+            {canUseJsonHelper && (
+              <AdmissionJsonUploadBar
+                classes={effectiveTargetClasses.length > 0 ? effectiveTargetClasses : sortedClasses}
+                session={jsonSession}
+                helperOpen={jsonHelperOpen}
+                onToggleHelper={() => setJsonHelperOpen((v) => !v)}
+                onJsonLoaded={handleDirectJsonLoaded}
+                onSelectRecordIndex={handleDirectJsonRecordSwitch}
+                onReapplyAutoFill={() =>
+                  jsonSession &&
+                  applyMappedJsonToDirectForm(jsonSession.mapped, jsonSession.autoFilledCount)
+                }
+                onClear={() => setJsonSession(null)}
+                compact
+              />
+            )}
+
+            {error && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
 
           {/* RE-ADMISSION CASCADING SELECTOR (Old Session -> Old Class -> Student -> Auto-Fill & Due) */}
           {admissionType === "READMISSION" && (
@@ -3656,6 +3802,21 @@ export const DirectAdmissionModal: React.FC<Props> = ({
             </button>
           </div>
         </form>
+
+        {canUseJsonHelper && jsonSession && jsonHelperOpen && (
+          <div className="hidden lg:flex w-[370px] xl:w-[400px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-3 flex-col min-h-0">
+            <AdmissionJsonLiveSupporter
+              session={jsonSession}
+              onSelectRecordIndex={handleDirectJsonRecordSwitch}
+              onReapplyAutoFill={() =>
+                applyMappedJsonToDirectForm(jsonSession.mapped, jsonSession.autoFilledCount)
+              }
+              onClose={() => setJsonHelperOpen(false)}
+              className="flex-1 min-h-0"
+            />
+          </div>
+        )}
+      </div>
       </div>
     </div>
   );

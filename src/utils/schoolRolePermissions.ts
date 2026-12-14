@@ -28,6 +28,7 @@ export const DEFAULT_CLASS_TEACHER_PERMISSIONS: TeacherPermissions = {
   canManageAbsentee: true,
   canManageLibrary: false,
   canSchedulePtm: true,
+  canUseAdmissionJsonHelper: false,
 };
 
 export const DEFAULT_SUBJECT_TEACHER_PERMISSIONS: TeacherPermissions = {
@@ -45,6 +46,7 @@ export const DEFAULT_SUBJECT_TEACHER_PERMISSIONS: TeacherPermissions = {
   canManageAbsentee: false,
   canManageLibrary: false,
   canSchedulePtm: false,
+  canUseAdmissionJsonHelper: false,
 };
 
 export const DEFAULT_COORDINATOR_PERMISSIONS: TeacherPermissions = {
@@ -62,6 +64,7 @@ export const DEFAULT_COORDINATOR_PERMISSIONS: TeacherPermissions = {
   canManageAbsentee: true,
   canManageLibrary: true,
   canSchedulePtm: true,
+  canUseAdmissionJsonHelper: false,
 };
 
 export const DEFAULT_ACCOUNTANT_SAFE_PERMISSIONS: AccountantPermissions = {
@@ -251,6 +254,7 @@ export function resolveTeacherPermissions(teacher?: SchoolTeacher | null): Resol
       canManageLibrary: true,
       canEditStudentProfile: false,
       canAddAdmission: false,
+      canUseAdmissionJsonHelper: false,
       canEnterAllSubjectsMarks: inferredScope !== "assigned_subjects",
     },
     isConfigured: false,

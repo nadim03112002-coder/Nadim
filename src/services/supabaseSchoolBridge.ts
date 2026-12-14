@@ -726,15 +726,19 @@ export async function sbBridgeGetDocs(colRef: SbColRef): Promise<SbQuerySnap> {
 
   const readFirestoreRows = async (): Promise<Array<{ id: string; data: any }> | null> => {
     if (!db) return null;
+    const hasConstraints =
+      colRef.wheres.length > 0 || colRef.orderBys.length > 0 || typeof colRef.limitCount === 'number';
     try {
-      const snap = await withBridgeTimeout(fsGetDocs(fsCollection(db, colRef.path)), 2800);
+      const target = hasConstraints ? toFsColOrQuery(colRef) : fsCollection(db, colRef.path);
+      const snap = await withBridgeTimeout(fsGetDocs(target), 3000);
       return snap.docs.map((docItem) => ({
         id: docItem.id,
         data: docItem.data() as Record<string, any>,
       }));
     } catch {
+      if (!hasConstraints) return null;
       try {
-        const snap = await withBridgeTimeout(fsGetDocs(toFsColOrQuery(colRef)), 2500);
+        const snap = await withBridgeTimeout(fsGetDocs(fsCollection(db, colRef.path)), 2800);
         return snap.docs.map((docItem) => ({
           id: docItem.id,
           data: docItem.data() as Record<string, any>,
@@ -761,8 +765,8 @@ export async function sbBridgeGetDocs(colRef: SbColRef): Promise<SbQuerySnap> {
   mergeRowList(sbRows);
   mergeRowList(fsRows);
 
-  // For authenticated school collections, if Supabase anon read failed or returned empty (RLS), also query server service-role store
-  if (isSchoolCol && ((sbRows === null && (!fsRows || fsRows.length === 0)) || colRef.path.endsWith('/classes') || colRef.path.endsWith('/sessions'))) {
+  // For authenticated school collections, if Supabase/Firestore returned empty (e.g. RLS or offline), also query server service-role store
+  if (isSchoolCol && (mergedMap.size === 0 || colRef.path.endsWith('/classes') || colRef.path.endsWith('/sessions'))) {
     const srv = await serverSchoolKvQuery({
       kind: 'collection',
       path: colRef.path,

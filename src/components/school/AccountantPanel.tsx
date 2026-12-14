@@ -2276,6 +2276,9 @@ export const AccountantPanel: React.FC<Props> = ({
 
                   try {
                     let patch: Partial<SchoolStudent> = {};
+                    let feeDocToSave: MonthlyFee | null = null;
+                    const activeSessId = st.sessionId || activeSession?.id || sessions[0]?.id || "2026-27";
+
                     if (type === "admission") {
                       const curBack = Number(st.previousSessionDue || 0);
                       const curAdm = Number(st.admissionDueBalance || 0);
@@ -2299,17 +2302,77 @@ export const AccountantPanel: React.FC<Props> = ({
                           },
                         ],
                       };
+                      feeDocToSave = {
+                        schoolId,
+                        sessionId: activeSessId,
+                        studentId: st.id,
+                        studentName: st.name,
+                        rollNo: st.rollNo,
+                        classId: st.classId,
+                        month: todayIso.slice(0, 7),
+                        amount: payAmt,
+                        monthlyAmount: Number(st.monthlyFee || 0),
+                        paid: remBack + remAdm === 0,
+                        paidDate: new Date().toISOString(),
+                        collectedByName: school?.accountantName || "Accountant",
+                        receiptNo,
+                        paidAmount: payAmt,
+                        balanceDue: remBack + remAdm,
+                        feeType: "admission",
+                        receiptCategory: "admission",
+                        paymentMode: mode,
+                        payModeInfo: {
+                          payMode: mode,
+                          date: new Date().toLocaleDateString("en-GB"),
+                          bank: mode === "Cash" ? "Accountant Counter" : mode,
+                          number: receiptNo,
+                        },
+                        note: "Admission Balance Settlement",
+                      };
                     } else {
+                      const targetMonth = st.advanceMonthlyFeeMonth || st.joinDate?.slice(0, 7) || currentMonthStr();
                       patch = {
                         advanceMonthlyFeePaid: true,
                         advanceMonthlyFeeDue: 0,
+                        advanceMonthlyFeeMonth: targetMonth,
+                      };
+                      feeDocToSave = {
+                        schoolId,
+                        sessionId: activeSessId,
+                        studentId: st.id,
+                        studentName: st.name,
+                        rollNo: st.rollNo,
+                        classId: st.classId,
+                        month: targetMonth,
+                        amount: payAmt,
+                        monthlyAmount: payAmt,
+                        paid: true,
+                        paidDate: new Date().toISOString(),
+                        collectedByName: school?.accountantName || "Accountant",
+                        receiptNo,
+                        paidAmount: payAmt,
+                        balanceDue: 0,
+                        paymentMode: mode,
+                        payModeInfo: {
+                          payMode: mode,
+                          date: new Date().toLocaleDateString("en-GB"),
+                          bank: mode === "Cash" ? "Accountant Counter" : mode,
+                          number: receiptNo,
+                        },
+                        note: "Deferred 1st Month Tuition Settlement",
                       };
                     }
 
                     await updateStudent(schoolId, st.id, patch);
+                    if (feeDocToSave) {
+                      await saveFee(feeDocToSave);
+                    }
                     setStudents((prev) =>
                       prev.map((item) => (item.id === st.id ? { ...item, ...patch } : item))
                     );
+                    if (feeDocToSave) {
+                      setMonthlyFees((prev) => [feeDocToSave!, ...prev.filter((f) => !(f.studentId === st.id && f.receiptNo === receiptNo))]);
+                    }
                     toast.success("भुगतान सफलतापूर्वक दर्ज किया गया!");
                     setDuesSettlementModal(null);
                   } catch (err) {

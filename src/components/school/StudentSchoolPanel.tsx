@@ -2152,61 +2152,86 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   // Load real fees with Live Realtime Subscription
   useEffect(() => {
     if (!schoolId || !currentStudent.id) return;
+    let disposed = false;
+
+    const getFeeMergeKey = (f: any) => {
+      const isAdmFee =
+        f?.feeType === "admission" ||
+        f?.receiptCategory === "admission" ||
+        String(f?.receiptNo || "").startsWith("ADM-") ||
+        String(f?.receiptNo || "").startsWith("READM-");
+      const isStoreKit =
+        f?.feeType === "store_fee_sync" ||
+        f?.receiptCategory === "store_fee_sync" ||
+        String(f?.receiptNo || "").startsWith("KIT");
+      if (isAdmFee) {
+        return `adm_${f.studentId}_${f.receiptNo || f.id || f.month || "base"}`;
+      }
+      if (isStoreKit) {
+        return `kit_${f.studentId}_${f.receiptNo || f.id || f.month || "base"}`;
+      }
+      return `${f.studentId}_${f.month || f.receiptNo || f.id}`;
+    };
+
+    const mergeIntoLiveFees = (incoming: any[]) => {
+      if (disposed || !Array.isArray(incoming) || incoming.length === 0) return;
+      setLiveFees((prev) => {
+        const map = new Map<string, any>();
+        prev.forEach((f) => map.set(getFeeMergeKey(f), f));
+        incoming.forEach((f) => {
+          const k = getFeeMergeKey(f);
+          const existing = map.get(k);
+          if (!existing) {
+            map.set(k, f);
+          } else {
+            const exTs = Date.parse(String(existing.updatedAt || existing.paidDate || existing.createdAt || "")) || 0;
+            const inTs = Date.parse(String(f.updatedAt || f.paidDate || f.createdAt || "")) || 0;
+            map.set(k, inTs >= exTs ? { ...existing, ...f } : { ...f, ...existing });
+          }
+        });
+        return Array.from(map.values());
+      });
+    };
 
     // Immediate local cache read
     try {
       const local = getLocalFees(schoolId).filter((f: any) => f.studentId === currentStudent.id);
       if (local && local.length > 0) {
-        setLiveFees(local);
+        mergeIntoLiveFees(local);
       }
     } catch {}
 
     const unsub = subscribeToStudentFees(schoolId, currentStudent.id, (freshFees) => {
-      if (freshFees) {
-        setLiveFees((prev) => {
-          const map = new Map();
-          prev.forEach((f) => {
-            const k = f.feeType === "admission" || f.receiptCategory === "admission"
-              ? `adm_${f.studentId}`
-              : `${f.studentId}_${f.month || f.id}`;
-            map.set(k, f);
-          });
-          freshFees.forEach((f) => {
-            const k = f.feeType === "admission" || f.receiptCategory === "admission"
-              ? `adm_${f.studentId}`
-              : `${f.studentId}_${f.month || f.id}`;
-            map.set(k, f);
-          });
-          return Array.from(map.values());
-        });
-      }
+      if (freshFees) mergeIntoLiveFees(freshFees);
     });
 
-    // Also fetch any remote fees from Firestore
-    getStudentFees(schoolId, currentStudent.id)
-      .then((remote) => {
-        if (remote && remote.length > 0) {
-          setLiveFees((prev) => {
-            const map = new Map();
-            prev.forEach((f) => {
-              const k = f.feeType === "admission" || f.receiptCategory === "admission"
-                ? `adm_${f.studentId}`
-                : `${f.studentId}_${f.month || f.id}`;
-              map.set(k, f);
-            });
-            remote.forEach((f) => {
-              const k = f.feeType === "admission" || f.receiptCategory === "admission"
-                ? `adm_${f.studentId}`
-                : `${f.studentId}_${f.month || f.id}`;
-              map.set(k, f);
-            });
-            return Array.from(map.values());
-          });
-        }
-      })
-      .catch(() => {});
+    const forceFetchFees = () => {
+      getStudentFees(schoolId, currentStudent.id, { forceCloud: true })
+        .then((remote) => {
+          if (remote && remote.length > 0) mergeIntoLiveFees(remote);
+        })
+        .catch(() => {});
+    };
 
-    return () => unsub();
+    forceFetchFees();
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      forceFetchFees();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", handleVisibilityOrFocus);
+      document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    }
+
+    return () => {
+      disposed = true;
+      unsub();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", handleVisibilityOrFocus);
+        document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      }
+    };
   }, [schoolId, currentStudent.id, currentStudent.admissionNo, currentStudent.rollNo]);
 
   // Load school Razorpay online fee config
@@ -2321,20 +2346,28 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   // Unified row accounting helper so KPI Summary, Card View, Table View & Annual PDF always match 100%
   const resolveFeeRowAccounting = (f: any) => {
     const isPreAdm = Boolean(f.isPreAdmission || f.status === "pre_admission");
+    const isIncludedInAdm = Boolean(f.isIncludedInAdmission);
     const isUpcoming = !isPreAdm && Boolean(f.isUpcoming || f.status === "upcoming");
     const isBackDueRow = f.month === "0000-BACK-DUE" || f.receiptNo === "BACK-DUE";
+    const isStoreKit =
+      !isBackDueRow &&
+      (f.feeType === "store_fee_sync" ||
+        f.receiptCategory === "store_fee_sync" ||
+        String(f.receiptNo || "").startsWith("KITF-") ||
+        String(f.receiptNo || "").startsWith("KIT-"));
     const isReAdm =
       !isBackDueRow &&
       (String(f.receiptNo || "").startsWith("READM-") || f.admissionType === "READMISSION");
     const isAdm =
       !isBackDueRow &&
+      !isStoreKit &&
       (f.feeType === "admission" ||
         f.receiptCategory === "admission" ||
         String(f.receiptNo || "").startsWith("ADM-") ||
         isReAdm);
     const isCancelled = Boolean(f.cancelled || f.status === "CANCELLED");
     const isPaid =
-      !isPreAdm && !isCancelled && (typeof f.paid === "boolean" ? f.paid : f.status === "paid");
+      !isPreAdm && !isCancelled && (isIncludedInAdm || (typeof f.paid === "boolean" ? f.paid : f.status === "paid"));
 
     const monthCode = f.month || "";
     let monthDisplay = monthCode;
@@ -2348,6 +2381,8 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       monthDisplay = prevName
         ? `पुनः प्रवेश व पिछला सत्र बकाया (${prevName})`
         : "पुनः प्रवेश व पिछला सत्र बकाया (Re-Admission & Back Due)";
+    } else if (isStoreKit) {
+      monthDisplay = f.note ? String(f.note) : "प्रवेश किट एवं मद रसीद (Admission & Kit Payment)";
     } else if (isAdm) {
       monthDisplay = "प्रवेश शुल्क व किट (Admission & Kit)";
     } else if (/^\d{4}-\d{2}$/.test(monthCode)) {
@@ -2357,19 +2392,42 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       }
     }
 
-    if (isPreAdm) {
+    if (isPreAdm || isIncludedInAdm) {
       return {
         isPreAdm,
+        isIncludedInAdm,
         isUpcoming,
         isBackDueRow,
+        isStoreKit,
         isReAdm,
         isAdm,
         isCancelled,
-        isPaid,
+        isPaid: isIncludedInAdm,
         monthCode,
         monthDisplay,
         billed: 0,
         paid: 0,
+        remaining: 0,
+      };
+    }
+
+    if (isStoreKit) {
+      const paid = isCancelled ? 0 : Math.max(0, Number(f.paidAmount ?? f.amount ?? 0));
+      const billed = paid;
+      return {
+        isPreAdm: false,
+        isIncludedInAdm: false,
+        isUpcoming: false,
+        isBackDueRow: false,
+        isStoreKit: true,
+        isReAdm: false,
+        isAdm: false,
+        isCancelled,
+        isPaid: !isCancelled && paid > 0,
+        monthCode,
+        monthDisplay,
+        billed,
+        paid,
         remaining: 0,
       };
     }
@@ -2384,8 +2442,10 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       const billed = paid + remaining;
       return {
         isPreAdm,
+        isIncludedInAdm: false,
         isUpcoming: false,
         isBackDueRow,
+        isStoreKit: false,
         isReAdm,
         isAdm,
         isCancelled,
@@ -2402,14 +2462,14 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       const itemsArr = Array.isArray(f.items) ? f.items : [];
       const itemsGross = itemsArr.reduce((s: number, it: any) => s + Math.max(0, Number(it?.due || 0)), 0);
       const itemsDisc = itemsArr.reduce((s: number, it: any) => s + Math.max(0, Number(it?.con || 0)), 0);
-      const billed = Math.max(
+      const billedRaw = Math.max(
         Number(f.grossTotal ?? f.grossAmount ?? 0),
         itemsGross,
         Number(f.amount ?? f.paidAmount ?? 0)
       );
       const discount = Math.max(Number(f.discount ?? f.concession ?? 0), itemsDisc);
-      const netBilled = Math.max(0, billed - discount);
-      const paid = isCancelled
+      const netBilled = Math.max(0, billedRaw - discount);
+      let paid = isCancelled
         ? 0
         : Number(f.paidAmount !== undefined ? f.paidAmount : isPaid ? netBilled : 0);
       const rawRem =
@@ -2419,21 +2479,44 @@ export const StudentSchoolPanel: React.FC<Props> = ({
           ? 0
           : Math.max(0, netBilled - paid);
       // Reconcile stale cancelled/unpaid admission balances (e.g. missing registration fee on old refund records)
-      const remaining =
+      let remaining =
         isCancelled || (!isPaid && paid === 0 && rawRem < netBilled)
           ? Math.max(0, netBilled - paid)
           : rawRem;
+      // Reconcile against live activeStudent admission balances updated via AccountantPanel / AdmissionKitManager / OnlineAdmissionManager
+      const liveAdmDue = (activeStudent as any)?.admissionDueBalance;
+      const liveAdmPaid = (activeStudent as any)?.admissionPaidAmount;
+      if (!isCancelled && typeof liveAdmDue === "number") {
+        const clampedLiveDue = Math.max(0, Number(liveAdmDue));
+        if (clampedLiveDue === 0) {
+          remaining = 0;
+          if (f._reconcilePaidFromStudent && typeof liveAdmPaid === "number" && liveAdmPaid > paid) {
+            paid = Math.min(netBilled > 0 ? netBilled : liveAdmPaid, Number(liveAdmPaid));
+          }
+        } else if (clampedLiveDue < remaining) {
+          remaining = clampedLiveDue;
+          if (f._reconcilePaidFromStudent && typeof liveAdmPaid === "number" && liveAdmPaid > paid) {
+            paid = Math.min(netBilled > 0 ? netBilled : liveAdmPaid, Number(liveAdmPaid));
+          }
+        }
+      }
+      const effectiveBilled =
+        !isCancelled && remaining === 0 && paid < netBilled && f._hasSubsequentSettlement
+          ? paid
+          : netBilled;
       return {
         isPreAdm,
+        isIncludedInAdm: false,
         isUpcoming: false,
         isBackDueRow,
+        isStoreKit: false,
         isReAdm,
         isAdm,
         isCancelled,
-        isPaid: !isCancelled && remaining === 0 && (isPaid || paid >= netBilled),
+        isPaid: !isCancelled && remaining === 0 && (isPaid || paid >= effectiveBilled || Number(liveAdmDue) === 0),
         monthCode,
         monthDisplay,
-        billed,
+        billed: effectiveBilled,
         paid,
         remaining,
       };
@@ -2447,8 +2530,10 @@ export const StudentSchoolPanel: React.FC<Props> = ({
 
     return {
       isPreAdm,
+      isIncludedInAdm: false,
       isUpcoming,
       isBackDueRow,
+      isStoreKit: false,
       isReAdm,
       isAdm,
       isCancelled,
@@ -2506,7 +2591,17 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     const liveMonthMap = new Map<string, any>();
     const extraFees: any[] = [];
 
-    // 1. Identify authentic admission date & month of this student
+    // 1. Identify authentic admission date & month of this student (supports YYYY-MM-DD and DD/MM/YYYY)
+    const parseYearMonthFromDateStr = (raw?: any): string => {
+      const s = String(raw || "").trim();
+      if (!s) return "";
+      const isoMatch = s.match(/^(\d{4})-(\d{2})/);
+      if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}`;
+      const dmyMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+      if (dmyMatch) return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, "0")}`;
+      return "";
+    };
+
     const studentJoinDate =
       (activeStudent as any)?.joinDate ||
       (currentStudent as any)?.joinDate ||
@@ -2531,14 +2626,31 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       (typeof rawAdmissionFee?.createdAt === "string" ? rawAdmissionFee.createdAt.slice(0, 10) : "");
 
     const effectiveJoinDate = studentJoinDate || admissionDateFromFee || "";
-    let admissionMonthCode = "";
-    if (effectiveJoinDate && /^\d{4}-\d{2}/.test(effectiveJoinDate)) {
-      admissionMonthCode = effectiveJoinDate.slice(0, 7);
-    } else if (rawAdmissionFee?.month && /^\d{4}-\d{2}$/.test(rawAdmissionFee.month)) {
-      admissionMonthCode = rawAdmissionFee.month;
-    } else if (!schoolDemoActive && !currentStudent.id?.startsWith("demo_std_")) {
+    let admissionMonthCode =
+      parseYearMonthFromDateStr(effectiveJoinDate) ||
+      parseYearMonthFromDateStr(rawAdmissionFee?.month);
+    if (!admissionMonthCode && !schoolDemoActive && !currentStudent.id?.startsWith("demo_std_")) {
       admissionMonthCode = activeMonth;
     }
+
+    const kitOrFollowupAdmReceipts = filteredLiveFees.filter(
+      (x: any) =>
+        !x.cancelled &&
+        x.status !== "CANCELLED" &&
+        (x.feeType === "store_fee_sync" ||
+          x.receiptCategory === "store_fee_sync" ||
+          String(x.receiptNo || "").startsWith("KITF-") ||
+          String(x.receiptNo || "").startsWith("KIT-"))
+    );
+    const hasMultipleAdmReceipts =
+      filteredLiveFees.filter(
+        (x: any) =>
+          !x.cancelled &&
+          x.status !== "CANCELLED" &&
+          (x.feeType === "admission" ||
+            x.receiptCategory === "admission" ||
+            String(x.receiptNo || "").startsWith("ADM-"))
+      ).length > 1 || kitOrFollowupAdmReceipts.length > 0;
 
     filteredLiveFees.forEach((rawFee: any) => {
       let f = rawFee;
@@ -2562,17 +2674,28 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         }
       }
 
+      const isStoreKit =
+        f.feeType === "store_fee_sync" ||
+        f.receiptCategory === "store_fee_sync" ||
+        String(f.receiptNo || "").startsWith("KITF-") ||
+        String(f.receiptNo || "").startsWith("KIT-");
       const isReAdm =
         String(f.receiptNo || "").startsWith("READM-") || f.admissionType === "READMISSION";
       const isAdm =
-        f.feeType === "admission" ||
-        f.receiptCategory === "admission" ||
-        (typeof f.receiptNo === "string" && (f.receiptNo.startsWith("ADM-") || f.receiptNo.startsWith("READM-")));
+        !isStoreKit &&
+        (f.feeType === "admission" ||
+          f.receiptCategory === "admission" ||
+          (typeof f.receiptNo === "string" && (f.receiptNo.startsWith("ADM-") || f.receiptNo.startsWith("READM-"))));
 
       if (isAdm) {
-        const reconciled = resolveFeeRowAccounting(f);
-        f = {
+        const enrichedAdm = {
           ...f,
+          _reconcilePaidFromStudent: !hasMultipleAdmReceipts,
+          _hasSubsequentSettlement: hasMultipleAdmReceipts,
+        };
+        const reconciled = resolveFeeRowAccounting(enrichedAdm);
+        f = {
+          ...enrichedAdm,
           feeType: "admission",
           receiptCategory: "admission",
           isReAdmission: isReAdm,
@@ -2584,12 +2707,54 @@ export const StudentSchoolPanel: React.FC<Props> = ({
           paid: reconciled.isPaid,
         };
         extraFees.push(f);
+      } else if (isStoreKit) {
+        extraFees.push(f);
       } else if (f.month) {
         liveMonthMap.set(f.month, f);
       } else {
         extraFees.push(f);
       }
     });
+
+    // If Admin recorded an admission payment on the student profile (e.g. via OnlineAdmissionManager edit or AccountantPanel)
+    // and no admission fee doc exists in filteredLiveFees, synthesize an Admission Fee row so Parent sees paid admission!
+    const hasAnyAdmRow = extraFees.some(
+      (ef: any) =>
+        ef.feeType === "admission" ||
+        ef.receiptCategory === "admission" ||
+        String(ef.receiptNo || "").startsWith("ADM-") ||
+        String(ef.receiptNo || "").startsWith("READM-")
+    );
+    const liveAdmPaidAmt = Math.max(0, Number((activeStudent as any)?.admissionPaidAmount || 0));
+    const liveAdmDueAmt = Math.max(0, Number((activeStudent as any)?.admissionDueBalance || 0));
+    const liveAdmRecNo = String((activeStudent as any)?.admissionReceiptNo || "").trim();
+    if (!hasAnyAdmRow && (liveAdmPaidAmt > 0 || (liveAdmRecNo && !(activeStudent as any)?.admissionReceiptCancelled))) {
+      const synthBilled = Math.max(
+        Number((activeStudent as any)?.admissionTotalAmount || 0),
+        liveAdmPaidAmt + liveAdmDueAmt
+      );
+      extraFees.push({
+        id: `adm_synth_${currentStudent.id}`,
+        schoolId,
+        sessionId: activeStudent?.sessionId || currentStudent.sessionId || "",
+        studentId: currentStudent.id,
+        studentName: currentStudent.name,
+        rollNo: currentStudent.rollNo,
+        classId: currentStudent.classId,
+        month: admissionMonthCode || activeMonth,
+        amount: synthBilled,
+        grossTotal: synthBilled,
+        monthlyAmount: studentMonthlyFee,
+        paid: liveAdmDueAmt === 0 && liveAdmPaidAmt > 0,
+        paidAmount: liveAdmPaidAmt,
+        balanceDue: liveAdmDueAmt,
+        paidDate: effectiveJoinDate || new Date().toISOString(),
+        receiptNo: liveAdmRecNo || `ADM-${String(currentStudent.id || "01").slice(-5).toUpperCase()}`,
+        feeType: "admission",
+        receiptCategory: "admission",
+        paymentMode: "School Counter",
+      });
+    }
 
     if (filteredLiveFees.length === 0 && schoolDemoActive && currentStudent.id?.startsWith("demo_std_")) {
       const rawFees = Array.isArray(dataset?.fees) ? dataset.fees : [];
@@ -2599,6 +2764,28 @@ export const StudentSchoolPanel: React.FC<Props> = ({
 
     const effectiveSessionId =
       activeStudentSessionObj?.id || currentStudent.sessionId || adminActiveSessionObj?.id || "";
+
+    const isStudentFreeEducation =
+      Boolean((activeStudent as any)?.isFreeEducation) ||
+      Number((activeStudent as any)?.siblingDiscountPct || 0) >= 100;
+    const permPctDisc = Number((activeStudent as any)?.siblingDiscountPct || 0) > 0
+      ? Math.round((studentMonthlyFee * Number((activeStudent as any).siblingDiscountPct)) / 100)
+      : 0;
+    const permDisc = isStudentFreeEducation
+      ? studentMonthlyFee
+      : Math.max(Number((activeStudent as any)?.siblingDiscountAmount || 0), permPctDisc);
+    const effectiveNetMonthlyFee = Math.max(0, studentMonthlyFee - permDisc);
+
+    const admAdvanceMonth =
+      parseYearMonthFromDateStr((activeStudent as any)?.advanceMonthlyFeeMonth) ||
+      admissionMonthCode;
+    const isFirstMonthTuitionSettledAtAdmission = Boolean(
+      (activeStudent as any)?.advanceMonthlyFeePaid === true ||
+        (activeStudent as any)?.settledFeeHeads?.tuition_first_month?.fullPaid === true ||
+        (rawAdmissionFee &&
+          (rawAdmissionFee as any).includeAdvanceTuition === true &&
+          (rawAdmissionFee.paid || Number(rawAdmissionFee.balanceDue ?? 0) === 0))
+    );
 
     const sessionList = sessionMonths.map((m, idx) => {
       const recorded = liveMonthMap.get(m.code);
@@ -2631,6 +2818,31 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         };
       }
 
+      // If 1st month's tuition was already paid inside Admission Fee (DirectAdmissionModal / OnlineAdmissionManager / AccountantPanel / AdmissionKitManager),
+      // mark this admission month as settled so Parent does NOT get double-charged!
+      if (isFirstMonthTuitionSettledAtAdmission && admAdvanceMonth && m.code === admAdvanceMonth) {
+        return {
+          id: `fee_adm_incl_${m.code}_${currentStudent.id}`,
+          schoolId,
+          sessionId: effectiveSessionId,
+          studentId: currentStudent.id,
+          studentName: currentStudent.name,
+          rollNo: currentStudent.rollNo,
+          classId: currentStudent.classId,
+          month: m.code,
+          amount: 0,
+          monthlyAmount: 0,
+          paid: true,
+          paidAmount: 0,
+          balanceDue: 0,
+          isIncludedInAdmission: true,
+          status: "paid",
+          receiptNo: rawAdmissionFee?.receiptNo || liveAdmRecNo || "ADM-PAID",
+          paidDate: rawAdmissionFee?.paidDate || effectiveJoinDate || undefined,
+          paymentMode: "प्रवेश शुल्क में शामिल (Paid at Admission)",
+        };
+      }
+
       const isUpcoming = m.code > activeMonth;
       if (isUpcoming) {
         return {
@@ -2642,8 +2854,8 @@ export const StudentSchoolPanel: React.FC<Props> = ({
           rollNo: currentStudent.rollNo,
           classId: currentStudent.classId,
           month: m.code,
-          amount: studentMonthlyFee,
-          monthlyAmount: studentMonthlyFee,
+          amount: effectiveNetMonthlyFee,
+          monthlyAmount: effectiveNetMonthlyFee,
           paid: false,
           paidAmount: 0,
           balanceDue: 0,
@@ -2656,7 +2868,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       }
 
       const isPastMonth = idx <= 5;
-      const defaultStatus = schoolDemoActive && isPastMonth ? "paid" : "due";
+      const defaultStatus = isStudentFreeEducation || (schoolDemoActive && isPastMonth) ? "paid" : "due";
       const isPaid = defaultStatus === "paid";
 
       return {
@@ -2668,15 +2880,15 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         rollNo: currentStudent.rollNo,
         classId: currentStudent.classId,
         month: m.code,
-        amount: studentMonthlyFee,
-        monthlyAmount: studentMonthlyFee,
+        amount: effectiveNetMonthlyFee,
+        monthlyAmount: effectiveNetMonthlyFee,
         paid: isPaid,
-        paidAmount: isPaid ? studentMonthlyFee : 0,
-        balanceDue: isPaid ? 0 : studentMonthlyFee,
+        paidAmount: isPaid ? effectiveNetMonthlyFee : 0,
+        balanceDue: isPaid ? 0 : effectiveNetMonthlyFee,
         status: defaultStatus,
-        receiptNo: isPaid ? `LMPS-27-${String(idx + 1).padStart(4, "0")}` : "—",
+        receiptNo: isStudentFreeEducation ? "FREE-EDU" : isPaid ? `LMPS-27-${String(idx + 1).padStart(4, "0")}` : "—",
         paidDate: isPaid ? `${m.code}-05` : undefined,
-        paymentMode: isPaid ? "UPI / Counter" : "Pending",
+        paymentMode: isStudentFreeEducation ? "Free Education" : isPaid ? "UPI / Counter" : "Pending",
       };
     });
 
@@ -5499,6 +5711,24 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                                 <span>फॉर्म विवरण</span>
                               </button>
                             </div>
+                          ) : acc.isIncludedInAdm ? (
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedAdmissionModal({
+                                    isOpen: true,
+                                    mode: "receipt_only",
+                                    feeRecord: studentAdmissionFeeRecord || f,
+                                  })
+                                }
+                                className="flex-1 py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer shadow-xs"
+                                title="प्रवेश शुल्क रसीद में शामिल — रसीद देखें"
+                              >
+                                <ReceiptText className="w-3.5 h-3.5" />
+                                <span>प्रवेश रसीद में शामिल</span>
+                              </button>
+                            </div>
                           ) : isPaid ? (
                             <div className="flex items-center gap-2 flex-wrap">
                               <button
@@ -5780,6 +6010,22 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                                       <span>फॉर्म विवरण</span>
                                     </button>
                                   </div>
+                                ) : acc.isIncludedInAdm ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedAdmissionModal({
+                                        isOpen: true,
+                                        mode: "receipt_only",
+                                        feeRecord: studentAdmissionFeeRecord || f,
+                                      })
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 text-[11px] font-bold transition inline-flex items-center gap-1 cursor-pointer"
+                                    title="प्रवेश शुल्क रसीद देखें"
+                                  >
+                                    <ReceiptText className="w-3 h-3 text-emerald-400" />
+                                    <span>प्रवेश में जमा</span>
+                                  </button>
                                 ) : (
                                   <div className="flex items-center justify-end gap-1.5 flex-wrap">
                                     {isPaid ? (

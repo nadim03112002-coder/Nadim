@@ -61,6 +61,13 @@ import { computeImageHash } from "../../utils/upiAppLauncher";
 import { UpiAppPickerBox } from "./UpiAppPickerBox";
 import { OccupationAutocomplete } from "./OccupationAutocomplete";
 import {
+  AdmissionJsonUploadBar,
+  AdmissionJsonLiveSupporter,
+  buildAdmissionJsonSession,
+  type AdmissionJsonSessionState,
+} from "./AdmissionJsonHelperPanel";
+import type { MappedAdmissionValues } from "../../utils/admissionJsonHelper";
+import {
   fetchSchoolRazorpayConfig,
   startOnlineAdmissionRazorpayCheckout,
   type PublicRazorpayConfig,
@@ -1002,6 +1009,7 @@ interface Props {
   activeSession: SchoolSession | null;
   admissionSessionLabel?: string;
   isAdmin?: boolean;
+  allowJsonHelper?: boolean;
   viewMode?: "all" | "admissions_only" | "fee_setup_only";
   initialTab?: "applications" | "new_form" | "enquiry_crm" | "fee_setup" | "field_settings";
   hideTopNavbar?: boolean;
@@ -1023,12 +1031,14 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
   activeSession,
   admissionSessionLabel,
   isAdmin = true,
+  allowJsonHelper = false,
   viewMode = "all",
   initialTab,
   hideTopNavbar = false,
   onBack,
   onStudentEnrolledAndLink,
 }) => {
+  const canUseJsonHelper = Boolean(isAdmin && allowJsonHelper);
   const effectivePublicAdmissionSession = useMemo(
     () =>
       admissionSessionLabel ||
@@ -1806,6 +1816,104 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
     paymentScreenshotUrl: "",
     transactionRef: "",
   });
+
+  const [jsonSession, setJsonSession] = useState<AdmissionJsonSessionState | null>(null);
+  const [jsonHelperOpen, setJsonHelperOpen] = useState<boolean>(true);
+
+  const applyMappedJsonToOnlineForm = (mapped: MappedAdmissionValues, autoCount: number) => {
+    setForm((prev) => ({
+      ...prev,
+      studentName: mapped.studentName ? toUpperFormText(mapped.studentName) : prev.studentName,
+      dateOfBirth: mapped.dateOfBirth || prev.dateOfBirth,
+      gender: mapped.gender || prev.gender,
+      category: mapped.category || prev.category,
+      religion: mapped.religion || prev.religion,
+      nationality: mapped.nationality || prev.nationality,
+      bloodGroup: mapped.bloodGroup || prev.bloodGroup,
+      apaarId: mapped.apaarId || prev.apaarId,
+      photoUrl: mapped.photoUrl || prev.photoUrl,
+      classId: mapped.classId || prev.classId,
+      stream: mapped.stream || prev.stream,
+      identificationMark: mapped.identificationMark || prev.identificationMark,
+      previousSchool: mapped.previousSchool ? toUpperFormText(mapped.previousSchool) : prev.previousSchool,
+      previousClass: mapped.previousClass || prev.previousClass,
+      previousMarks: mapped.previousMarks || prev.previousMarks,
+      previousBoard: mapped.previousBoard || prev.previousBoard,
+      previousTcNo: mapped.previousTcNo || prev.previousTcNo,
+      previousTcDate: mapped.previousTcDate || prev.previousTcDate,
+      fatherName: mapped.fatherName ? toUpperFormText(mapped.fatherName) : prev.fatherName,
+      fatherQualification: mapped.fatherQualification || prev.fatherQualification,
+      fatherOccupation: mapped.fatherOccupation || prev.fatherOccupation,
+      fatherPhone: mapped.fatherPhone || prev.fatherPhone,
+      fatherWhatsapp: mapped.fatherWhatsapp || prev.fatherWhatsapp,
+      motherName: mapped.motherName ? toUpperFormText(mapped.motherName) : prev.motherName,
+      motherQualification: mapped.motherQualification || prev.motherQualification,
+      motherOccupation: mapped.motherOccupation || prev.motherOccupation,
+      motherPhone: mapped.motherPhone || prev.motherPhone,
+      motherWhatsapp: mapped.motherWhatsapp || prev.motherWhatsapp,
+      annualIncome: mapped.annualIncome || prev.annualIncome,
+      emergencyContact: mapped.emergencyContact ? toUpperFormText(mapped.emergencyContact) : prev.emergencyContact,
+      emergencyPhone: mapped.emergencyPhone || prev.emergencyPhone,
+      emergencyRelation: mapped.emergencyRelation || prev.emergencyRelation,
+      medicalHistory: mapped.medicalHistory || prev.medicalHistory,
+      aadhaarNo: mapped.aadhaarNo || prev.aadhaarNo,
+      birthCertificateNo: mapped.birthCertificateNo || prev.birthCertificateNo,
+      studentIdProofMode: mapped.aadhaarNo
+        ? "aadhaar"
+        : mapped.birthCertificateNo
+        ? "birth_certificate"
+        : prev.studentIdProofMode,
+      fatherAadhaar: mapped.fatherAadhaar || prev.fatherAadhaar,
+      motherAadhaar: mapped.motherAadhaar || prev.motherAadhaar,
+      phone: mapped.phone || prev.phone,
+      whatsappNo: mapped.whatsappNo || prev.whatsappNo,
+      email: mapped.email || prev.email,
+      address: mapped.address ? toUpperFormText(mapped.address) : prev.address,
+      city: mapped.city ? toUpperFormText(mapped.city) : prev.city,
+      pincode: mapped.pincode || prev.pincode,
+      correspondenceAddress: mapped.correspondenceAddress
+        ? toUpperFormText(mapped.correspondenceAddress)
+        : prev.correspondenceAddress,
+      isSameAddress: mapped.correspondenceAddress ? false : prev.isSameAddress,
+      usesBus: mapped.usesBus !== undefined ? Boolean(mapped.usesBus) : prev.usesBus,
+      busRoute: mapped.busRoute || prev.busRoute,
+      busStop: mapped.busStop || prev.busStop,
+      bankAccountName: mapped.bankAccountName ? toUpperFormText(mapped.bankAccountName) : prev.bankAccountName,
+      bankName: mapped.bankName ? toUpperFormText(mapped.bankName) : prev.bankName,
+      bankAccountNumber: mapped.bankAccountNumber || prev.bankAccountNumber,
+      bankIfsc: mapped.bankIfsc || prev.bankIfsc,
+    }));
+
+    toast.success(
+      autoCount > 0
+        ? `JSON से ${autoCount} फ़ील्ड अपने आप भर गए! बाकी सारा डेटा Live Helper पर Copy करने के लिए तैयार है।`
+        : "JSON लोड हो गया — Live Helper पर सभी डेटा Copy करने के लिए तैयार हैं।"
+    );
+  };
+
+  const handleOnlineJsonLoaded = (next: AdmissionJsonSessionState) => {
+    const built = buildAdmissionJsonSession(
+      next.records,
+      next.fileName,
+      next.selectedIndex,
+      classes
+    );
+    setJsonSession(built);
+    setJsonHelperOpen(true);
+    applyMappedJsonToOnlineForm(built.mapped, built.autoFilledCount);
+  };
+
+  const handleOnlineJsonRecordSwitch = (idx: number) => {
+    if (!jsonSession) return;
+    const built = buildAdmissionJsonSession(
+      jsonSession.records,
+      jsonSession.fileName,
+      idx,
+      classes
+    );
+    setJsonSession(built);
+    applyMappedJsonToOnlineForm(built.mapped, built.autoFilledCount);
+  };
 
   const [entrancePrefillBanner, setEntrancePrefillBanner] = useState<{
     studentName: string;
@@ -3083,6 +3191,45 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           createdAt: existingStudent?.createdAt || paidIso,
         };
         const savedStd = await saveStudent(syncedStudent);
+        if (paidVal > 0 || updatedApp.admissionFeeDetails?.receiptNo) {
+          const syncedRecNo =
+            updatedApp.admissionFeeDetails?.receiptNo ||
+            existingStudent?.admissionReceiptNo ||
+            `ADM-${Math.floor(10000 + Math.random() * 90000)}`;
+          await saveFee({
+            schoolId: school.id,
+            sessionId: syncedSessionId || "2026-27",
+            studentId: savedStd.id,
+            studentName: savedStd.name,
+            rollNo: savedStd.rollNo,
+            classId: savedStd.classId,
+            className: savedStd.className,
+            month: paidIso.slice(0, 7),
+            amount: planCalc.activePackageTotal,
+            monthlyAmount: monthlyTuition,
+            paid: nextAdmDue === 0 && paidVal > 0,
+            paidDate: paidIso,
+            receiptNo: syncedRecNo,
+            paidAmount: paidVal,
+            balanceDue: nextAdmDue,
+            concession: conVal,
+            feeType: "admission",
+            receiptCategory: "admission",
+            paymentPlan: updatedApp.paymentPlan || "full_payment",
+            paymentPlanLabel: planCalc.planTitle,
+            includeAdvanceTuition: incTuition,
+            deferredTuitionAmount: deferredTuition,
+            includeBusFee: Boolean(savedStd.usesBus),
+            busFeeAmount: savedStd.busFee || 0,
+            busRoute: savedStd.busRoute,
+            payModeInfo: {
+              payMode: editAppDraft.paymentMode || updatedApp.admissionFeeDetails?.paymentMode || "Cash",
+              date: new Date().toLocaleDateString("en-GB"),
+              bank: "School Counter",
+              number: syncedRecNo,
+            },
+          });
+        }
         if (
           typeof savedStd.homeLat === "number" &&
           typeof savedStd.homeLng === "number" &&
@@ -9240,24 +9387,60 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                 );
               })()
             ) : (
-              <form
-                onSubmit={handleSubmitForm}
-                className="bg-white dark:bg-slate-800 rounded-3xl p-6 sm:p-8 shadow-lg border border-slate-200 dark:border-slate-700 space-y-6"
+              <div
+                className={
+                  canUseJsonHelper && jsonSession && jsonHelperOpen
+                    ? "grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_370px] gap-4 items-start"
+                    : ""
+                }
               >
-                {/* Clean Step Indicator for Step 1 Admission Form */}
-                <div className="grid grid-cols-3 gap-2 p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-center text-[11px] font-black">
-                  <div className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1 ${(!isAdmin || adminFormStep === 1) ? "bg-indigo-600 text-white shadow-sm" : "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300"}`}>
-                    <span>{isAdmin && adminFormStep === 2 ? "1. फॉर्म ✓" : "1. आवेदन फॉर्म"}</span>
+                {canUseJsonHelper && jsonSession && jsonHelperOpen && (
+                  <div className="lg:hidden sticky top-2 z-30">
+                    <AdmissionJsonLiveSupporter
+                      session={jsonSession}
+                      onSelectRecordIndex={handleOnlineJsonRecordSwitch}
+                      onReapplyAutoFill={() =>
+                        applyMappedJsonToOnlineForm(jsonSession.mapped, jsonSession.autoFilledCount)
+                      }
+                      onClose={() => setJsonHelperOpen(false)}
+                      className="shadow-lg"
+                    />
                   </div>
-                  <div className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1 ${isAdmin && adminFormStep === 2 ? "bg-indigo-600 text-white shadow-sm" : "text-slate-500 dark:text-slate-400"}`}>
-                    <span>2. शुल्क विवरण</span>
+                )}
+
+                <form
+                  onSubmit={handleSubmitForm}
+                  className="bg-white dark:bg-slate-800 rounded-3xl p-6 sm:p-8 shadow-lg border border-slate-200 dark:border-slate-700 space-y-6"
+                >
+                  {/* Clean Step Indicator for Step 1 Admission Form */}
+                  <div className="grid grid-cols-3 gap-2 p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-center text-[11px] font-black">
+                    <div className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1 ${(!isAdmin || adminFormStep === 1) ? "bg-indigo-600 text-white shadow-sm" : "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300"}`}>
+                      <span>{isAdmin && adminFormStep === 2 ? "1. फॉर्म ✓" : "1. आवेदन फॉर्म"}</span>
+                    </div>
+                    <div className={`py-2 px-2 rounded-xl flex items-center justify-center gap-1 ${isAdmin && adminFormStep === 2 ? "bg-indigo-600 text-white shadow-sm" : "text-slate-500 dark:text-slate-400"}`}>
+                      <span>2. शुल्क विवरण</span>
+                    </div>
+                    <div className="py-2 px-2 rounded-xl text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1">
+                      <span>{isAdmin ? "3. दाखिला व रसीद" : "3. पेमेंट व स्क्रीनशॉट"}</span>
+                    </div>
                   </div>
-                  <div className="py-2 px-2 rounded-xl text-slate-500 dark:text-slate-400 flex items-center justify-center gap-1">
-                    <span>{isAdmin ? "3. दाखिला व रसीद" : "3. पेमेंट व स्क्रीनशॉट"}</span>
-                  </div>
-                </div>
-                {(!isAdmin || adminFormStep === 1) && (
-                  <>
+                  {(!isAdmin || adminFormStep === 1) && (
+                    <>
+                  {canUseJsonHelper && (
+                    <AdmissionJsonUploadBar
+                      classes={classes}
+                      session={jsonSession}
+                      helperOpen={jsonHelperOpen}
+                      onToggleHelper={() => setJsonHelperOpen((v) => !v)}
+                      onJsonLoaded={handleOnlineJsonLoaded}
+                      onSelectRecordIndex={handleOnlineJsonRecordSwitch}
+                      onReapplyAutoFill={() =>
+                        jsonSession &&
+                        applyMappedJsonToOnlineForm(jsonSession.mapped, jsonSession.autoFilledCount)
+                      }
+                      onClear={() => setJsonSession(null)}
+                    />
+                  )}
                 {/* PARENT QUICK NAVIGATION / LOOKUP BAR */}
                 {!isAdmin && (
                   <div className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white p-3.5 sm:p-4 rounded-2xl shadow-xs border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
@@ -11844,7 +12027,22 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
                     </div>
                   </div>
                 )}
-              </form>
+                </form>
+
+                {canUseJsonHelper && jsonSession && jsonHelperOpen && (
+                  <div className="hidden lg:block lg:sticky lg:top-4">
+                    <AdmissionJsonLiveSupporter
+                      session={jsonSession}
+                      onSelectRecordIndex={handleOnlineJsonRecordSwitch}
+                      onReapplyAutoFill={() =>
+                        applyMappedJsonToOnlineForm(jsonSession.mapped, jsonSession.autoFilledCount)
+                      }
+                      onClose={() => setJsonHelperOpen(false)}
+                      className="shadow-lg"
+                    />
+                  </div>
+                )}
+              </div>
             )}
               </div>
             )}

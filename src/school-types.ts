@@ -1190,6 +1190,7 @@ export interface TeacherPermissions {
   canManageAbsentee: boolean;
   canManageLibrary: boolean;
   canSchedulePtm: boolean;
+  canUseAdmissionJsonHelper?: boolean;
 }
 
 export interface SchoolTeacher {

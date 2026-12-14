@@ -332,7 +332,7 @@ export const touchSchoolSyncVersion = (schoolId: string, domain: string): void =
       if (entry && db) {
         setDoc(d(`schools/${schoolId}/meta/sync_versions`), entry.data, { merge: true }).catch(() => {});
       }
-    }, 1500);
+    }, 250);
     pendingSyncVerBatch.set(schoolId, { data: nextPatch, timer });
   }
 };
@@ -3732,19 +3732,27 @@ export const subscribeToStudent = (
     return null;
   };
 
+  let unsubSnapshot: (() => void) | null = null;
+  let unsubRtdb: (() => void) | null = null;
+
+  const applyCloudStudent = (cloudStudent: SchoolStudent | null | undefined, remoteVer = 0) => {
+    if (!cloudStudent || !active) return;
+    const cur = getLocalStudents(schoolId);
+    setLocalStudents(schoolId, [cloudStudent, ...cur.filter(s => s.id !== cloudStudent.id)]);
+    const singleCacheKey = `nst_std_single_${schoolId}_${studentId}`;
+    markSchoolCacheFresh(singleCacheKey, remoteVer || Date.now());
+    if (isActiveSchoolStudentRecord(cloudStudent)) {
+      cb(cloudStudent);
+    } else {
+      cb({ ...cloudStudent, active: false, isDeleted: true, status: "deleted" } as any);
+    }
+  };
+
   void whenSchoolIdbReady().then(async () => {
     if (!active) return;
-    const localFound = deliverLocal();
+    deliverLocal();
     if (useDemo) return;
     const singleCacheKey = `nst_std_single_${schoolId}_${studentId}`;
-    const { fetch, remoteVer } = await shouldFetchDomainFromCloud(
-      schoolId,
-      "students",
-      singleCacheKey,
-      () => Boolean(localFound),
-      5 * 60 * 1000
-    );
-    if (!fetch || !active) return;
     try {
       let cloudStudent: SchoolStudent | null = null;
       if (db) {
@@ -3753,19 +3761,55 @@ export const subscribeToStudent = (
           if (snap.exists()) cloudStudent = snap.data() as SchoolStudent;
         } catch {}
       }
-      if (!cloudStudent && rtdb) {
+      if (rtdb) {
         try {
           const snap = await withTimeout(get(ref(rtdb, `schools/${schoolId}/students/${studentId}`)), 2000);
-          if (snap.exists()) cloudStudent = snap.val() as SchoolStudent;
+          if (snap.exists()) {
+            const rtVal = snap.val() as SchoolStudent;
+            if (!cloudStudent) {
+              cloudStudent = rtVal;
+            } else {
+              const fsTs = Date.parse(String((cloudStudent as any)?.updatedAt || cloudStudent?.createdAt || "")) || 0;
+              const rtTs = Date.parse(String((rtVal as any)?.updatedAt || rtVal?.createdAt || "")) || 0;
+              if (rtTs > fsTs) cloudStudent = { ...cloudStudent, ...rtVal };
+            }
+          }
         } catch {}
       }
       if (cloudStudent && active) {
-        const cur = getLocalStudents(schoolId);
-        setLocalStudents(schoolId, [cloudStudent, ...cur.filter(s => s.id !== cloudStudent!.id)]);
-        markSchoolCacheFresh(singleCacheKey, remoteVer);
-        cb(cloudStudent);
+        applyCloudStudent(cloudStudent, getSchoolCacheVersion(singleCacheKey));
       }
     } catch {}
+
+    if (!active) return;
+    if (db) {
+      try {
+        unsubSnapshot = onSnapshot(
+          d(`schools/${schoolId}/students/${studentId}`),
+          (snap: any) => {
+            if (!active) return;
+            if (snap && snap.exists && snap.exists()) {
+              applyCloudStudent(snap.data() as SchoolStudent);
+            }
+          },
+          () => {}
+        );
+      } catch {}
+    }
+    if (rtdb && !/[.#$[\]]/.test(`${schoolId}_${studentId}`)) {
+      try {
+        unsubRtdb = onValue(
+          ref(rtdb, `schools/${schoolId}/students/${studentId}`),
+          (snap) => {
+            if (!active) return;
+            if (snap.exists()) {
+              applyCloudStudent(snap.val() as SchoolStudent);
+            }
+          },
+          () => {}
+        );
+      } catch {}
+    }
   });
 
   const handleLocalUpdate = (e: any) => {
@@ -3796,6 +3840,8 @@ export const subscribeToStudent = (
 
   return () => {
     active = false;
+    try { unsubSnapshot?.(); } catch {}
+    try { unsubRtdb?.(); } catch {}
     if (typeof window !== "undefined") {
       window.removeEventListener("school-idb-hydrated", deliverLocal);
       window.removeEventListener("student-updated", handleLocalUpdate);
@@ -6007,11 +6053,13 @@ export const subscribeToStudentFees = (
     return () => {};
   }
   let active = true;
+  let unsubSnapshot: (() => void) | null = null;
+  const useDemo = shouldUseDemoForSchool(schoolId);
 
   const deliverCurrent = () => {
     if (!active) return;
     const local = getLocalFees(schoolId)
-      .filter(f => f.studentId === studentId)
+      .filter(f => f.studentId === studentId && (useDemo || !isDemoRecord(f)))
       .sort((a, b) => (b.month || "").localeCompare(a.month || ""));
     cb(local);
   };
@@ -6019,12 +6067,35 @@ export const subscribeToStudentFees = (
   void whenSchoolIdbReady().then(() => {
     if (!active) return;
     deliverCurrent();
-    if (!shouldUseDemoForSchool(schoolId)) {
-      getStudentFees(schoolId, studentId)
+    if (!useDemo) {
+      getStudentFees(schoolId, studentId, { forceCloud: true })
         .then((list) => {
           if (active) cb(list);
         })
         .catch(() => {});
+
+      if (db) {
+        try {
+          unsubSnapshot = onSnapshot(
+            query(col(`schools/${schoolId}/fees`), where("studentId", "==", studentId)),
+            (snap: any) => {
+              if (!active || !snap?.docs) return;
+              const live = snap.docs
+                .map((docSnap: any) => docSnap.data() as MonthlyFee)
+                .filter((f: any) => f && !isDemoRecord(f))
+                .sort((a: MonthlyFee, b: MonthlyFee) => (b.month || "").localeCompare(a.month || ""));
+              if (live.length > 0) {
+                const cur = getLocalFees(schoolId);
+                const merged = [...live, ...cur.filter(c => c.studentId !== studentId)];
+                setLocalFees(schoolId, merged);
+                markSchoolCacheFresh(`nst_std_fees_${schoolId}_${studentId}`);
+                cb(live);
+              }
+            },
+            () => {}
+          );
+        } catch {}
+      }
     }
   });
 
@@ -6040,6 +6111,7 @@ export const subscribeToStudentFees = (
 
   return () => {
     active = false;
+    try { unsubSnapshot?.(); } catch {}
     if (typeof window !== "undefined") {
       window.removeEventListener("school-idb-hydrated", deliverCurrent);
       window.removeEventListener("fee-updated", handleFeeUpdate);
@@ -6047,42 +6119,71 @@ export const subscribeToStudentFees = (
   };
 };
 
-export const getStudentFees = async (schoolId: string, studentId: string): Promise<MonthlyFee[]> => {
+export const getStudentFees = async (
+  schoolId: string,
+  studentId: string,
+  options?: { forceCloud?: boolean }
+): Promise<MonthlyFee[]> => {
   if (!schoolId || !studentId) return [];
   const cacheKey = `nst_std_fees_${schoolId}_${studentId}`;
-  return dedupInflight(`getStudentFees_${schoolId}_${studentId}`, async () => {
-    const { fetch, remoteVer } = await shouldFetchDomainFromCloud(
-      schoolId,
-      "fees",
-      cacheKey,
-      () => getLocalFees(schoolId).some(f => f.studentId === studentId) || isSchoolCacheFresh(cacheKey, 24 * 60 * 60 * 1000),
-      5 * 60 * 1000
-    );
-
+  const forceCloud = Boolean(options?.forceCloud);
+  const useDemo = shouldUseDemoForSchool(schoolId);
+  return dedupInflight(`getStudentFees_${schoolId}_${studentId}${forceCloud ? "_force" : ""}`, async () => {
+    await whenSchoolIdbReady();
     const local = getLocalFees(schoolId)
-      .filter(f => f.studentId === studentId)
+      .filter(f => f.studentId === studentId && (useDemo || !isDemoRecord(f)))
       .sort((a, b) => (b.month || "").localeCompare(a.month || ""));
 
-    if (!fetch || shouldUseDemoForSchool(schoolId)) return local;
+    if (useDemo) return local;
 
+    let fetch = forceCloud;
+    let remoteVer = 0;
+    if (!forceCloud) {
+      const check = await shouldFetchDomainFromCloud(
+        schoolId,
+        "fees",
+        cacheKey,
+        () => local.length > 0 || isSchoolCacheFresh(cacheKey, 24 * 60 * 60 * 1000),
+        5 * 60 * 1000
+      );
+      fetch = check.fetch;
+      remoteVer = check.remoteVer;
+    }
+
+    if (!fetch) return local;
+
+    let all: MonthlyFee[] = [];
     if (db) {
       try {
         const snap = await withTimeout(
           getDocs(query(col(`schools/${schoolId}/fees`), where("studentId", "==", studentId))),
-          2500
+          3000
         );
-        const all = snap.docs
+        all = snap.docs
           .map(docSnap => docSnap.data() as MonthlyFee)
-          .sort((a, b) => (b.month || "").localeCompare(a.month || ""));
-        markSchoolCacheFresh(cacheKey, remoteVer);
-        if (all.length > 0) {
-          const cur = getLocalFees(schoolId);
-          const merged = [...all, ...cur.filter(c => c.studentId !== studentId)];
-          setLocalFees(schoolId, merged);
-          return all;
-        }
-        return local;
+          .filter(f => f && !isDemoRecord(f));
       } catch {}
+    }
+
+    // Fallback to RTDB if Firestore/Supabase returned empty (e.g. RTDB-only save or timeout)
+    if (all.length === 0 && rtdb) {
+      try {
+        const snap = await withTimeout(get(ref(rtdb, `schools/${schoolId}/fees`)), 2500);
+        if (snap.exists()) {
+          all = (Object.values(snap.val() || {}) as MonthlyFee[]).filter(
+            f => f && f.studentId === studentId && !isDemoRecord(f)
+          );
+        }
+      } catch {}
+    }
+
+    all.sort((a, b) => (b.month || "").localeCompare(a.month || ""));
+    markSchoolCacheFresh(cacheKey, remoteVer || Date.now());
+    if (all.length > 0) {
+      const cur = getLocalFees(schoolId);
+      const merged = [...all, ...cur.filter(c => c.studentId !== studentId)];
+      setLocalFees(schoolId, merged);
+      return all;
     }
     return local;
   });
