@@ -103,7 +103,7 @@ export default defineConfig(async ({ command }) => {
       minifyWhitespace: isBuild,
     },
     optimizeDeps: {
-      entries: ['index.html', 'src/main.tsx', 'src/App.tsx', 'src/components/**/*.{ts,tsx}'],
+      entries: ['index.html', 'src/main.tsx', 'src/App.tsx', 'src/**/*.{ts,tsx}', '!src/sw.ts'],
       holdUntilCrawlEnd: true,
       exclude: [
         '@vladmandic/face-api',

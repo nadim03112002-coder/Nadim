@@ -407,7 +407,7 @@ export const DEFAULT_LIFE_MAKER_SCHOOL: School = {
   email: "n@gmail.com",
   affiliation: "Ummid Educational & Welfare Trust",
   adminEmail: "n@gmail.com",
-  logoUrl: "",
+  logoUrl: "/branding/lmps-default-logo.png",
   principalName: "SHAHID KHAN SIR",
   principalPhone: "9525400122",
   directorName: "Ehsan hussain",
@@ -11029,14 +11029,31 @@ export const subscribeToAllSchoolNstaMessages = (
 // ── NSTA 24-HOUR SCHOOL STATUS & EVENT VIDEO AUTO-ARCHIVE ENGINE ──
 export const NSTA_STATUS_TTL_MS = 24 * 60 * 60 * 1000; // Strictly 24 hours
 
+const parseNstaStatusTimeMs = (raw: any): number => {
+  if (!raw) return Number.NaN;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : Number.NaN;
+  if (typeof raw === "string") return Date.parse(raw);
+  if (typeof raw === "object") {
+    if (typeof raw.toDate === "function") {
+      try {
+        return raw.toDate().getTime();
+      } catch {}
+    }
+    if (typeof raw.seconds === "number") {
+      return raw.seconds * 1000 + Math.floor((Number(raw.nanoseconds) || 0) / 1e6);
+    }
+  }
+  return Number.NaN;
+};
+
 export const isNstaStatusExpired = (st: Partial<NstaSchoolStatus> | null | undefined, nowMs = Date.now()): boolean => {
   if (!st) return false;
   if (st.expiresAt) {
-    const exp = Date.parse(st.expiresAt);
+    const exp = parseNstaStatusTimeMs(st.expiresAt);
     if (!Number.isNaN(exp)) return nowMs >= exp;
   }
   if (st.createdAt) {
-    const cr = Date.parse(st.createdAt);
+    const cr = parseNstaStatusTimeMs(st.createdAt);
     if (!Number.isNaN(cr)) return nowMs - cr >= NSTA_STATUS_TTL_MS;
   }
   return false;
@@ -11045,16 +11062,29 @@ export const isNstaStatusExpired = (st: Partial<NstaSchoolStatus> | null | undef
 const safeViewerKey = (rawId: string): string =>
   String(rawId || "anon").replace(/[.#$/[\]\s]/g, "_");
 
+const deletedNstaStatusKeys = new Set<string>();
+
 export const saveNstaStatus = async (status: NstaSchoolStatus): Promise<void> => {
   const nowIso = status.createdAt || new Date().toISOString();
+  const createdMs = parseNstaStatusTimeMs(nowIso);
   const expiresIso =
-    status.expiresAt || new Date(Date.parse(nowIso) + NSTA_STATUS_TTL_MS).toISOString();
-  const fullStatus: NstaSchoolStatus = {
+    status.expiresAt ||
+    new Date((Number.isNaN(createdMs) ? Date.now() : createdMs) + NSTA_STATUS_TTL_MS).toISOString();
+
+  let resolvedMediaUrl = status.mediaUrl;
+  if (resolvedMediaUrl && resolvedMediaUrl.startsWith("data:image/")) {
+    resolvedMediaUrl = await ensureCloudImageUrl(resolvedMediaUrl, "nsta_status");
+  }
+
+  const fullStatus: NstaSchoolStatus & { updatedAt?: string } = {
     ...status,
+    ...(resolvedMediaUrl !== undefined ? { mediaUrl: resolvedMediaUrl } : {}),
     createdAt: nowIso,
     expiresAt: expiresIso,
+    updatedAt: new Date().toISOString(),
     viewers: status.viewers || {},
   };
+  deletedNstaStatusKeys.delete(`${status.schoolId}:${status.id}`);
   const sanitized = sanitizeForFirestore(fullStatus);
   const cacheKey = `nst_school_nsta_statuses_${status.schoolId}`;
 
@@ -11070,21 +11100,25 @@ export const saveNstaStatus = async (status: NstaSchoolStatus): Promise<void> =>
     );
   }
 
-  const writes: Promise<void>[] = [];
+  const writes: Promise<any>[] = [];
   if (rtdb) {
     writes.push(
-      withTimeout(set(ref(rtdb, `schools/${status.schoolId}/nsta_statuses/${status.id}`), sanitized), 2500).catch(() => {})
+      withTimeout(set(ref(rtdb, `schools/${status.schoolId}/nsta_statuses/${status.id}`), sanitized), 3000).catch(() => {})
     );
   }
   if (db) {
     writes.push(
-      withTimeout(setDoc(d(`schools/${status.schoolId}/nsta_statuses/${status.id}`), sanitized), 2500).catch(() => {})
+      withTimeout(setDoc(d(`schools/${status.schoolId}/nsta_statuses/${status.id}`), sanitized), 4000).catch(() => {})
     );
   }
+  writes.push(
+    withTimeout(sbRtdbSet(`schools/${status.schoolId}/nsta_statuses/${status.id}`, sanitized), 3000).catch(() => false)
+  );
   await Promise.allSettled(writes);
 };
 
 export const deleteNstaStatus = async (schoolId: string, statusId: string): Promise<void> => {
+  deletedNstaStatusKeys.add(`${schoolId}:${statusId}`);
   const cacheKey = `nst_school_nsta_statuses_${schoolId}`;
   try {
     const cur = getSchoolCacheSync<NstaSchoolStatus[]>(cacheKey, []);
@@ -11099,13 +11133,16 @@ export const deleteNstaStatus = async (schoolId: string, statusId: string): Prom
     );
   }
 
-  const ops: Promise<void>[] = [];
+  const ops: Promise<any>[] = [];
   if (rtdb) {
     ops.push(withTimeout(remove(ref(rtdb, `schools/${schoolId}/nsta_statuses/${statusId}`)), 2500).catch(() => {}));
   }
   if (db) {
-    ops.push(withTimeout(deleteDoc(d(`schools/${schoolId}/nsta_statuses/${statusId}`)), 2500).catch(() => {}));
+    ops.push(withTimeout(deleteDoc(d(`schools/${schoolId}/nsta_statuses/${statusId}`)), 3000).catch(() => {}));
   }
+  ops.push(
+    withTimeout(sbRtdbSet(`schools/${schoolId}/nsta_statuses/${statusId}`, null), 2500).catch(() => false)
+  );
   await Promise.allSettled(ops);
 };
 
@@ -11236,6 +11273,10 @@ export const subscribeToNstaStatuses = (
   schoolId: string,
   cb: (statuses: NstaSchoolStatus[]) => void
 ): () => void => {
+  if (!schoolId) {
+    cb([]);
+    return () => {};
+  }
   const cacheKey = `nst_school_nsta_statuses_${schoolId}`;
   let disposed = false;
 
@@ -11250,7 +11291,7 @@ export const subscribeToNstaStatuses = (
     const expired: NstaSchoolStatus[] = [];
     const active: NstaSchoolStatus[] = [];
     for (const s of raw) {
-      if (!s) continue;
+      if (!s || !s.id || deletedNstaStatusKeys.has(`${schoolId}:${s.id}`)) continue;
       if (isNstaStatusExpired(s, nowMs)) expired.push(s);
       else active.push(s);
     }
@@ -11283,53 +11324,207 @@ export const subscribeToNstaStatuses = (
   }
 
   let fsList: NstaSchoolStatus[] | null = null;
+  let rtdbList: NstaSchoolStatus[] | null = null;
+  let serverList: NstaSchoolStatus[] | null = null;
+  let sbRtdbList: NstaSchoolStatus[] | null = null;
+
+  const normalizeStatusEntry = (raw: any, fallbackId?: string): NstaSchoolStatus | null => {
+    if (!raw || typeof raw !== "object") return null;
+    const id = String(raw.id || fallbackId || "").trim();
+    if (!id || deletedNstaStatusKeys.has(`${schoolId}:${id}`)) return null;
+    return {
+      ...raw,
+      id,
+      schoolId: raw.schoolId || schoolId,
+    } as NstaSchoolStatus;
+  };
 
   const mergeAndEmit = () => {
     if (disposed) return;
     const cur = getSchoolCacheSync<NstaSchoolStatus[]>(cacheKey, []);
     const mergedMap = new Map<string, NstaSchoolStatus>();
     const nowMs = Date.now();
-    const recentCutoff = nowMs - 20_000;
+    const recentCutoff = nowMs - 60_000;
+    const hasAnyCloudData =
+      fsList !== null || rtdbList !== null || serverList !== null || sbRtdbList !== null;
+
     if (Array.isArray(cur)) {
       for (const s of cur) {
-        if (s?.id && s.createdAt && Date.parse(s.createdAt) >= recentCutoff) {
-          mergedMap.set(s.id, s);
+        const clean = normalizeStatusEntry(s);
+        if (!clean) continue;
+        const createdMs = parseNstaStatusTimeMs(clean.createdAt);
+        // Preserve recent local writes or cached entries when no cloud source responded yet
+        if (!hasAnyCloudData || (!Number.isNaN(createdMs) && createdMs >= recentCutoff)) {
+          mergedMap.set(clean.id, clean);
         }
       }
     }
-    if (Array.isArray(fsList)) {
-      for (const s of fsList) {
-        if (!s?.id) continue;
+
+    const absorbList = (list: NstaSchoolStatus[] | null) => {
+      if (!Array.isArray(list)) return;
+      for (const raw of list) {
+        const s = normalizeStatusEntry(raw);
+        if (!s) continue;
         const existing = mergedMap.get(s.id);
+        if (!existing) {
+          mergedMap.set(s.id, s);
+          continue;
+        }
+        const existingTs = parseNstaStatusTimeMs((existing as any).updatedAt || existing.createdAt) || 0;
+        const nextTs = parseNstaStatusTimeMs((s as any).updatedAt || s.createdAt) || 0;
+        const newer = nextTs >= existingTs ? { ...existing, ...s } : { ...s, ...existing };
         mergedMap.set(s.id, {
-          ...(existing || {}),
-          ...s,
-          viewers: { ...(existing?.viewers || {}), ...(s.viewers || {}) },
+          ...newer,
+          viewers: { ...(existing.viewers || {}), ...(s.viewers || {}) },
         });
       }
+    };
+
+    absorbList(fsList);
+    absorbList(rtdbList);
+    absorbList(sbRtdbList);
+    absorbList(serverList);
+
+    if (hasAnyCloudData || mergedMap.size > 0) {
+      setSchoolCacheSync(cacheKey, Array.from(mergedMap.values()));
     }
-    setSchoolCacheSync(cacheKey, Array.from(mergedMap.values()));
     emitActive();
   };
+
+  let lastCloudRefreshAt = 0;
+  const refreshCloudStatuses = async (force = false) => {
+    if (disposed) return;
+    const now = Date.now();
+    if (!force && now - lastCloudRefreshAt < 4000) return;
+    lastCloudRefreshAt = now;
+    if (isNetworkOfflineImmediate()) return;
+
+    await Promise.allSettled([
+      (async () => {
+        try {
+          const res = await withTimeout(
+            serverSchoolKvQuery({
+              kind: "collection",
+              path: `schools/${schoolId}/nsta_statuses`,
+              schoolId,
+              limit: 60,
+            }),
+            4000
+          );
+          if (!disposed && res?.ok && Array.isArray(res.rows)) {
+            serverList = res.rows
+              .map((row: any) =>
+                normalizeStatusEntry(row?.data && typeof row.data === "object" ? row.data : row, row?.id)
+              )
+              .filter(Boolean) as NstaSchoolStatus[];
+          }
+        } catch {}
+      })(),
+      (async () => {
+        try {
+          const sbVal = await withTimeout(sbRtdbGet<Record<string, any>>(`schools/${schoolId}/nsta_statuses`), 2800);
+          if (!disposed && sbVal && typeof sbVal === "object") {
+            sbRtdbList = Object.entries(sbVal)
+              .map(([k, v]) => normalizeStatusEntry(v, k))
+              .filter(Boolean) as NstaSchoolStatus[];
+          }
+        } catch {}
+      })(),
+      (async () => {
+        if (!rtdb) return;
+        try {
+          const snap = await withTimeout(get(ref(rtdb, `schools/${schoolId}/nsta_statuses`)), 3000);
+          if (!disposed && snap.exists()) {
+            const val = snap.val() || {};
+            rtdbList = Object.entries(val)
+              .map(([k, v]) => normalizeStatusEntry(v, k))
+              .filter(Boolean) as NstaSchoolStatus[];
+          }
+        } catch {}
+      })(),
+    ]);
+
+    if (!disposed) {
+      mergeAndEmit();
+    }
+  };
+
+  void refreshCloudStatuses(true);
 
   let unsubFirestore = () => {};
   if (db) {
     try {
       const qFs = query(col(`schools/${schoolId}/nsta_statuses`), orderBy("createdAt", "desc"), limit(40));
-      unsubFirestore = onSnapshot(qFs, (snap) => {
-        fsList = snap.docs.map((docSnap) => docSnap.data() as NstaSchoolStatus);
-        mergeAndEmit();
-      });
+      unsubFirestore = onSnapshot(
+        qFs,
+        (snap) => {
+          fsList = snap.docs
+            .map((docSnap) => normalizeStatusEntry(docSnap.data(), docSnap.id))
+            .filter(Boolean) as NstaSchoolStatus[];
+          mergeAndEmit();
+        },
+        () => {}
+      );
     } catch {}
   }
 
+  let unsubRtdb = () => {};
+  if (rtdb) {
+    try {
+      const rRef = ref(rtdb, `schools/${schoolId}/nsta_statuses`);
+      unsubRtdb = onValue(
+        rRef,
+        (snap) => {
+          const val = snap.exists() ? snap.val() || {} : {};
+          rtdbList = Object.entries(val)
+            .map(([k, v]) => normalizeStatusEntry(v, k))
+            .filter(Boolean) as NstaSchoolStatus[];
+          mergeAndEmit();
+        },
+        () => {}
+      );
+    } catch {}
+  }
+
+  const handleAuthOrOnlineRefresh = () => {
+    void refreshCloudStatuses(true);
+  };
+  const handleVisibilityRefresh = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      void refreshCloudStatuses(false);
+    }
+  };
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("nst-auth-session-ready", handleAuthOrOnlineRefresh);
+    window.addEventListener("nst_school_identity_updated", handleAuthOrOnlineRefresh);
+    window.addEventListener("online", handleAuthOrOnlineRefresh);
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", handleVisibilityRefresh);
+  }
+
+  const pollTimer = setInterval(() => {
+    if (typeof document === "undefined" || document.visibilityState === "visible") {
+      void refreshCloudStatuses(false);
+    }
+  }, 30_000);
+
   return () => {
     disposed = true;
+    clearInterval(pollTimer);
     if (typeof window !== "undefined") {
       window.removeEventListener("nsta-statuses-updated", handleCustomEvent);
       window.removeEventListener("school-idb-hydrated", emitActive);
+      window.removeEventListener("nst-auth-session-ready", handleAuthOrOnlineRefresh);
+      window.removeEventListener("nst_school_identity_updated", handleAuthOrOnlineRefresh);
+      window.removeEventListener("online", handleAuthOrOnlineRefresh);
     }
-    unsubFirestore();
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", handleVisibilityRefresh);
+    }
+    try { unsubFirestore(); } catch {}
+    try { unsubRtdb(); } catch {}
   };
 };
 

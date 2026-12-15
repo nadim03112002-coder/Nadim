@@ -17,6 +17,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { PlayerWatermark } from './PlayerWatermark';
+import { useScreenCaptureGuard } from '../utils/examSecurityGuard';
 import { resolveTelegramUrl } from '../services/telegramStorageService';
 import {
   downloadAndSaveOfflineMedia,
@@ -52,6 +53,7 @@ export const ModernPdfViewer: React.FC<ModernPdfViewerProps> = ({
   onUpgradeRequired,
   isOfflinePlayback = false,
 }) => {
+  useScreenCaptureGuard(true, { label: 'PDF नोट्स सुरक्षा' });
   const [zoomLevel, setZoomLevel] = useState(100);
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [currentViewUrl, setCurrentViewUrl] = useState(pdfUrl);

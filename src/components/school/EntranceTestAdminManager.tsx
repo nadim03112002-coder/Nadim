@@ -376,14 +376,17 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
   const mixedOfflineLayout = useMemo(
     () =>
       estimateCustomPaperLayout({
+        school,
+        classLevel: paperClass,
         objectiveQuestions: mixedOfflinePaper.objectiveQuestions,
         subjectiveQuestions: mixedOfflinePaper.subjectiveQuestions,
         fontSizePx: mixedFontSizePx,
-        twoColObjective: false,
+        twoColObjective: paperClass >= 1 && mixedOfflinePaper.objectiveQuestions.length >= 6,
+        forceSingleColObjective: paperClass <= 0,
         twoColSubjective: false,
         showWritingLines: mixedShowLines,
       }),
-    [mixedOfflinePaper, mixedFontSizePx, mixedShowLines, paperClass]
+    [school, mixedOfflinePaper, mixedFontSizePx, mixedShowLines, paperClass]
   );
 
   const leadStats = useMemo(() => {
@@ -438,7 +441,8 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
             objectiveQuestions: mixedOfflinePaper.objectiveQuestions,
             subjectiveQuestions: mixedOfflinePaper.subjectiveQuestions,
             fontSizePx: mixedFontSizePx,
-            twoColObjective: false,
+            twoColObjective: paperClass >= 1 && mixedOfflinePaper.objectiveQuestions.length >= 6,
+            forceSingleColObjective: paperClass <= 0,
             twoColSubjective: false,
             showWritingLines: mixedShowLines,
             mode,
@@ -987,7 +991,8 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                     objectiveQuestions: nextObj,
                     subjectiveQuestions: nextSubj,
                     fontSizePx: firstCls <= 0 ? 10.0 : 9.5,
-                    twoColObjective: false,
+                    twoColObjective: firstCls >= 1 && nextObj.length >= 6,
+                    forceSingleColObjective: firstCls <= 0,
                     twoColSubjective: false,
                     showWritingLines: firstCls <= 0,
                     mode: importedMeta.autoPrintMode,

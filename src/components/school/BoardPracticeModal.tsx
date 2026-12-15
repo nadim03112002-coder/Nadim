@@ -86,6 +86,7 @@ import {
 } from "../../data/boardPractice";
 import { CompetencyQuestionBody } from "./CompetencyQuestionBody";
 import { BoardMcqPaperPickerModal } from "./BoardMcqPaperPickerModal";
+import { useScreenCaptureGuard } from "../../utils/examSecurityGuard";
 
 interface Props {
   isOpen: boolean;
@@ -192,6 +193,9 @@ export const BoardPracticeModal: React.FC<Props> = ({
 }) => {
   const effectiveHideSchoolPromo = Boolean(hideSchoolPromo || standalone);
   const [stage, setStage] = useState<ModalStage>("setup");
+  useScreenCaptureGuard(isOpen && (stage === "running" || stage === "result"), {
+    label: "बोर्ड क्विज़ सुरक्षा",
+  });
   const [practiceLang, setPracticeLang] = useState<PracticeLang>(() =>
     initialLang || (getAppLang() === "HI" ? "hi" : "en")
   );

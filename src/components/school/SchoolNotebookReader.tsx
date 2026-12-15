@@ -7,6 +7,7 @@ import {
 import type { LucentNoteEntry, LucentNotePage } from "../../types";
 import { formatSamsungNotesToHtml } from "./ClassCurriculumNotesManager";
 import { toast } from "sonner";
+import { useScreenCaptureGuard } from "../../utils/examSecurityGuard";
 
 interface Props {
   entry: LucentNoteEntry;
@@ -29,6 +30,7 @@ export const SchoolNotebookReader: React.FC<Props> = ({
   schoolName,
   isDarkMode = false,
 }) => {
+  useScreenCaptureGuard(true, { label: "नोटबुक सुरक्षा" });
   // TTS State — calm audio player without auto-highlight jumps
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPaused, setIsPaused] = useState(false);

@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch } from "../../utils/authFetch";
+import { getSchool, updateSchool } from "../../school-firebase";
 
 interface Props {
   isOpen: boolean;
@@ -39,7 +40,9 @@ export const RazorpaySettingsModal: React.FC<Props> = ({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [enabled, setEnabled] = useState(true);
+  const [enabled, setEnabled] = useState(false);
+  const [onlineFeePayEnabled, setOnlineFeePayEnabled] = useState(false);
+  const [savingOnlinePayToggle, setSavingOnlinePayToggle] = useState(false);
   const [keyId, setKeyId] = useState("");
   const [keySecret, setKeySecret] = useState("");
   const [webhookSecret, setWebhookSecret] = useState("");
@@ -61,12 +64,17 @@ export const RazorpaySettingsModal: React.FC<Props> = ({
     setLoading(true);
     setStatusBanner(null);
 
-    fetch(`/api/razorpay/config?schoolId=${encodeURIComponent(schoolId)}`)
-      .then((r) => r.json())
-      .then((data) => {
+    Promise.all([
+      fetch(`/api/razorpay/config?schoolId=${encodeURIComponent(schoolId)}`)
+        .then((r) => r.json())
+        .catch(() => null),
+      getSchool(schoolId, true).catch(() => null),
+    ])
+      .then(([data, schoolDoc]) => {
         if (!active) return;
+        setOnlineFeePayEnabled(Boolean(schoolDoc?.onlineFeePayEnabled));
         if (data?.ok) {
-          setEnabled(Boolean(data.enabled || !data.keyId));
+          setEnabled(Boolean(data.enabled));
           setKeyId(data.keyId || "");
           setHasKeySecret(Boolean(data.hasKeySecret));
           setHasWebhookSecret(Boolean(data.hasWebhookSecret));
@@ -74,13 +82,11 @@ export const RazorpaySettingsModal: React.FC<Props> = ({
             data.webhookUrl ||
               `${window.location.origin}/api/razorpay/webhook?schoolId=${encodeURIComponent(schoolId)}`
           );
+        } else {
+          setWebhookUrl(
+            `${window.location.origin}/api/razorpay/webhook?schoolId=${encodeURIComponent(schoolId)}`
+          );
         }
-      })
-      .catch(() => {
-        if (!active) return;
-        setWebhookUrl(
-          `${window.location.origin}/api/razorpay/webhook?schoolId=${encodeURIComponent(schoolId)}`
-        );
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -153,17 +159,24 @@ export const RazorpaySettingsModal: React.FC<Props> = ({
         return;
       }
 
+      await updateSchool(schoolId, { onlineFeePayEnabled }).catch(() => {});
+      try {
+        window.dispatchEvent(new CustomEvent("nst_school_identity_updated"));
+      } catch {}
+
       setHasKeySecret(Boolean(data.hasKeySecret));
       setHasWebhookSecret(Boolean(data.hasWebhookSecret));
       setKeySecret("");
       setWebhookSecret("");
       setStatusBanner({
         type: "success",
-        text: enabled
-          ? `✅ Razorpay (${data.mode === "live" ? "LIVE" : "TEST"} Mode) active ho gaya! Ab Student Portal me Pay Online button dikhega.`
-          : "⏸️ Razorpay online payment pause kar diya gaya hai.",
+        text: enabled && onlineFeePayEnabled
+          ? `✅ Razorpay (${data.mode === "live" ? "LIVE" : "TEST"} Mode) aur Student Online Fee Pay active ho gaya!`
+          : enabled
+          ? `✅ Razorpay (${data.mode === "live" ? "LIVE" : "TEST"} Mode) saved! Student Portal me Pay Fee dikhane ke liye upar "Student Online Fee Pay" bhi ON rakhein.`
+          : "⏸️ Razorpay online payment band hai.",
       });
-      toast.success("Razorpay settings saved!");
+      toast.success("Payment settings saved!");
       onSaved?.();
     } catch (err: any) {
       setStatusBanner({
@@ -172,6 +185,28 @@ export const RazorpaySettingsModal: React.FC<Props> = ({
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleToggleStudentOnlinePay = async () => {
+    const nextVal = !onlineFeePayEnabled;
+    setSavingOnlinePayToggle(true);
+    try {
+      await updateSchool(schoolId, { onlineFeePayEnabled: nextVal });
+      setOnlineFeePayEnabled(nextVal);
+      try {
+        window.dispatchEvent(new CustomEvent("nst_school_identity_updated"));
+      } catch {}
+      toast.success(
+        nextVal
+          ? "✅ Student Portal Online Fee Pay ON ho gaya! Ab students Pay Fee kar sakenge."
+          : "⏸️ Student Portal Online Fee Pay OFF (Default) ho gaya — ab sirf Demand Slip dikhegi."
+      );
+      onSaved?.();
+    } catch {
+      toast.error("Online Fee Pay setting save nahi ho paayi");
+    } finally {
+      setSavingOnlinePayToggle(false);
     }
   };
 
@@ -273,12 +308,47 @@ export const RazorpaySettingsModal: React.FC<Props> = ({
                 </div>
               )}
 
+              {/* Master Student Portal Online Fee Pay Toggle (Default OFF) */}
+              <div className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 ${
+                onlineFeePayEnabled
+                  ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-700"
+                  : "bg-amber-50/70 dark:bg-slate-800/80 border-amber-200 dark:border-slate-700"
+              }`}>
+                <div className="min-w-0 space-y-0.5">
+                  <p className="text-xs font-black text-slate-900 dark:text-white flex items-center flex-wrap gap-2">
+                    <span>Student Online Fee Pay (Pay Fee Button)</span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                      onlineFeePayEnabled
+                        ? "bg-emerald-600 text-white"
+                        : "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200"
+                    }`}>
+                      {onlineFeePayEnabled ? "ON ✓" : "OFF (Default)"}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Default me band (OFF) rehta hai — students sirf Demand Slip aur Receipt dekh sakte hain. Pay Fee / Online Fee Payment dikhane ke liye ise ON karein.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingOnlinePayToggle}
+                  onClick={handleToggleStudentOnlinePay}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-black transition cursor-pointer shrink-0 disabled:opacity-60 ${
+                    onlineFeePayEnabled
+                      ? "bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
+                      : "bg-slate-800 hover:bg-slate-700 dark:bg-slate-600 text-white"
+                  }`}
+                >
+                  {savingOnlinePayToggle ? "..." : onlineFeePayEnabled ? "ON ✓" : "OFF"}
+                </button>
+              </div>
+
               <form onSubmit={handleSave} className="space-y-3.5">
-                {/* Enable Toggle + Mode Badge */}
+                {/* Enable Razorpay Gateway Toggle + Mode Badge */}
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-black text-slate-800 dark:text-white flex items-center gap-2">
-                      <span>Student Portal Online Pay Button</span>
+                      <span>Razorpay Payment Gateway</span>
                       {isLiveKey ? (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300">
                           LIVE MODE
@@ -290,7 +360,7 @@ export const RazorpaySettingsModal: React.FC<Props> = ({
                       ) : null}
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      On karne par Student Portal me <strong>⚡ Fast Pay (+5% Charge · Fixed Full Fee)</strong> dikhega, aur ₹2,000 tak <strong>Free Pay (₹0)</strong> khula rahega (₹2,000 se upar Free Pay lock)
+                      Upar Online Fee Pay ON hone par isse Razorpay <strong>⚡ Fast Pay (+5% Charge)</strong> aur ₹2,000 tak <strong>Free Pay (₹0)</strong> chalta hai.
                     </p>
                   </div>
                   <button

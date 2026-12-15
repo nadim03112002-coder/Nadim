@@ -17,6 +17,7 @@ import type { LessonMCQ } from "../../school-types";
 import McqQuestionDisplay from "../McqQuestionDisplay";
 import { DirectUploadButton } from "../DirectUploadButton";
 import { safeOpenExternalUrl } from "../../utils/safeBrowserActions";
+import { useScreenCaptureGuard } from "../../utils/examSecurityGuard";
 
 type Mode = "reading" | "writing" | "pdf" | "mcq";
 type NightMode = "normal" | "night" | "sepia";
@@ -99,6 +100,7 @@ function getPdfIframeUrl(pdfUrl: string): string {
 export const SmartClass: React.FC<Props> = ({
   lesson, initialMode, onBack, onMCQComplete, isAdmin, studentId, studentName,
 }) => {
+  useScreenCaptureGuard(!isAdmin, { label: "स्मार्ट क्लास सुरक्षा" });
   const schoolControlsRef = useRef<(() => void) | null>(null);
 
   const enabledModes: Mode[] = (["reading", "writing", "pdf", "mcq"] as Mode[]).filter((m) => {

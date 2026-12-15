@@ -118,6 +118,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingCallerIdStatusSyncOnResume: Boolean = false
     @Volatile
     var isExamSecureModeEnabled: Boolean = false
+    @Volatile
+    var isScreenCaptureBlocked: Boolean = false
     private val examFocusHandler = Handler(Looper.getMainLooper())
     private var examFocusLossRunnable: Runnable? = null
     private var lastExamViolationDispatchedAt: Long = 0L
@@ -2648,6 +2650,37 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyWindowCaptureSecurityOnUiThread() {
+        val blockCapture = isExamSecureModeEnabled || isScreenCaptureBlocked
+        if (blockCapture) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (::webView.isInitialized) {
+                webView.isLongClickable = false
+                webView.setOnLongClickListener { isExamSecureModeEnabled || isScreenCaptureBlocked }
+            }
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            if (::webView.isInitialized) {
+                webView.isLongClickable = true
+                webView.setOnLongClickListener(null)
+            }
+        }
+        if (isExamSecureModeEnabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            examFocusLossRunnable?.let { examFocusHandler.removeCallbacks(it) }
+            examFocusLossRunnable = null
+        }
+    }
+
+    fun setScreenCaptureBlocked(enabled: Boolean) {
+        isScreenCaptureBlocked = enabled
+        runOnUiThread {
+            applyWindowCaptureSecurityOnUiThread()
+        }
+    }
+
     fun setExamSecureMode(enabled: Boolean) {
         isExamSecureModeEnabled = enabled
         if (!enabled) {
@@ -2655,23 +2688,7 @@ class MainActivity : AppCompatActivity() {
             suppressFocusViolationUntilMs = 0L
         }
         runOnUiThread {
-            if (enabled) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                if (::webView.isInitialized) {
-                    webView.isLongClickable = false
-                    webView.setOnLongClickListener { isExamSecureModeEnabled }
-                }
-            } else {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                examFocusLossRunnable?.let { examFocusHandler.removeCallbacks(it) }
-                examFocusLossRunnable = null
-                if (::webView.isInitialized) {
-                    webView.isLongClickable = true
-                    webView.setOnLongClickListener(null)
-                }
-            }
+            applyWindowCaptureSecurityOnUiThread()
         }
     }
 
@@ -2730,6 +2747,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         isExamSecureModeEnabled = false
+        isScreenCaptureBlocked = false
         wasExamScreenPinned = false
         suppressFocusViolationUntilMs = 0L
         examFocusLossRunnable?.let { examFocusHandler.removeCallbacks(it) }

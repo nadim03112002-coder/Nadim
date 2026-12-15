@@ -22,6 +22,7 @@ import {
   loadDailyTeachingLogs,
   normalizeKeyText,
 } from "../../utils/schoolSyllabusLogEngine";
+import { useScreenCaptureGuard } from "../../utils/examSecurityGuard";
 
 interface Props {
   schoolId: string;
@@ -44,6 +45,7 @@ export const StudentDatewiseNotesView: React.FC<Props> = ({
   initialDateFilter,
   initialSubjectFilter,
 }) => {
+  useScreenCaptureGuard(true, { label: "क्लास नोट्स सुरक्षा" });
   const [logs, setLogs] = useState<DailyTeachingLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDate, setSelectedDate] = useState<string>(initialDateFilter || "ALL");
@@ -512,6 +514,7 @@ export const StudentDatewiseNotesView: React.FC<Props> = ({
             <img
               src={lightboxState.images[lightboxState.index]}
               alt="Class Note Full"
+              draggable={false}
               onError={(e) => {
                 const img = e.currentTarget;
                 if (img.dataset.tgFallbackApplied) return;
@@ -521,7 +524,7 @@ export const StudentDatewiseNotesView: React.FC<Props> = ({
                   img.src = fb;
                 }
               }}
-              className="max-w-full max-h-[80vh] rounded-xl object-contain"
+              className="max-w-full max-h-[80vh] rounded-xl object-contain select-none"
             />
 
             {lightboxState.images.length > 1 && (

@@ -761,6 +761,7 @@ export function isAdminViewAllowedForProfile(
     viewId === "question_paper_builder" ||
     viewId === "admit_cards" ||
     viewId === "marks" ||
+    viewId === "coaching_test_series" ||
     viewId === "results" ||
     viewId === "marksheet_hub" ||
     viewId === "certificates" ||

@@ -213,6 +213,8 @@ import { auth, rtdb } from "../../firebase";
 import { ref as dbRef, onValue } from "firebase/database";
 import { authFetch, hasValidAppSessionToken, setAppSessionToken } from "../../utils/authFetch";
 import { getDynamicAcademicSessionLabel } from "../../utils/safeBrowserActions";
+import { CoachingStudentTestsView } from "./CoachingTestSeriesManager";
+import { isCoachingInstitute } from "../../utils/instituteMode";
 import {
   fetchSchoolRazorpayConfig,
   startStudentRazorpayFeeCheckout,
@@ -566,6 +568,8 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   }, []);
 
   const [school, setSchool] = useState<School | null>(null);
+  const isCoaching = isCoachingInstitute(school);
+  const onlineFeePayEnabled = Boolean(school?.onlineFeePayEnabled);
   const [schoolSessions, setSchoolSessions] = useState<any[]>(() =>
     schoolId ? getLocalSessions(schoolId).filter((s: any) => s && !s.isDemo) : []
   );
@@ -1341,10 +1345,25 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     return "Nursery";
   }, [activeStudent, linkedStudent, dataset, school, schoolId, classesList, demoEnabled, currentStudent]);
 
+  const studentClassObj = useMemo(() => {
+    const localSchoolClasses = schoolId ? getLocalClasses(schoolId) : [];
+    const schoolClasses = school?.classes || [];
+    const allClasses = [...classesList, ...localSchoolClasses, ...schoolClasses];
+    const targetClassId = activeStudent?.classId || (activeStudent as any)?.classLevel || linkedStudent?.classId;
+    return (
+      allClasses.find(
+        (c) =>
+          (targetClassId && (c.id === targetClassId || c.name?.toLowerCase() === String(targetClassId).toLowerCase())) ||
+          (studentClassLabel && c.name?.toLowerCase() === studentClassLabel.toLowerCase())
+      ) || null
+    );
+  }, [classesList, schoolId, school, activeStudent, linkedStudent, studentClassLabel]);
+
   // Format label so it never displays duplicate "Class Class 9" or "Class Nursery"
   const formatClassLabel = (label?: string): string => {
-    if (!label) return "Nursery";
+    if (!label) return isCoaching ? "Batch" : "Nursery";
     const clean = label.trim();
+    if (isCoaching) return clean;
     if (/^Class\s+/i.test(clean)) return clean;
     if (/^(Nursery|Pre-?Nursery|LKG|UKG|KG|Play|Prep)/i.test(clean)) return clean;
     return `Class ${clean}`;
@@ -1363,8 +1382,17 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     const unsubSchool = subscribeToSchool(schoolId, (s) => {
       if (!cancelled && s) setSchool(s);
     });
+    const onIdentityUpdated = () => {
+      getSchool(schoolId, true)
+        .then((s) => {
+          if (!cancelled && s) setSchool(s);
+        })
+        .catch(() => {});
+    };
+    window.addEventListener("nst_school_identity_updated", onIdentityUpdated);
     return () => {
       cancelled = true;
+      window.removeEventListener("nst_school_identity_updated", onIdentityUpdated);
       if (typeof unsubSchool === "function") unsubSchool();
     };
   }, [schoolId]);
@@ -2247,6 +2275,10 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   }, [schoolId]);
 
   const handlePayFeeViaRazorpay = async (feeItem: any, payableAmount: number, monthLabel: string) => {
+    if (!onlineFeePayEnabled) {
+      toast.info("Online fee payment is disabled by school settings.");
+      return;
+    }
     if (!schoolId || !activeStudent?.id || payableAmount <= 0) return;
     const key = String(feeItem?.id || feeItem?.month || "fee");
     setPayingFeeKey(key);
@@ -3953,11 +3985,15 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                         ? "bg-emerald-100 text-emerald-800 border-emerald-300"
                         : "bg-emerald-500/20 text-emerald-300 border-emerald-400/35"
                     }`}>
-                      {pickLang(lang, "छात्र पोर्टल", "Student Portal")}
+                      {isCoaching
+                        ? pickLang(lang, "कोचिंग छात्र", "Coaching Student")
+                        : pickLang(lang, "छात्र पोर्टल", "Student Portal")}
                     </span>
                   </div>
                   <p className={`text-[10px] ${studentTheme === "white" ? "text-slate-600" : "text-slate-300"}`}>
-                    {pickLang(lang, "आधिकारिक छात्र एवं अभिभावक पोर्टल", "Official Student & Parent Digital Campus")}
+                    {isCoaching
+                      ? pickLang(lang, "आधिकारिक कोचिंग छात्र पोर्टल", "Official Coaching Batch & Test Portal")
+                      : pickLang(lang, "आधिकारिक छात्र एवं अभिभावक पोर्टल", "Official Student & Parent Digital Campus")}
                   </p>
                 </div>
               </div>
@@ -4035,7 +4071,8 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                       {activeStudent.name}
                     </p>
                     <p className={`text-[11px] truncate ${studentTheme === "white" ? "text-slate-600" : "text-slate-300"}`}>
-                      {formatClassLabel(studentClassLabel)} · Roll #{activeStudent.rollNo}
+                      {formatClassLabel(studentClassLabel)}
+                      {studentClassObj?.batchTiming ? ` • ${studentClassObj.batchTiming}` : ""} · Roll #{activeStudent.rollNo}
                     </p>
                   </div>
                 </div>
@@ -4765,7 +4802,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                   setFeeModalFormat(isA6Demand ? "a6" : "pos");
                   setSelectedFeeForReceipt(f);
                 }}
-                onOpenWhatsAppPay={(f) => {
+                onOpenWhatsAppPay={onlineFeePayEnabled ? (f) => {
                   const dueAmt = Math.max(
                     0,
                     Number(
@@ -4785,7 +4822,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                   } else {
                     void handleShareStudentWhatsApp(f);
                   }
-                }}
+                } : undefined}
               />
             </LazyPanelBoundary>
           </div>
@@ -5366,7 +5403,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                       </div>
                     ))}
 
-                    {sameSchoolChildren.length > 1 && (
+                    {onlineFeePayEnabled && sameSchoolChildren.length > 1 && (
                       <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-indigo-950/60 via-slate-900 to-emerald-950/50 border border-indigo-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="flex items-start gap-3 min-w-0">
                           <div className="w-10 h-10 rounded-xl bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 flex items-center justify-center shrink-0">
@@ -5782,7 +5819,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                                     </span>{" "}
                                     {latestProof.rejectionReason || pickLang(lang, "कृपया नया स्क्रीनशॉट भेजें", "Please submit a new screenshot")}
                                   </div>
-                                  {remaining > 0 && (
+                                  {onlineFeePayEnabled && remaining > 0 && (
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -5804,7 +5841,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                                 </div>
                               )}
                               <div className="flex items-center gap-2 flex-wrap">
-                                {remaining > 0 && (latestProof?.status !== "PENDING" || razorpayConfig?.enabled) && (
+                                {onlineFeePayEnabled && remaining > 0 && (latestProof?.status !== "PENDING" || razorpayConfig?.enabled) && (
                                   <button
                                     type="button"
                                     disabled={payingFeeKey === (f.id || f.month)}
@@ -6057,7 +6094,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                                       </>
                                     ) : (
                                       <>
-                                        {!isUpcoming && remaining > 0 && (tableLatestProof?.status !== "PENDING" || razorpayConfig?.enabled) && (
+                                        {onlineFeePayEnabled && !isUpcoming && remaining > 0 && (tableLatestProof?.status !== "PENDING" || razorpayConfig?.enabled) && (
                                           <button
                                             type="button"
                                             disabled={payingFeeKey === (f.id || f.month)}
@@ -6088,7 +6125,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                                             ⏱ {pickLang(lang, "UPI सत्यापन लंबित", "UPI Pending")}
                                           </span>
                                         )}
-                                        {!isUpcoming && tableLatestProof?.status === "REJECTED" && remaining > 0 && (
+                                        {onlineFeePayEnabled && !isUpcoming && tableLatestProof?.status === "REJECTED" && remaining > 0 && (
                                           <button
                                             type="button"
                                             onClick={() =>
@@ -6140,11 +6177,21 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         {/* TAB 4: EXAMS & REPORT CARD ──────────────────────────────────────── */}
         {activeTab === "exams" && (
           <div className="space-y-6">
+            {isCoaching && (
+              <CoachingStudentTestsView
+                schoolId={schoolId}
+                student={activeStudent}
+                classes={classesList}
+              />
+            )}
+
             <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
               <div>
                 <h3 className="text-base font-bold text-white flex items-center gap-2">
                   <Award className="w-5 h-5 text-indigo-400" />
-                  Examination Performance &amp; Marksheets (Session {activeSessionDisplayName})
+                  {isCoaching
+                    ? `Term Assessments & Scorecards (Session ${activeSessionDisplayName})`
+                    : `Examination Performance & Marksheets (Session ${activeSessionDisplayName})`}
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
                   6-Stage Examination System: PA-1 (40), PA-2 (40), Half Yearly (100), PA-3 (40), PA-4 (40), Annual Exam (100)
@@ -8960,7 +9007,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       )}
 
       {/* ── SCHOOL UPI QR PAY & SCREENSHOT UPLOAD MODAL ── */}
-      {upiPayTarget && activeStudent && (
+      {onlineFeePayEnabled && upiPayTarget && activeStudent && (
         <StudentUpiPayUploadModal
           isOpen={Boolean(upiPayTarget)}
           onClose={() => setUpiPayTarget(null)}

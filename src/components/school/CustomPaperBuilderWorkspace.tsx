@@ -65,6 +65,7 @@ import {
   computeBookletSpreadPlan,
   downloadCustomEntrancePaperPdf,
   estimateCustomPaperLayout,
+  getObjectiveOptionGridThresholds,
   getSubjectiveWritingLineCount,
   resolveCbseBoardRules,
   resolveExamPaperMasthead,
@@ -432,8 +433,10 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
   const initialClass = externalPreset?.classLevel ?? 1;
   const [fontSizePx, setFontSizePx] = useState<number>(initialClass <= 0 ? 10.0 : 9.5);
   const [printOrientation, setPrintOrientation] = useState<PaperPrintOrientation>("portrait");
-  const [twoColObjective, setTwoColObjective] = useState<boolean>(false);
+  const [twoColObjective, setTwoColObjective] = useState<boolean>(initialClass >= 1);
+  const [explicitSingleColObj, setExplicitSingleColObj] = useState<boolean>(initialClass <= 0);
   const [twoColSubjective, setTwoColSubjective] = useState<boolean>(false);
+  const [answerKeyStyle, setAnswerKeyStyle] = useState<"detailed" | "compact_grid">("detailed");
   const [showWritingLines, setShowWritingLines] = useState<boolean>(initialClass <= 0);
   const [previewSheet, setPreviewSheet] = useState<PreviewSheetTab>("all");
   const [showPickerAnswers, setShowPickerAnswers] = useState<boolean>(false);
@@ -522,8 +525,16 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         setCustomBoardRulesHi(paper.customBoardRulesHi || []);
         setCustomBoardRulesEn(paper.customBoardRulesEn || []);
         setPrintOrientation(paper.printOrientation || "portrait");
-        setTwoColObjective(Boolean(paper.twoColObjective));
+        const savedObjCount = (paper.objectiveQuestions || []).length;
+        const restoredTwoColObj =
+          Boolean(paper.twoColObjective) ||
+          (!paper.forceSingleColObjective && savedObjCount >= 6);
+        setTwoColObjective(restoredTwoColObj);
+        setExplicitSingleColObj(
+          Boolean(paper.forceSingleColObjective) || (paper.classLevel <= 0 && !restoredTwoColObj)
+        );
         setTwoColSubjective(Boolean(paper.twoColSubjective));
+        setAnswerKeyStyle(paper.answerKeyStyle || "detailed");
         if (paper.showStudentStrip !== undefined) setShowStudentStrip(paper.showStudentStrip);
         if (paper.paperTheme) setPaperTheme(paper.paperTheme as PaperPrintTheme);
         setShowWritingLines(paper.classLevel <= 0);
@@ -570,6 +581,8 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
       setCustomBoardRulesEn(meta.customBoardRulesEn || []);
     }
     setShowWritingLines(cls <= 0);
+    setTwoColObjective(cls >= 1);
+    setExplicitSingleColObj(cls <= 0);
     setTwoColSubjective(false);
     setFontSizePx(cls <= 0 ? 10.0 : 9.5);
     setInstructionsText(
@@ -638,11 +651,15 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
 
     if (selectedClass <= 0) {
       setShowWritingLines(true);
+      setTwoColObjective(false);
+      setExplicitSingleColObj(true);
       setTwoColSubjective(false);
       setFontSizePx(10.0);
       setInstructionsText(DEFAULT_INSTRUCTIONS_PRIMARY.join("\n"));
     } else {
       setShowWritingLines(false);
+      setTwoColObjective(true);
+      setExplicitSingleColObj(false);
       setTwoColSubjective(false);
       setFontSizePx(9.5);
       setInstructionsText(DEFAULT_INSTRUCTIONS_SENIOR.join("\n"));
@@ -711,13 +728,27 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
   const layout = useMemo(
     () =>
       estimateCustomPaperLayout({
+        school,
         classLevel: selectedClass,
-        durationMinutes,
+        paperTitle,
+        examName: paperTitle,
+        sessionLabel,
         subjectLabel,
+        schoolNameOverride,
+        schoolTaglineOverride,
+        schoolAddressOverride,
+        schoolContactOverride,
+        logoPosition,
+        fullMarksOverride: parsedFullMarksOverride,
+        examDate,
+        paperCode,
+        paperTheme,
+        durationMinutes,
         objectiveQuestions: selectedObjective,
         subjectiveQuestions: selectedSubjective,
         fontSizePx,
         twoColObjective,
+        forceSingleColObjective: explicitSingleColObj,
         twoColSubjective,
         showWritingLines: effectiveShowWritingLines,
         generalInstructions: parsedInstructions,
@@ -729,13 +760,26 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         manualPageOverrides,
       }),
     [
+      school,
       selectedClass,
-      durationMinutes,
+      paperTitle,
+      sessionLabel,
       subjectLabel,
+      schoolNameOverride,
+      schoolTaglineOverride,
+      schoolAddressOverride,
+      schoolContactOverride,
+      logoPosition,
+      parsedFullMarksOverride,
+      examDate,
+      paperCode,
+      paperTheme,
+      durationMinutes,
       selectedObjective,
       selectedSubjective,
       fontSizePx,
       twoColObjective,
+      explicitSingleColObj,
       twoColSubjective,
       effectiveShowWritingLines,
       parsedInstructions,
@@ -1144,8 +1188,12 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
       skipNextAutoSeedRef.current = true;
       setSelectedClass(firstCls);
       setShowWritingLines(firstCls <= 0);
+      setTwoColObjective(firstCls >= 1);
+      setExplicitSingleColObj(firstCls <= 0);
       setTwoColSubjective(false);
       setFontSizePx(firstCls <= 0 ? 10.0 : 9.5);
+    } else if (firstCls >= 1 && !explicitSingleColObj) {
+      setTwoColObjective(true);
     }
 
     // Apply any detected exam metadata from the uploaded JSON/file directly onto the paper!
@@ -1270,8 +1318,13 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
           objectiveQuestions: nextObjective,
           subjectiveQuestions: nextSubjective,
           fontSizePx: nextFontPx,
-          twoColObjective,
+          twoColObjective:
+            firstCls !== selectedClass
+              ? firstCls >= 1
+              : twoColObjective || (!explicitSingleColObj && nextObjective.length >= 6),
+          forceSingleColObjective: firstCls !== selectedClass ? firstCls <= 0 : explicitSingleColObj,
           twoColSubjective: false,
+          answerKeyStyle,
           showWritingLines: nextShowLines,
           mode: importedMeta.autoPrintMode,
         });
@@ -1412,7 +1465,9 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
     subjectiveQuestions: selectedSubjective,
     fontSizePx,
     twoColObjective,
+    forceSingleColObjective: explicitSingleColObj,
     twoColSubjective,
+    answerKeyStyle,
     showWritingLines: effectiveShowWritingLines,
     manualPageOverrides,
     mode,
@@ -1556,7 +1611,9 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         printOrientation,
         fontSizePx,
         twoColObjective,
+        forceSingleColObjective: explicitSingleColObj,
         twoColSubjective,
+        answerKeyStyle,
         showStudentStrip,
         paperTheme,
         manualPageOverrides:
@@ -1607,8 +1664,16 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
     setCustomBoardRulesHi(paper.customBoardRulesHi || []);
     setCustomBoardRulesEn(paper.customBoardRulesEn || []);
     setPrintOrientation(paper.printOrientation || "portrait");
-    setTwoColObjective(Boolean(paper.twoColObjective));
+    const savedObjCount = (paper.objectiveQuestions || []).length;
+    const restoredTwoColObj =
+      Boolean(paper.twoColObjective) ||
+      (!paper.forceSingleColObjective && savedObjCount >= 6);
+    setTwoColObjective(restoredTwoColObj);
+    setExplicitSingleColObj(
+      Boolean(paper.forceSingleColObjective) || (paper.classLevel <= 0 && !restoredTwoColObj)
+    );
     setTwoColSubjective(Boolean(paper.twoColSubjective));
+    setAnswerKeyStyle(paper.answerKeyStyle || "detailed");
     if (paper.showStudentStrip !== undefined) setShowStudentStrip(paper.showStudentStrip);
     if (paper.paperTheme) setPaperTheme(paper.paperTheme as PaperPrintTheme);
     setShowWritingLines(paper.classLevel <= 0);
@@ -1700,7 +1765,9 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         subjectiveQuestions: paper.subjectiveQuestions || [],
         fontSizePx: paper.fontSizePx || (paper.classLevel <= 0 ? 10.0 : 9.5),
         twoColObjective: Boolean(paper.twoColObjective),
+        forceSingleColObjective: paper.forceSingleColObjective,
         twoColSubjective: Boolean(paper.twoColSubjective),
+        answerKeyStyle: paper.answerKeyStyle,
         manualPageOverrides: paper.manualPageOverrides,
         showWritingLines: paper.classLevel <= 0,
         mode: "questions_only",
@@ -3021,6 +3088,28 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFontSizePx(7.5);
+                      setTwoColObjective(true);
+                      setExplicitSingleColObj(false);
+                      setAnswerKeyStyle("compact_grid");
+                      toast.success("Paper Saver (95% Fit) लागू: 7.5px + 2-Col MCQs + Compact Answer Key!");
+                    }}
+                    className={`px-2.5 py-0.5 rounded-md text-[10px] font-black cursor-pointer transition-colors inline-flex items-center gap-1 border ${
+                      Math.abs(fontSizePx - 7.5) < 0.05 &&
+                      twoColObjective &&
+                      !explicitSingleColObj &&
+                      answerKeyStyle === "compact_grid"
+                        ? "bg-emerald-600 text-white border-emerald-700 shadow-2xs"
+                        : "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100"
+                    }`}
+                    title="7.5px फोंट + 2-Col MCQs + 4-Col Compact Answer Key — कम से कम कागज़ में 95% पेज भरता है"
+                  >
+                    <Sparkles className="w-3 h-3 shrink-0" />
+                    <span>Paper Saver (95% Fit)</span>
+                  </button>
                 </div>
                 <span className="text-[10px] text-slate-500 dark:text-slate-400">
                   छोटा साइज = ज़्यादा प्रश्न एक पेज पर
@@ -3033,7 +3122,15 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
               <div className="grid grid-cols-3 sm:inline-flex items-center h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 overflow-hidden divide-x divide-slate-200 dark:divide-slate-800 w-full sm:w-auto">
                 <button
                   type="button"
-                  onClick={() => setTwoColObjective((p) => !p)}
+                  onClick={() => {
+                    if (twoColObjective) {
+                      setTwoColObjective(false);
+                      setExplicitSingleColObj(true);
+                    } else {
+                      setTwoColObjective(true);
+                      setExplicitSingleColObj(false);
+                    }
+                  }}
                   className={`h-full px-2.5 font-bold cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition-colors ${
                     twoColObjective
                       ? "bg-[#070D19] text-white"
@@ -3085,35 +3182,68 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
               )}
             </div>
 
-            {/* Print Orientation Switcher: Portrait A4 vs Landscape 2-Up / Booklet */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-2">
-              <div className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                <Printer className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-                <span>Print Layout:</span>
+            {/* Print Orientation & Answer Key Style Switchers */}
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-2 text-[11px]">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-2">
+                <div className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                  <Printer className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                  <span>Print Layout:</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => setPrintOrientation("portrait")}
+                    className={`px-2.5 py-1.5 rounded-lg font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
+                      printOrientation === "portrait"
+                        ? "bg-[#070D19] text-white shadow-xs"
+                        : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    Portrait (A4)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintOrientation("landscape_booklet")}
+                    className={`px-2.5 py-1.5 rounded-lg font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
+                      printOrientation === "landscape_booklet"
+                        ? "bg-sky-600 text-white shadow-xs"
+                        : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    Landscape 2-Up / Booklet
+                  </button>
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-1.5 w-full sm:w-auto">
-                <button
-                  type="button"
-                  onClick={() => setPrintOrientation("portrait")}
-                  className={`px-3 py-1.5 rounded-lg font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
-                    printOrientation === "portrait"
-                      ? "bg-[#070D19] text-white shadow-xs"
-                      : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  Portrait (A4)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPrintOrientation("landscape_booklet")}
-                  className={`px-3 py-1.5 rounded-lg font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
-                    printOrientation === "landscape_booklet"
-                      ? "bg-sky-600 text-white shadow-xs"
-                      : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  Landscape 2-Up / Booklet
-                </button>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-2">
+                <div className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>Answer Key:</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => setAnswerKeyStyle("detailed")}
+                    className={`px-2.5 py-1.5 rounded-lg font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
+                      answerKeyStyle === "detailed"
+                        ? "bg-[#070D19] text-white shadow-xs"
+                        : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    Detailed (With Hints)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAnswerKeyStyle("compact_grid")}
+                    className={`px-2.5 py-1.5 rounded-lg font-extrabold cursor-pointer transition-colors whitespace-nowrap ${
+                      answerKeyStyle === "compact_grid"
+                        ? "bg-emerald-600 text-white shadow-xs"
+                        : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    4-Col Compact (1 Page)
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -3371,9 +3501,10 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                               : 0;
                             const cleanOpts = item.q.options.map((o) => sanitizePaperText(o));
                             const maxOptLen = Math.max(...cleanOpts.map((o) => o.length), 0);
-                            const fourColThreshold = sheetFontPx <= 10.5 ? 18 : 14;
+                            const { fourColThreshold, singleColThreshold } =
+                              getObjectiveOptionGridThresholds(sheetFontPx, twoCol);
                             const fourColOpts = !twoCol && maxOptLen <= fourColThreshold;
-                            const singleColOpts = maxOptLen > (twoCol ? 24 : 36);
+                            const singleColOpts = maxOptLen > singleColThreshold;
 
                             const isManuallyPinned = manualPageOverrides[item.q.id] !== undefined;
 
@@ -3424,14 +3555,14 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                                       }`}
                                     >
                                       {cleanOpts.map((opt, oi) => (
-                                        <div key={oi} className="flex items-center gap-1">
-                                          <span className="font-semibold">
+                                        <div key={oi} className="flex items-start gap-1">
+                                          <span className="font-semibold shrink-0">
                                             ({OPTION_LETTERS_LOWER[oi]})
                                           </span>
                                           {isPrimaryQuestionCumAnswer && (
-                                            <span className="inline-block w-2.5 h-2.5 border border-slate-700 shrink-0" />
+                                            <span className="inline-block w-2.5 h-2.5 border border-slate-700 shrink-0 mt-0.5" />
                                           )}
-                                          <span className="truncate">{opt}</span>
+                                          <span className="break-words leading-snug">{opt}</span>
                                         </div>
                                       ))}
                                     </div>
@@ -3919,38 +4050,109 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                               <div className="font-bold uppercase text-[9.5px] bg-slate-100 border border-slate-800 px-2 py-0.5">
                                 Part A — Objective Answer Key ({orderedKeyObj.length} Qs · 1M Each)
                               </div>
-                              <table className="w-full border-collapse text-[9.5px]">
-                                <thead>
-                                  <tr className="bg-slate-50 border-b border-slate-400 text-left">
-                                    <th className="p-1 border border-slate-300 w-10 text-center">Q.No</th>
-                                    <th className="p-1 border border-slate-300 w-24">Subject</th>
-                                    <th className="p-1 border border-slate-300 w-10 text-center">Ans</th>
-                                    <th className="p-1 border border-slate-300 w-36">Correct Option</th>
-                                    <th className="p-1 border border-slate-300">Explanation / Key Hint</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {orderedKeyObj.map((item) => (
-                                    <tr key={item.q.id} className="border-b border-slate-200">
-                                      <td className="p-1 border border-slate-300 text-center font-bold tabular-nums">
-                                        Q.{item.displayNo}
-                                      </td>
-                                      <td className="p-1 border border-slate-300 text-slate-700">
-                                        {item.q.subject}
-                                      </td>
-                                      <td className="p-1 border border-slate-300 text-center font-black">
-                                        ({OPTION_LETTERS_LOWER[item.q.correctIndex]})
-                                      </td>
-                                      <td className="p-1 border border-slate-300 font-bold">
-                                        {sanitizePaperText(item.q.options[item.q.correctIndex] || "")}
-                                      </td>
-                                      <td className="p-1 border border-slate-300 text-slate-600">
-                                        {sanitizePaperText(item.q.explanation || "")}
-                                      </td>
+                              {answerKeyStyle === "compact_grid" ? (
+                                (() => {
+                                  const cols = 4;
+                                  const rowsPerCol = Math.ceil(orderedKeyObj.length / cols);
+                                  return (
+                                    <table className="w-full border-collapse text-[8.5px]">
+                                      <thead>
+                                        <tr className="bg-slate-50 border-b border-slate-400 text-left">
+                                          {[0, 1, 2, 3].map((c) => (
+                                            <React.Fragment key={c}>
+                                              <th className="px-1 py-0.5 border border-slate-300 w-7 text-center">
+                                                Q.
+                                              </th>
+                                              <th className="px-1 py-0.5 border border-slate-300 w-7 text-center">
+                                                Ans
+                                              </th>
+                                              <th className="px-1 py-0.5 border border-slate-300">
+                                                Option
+                                              </th>
+                                            </React.Fragment>
+                                          ))}
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {Array.from({ length: rowsPerCol }, (_, r) => (
+                                          <tr key={r} className="border-b border-slate-200">
+                                            {[0, 1, 2, 3].map((c) => {
+                                              const item = orderedKeyObj[c * rowsPerCol + r];
+                                              if (!item) {
+                                                return (
+                                                  <React.Fragment key={c}>
+                                                    <td className="px-1 py-0.5 border border-slate-200 bg-slate-50/40" />
+                                                    <td className="px-1 py-0.5 border border-slate-200 bg-slate-50/40" />
+                                                    <td className="px-1 py-0.5 border border-slate-200 bg-slate-50/40" />
+                                                  </React.Fragment>
+                                                );
+                                              }
+                                              return (
+                                                <React.Fragment key={c}>
+                                                  <td className="px-1 py-0.5 border border-slate-300 text-center font-bold tabular-nums">
+                                                    {item.displayNo}
+                                                  </td>
+                                                  <td className="px-1 py-0.5 border border-slate-300 text-center font-black">
+                                                    ({OPTION_LETTERS_LOWER[item.q.correctIndex]})
+                                                  </td>
+                                                  <td className="px-1 py-0.5 border border-slate-300 font-semibold break-words">
+                                                    {sanitizePaperText(
+                                                      item.q.options[item.q.correctIndex] || ""
+                                                    )}
+                                                  </td>
+                                                </React.Fragment>
+                                              );
+                                            })}
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  );
+                                })()
+                              ) : (
+                                <table className="w-full border-collapse text-[9.5px]">
+                                  <thead>
+                                    <tr className="bg-slate-50 border-b border-slate-400 text-left">
+                                      <th className="p-1 border border-slate-300 w-10 text-center">
+                                        Q.No
+                                      </th>
+                                      <th className="p-1 border border-slate-300 w-24">Subject</th>
+                                      <th className="p-1 border border-slate-300 w-10 text-center">
+                                        Ans
+                                      </th>
+                                      <th className="p-1 border border-slate-300 w-36">
+                                        Correct Option
+                                      </th>
+                                      <th className="p-1 border border-slate-300">
+                                        Explanation / Key Hint
+                                      </th>
                                     </tr>
-                                  ))}
-                                </tbody>
-                              </table>
+                                  </thead>
+                                  <tbody>
+                                    {orderedKeyObj.map((item) => (
+                                      <tr key={item.q.id} className="border-b border-slate-200">
+                                        <td className="p-1 border border-slate-300 text-center font-bold tabular-nums">
+                                          Q.{item.displayNo}
+                                        </td>
+                                        <td className="p-1 border border-slate-300 text-slate-700">
+                                          {item.q.subject}
+                                        </td>
+                                        <td className="p-1 border border-slate-300 text-center font-black">
+                                          ({OPTION_LETTERS_LOWER[item.q.correctIndex]})
+                                        </td>
+                                        <td className="p-1 border border-slate-300 font-bold">
+                                          {sanitizePaperText(
+                                            item.q.options[item.q.correctIndex] || ""
+                                          )}
+                                        </td>
+                                        <td className="p-1 border border-slate-300 text-slate-600">
+                                          {sanitizePaperText(item.q.explanation || "")}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              )}
                             </div>
                           )}
 

@@ -96,6 +96,7 @@ const DEFAULT_FALLBACK_SCHOOL: PublicSchoolMeta = {
   phone: "9525400122,9835763641",
   email: "n@gmail.com",
   bannerColor: "#1e3a8a",
+  logoUrl: "/branding/lmps-default-logo.png",
   active: true,
   isDefaultPublicWebsite: true,
   websiteConfig: {
@@ -484,13 +485,13 @@ export async function resolveSchoolBranding(opts: {
 
   const icon192Url = hasCustomLogo
     ? `/api/school-asset?type=icon${assetQueryBase}&size=192`
-    : `/icons/icon-192.png?v=4`;
+    : `/icons/icon-192.png?v=8`;
   const icon512Url = hasCustomLogo
     ? `/api/school-asset?type=icon${assetQueryBase}&size=512`
-    : `/icons/icon-512.png?v=4`;
+    : `/icons/icon-512.png?v=8`;
   const appleTouchIconUrl = hasCustomLogo
     ? `/api/school-asset?type=icon${assetQueryBase}&size=180`
-    : `/icons/apple-touch-icon.png?v=4`;
+    : `/icons/apple-touch-icon.png?v=8`;
 
   const isRootDefaultApp = !matchedByQuery && !matchedByDomain;
 
@@ -499,7 +500,7 @@ export async function resolveSchoolBranding(opts: {
       ? needsServerProxy(resolved.logoUrl!)
         ? `/api/school-asset?type=icon${assetQueryBase}&size=512`
         : resolved.logoUrl!
-      : `/branding/schoolplus-splash-logo.png?v=7`;
+      : `/branding/schoolplus-splash-logo.png?v=8`;
   const splashSubtitle = truncateText(
     resolved.tagline || resolved.address || "Official School Portal & Digital Campus",
     72
@@ -560,7 +561,7 @@ export function buildSchoolWebManifest(branding: ResolvedSchoolBranding) {
   // Only include maskable/monochrome fallback icons when using local padded assets
   if (!branding.icon512Url.startsWith("/api/school-asset")) {
     icons.push(
-      { src: "/icons/icon-maskable-512.png?v=4", sizes: "512x512", type: "image/png", purpose: "maskable" },
+      { src: "/icons/icon-maskable-512.png?v=8", sizes: "512x512", type: "image/png", purpose: "maskable" },
       { src: "/icons/badge-monochrome.png?v=5", sizes: "192x192", type: "image/png", purpose: "monochrome" }
     );
   }
@@ -1460,6 +1461,6 @@ export async function resolveSchoolAssetPayload(opts: {
   }
 
   return {
-    redirectUrl: assetType === "og" ? "/opengraph.jpg" : "/icons/icon-512.png?v=4",
+    redirectUrl: assetType === "og" ? "/opengraph.jpg" : "/icons/icon-512.png?v=8",
   };
 }

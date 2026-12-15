@@ -34,6 +34,7 @@ import { deferMcqCreditsFromXp } from '../utils/studyRewards';
 import { McqAnalysisOverlay } from './McqAnalysisOverlay';
 import { hapticCorrect, hapticWrong, hapticLight } from '../utils/haptic';
 import { playSoundClick, playSoundCorrect, playSoundWrong, playSoundVictory, isSoundEnabled, setSoundEnabled } from '../utils/soundEffects';
+import { useScreenCaptureGuard } from '../utils/examSecurityGuard';
 
 interface Props {
   questions: MCQItem[];
@@ -111,6 +112,7 @@ export const FlashcardMcqView: React.FC<Props> = ({
   questions, title, subtitle, subject, onBack, user, settings, onUpdateUser, sourceMeta, sourceKey, startInProjectorMode, onProjectorModeChange, tabBar, bottomNav, hideProjectorLabel, onOpenGroupStudy, isTopBarHidden = false,
   compLessonId, isMistakeMode, rawIndices, onStatsUpdate, onUpdateQuestions
 }) => {
+  useScreenCaptureGuard(user?.role !== 'ADMIN', { label: 'फ़्लैशकार्ड सुरक्षा' });
   const isMountedRef = useRef(true);
   const [questionsList, setQuestionsList] = useState<MCQItem[]>(questions || []);
   useEffect(() => {

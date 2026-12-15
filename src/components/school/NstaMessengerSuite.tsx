@@ -398,7 +398,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
   const [requestedOpenStatusId, setRequestedOpenStatusId] = useState<string | null>(null);
   const homeSearchInputRef = useRef<HTMLInputElement>(null);
   const [homeSearchQuery, setHomeSearchQuery] = useState("");
-  const [homeFilter, setHomeFilter] = useState<"ALL" | "UNREAD" | "GROUPS" | "TEACHERS" | "FRIENDS" | "MONITOR" | "CALLS">("ALL");
+  const [homeFilter, setHomeFilter] = useState<"ALL" | "STATUS" | "UNREAD" | "GROUPS" | "TEACHERS" | "FRIENDS" | "MONITOR" | "CALLS">("ALL");
   const [callHistoryFilter, setCallHistoryFilter] = useState<"ALL" | "OUTGOING" | "INCOMING" | "MISSED">("ALL");
   const [callRoleFilter, setCallRoleFilter] = useState<"ALL" | "PARENT" | "TEACHER" | "STAFF">("ALL");
   const [recentCallSessions, setRecentCallSessions] = useState<StoredCallSessionRecord[]>([]);
@@ -5076,19 +5076,21 @@ export const NstaMessengerSuite: React.FC<Props> = ({
         )}
 
         {/* Single Horizontal Status Row at Top of Home */}
-        <NstaStatusStudio
-          school={school}
-          statuses={statuses}
-          currentUserRole={currentUserRole}
-          currentUserId={currentUserId}
-          currentUserName={currentUserName}
-          currentUserPhoto={currentSenderPhoto}
-          student={student}
-          students={safeStudents}
-          mode="strip"
-          requestedOpenStatusId={requestedOpenStatusId}
-          onClearRequestedOpenStatus={() => setRequestedOpenStatusId(null)}
-        />
+        {homeFilter !== "STATUS" && (
+          <NstaStatusStudio
+            school={school}
+            statuses={statuses}
+            currentUserRole={currentUserRole}
+            currentUserId={currentUserId}
+            currentUserName={currentUserName}
+            currentUserPhoto={currentSenderPhoto}
+            student={student}
+            students={safeStudents}
+            mode="strip"
+            requestedOpenStatusId={requestedOpenStatusId}
+            onClearRequestedOpenStatus={() => setRequestedOpenStatusId(null)}
+          />
+        )}
 
         {/* Compact Filter Pills */}
         <div className="px-3 py-2 border-b border-slate-800/80 bg-slate-950 shrink-0">
@@ -5096,6 +5098,10 @@ export const NstaMessengerSuite: React.FC<Props> = ({
             {(
               [
                 { id: "ALL", label: "All Chats" },
+                {
+                  id: "STATUS",
+                  label: statuses.length > 0 ? `Status (${statuses.length})` : "Status",
+                },
                 { id: "UNREAD", label: "Unread" },
                 { id: "GROUPS", label: "School & Class" },
                 { id: "TEACHERS", label: currentUserRole === "TEACHER" ? "Doubts" : "Teachers" },
@@ -5131,6 +5137,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
                     : "bg-slate-900 text-slate-400 hover:text-white border border-slate-800"
                 }`}
               >
+                {f.id === "STATUS" && <Sparkles className="w-3.5 h-3.5 shrink-0" />}
                 {f.id === "CALLS" && <PhoneCall className="w-3.5 h-3.5 shrink-0" />}
                 {f.id === "MONITOR" && <Eye className="w-3.5 h-3.5 shrink-0" />}
                 {f.id === "FRIENDS" && <Users className="w-3.5 h-3.5 shrink-0" />}
@@ -5140,7 +5147,22 @@ export const NstaMessengerSuite: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Unified Chat List OR Call History View */}
+        {/* Unified Chat List OR Status Page OR Call History View */}
+        {homeFilter === "STATUS" ? (
+          <NstaStatusStudio
+            school={school}
+            statuses={statuses}
+            currentUserRole={currentUserRole}
+            currentUserId={currentUserId}
+            currentUserName={currentUserName}
+            currentUserPhoto={currentSenderPhoto}
+            student={student}
+            students={safeStudents}
+            mode="page"
+            requestedOpenStatusId={requestedOpenStatusId}
+            onClearRequestedOpenStatus={() => setRequestedOpenStatusId(null)}
+          />
+        ) : (
         <div className="flex-1 overflow-y-auto divide-y divide-slate-800/70">
           {homeFilter === "CALLS" ? (
             <>
@@ -5523,6 +5545,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
             </>
           )}
         </div>
+        )}
       </aside>
 
       {/* ── RIGHT PANE: ACTIVE CHAT WORKSPACE ── */}

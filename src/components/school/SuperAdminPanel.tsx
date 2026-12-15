@@ -16,9 +16,11 @@ import {
   formatStudentSlabLabel,
   getElitePricingForSlab,
   getLitePriceForSlab,
+  type InstituteType,
   type School,
   type SchoolSubscription,
 } from "../../school-types";
+import { getDefaultCoachingConfig, isCoachingInstitute } from "../../utils/instituteMode";
 const SchoolAdminPanel = lazyWithRetry(() => import("./SchoolAdminPanel").then(m => ({ default: m.SchoolAdminPanel })), "School Admin Panel");
 const AdminAccountsDirectory = lazyWithRetry(() => import("./AdminAccountsDirectory").then(m => ({ default: m.AdminAccountsDirectory })), "Accounts Directory");
 import { db, rtdb } from "../../firebase";
@@ -29,7 +31,7 @@ import {
   Users, IndianRupee, Settings, X, Zap, Tag, Lock, Eye, EyeOff, Shield, Trash2, Unlock, ArrowLeft,
   CreditCard, CheckCircle, AlertCircle, Clock, ChevronRight, FileText, StickyNote, Calendar, Crown,
   Bell, Sliders, Smartphone, Check, Sparkles, Camera, Upload, Code2, Globe, Loader2, LogOut, ClipboardCheck, Bug,
-  RefreshCw, Mail, Download, ExternalLink, Video, Image as ImageIcon, Wand2
+  RefreshCw, Mail, Download, ExternalLink, Video, Image as ImageIcon, Wand2, GraduationCap
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -1201,6 +1203,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
   const [directManageSchool, setDirectManageSchool] = useState<School | null>(null);
   const [saving, setSaving]             = useState(false);
   const [dashTab, setDashTab]           = useState<"schools" | "subscriptions" | "accounts" | "policies" | "developer" | "studio3d" | "crashes">("schools");
+  const [instituteFilter, setInstituteFilter] = useState<"all" | "school" | "coaching">("all");
 
   useEffect(() => {
     setErrorLoggerModule(`Super Admin → ${dashTab}`);
@@ -1352,6 +1355,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
   const [form, setForm] = useState({
     name: "",
     code: "",
+    instituteType: "school" as InstituteType,
     email: "",
     adminEmail: "",
     phone: "",
@@ -1435,7 +1439,11 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
   const createSchool = async () => {
     const cleanName = (form.name || "").trim();
     if (!cleanName) {
-      setCreateError("Kripya School ka Naam (School Name) enter karein.");
+      setCreateError(
+        form.instituteType === "coaching"
+          ? "Kripya Coaching Center ka Naam enter karein."
+          : "Kripya School ka Naam (School Name) enter karein."
+      );
       return;
     }
     setSaving(true);
@@ -1469,10 +1477,13 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
       const cleanDevName = form.apkDeveloperName.trim();
       const cleanNewLogo = isAppLogo(newSchoolLogoUrl.trim()) ? "" : newSchoolLogoUrl.trim();
       const capturedNewLogoDataUrl = newSchoolLogoDataUrl;
+      const instituteType: InstituteType = form.instituteType === "coaching" ? "coaching" : "school";
       const school: School = {
         id,
         name: cleanName,
         code: schoolCode,
+        instituteType,
+        ...(instituteType === "coaching" ? { coachingConfig: getDefaultCoachingConfig() } : {}),
         email: cleanEmail,
         adminEmail: cleanAdminEmail,
         phone: form.phone.trim(),
@@ -1498,6 +1509,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
       setForm({
         name: "",
         code: "",
+        instituteType: "school",
         email: "",
         adminEmail: "",
         phone: "",
@@ -2239,11 +2251,13 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
       <div className="min-h-screen bg-slate-50 dark:bg-slate-900">
         <div className="bg-white dark:bg-slate-800 border-b dark:border-slate-700 px-4 py-3 flex items-center gap-3">
           <button onClick={() => setView("dashboard")} className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700"><X className="w-5 h-5" /></button>
-          <h2 className="flex-1 font-bold text-slate-800 dark:text-white">Add New School</h2>
+          <h2 className="flex-1 font-bold text-slate-800 dark:text-white">
+            {form.instituteType === "coaching" ? "Add New Coaching Center" : "Add New School"}
+          </h2>
           <button
             onClick={createSchool}
             disabled={saving || !form.name.trim()}
-            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-semibold disabled:opacity-50 cursor-pointer flex items-center gap-1.5 transition-all shadow-sm"
+            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-semibold disabled:opacity-50 cursor-pointer flex items-center gap-1.5 transition-all shadow-sm whitespace-nowrap shrink-0"
           >
             {saving ? "Creating..." : "Create"}
           </button>
@@ -2254,14 +2268,55 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
               ❌ {createError}
             </div>
           )}
-          {/* School Details */}
+          {/* Institute Type Selector */}
+          <div className="bg-white dark:bg-slate-800 rounded-xl p-4 shadow-sm space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-semibold text-slate-700 dark:text-slate-200 text-sm">Institute Mode</h3>
+              <span className="text-[11px] font-semibold text-slate-400">ERP layout &amp; terminology selector</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setForm(prev => ({ ...prev, instituteType: "school" }))}
+                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                  form.instituteType === "school"
+                    ? "bg-blue-50 dark:bg-blue-950/40 border-blue-500 text-blue-700 dark:text-blue-200 shadow-sm"
+                    : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900/40"
+                }`}
+              >
+                <div className="flex items-center gap-2 font-bold text-xs">
+                  <SchoolIcon className="w-4 h-4 shrink-0" />
+                  <span>School ERP (K-12)</span>
+                </div>
+                <p className="text-[11px] opacity-80 mt-1">Classes, Sections, TC, Bus GPS, Timetable &amp; Marks</p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setForm(prev => ({ ...prev, instituteType: "coaching" }))}
+                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                  form.instituteType === "coaching"
+                    ? "bg-violet-50 dark:bg-violet-950/40 border-violet-500 text-violet-700 dark:text-violet-200 shadow-sm"
+                    : "border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900/40"
+                }`}
+              >
+                <div className="flex items-center gap-2 font-bold text-xs">
+                  <GraduationCap className="w-4 h-4 shrink-0" />
+                  <span>Coaching Center</span>
+                </div>
+                <p className="text-[11px] opacity-80 mt-1">Batches, Test Series (+4/-1), Rank Engine &amp; Demo CRM</p>
+              </button>
+            </div>
+          </div>
+          {/* School / Institute Details */}
           <div className="bg-white dark:bg-slate-800 rounded-xl p-4 shadow-sm space-y-3">
-            <h3 className="font-semibold text-slate-700 dark:text-slate-200">School Details</h3>
+            <h3 className="font-semibold text-slate-700 dark:text-slate-200">
+              {form.instituteType === "coaching" ? "Coaching Center Details" : "School Details"}
+            </h3>
             {([
-              ["name",       "School Name *",                   "text"],
-              ["code",       "Registration / School Code (Optional)", "text"],
-              ["email",      "School Email (optional)",          "email"],
-              ["adminEmail", "Admin Email (optional)",           "email"],
+              ["name",       form.instituteType === "coaching" ? "Coaching / Institute Name *" : "School Name *", "text"],
+              ["code",       "Registration / Center Code (Optional)", "text"],
+              ["email",      form.instituteType === "coaching" ? "Institute Email (optional)" : "School Email (optional)", "email"],
+              ["adminEmail", "Admin / Director Email (optional)", "email"],
               ["phone",      "Phone Number",                     "tel"],
               ["address",    "Address",                          "text"],
             ] as const).map(([k, lbl, t]) => (
@@ -2434,7 +2489,11 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
             disabled={saving || !form.name.trim()}
             className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white rounded-xl text-base font-bold shadow-md hover:shadow-lg disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2 transition-all"
           >
-            {saving ? "School Create Ho Raha Hai..." : "🏫 Create & Save School Now"}
+            {saving
+              ? "Institute Create Ho Raha Hai..."
+              : form.instituteType === "coaching"
+              ? "🎓 Create & Save Coaching Center"
+              : "🏫 Create & Save School Now"}
           </button>
         </div>
       </div>
@@ -2475,6 +2534,35 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
               <div className="flex justify-between">
                 <span className="text-slate-400">Status</span>
                 <span className={`font-medium ${s.active ? "text-green-500" : "text-red-400"}`}>{s.subscription.status}</span>
+              </div>
+              <div className="flex justify-between items-center pt-2 border-t border-slate-100 dark:border-slate-700/60">
+                <span className="text-slate-400">Institute Type</span>
+                <div className="flex items-center gap-2">
+                  <span className={`px-2 py-0.5 rounded-md text-xs font-bold inline-flex items-center gap-1 ${
+                    isCoachingInstitute(s)
+                      ? "bg-violet-100 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300"
+                      : "bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                  }`}>
+                    {isCoachingInstitute(s) ? <><GraduationCap className="w-3 h-3" /> Coaching Center</> : <><SchoolIcon className="w-3 h-3" /> School ERP</>}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const nextType: InstituteType = isCoachingInstitute(s) ? "school" : "coaching";
+                      const patch: Partial<School> = {
+                        instituteType: nextType,
+                        ...(nextType === "coaching" && !s.coachingConfig ? { coachingConfig: getDefaultCoachingConfig() } : {}),
+                      };
+                      await updateSchool(s.id, patch);
+                      setSelectedSchool({ ...s, ...patch });
+                      setSchools(prev => prev.map(item => item.id === s.id ? { ...item, ...patch } : item));
+                      toast.success(`Switched to ${nextType === "coaching" ? "Coaching Center" : "School ERP"} mode`);
+                    }}
+                    className="px-2 py-1 rounded-md text-[11px] font-bold bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-600 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Switch to {isCoachingInstitute(s) ? "School" : "Coaching"}
+                  </button>
+                </div>
               </div>
               <div className="flex justify-between items-center pt-2 border-t border-slate-100 dark:border-slate-700/60">
                 <span className="text-slate-400">Edition</span>
@@ -3281,7 +3369,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
           <div className="min-w-0">
             <p className="text-indigo-700 dark:text-blue-300 text-xs font-black uppercase tracking-wider mb-1">Super Admin</p>
             <h1 className="text-2xl font-black text-slate-900 dark:text-white">IIC×NSTA Control Panel</h1>
-            <p className="text-slate-700 dark:text-slate-400 text-sm font-medium mt-1">Manage all schools in the ecosystem</p>
+            <p className="text-slate-700 dark:text-slate-400 text-sm font-medium mt-1">Manage all schools &amp; coaching centers in the ecosystem</p>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
             <button
@@ -3331,8 +3419,11 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
           </div>
 
           <div className="bg-white dark:bg-slate-800 rounded-xl p-4 shadow-sm">
-            <p className="text-xs text-slate-500 mb-1">Total Schools</p>
+            <p className="text-xs text-slate-500 mb-1">Schools &amp; Coaching</p>
             <p className="text-2xl font-bold text-slate-800 dark:text-white">{schools.length}</p>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              {schools.filter(s => !isCoachingInstitute(s)).length} School · {schools.filter(s => isCoachingInstitute(s)).length} Coaching
+            </p>
           </div>
           <div className="bg-white dark:bg-slate-800 rounded-xl p-4 shadow-sm">
             <p className="text-xs text-slate-500 mb-1">Active</p>
@@ -3370,7 +3461,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
               dashTab === "schools" ? "bg-blue-600 text-white shadow" : "text-slate-500 dark:text-slate-400 hover:text-slate-700"
             }`}
           >
-            <SchoolIcon className="w-4 h-4" /> Schools
+            <SchoolIcon className="w-4 h-4" /> Institutes
           </button>
           <button
             onClick={() => setDashTab("subscriptions")}
@@ -3809,34 +3900,126 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
           <SubscriptionHub schools={schools} onRefresh={() => {}} />
         )}
 
-        {/* Schools Tab */}
-        {dashTab === "schools" && <>
-        <div className="flex items-center justify-between">
-          <h3 className="font-bold text-slate-800 dark:text-white">All Schools</h3>
-          <button onClick={() => setView("new")}
-            className="flex items-center gap-1.5 px-3 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium">
-            <Plus className="w-4 h-4" /> Add School
-          </button>
+        {/* Schools & Coaching Institutes Tab */}
+        {dashTab === "schools" && (() => {
+          const filteredInstitutes = schools.filter(s =>
+            instituteFilter === "all"
+              ? true
+              : instituteFilter === "coaching"
+              ? isCoachingInstitute(s)
+              : !isCoachingInstitute(s)
+          );
+          return <>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-bold text-slate-800 dark:text-white">All Institutes</h3>
+            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              {([
+                { id: "all", label: `All (${schools.length})` },
+                { id: "school", label: `Schools (${schools.filter(s => !isCoachingInstitute(s)).length})` },
+                { id: "coaching", label: `Coaching (${schools.filter(s => isCoachingInstitute(s)).length})` },
+              ] as const).map(f => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setInstituteFilter(f.id)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    instituteFilter === f.id
+                      ? f.id === "coaching"
+                        ? "bg-violet-600 text-white"
+                        : "bg-blue-600 text-white"
+                      : "text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setCreateError(null);
+                setForm(prev => ({ ...prev, instituteType: "school" }));
+                setView("new");
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+            >
+              <Plus className="w-4 h-4" /> Add School
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCreateError(null);
+                setForm(prev => ({ ...prev, instituteType: "coaching" }));
+                setView("new");
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 bg-violet-600 hover:bg-violet-700 text-white rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+            >
+              <GraduationCap className="w-4 h-4" /> Add Coaching
+            </button>
+          </div>
         </div>
 
-        {schools.length === 0 && (
-          <div className="text-center py-12 text-slate-400">
-            <SchoolIcon className="w-12 h-12 mx-auto mb-2 opacity-30" />
-            <p>No schools yet. Add your first school.</p>
+        {filteredInstitutes.length === 0 && (
+          <div className="text-center py-10 px-4 bg-white dark:bg-slate-800/70 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 space-y-3">
+            {instituteFilter === "coaching" ? (
+              <>
+                <GraduationCap className="w-12 h-12 mx-auto text-violet-500 opacity-75" />
+                <div>
+                  <p className="font-bold text-slate-800 dark:text-white text-sm">
+                    Abhi koi Coaching Center add nahi hai
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Naya Coaching Institute (Batches, Test Series, Rank Engine &amp; Demo CRM ke saath) yahan se banayein.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateError(null);
+                    setForm(prev => ({ ...prev, instituteType: "coaching" }));
+                    setView("new");
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-xs font-bold shadow-sm cursor-pointer"
+                >
+                  <GraduationCap className="w-4 h-4" />
+                  <span>+ Add New Coaching Center</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <SchoolIcon className="w-12 h-12 mx-auto text-slate-400 opacity-40" />
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  {instituteFilter === "school"
+                    ? "Abhi koi School add nahi hai."
+                    : "No schools or coaching centers yet. Add your first institute."}
+                </p>
+              </>
+            )}
           </div>
         )}
 
-        {schools.map(school => {
+        {filteredInstitutes.map(school => {
           const combo = isCombo(school.subscription);
+          const coachingMode = isCoachingInstitute(school);
           return (
             <div key={school.id} className={`rounded-xl p-4 shadow-sm border ${combo ? "bg-amber-50 dark:bg-amber-900/10 border-amber-200 dark:border-amber-800" : "bg-white dark:bg-slate-800 border-transparent"}`}>
               <div className="flex items-start gap-3">
-                <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${combo ? "bg-amber-100 dark:bg-amber-900/40" : "bg-blue-100 dark:bg-blue-900/40"}`}>
-                  {combo ? <Zap className="w-5 h-5 text-amber-500" /> : <SchoolIcon className="w-5 h-5 text-blue-600" />}
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${
+                  combo ? "bg-amber-100 dark:bg-amber-900/40" : coachingMode ? "bg-violet-100 dark:bg-violet-900/40" : "bg-blue-100 dark:bg-blue-900/40"
+                }`}>
+                  {combo ? <Zap className="w-5 h-5 text-amber-500" /> : coachingMode ? <GraduationCap className="w-5 h-5 text-violet-600 dark:text-violet-400" /> : <SchoolIcon className="w-5 h-5 text-blue-600" />}
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <p className="font-bold text-slate-800 dark:text-white truncate">{school.name}</p>
+                    {coachingMode && (
+                      <span className="text-[11px] bg-violet-100 text-violet-700 dark:bg-violet-900/60 dark:text-violet-300 px-2 py-0.5 rounded-full font-bold inline-flex items-center gap-1">
+                        <GraduationCap className="w-2.5 h-2.5" /> Coaching
+                      </span>
+                    )}
                     {combo && (
                       <span className="text-xs bg-amber-100 text-amber-700 dark:bg-amber-900/60 dark:text-amber-300 px-2 py-0.5 rounded-full font-bold flex items-center gap-0.5">
                         <Zap className="w-2.5 h-2.5" /> COMBO
@@ -3894,7 +4077,8 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
             </div>
           );
         })}
-        </>}
+        </>;
+        })()}
       </div>
 
       {showQaChecklist && (

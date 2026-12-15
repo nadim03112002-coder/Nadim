@@ -32,6 +32,7 @@ import {
   resolveRadiusPx,
   resolveWebsiteTheme,
 } from "../../utils/schoolThemeEngine";
+import { getInstituteTerms, isCoachingInstitute } from "../../utils/instituteMode";
 import {
   MapPin,
   Phone,
@@ -267,6 +268,8 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   onOpenAdmission,
   onOpenVerification,
 }) => {
+  const isCoaching = isCoachingInstitute(school);
+  const terms = getInstituteTerms(school);
   const [activeSection, setActiveSection] = useState<WebsiteSection>(() => {
     try {
       const target = sessionStorage.getItem("nst_website_target_section") as WebsiteSection | null;
@@ -1705,7 +1708,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
         status: isVisit && inquiryVisitDate ? "visit_scheduled" : "new",
         visitDate: isVisit ? inquiryVisitDate || undefined : undefined,
         visitTime: isVisit ? inquiryVisitTime || undefined : undefined,
-        message: inquiryMessage.trim() || (isVisit ? "Requested Campus Visit" : "Admission Inquiry"),
+        message: inquiryMessage.trim() || (isVisit ? (isCoaching ? "Requested Free Demo Class" : "Requested Campus Visit") : "Admission Inquiry"),
         createdAt: new Date().toISOString(),
       });
       setInquirySent(true);
@@ -1713,7 +1716,13 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
       setInquiryStudent("");
       setInquiryPhone("");
       setInquiryMessage("");
-      toast.success(isVisit ? "Campus Visit scheduled! Admissions desk notified." : "Inquiry sent to school admissions desk.");
+      toast.success(
+        isVisit
+          ? isCoaching
+            ? "Free Demo Class booked! Counselling desk notified."
+            : "Campus Visit scheduled! Admissions desk notified."
+          : "Inquiry sent to admissions desk."
+      );
     } catch {
       toast.error("Failed to submit inquiry. Please call school office.");
     } finally {
@@ -4360,13 +4369,13 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                   )}
                 </div>
                 <div className="text-center md:text-left">
-                  <div className="text-sm font-bold text-white">{school.principalName || "Academic Principal"}</div>
-                  <div className="text-xs text-amber-400 font-medium mt-0.5">Principal</div>
+                  <div className="text-sm font-bold text-white">{school.principalName || (isCoaching ? "Academic Director" : "Academic Principal")}</div>
+                  <div className="text-xs text-amber-400 font-medium mt-0.5">{terms.headTitle}</div>
                 </div>
               </div>
               <div className="md:col-span-9 space-y-3">
                 <p className="text-xs font-semibold text-amber-400 tracking-wide">
-                  From the Principal's Desk
+                  {isCoaching ? "From the Director's Desk" : "From the Principal's Desk"}
                 </p>
                 <blockquote
                   className="text-base sm:text-xl text-slate-100 leading-relaxed italic"
@@ -4895,10 +4904,10 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                   className="text-xl font-bold text-slate-950 dark:text-white"
                   style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
                 >
-                  Transparent Class-Wise Fee Structure &amp; Seats
+                  {isCoaching ? "Transparent Batch-Wise Fee Structure & Seats" : "Transparent Class-Wise Fee Structure & Seats"}
                 </h3>
                 <p className="text-xs text-slate-500 mt-1">
-                  Official session {currentSessionLabel} fee schedule ({sortedClasses.length} unique classes).
+                  Official session {currentSessionLabel} fee schedule ({sortedClasses.length} {isCoaching ? "unique batches" : "unique classes"}).
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -5743,17 +5752,19 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-4">
               <div className="space-y-1">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                  Campus Visit &amp; Counselling
+                  {isCoaching ? "Free Demo Class & Counselling" : "Campus Visit & Counselling"}
                 </p>
                 <h3
                   className="text-xl sm:text-2xl font-bold text-slate-950 dark:text-white"
                   style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
                 >
-                  Book a Guided Campus Tour
+                  {isCoaching ? "Book a Free Demo Class" : "Book a Guided Campus Tour"}
                 </h3>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Meet our Principal &amp; inspect classrooms, labs, and transport routes.
+                {isCoaching
+                  ? "Meet our Director & attend a live demo batch session before enrolling."
+                  : "Meet our Principal & inspect classrooms, labs, and transport routes."}
               </p>
             </div>
 
@@ -5825,7 +5836,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                 className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors disabled:opacity-60"
               >
                 <Calendar className="w-4 h-4 shrink-0" />
-                <span>{inquirySending ? "Booking..." : "Schedule Campus Visit"}</span>
+                <span>{inquirySending ? "Booking..." : isCoaching ? "Book Free Demo Class" : "Schedule Campus Visit"}</span>
               </button>
             </form>
           </div>

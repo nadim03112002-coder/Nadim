@@ -5,6 +5,8 @@ export interface ExamSecurityBridge {
   isNativeApp?: () => boolean;
   setExamSecureMode?: (enabled: boolean) => boolean;
   isExamSecureModeEnabled?: () => boolean;
+  setScreenCaptureBlocked?: (enabled: boolean) => boolean;
+  isScreenCaptureBlocked?: () => boolean;
   startExamScreenPinning?: () => boolean;
   stopExamScreenPinning?: () => void;
   isExamScreenPinned?: () => boolean;
@@ -16,26 +18,165 @@ function getExamBridge(): ExamSecurityBridge | null {
 }
 
 let activeSecureLockCount = 0;
+let activeCaptureBlockCount = 0;
+
+function syncNativeCaptureFallback(): void {
+  const bridge = getExamBridge();
+  if (!bridge) return;
+  const needsExamMode = activeSecureLockCount > 0;
+  const needsCaptureBlock = activeCaptureBlockCount > 0;
+  try {
+    if (bridge.setScreenCaptureBlocked) {
+      bridge.setScreenCaptureBlocked(needsCaptureBlock);
+      bridge.setExamSecureMode?.(needsExamMode);
+    } else if (bridge.setExamSecureMode) {
+      // Backward compatibility for already-installed APKs: setExamSecureMode enables FLAG_SECURE
+      bridge.setExamSecureMode(needsExamMode || needsCaptureBlock);
+    }
+  } catch {}
+}
 
 export function retainNativeExamSecureMode(): boolean {
   activeSecureLockCount += 1;
+  syncNativeCaptureFallback();
   const bridge = getExamBridge();
-  try {
-    if (bridge?.setExamSecureMode) {
-      return Boolean(bridge.setExamSecureMode(true));
-    }
-  } catch {}
-  return false;
+  return Boolean(bridge?.setExamSecureMode || bridge?.setScreenCaptureBlocked);
 }
 
 export function releaseNativeExamSecureMode(): void {
   activeSecureLockCount = Math.max(0, activeSecureLockCount - 1);
+  syncNativeCaptureFallback();
   if (activeSecureLockCount > 0) return;
   const bridge = getExamBridge();
   try {
-    bridge?.setExamSecureMode?.(false);
     bridge?.stopExamScreenPinning?.();
   } catch {}
+}
+
+export function retainContentCaptureBlock(): boolean {
+  activeCaptureBlockCount += 1;
+  syncNativeCaptureFallback();
+  const bridge = getExamBridge();
+  return Boolean(bridge?.setScreenCaptureBlocked || bridge?.setExamSecureMode);
+}
+
+export function releaseContentCaptureBlock(): void {
+  activeCaptureBlockCount = Math.max(0, activeCaptureBlockCount - 1);
+  syncNativeCaptureFallback();
+}
+
+export interface UseScreenCaptureGuardOptions {
+  active?: boolean;
+  label?: string;
+}
+
+/**
+ * Blocks Android screenshots & screen recordings (FLAG_SECURE via native bridge)
+ * plus browser copy, right-click, drag, text selection, PrintScreen, and print shortcuts
+ * on study content (notes, PDFs, videos, quizzes, question banks) without triggering exam auto-submit.
+ */
+export function useScreenCaptureGuard(
+  active: boolean = true,
+  options?: Omit<UseScreenCaptureGuardOptions, "active">
+): { isNativeProtected: boolean } {
+  const [isNativeProtected, setIsNativeProtected] = useState(false);
+  const label = options?.label || "कंटेंट सुरक्षा";
+
+  useEffect(() => {
+    if (!active) {
+      setIsNativeProtected(false);
+      return;
+    }
+
+    const enabledNative = retainContentCaptureBlock();
+    setIsNativeProtected(enabledNative);
+
+    const prevUserSelect = document.body.style.userSelect;
+    const prevWebkitSelect = (document.body.style as any).webkitUserSelect || "";
+    const prevTouchCallout = (document.body.style as any).webkitTouchCallout || "";
+    document.body.style.userSelect = "none";
+    (document.body.style as any).webkitUserSelect = "none";
+    (document.body.style as any).webkitTouchCallout = "none";
+
+    const isEditableField = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
+    };
+
+    const handleBlockedCopy = (e: ClipboardEvent) => {
+      if (isEditableField(e.target)) return;
+      e.preventDefault();
+      toast.error(`🔒 ${label}: कॉपी करना प्रतिबंधित है!`, {
+        id: "content-copy-blocked",
+        duration: 2000,
+      });
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      if (isEditableField(e.target)) return;
+      e.preventDefault();
+    };
+
+    const handleSelectStart = (e: Event) => {
+      if (isEditableField(e.target)) return;
+      e.preventDefault();
+    };
+
+    const handleDragStart = (e: DragEvent) => {
+      if (isEditableField(e.target)) return;
+      e.preventDefault();
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const key = e.key?.toLowerCase() || "";
+      if (e.key === "PrintScreen") {
+        e.preventDefault();
+        toast.error(`🔒 ${label}: स्क्रीनशॉट लेना प्रतिबंधित है!`, {
+          id: "content-shot-blocked",
+          duration: 2400,
+        });
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && ["c", "x", "u", "s", "p"].includes(key)) {
+        if (isEditableField(e.target) && ["c", "x"].includes(key)) return;
+        e.preventDefault();
+        toast.error(`🔒 ${label}: सेव, कॉपी या प्रिंट प्रतिबंधित है।`, {
+          id: "content-shortcut-blocked",
+          duration: 2200,
+        });
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && ["i", "j", "c", "s"].includes(key)) {
+        e.preventDefault();
+      }
+      if (e.key === "F12") {
+        e.preventDefault();
+      }
+    };
+
+    document.addEventListener("copy", handleBlockedCopy);
+    document.addEventListener("cut", handleBlockedCopy);
+    document.addEventListener("contextmenu", handleContextMenu);
+    document.addEventListener("selectstart", handleSelectStart);
+    document.addEventListener("dragstart", handleDragStart);
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      releaseContentCaptureBlock();
+      document.body.style.userSelect = prevUserSelect;
+      (document.body.style as any).webkitUserSelect = prevWebkitSelect;
+      (document.body.style as any).webkitTouchCallout = prevTouchCallout;
+
+      document.removeEventListener("copy", handleBlockedCopy);
+      document.removeEventListener("cut", handleBlockedCopy);
+      document.removeEventListener("contextmenu", handleContextMenu);
+      document.removeEventListener("selectstart", handleSelectStart);
+      document.removeEventListener("dragstart", handleDragStart);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [active, label]);
+
+  return { isNativeProtected };
 }
 
 export interface UseExamSecurityGuardOptions {

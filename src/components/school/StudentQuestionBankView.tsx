@@ -43,7 +43,7 @@ import {
 } from "../../utils/entrancePaperPdf";
 import { mountAndPrintA4Sync } from "../../utils/a4PrintHelper";
 import { A4PrintPreviewOverlay } from "./A4PrintPreviewOverlay";
-import { useExamSecurityGuard } from "../../utils/examSecurityGuard";
+import { useExamSecurityGuard, useScreenCaptureGuard } from "../../utils/examSecurityGuard";
 
 interface Props {
   school: Partial<School> & { id: string; name?: string };
@@ -205,6 +205,11 @@ export const StudentQuestionBankView: React.FC<Props> = ({
     },
   });
 
+  useScreenCaptureGuard(
+    Boolean(viewingPaper) || (Boolean(practicePaper) && (!practiceRunning || practiceSubmitted)),
+    { label: "प्रश्न पत्र व आंसर-की सुरक्षा" }
+  );
+
   const sessionsList = useMemo(() => {
     const s = new Set<string>();
     papers.forEach((p) => {
@@ -282,7 +287,9 @@ export const StudentQuestionBankView: React.FC<Props> = ({
       subjectiveQuestions: paper.subjectiveQuestions || [],
       fontSizePx: paper.fontSizePx || (paper.classLevel <= 0 ? 10.0 : 9.5),
       twoColObjective: Boolean(paper.twoColObjective),
+      forceSingleColObjective: paper.forceSingleColObjective,
       twoColSubjective: Boolean(paper.twoColSubjective),
+      answerKeyStyle: paper.answerKeyStyle,
       manualPageOverrides: paper.manualPageOverrides,
       showWritingLines: paper.classLevel <= 0,
       mode,

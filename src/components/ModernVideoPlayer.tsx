@@ -21,6 +21,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { PlayerWatermark } from './PlayerWatermark';
+import { useScreenCaptureGuard } from '../utils/examSecurityGuard';
 import {
   downloadAndSaveOfflineMedia,
   isMediaOffline,
@@ -70,6 +71,7 @@ export const ModernVideoPlayer: React.FC<ModernVideoPlayerProps> = ({
   isOfflinePlayback = false,
   isFirstLesson = false,
 }) => {
+  useScreenCaptureGuard(true, { label: 'वीडियो सुरक्षा' });
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 

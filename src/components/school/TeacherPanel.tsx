@@ -57,8 +57,10 @@ import {
   Cake, Gift,
   Smartphone, Laptop, Monitor,
   Camera, Lock, ShieldCheck, PenTool, Radio, EyeOff,
-  MoreVertical, Globe, Info, CalendarDays
+  MoreVertical, Globe, Info, CalendarDays, BarChart3
 } from "lucide-react";
+import { getInstituteTerms, isCoachingInstitute } from "../../utils/instituteMode";
+const CoachingTestSeriesManager = lazyWithRetry(() => import("./CoachingTestSeriesManager").then(m => ({ default: m.CoachingTestSeriesManager })), "Coaching Test Series");
 const TimetableManager = lazyWithRetry(() => import("./TimetableManager").then(m => ({ default: m.TimetableManager })), "Timetable Manager");
 const loadClassroomVideoArchive = () => import("./ClassroomVideoArchive").then(m => ({ default: m.ClassroomVideoArchive }));
 const loadNstaMessengerSuite = () => import("./NstaMessengerSuite").then(m => ({ default: m.NstaMessengerSuite }));
@@ -97,7 +99,7 @@ const AnnualActivityPlanManager = lazyWithRetry(() => import("./AnnualActivityPl
 const TeacherRulesRegulationsView = lazyWithRetry(() => import("./TeacherRulesRegulationsView").then(m => ({ default: m.TeacherRulesRegulationsView })), "Staff Rules");
 const TeacherSignatureModal = lazyWithRetry(() => import("./TeacherSignatureModal").then(m => ({ default: m.TeacherSignatureModal })), "Teacher Signature");
 const AppointmentLetterModal = lazyWithRetry(() => import("./AppointmentLetterModal").then(m => ({ default: m.AppointmentLetterModal })), "Appointment Letter");
-const HomeDailyRoutineWidget = lazyWithRetry(() => import("./HomeDailyRoutineWidget").then(m => ({ default: m.HomeDailyRoutineWidget })), "Daily Routine");
+import { HomeDailyRoutineWidget } from "./HomeDailyRoutineWidget";
 import { AccountRecoveryCard } from "./AccountRecoveryCard";
 import { rotateToLandscape, rotateToPortrait, setDesktopMode, useDeviceOrientation } from "../../utils/displayPrefs";
 import { autoSyncSchoolPushIfPermitted } from "../../utils/schoolPushClient";
@@ -142,6 +144,7 @@ type TeacherView =
   | "lessons"
   | "attendance"
   | "marks"
+  | "coaching_test_series"
   | "class_notes_manager"
   | "smart_class"
   | "content_manage"
@@ -197,6 +200,8 @@ export const TeacherPanel: React.FC<Props> = ({
   };
 
   const [school, setSchool] = useState<School | null>(null);
+  const isCoaching = isCoachingInstitute(school);
+  const instituteTerms = useMemo(() => getInstituteTerms(school), [school]);
   const [sessions, setSessions] = useState<SchoolSession[]>([]);
   const [activeSession, setActiveSession] = useState<SchoolSession | null>(null);
   const [classes, setClasses] = useState<SchoolClass[]>([]);
@@ -1167,6 +1172,7 @@ export const TeacherPanel: React.FC<Props> = ({
       case "leaves_desk":
         return Boolean(teacherPerms.canApproveLeaves);
       case "marks":
+      case "coaching_test_series":
         return Boolean(teacherPerms.canEnterMarks);
       case "question_paper_builder":
         return Boolean(teacherPerms.canBuildQuestionPapers);
@@ -1234,17 +1240,20 @@ export const TeacherPanel: React.FC<Props> = ({
         hoverBg: "hover:bg-emerald-950/40 hover:text-emerald-200",
       },
       items: [
-        { id: "online_admission" as TeacherView, label: "Online Admission", icon: UserPlus, desc: "नया छात्र प्रवेश फॉर्म भरें" },
-        { id: "classes" as TeacherView, label: "My Classes & Sections", icon: BookOpen, desc: "कक्षाएं व छात्र रोस्टर" },
-        { id: "all_students" as TeacherView, label: "Students Directory", icon: Users, desc: teacherPerms.canViewAllStudents ? "पूरा स्कूल छात्र डायरेक्टरी" : "मेरी आवंटित कक्षा के छात्र" },
+        { id: "online_admission" as TeacherView, label: isCoaching ? "Online Enrolment" : "Online Admission", icon: UserPlus, desc: "नया छात्र प्रवेश फॉर्म भरें" },
+        { id: "classes" as TeacherView, label: isCoaching ? "My Batches & Timings" : "My Classes & Sections", icon: BookOpen, desc: isCoaching ? "बैच, टाइमिंग व छात्र रोस्टर" : "कक्षाएं व छात्र रोस्टर" },
+        { id: "all_students" as TeacherView, label: "Students Directory", icon: Users, desc: teacherPerms.canViewAllStudents ? "पूरा संस्थान छात्र डायरेक्टरी" : `आवंटित ${instituteTerms.classLabel} के छात्र` },
         { id: "attendance" as TeacherView, label: "Daily Attendance", icon: ClipboardList, desc: "दैनिक रोल-कॉल व उपस्थिति" },
         { id: "leaves_desk" as TeacherView, label: "Student Leaves Desk", icon: Calendar, desc: "छुट्टी आवेदन व 1-टैप अप्रूवल" },
-        { id: "marks" as TeacherView, label: "Marks & Exam Entry", icon: Edit3, desc: teacherPerms.canEnterAllSubjectsMarks ? "कक्षा के सभी विषयों के अंक" : "केवल आवंटित विषय के अंक" },
-        { id: "question_paper_builder" as TeacherView, label: "Question Paper Builder", icon: FileText, desc: "अर्धवार्षिक व वार्षिक परीक्षा पेपर" },
+        ...(isCoaching
+          ? [{ id: "coaching_test_series" as TeacherView, label: "Test Series & Rank (+4/-1)", icon: BarChart3, desc: "मॉक टेस्ट, निगेटिव मार्किंग व बैच रैंक" }]
+          : []),
+        { id: "marks" as TeacherView, label: "Marks & Exam Entry", icon: Edit3, desc: teacherPerms.canEnterAllSubjectsMarks ? "सभी विषयों के अंक" : "केवल आवंटित विषय के अंक" },
+        { id: "question_paper_builder" as TeacherView, label: "Question Paper Builder", icon: FileText, desc: "परीक्षा व टेस्ट पेपर बनाएं" },
         { id: "school_study_room" as TeacherView, label: "Online Test (Study Room)", icon: Radio, desc: "लाइव ऑनलाइन परीक्षा बनाएं, प्रश्न सेट करें व टेस्ट स्टार्ट करें" },
-        { id: "homework" as TeacherView, label: "Daily Homework & Diary", icon: BookOpen, desc: "दैनिक गृहकार्य, नोट्स व डायरी" },
+        { id: "homework" as TeacherView, label: isCoaching ? "Daily DPP & Homework" : "Daily Homework & Diary", icon: BookOpen, desc: "दैनिक गृहकार्य, DPP व डायरी" },
         { id: "growth_diary" as TeacherView, label: "Student Growth & 6-Skills", icon: Sparkles, desc: "दैनिक डायरी, 6-स्किल्स व हेल्थ" },
-        { id: "annual_activity_plan" as TeacherView, label: "Annual Activity Plan", icon: CalendarDays, desc: "पूरे साल (April–March) का गतिविधि कैलेंडर व ड्यूटी" },
+        { id: "annual_activity_plan" as TeacherView, label: "Annual Activity Plan", icon: CalendarDays, desc: "पूरे साल का गतिविधि कैलेंडर व ड्यूटी" },
       ]
     },
     {
@@ -1258,7 +1267,7 @@ export const TeacherPanel: React.FC<Props> = ({
         hoverBg: "hover:bg-cyan-950/40 hover:text-cyan-200",
       },
       items: [
-        { id: "class_notes_manager" as TeacherView, label: "Class 1-12 Notes Manager", icon: Sparkles, desc: "स्कूल नोट्स, MCQ, Video व PDF" },
+        { id: "class_notes_manager" as TeacherView, label: instituteTerms.notesManagerLabel, icon: Sparkles, desc: "नोट्स, MCQ, Video व PDF" },
         { id: "subjects" as TeacherView, label: "Smart Class & Subjects", icon: Play, desc: "स्मार्ट क्लास, पाठ व एमसीक्यू" },
         { id: "video_lectures" as TeacherView, label: "Class Video Archive", icon: Youtube, desc: "यूट्यूब वीडियो लेक्चर्स संग्रह" },
         { id: "library" as TeacherView, label: "Library Management", icon: Book, desc: "पुस्तकालय व पुस्तक विवरण" },
@@ -1793,12 +1802,13 @@ export const TeacherPanel: React.FC<Props> = ({
   // ── PAGE-SPECIFIC COMPACT HEADER FOR INLINE SUB-PAGES ─────────────────────
   const renderSubPageHeader = () => {
     const viewTitleMap: Record<string, string> = {
-      classes: "My Classes & Sections",
+      classes: isCoaching ? "My Batches & Timings" : "My Classes & Sections",
       all_students: "Students Directory",
       subjects: selectedClass ? `${selectedClass.name} · Subjects` : "Subjects & Chapters",
       lessons: selectedSubject ? `${selectedSubject.name} · Chapters` : "Chapter Lessons",
       attendance: "Daily Attendance",
       marks: "Marks & Exam Entry",
+      coaching_test_series: "Test Series & Rank Engine (+4/-1)",
       leaves_desk: "Student Leaves Desk",
       question_paper_builder: "Question Paper Generator",
       online_admission: "Online Student Admission",
@@ -1888,15 +1898,17 @@ export const TeacherPanel: React.FC<Props> = ({
             </span>
             <h1 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white capitalize truncate">
               {view === "dashboard"
-                ? "Teacher Dashboard"
+                ? (isCoaching ? "Faculty Dashboard" : "Teacher Dashboard")
                 : view === "classes"
-                ? "My Classes & Sections"
+                ? (isCoaching ? "My Batches & Timings" : "My Classes & Sections")
                 : view === "all_students"
                 ? "Students Directory"
                 : view === "attendance"
                 ? "Daily Attendance (छात्र उपस्थिति)"
                 : view === "marks"
                 ? "Marks & Exam Entry (परीक्षा अंक)"
+                : view === "coaching_test_series"
+                ? "Test Series & Rank Engine (+4/-1)"
                 : view === "homework"
                 ? "Daily Homework & Diary"
                 : view === "timetable"
@@ -2442,6 +2454,23 @@ export const TeacherPanel: React.FC<Props> = ({
             onBack={() => setView("dashboard")}
           />
         </div>
+      );
+    }
+
+    // 2B. Coaching Test Series & Rank Engine
+    if (view === "coaching_test_series" && school) {
+      return (
+        <LazyPanelBoundary panelName="Coaching Test Series">
+          <Suspense fallback={<div className="p-8 text-center text-slate-400 text-xs">Loading Test Series &amp; Rank Engine...</div>}>
+            <CoachingTestSeriesManager
+              school={school}
+              classes={scopedClasses}
+              students={scopedStudents}
+              sessionId={activeSession?.id}
+              actorName={teacherName}
+            />
+          </Suspense>
+        </LazyPanelBoundary>
       );
     }
 
@@ -3356,10 +3385,18 @@ export const TeacherPanel: React.FC<Props> = ({
                       {cls.name.charAt(0)}
                     </div>
                     <div>
-                      <h3 className="font-black text-base text-slate-900 dark:text-white">{cls.name}</h3>
-                      <p className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-black text-base text-slate-900 dark:text-white">{cls.name}</h3>
+                        {cls.targetExam && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-200 dark:border-violet-800/50">
+                            {cls.targetExam}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 flex items-center gap-2 flex-wrap mt-0.5">
                         <span>{count} Enrolled Students</span>
-                        {cls.section && <span>• Section {cls.section}</span>}
+                        {cls.section && <span>• {isCoaching ? cls.section : `Section ${cls.section}`}</span>}
+                        {cls.batchTiming && <span>• ⏰ {cls.batchTiming}</span>}
                       </p>
                     </div>
                   </div>
@@ -3999,6 +4036,26 @@ export const TeacherPanel: React.FC<Props> = ({
               </button>
             )}
 
+            {/* Coaching Test Series & Rank */}
+            {isCoaching && teacherPerms.canEnterMarks && (
+              <button
+                type="button"
+                onClick={() => setView("coaching_test_series")}
+                className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-xs border border-indigo-200 dark:border-indigo-500/40 flex flex-col justify-between gap-3 hover:border-indigo-500 transition text-left cursor-pointer"
+              >
+                <div className="flex items-center justify-between w-full">
+                  <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                    <BarChart3 className="w-4 h-4" />
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300">TEST SERIES</span>
+                </div>
+                <div>
+                  <p className="font-bold text-slate-900 dark:text-white text-sm">Test Series &amp; Rank</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">+4/-1 Mock Tests, Rank &amp; Toppers</p>
+                </div>
+              </button>
+            )}
+
             {/* Marks & Exam Entry */}
             {teacherPerms.canEnterMarks && (
               <button
@@ -4272,9 +4329,9 @@ export const TeacherPanel: React.FC<Props> = ({
             <div className="flex items-center justify-around min-h-[56px] pb-[env(safe-area-inset-bottom)]">
               {[
                 { id: "dashboard", label: "Home", icon: Home, active: view === "dashboard" },
-                { id: "classes", label: "Classes", icon: BookOpen, active: view === "classes" || view === "class_students" },
+                { id: "classes", label: isCoaching ? "Batches" : "Classes", icon: BookOpen, active: view === "classes" || view === "class_students" },
                 { id: "attendance", label: "Attendance", icon: ClipboardList, active: view === "attendance" },
-                { id: "marks", label: "Marks", icon: Edit3, active: view === "marks" },
+                { id: isCoaching ? "coaching_test_series" : "marks", label: isCoaching ? "Tests" : "Marks", icon: isCoaching ? BarChart3 : Edit3, active: view === "marks" || view === "coaching_test_series" },
                 { id: "messenger_broadcast", label: "Messenger", icon: MessageSquare, active: view === "messenger_broadcast" },
               ]
                 .filter((item) => isTeacherViewAllowed(item.id as TeacherView))

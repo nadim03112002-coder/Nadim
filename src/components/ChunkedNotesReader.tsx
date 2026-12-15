@@ -16,6 +16,7 @@ import { ReadingScoreHUD } from './ReadingScoreHUD';
 import { getLevelInfo, LEVEL_INFO } from '../utils/levelSystem';
 import { renderMathInHtml } from '../utils/mathUtils';
 import { PremiumUpgradeModal } from './PremiumUpgradeModal';
+import { useScreenCaptureGuard } from '../utils/examSecurityGuard';
 
 const FONT_SIZES = [13, 15, 17, 20, 24, 28, 32, 36, 40] as const;
 const FONT_SIZE_KEY = 'nst_reading_font_size';
@@ -220,6 +221,7 @@ interface Props {
 
 
 export const ChunkedNotesReader: React.FC<Props> = ({ content, className, language = 'hi-IN', topBarLabel, autoStart, onComplete, onReadingStart, onReadingActive, hideTopBar, initialIndex, onPositionChange, noteKey, isStarred, onStarToggle, searchQuery, getStarCount, textColorOverride, preferChunkMode, onDesktopModeChange, hideDesktopToggle, suppressStickyControls, htmlContent, isUltraUser, ultraHtmlRemaining, userCredits = 0, htmlUnlockCost = 5, onSpendCredits, onHtmlOpen, onUpgradeClick, isBasicUser = false, basicHtmlRemaining = 0, onHtmlViewChange, onMoreOptions, triggerControlsRef, hideInline3dot, hideFix, onBack, onSaveOffline, isSavedOffline, readingScoreConfig, isAdmin, useImportantMark2, isMarked2, onMark2Toggle, isAdminImportant, sourceMeta, onAdminEdit, userLevel, hideLockedTabs, onOpenGroupStudy }) => {
+  useScreenCaptureGuard(!isAdmin, { label: 'नोट्स सुरक्षा' });
   // ── "Suno" 3-section chunk notes (📖 Book Text / 📝 Smart Notes / 💡 आसान समझ) ──
   // When the pasted content repeats these three labelled sections per topic,
   // split them out so the reader can show three separate pages (Book Text,

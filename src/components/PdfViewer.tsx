@@ -21,6 +21,7 @@ import { ReadingScoreHUD } from './ReadingScoreHUD';
 import { PaginatedPdfViewer, PaginatedPdfHandle } from './PaginatedPdfViewer';
 import { fireSessionComplete } from '../utils/sessionNotify';
 import { PlayerWatermark } from './PlayerWatermark';
+import { useScreenCaptureGuard } from '../utils/examSecurityGuard';
 
 interface Props {
   url: string;
@@ -80,6 +81,7 @@ export const PdfViewer: React.FC<Props> = ({
   onCreditsEarned,
   onNext, nextTitle, onSchoolModeSwitch, isAdmin, onAdminBoard,
 }) => {
+  useScreenCaptureGuard(true, { label: 'PDF नोट्स सुरक्षा' });
   const key = sessionKey || btoa(url).replace(/[^a-z0-9]/gi, '').slice(0, 24);
 
   const [currentPage, setCurrentPage] = useState<number>(() => {

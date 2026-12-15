@@ -36,6 +36,7 @@ import {
   syncSchoolSubcollection,
 } from "../../utils/schoolCloudSync";
 import { safeOpenExternalUrl } from "../../utils/safeBrowserActions";
+import { COACHING_TARGET_EXAMS, getInstituteTerms, isCoachingInstitute } from "../../utils/instituteMode";
 
 interface Props {
   school: School;
@@ -118,6 +119,15 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
   onConvertToAdmission,
 }) => {
   const schoolId = school?.id || "";
+  const isCoaching = isCoachingInstitute(school);
+  const terms = useMemo(() => getInstituteTerms(school), [school]);
+  const stageLabel = (stage: InquiryStage) => {
+    if (isCoaching) {
+      if (stage === "visit_scheduled") return "Demo Class";
+      if (stage === "admitted") return "Enrolled";
+    }
+    return STAGE_META[stage].label;
+  };
   const sortedClasses = useMemo(() => sortSchoolClasses(classes || []), [classes]);
   const [subTab, setSubTab] = useState<"leads" | "seats">("leads");
   const [inquiries, setInquiries] = useState<SchoolPublicInquiry[]>([]);
@@ -133,6 +143,7 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
     studentName: "",
     phone: "",
     studentClass: "",
+    targetExam: COACHING_TARGET_EXAMS[0],
     source: "phone" as NonNullable<SchoolPublicInquiry["source"]>,
     inquiryType: "admission" as NonNullable<SchoolPublicInquiry["inquiryType"]>,
     visitDate: "",
@@ -211,13 +222,13 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
   const handleStageChange = async (inq: SchoolPublicInquiry, status: InquiryStage) => {
     setInquiries((prev) => prev.map((x) => (x.id === inq.id ? { ...x, status } : x)));
     await updateSchoolPublicInquiry(schoolId, inq.id, { status });
-    toast.success(`Lead stage updated to ${STAGE_META[status].label}`);
+    toast.success(`Lead stage updated to ${stageLabel(status)}`);
   };
 
   const handleCreateLead = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!leadForm.parentName.trim() || !leadForm.phone.trim()) {
-      toast.error("Parent name and mobile number are required.");
+      toast.error(isCoaching ? "Student/Parent name and mobile number are required." : "Parent name and mobile number are required.");
       return;
     }
     const payload: SchoolPublicInquiry = {
@@ -226,7 +237,9 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
       name: leadForm.parentName.trim(),
       studentName: leadForm.studentName.trim() || undefined,
       phone: leadForm.phone.trim(),
-      studentClass: leadForm.studentClass || sortedClasses[0]?.name || "Class 1",
+      studentClass: leadForm.studentClass || sortedClasses[0]?.name || (isCoaching ? "Target Batch" : "Class 1"),
+      ...(isCoaching && leadForm.targetExam ? { targetExam: leadForm.targetExam } : {}),
+      ...(isCoaching && leadForm.visitDate ? { demoStatus: "scheduled" as const, demoDaysAttended: 0 } : {}),
       source: leadForm.source,
       inquiryType: leadForm.inquiryType,
       status: leadForm.visitDate ? "visit_scheduled" : "new",
@@ -234,7 +247,7 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
       visitTime: leadForm.visitTime || undefined,
       followUpDate: leadForm.followUpDate || undefined,
       counsellorName: leadForm.counsellorName.trim() || undefined,
-      message: leadForm.message.trim() || "Walk-in / Phone admission enquiry",
+      message: leadForm.message.trim() || (isCoaching ? "Walk-in / Phone coaching demo & batch enquiry" : "Walk-in / Phone admission enquiry"),
       createdAt: new Date().toISOString(),
     };
     await saveSchoolPublicInquiry(schoolId, payload);
@@ -245,6 +258,7 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
       studentName: "",
       phone: "",
       studentClass: "",
+      targetExam: COACHING_TARGET_EXAMS[0],
       source: "phone",
       inquiryType: "admission",
       visitDate: "",
@@ -253,7 +267,7 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
       counsellorName: "",
       message: "",
     });
-    toast.success("Admission inquiry saved to CRM.");
+    toast.success(isCoaching ? "Demo / Batch inquiry saved to CRM." : "Admission inquiry saved to CRM.");
   };
 
   const handleSaveFollowUp = async (e: React.FormEvent) => {
@@ -266,6 +280,11 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
       counsellorName: editingLead.counsellorName || undefined,
       remarks: editingLead.remarks || undefined,
       status: editingLead.status || "contacted",
+      ...(isCoaching ? {
+        targetExam: editingLead.targetExam || undefined,
+        demoDaysAttended: editingLead.demoDaysAttended ?? 0,
+        demoStatus: editingLead.demoStatus || undefined,
+      } : {}),
     };
     setInquiries((prev) => prev.map((x) => (x.id === editingLead.id ? { ...x, ...patch } : x)));
     await updateSchoolPublicInquiry(schoolId, editingLead.id, patch);
@@ -304,10 +323,14 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
         <div>
           <h2 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
             <Users className="w-5 h-5 text-emerald-400" />
-            <span>Admission Enquiry CRM &amp; Seat Availability</span>
+            <span>
+              {isCoaching ? "Demo Class, Enquiry CRM & Batch Seats" : "Admission Enquiry CRM & Seat Availability"}
+            </span>
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Track website, walk-in, and campus visit leads from initial inquiry to confirmed enrollment.
+            {isCoaching
+              ? "Track website, walk-in, and free demo class leads from first enquiry to confirmed batch enrolment."
+              : "Track website, walk-in, and campus visit leads from initial inquiry to confirmed enrollment."}
           </p>
         </div>
         <div className="grid grid-cols-3 gap-1.5 w-full sm:w-auto sm:flex sm:flex-nowrap sm:items-center sm:gap-2">
@@ -331,7 +354,7 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                 : "bg-slate-950 text-slate-300 hover:text-white border border-slate-800"
             }`}
           >
-            <span className="truncate">Class Seat Matrix ({sortedClasses.length})</span>
+            <span className="truncate">{isCoaching ? `Batch Seat Matrix (${sortedClasses.length})` : `Class Seat Matrix (${sortedClasses.length})`}</span>
           </button>
           <button
             type="button"
@@ -339,7 +362,7 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
             className="w-full sm:w-auto px-1.5 sm:px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] sm:text-xs font-black flex items-center justify-center gap-1 min-w-0 transition cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Add Enquiry</span>
+            <span className="truncate">{isCoaching ? "Add Demo Lead" : "Add Enquiry"}</span>
           </button>
         </div>
       </div>
@@ -350,8 +373,8 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
           { label: "Total Leads", val: funnelStats.total, color: "text-white" },
           { label: "New / Unread", val: funnelStats.newCount, color: "text-sky-400" },
           { label: "Contacted", val: funnelStats.contacted, color: "text-indigo-400" },
-          { label: "Campus Visits", val: funnelStats.visits, color: "text-amber-400" },
-          { label: "Admitted", val: funnelStats.admitted + funnelStats.applied, color: "text-emerald-400" },
+          { label: isCoaching ? "Demo Scheduled" : "Campus Visits", val: funnelStats.visits, color: "text-amber-400" },
+          { label: isCoaching ? "Enrolled" : "Admitted", val: funnelStats.admitted + funnelStats.applied, color: "text-emerald-400" },
           { label: "Conversion", val: `${funnelStats.conversionPct}%`, color: "text-emerald-300" },
         ].map((stat) => (
           <div key={stat.label} className="bg-slate-900 border border-slate-800 rounded-xl p-3">
@@ -373,7 +396,7 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search parent, student, phone, or class..."
+                placeholder={isCoaching ? "Search aspirant, parent, phone, or batch..." : "Search parent, student, phone, or class..."}
                 className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white placeholder:text-slate-500"
               />
             </div>
@@ -389,7 +412,7 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                       : "bg-slate-900 text-slate-400 border-slate-800 hover:text-white"
                   }`}
                 >
-                  {st === "all" ? "All Leads" : STAGE_META[st].label}
+                  {st === "all" ? "All Leads" : stageLabel(st)}
                 </button>
               ))}
             </div>
@@ -421,11 +444,16 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                               {inq.studentName || inq.name}
                             </h3>
                             <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${STAGE_META[stage].badge}`}>
-                              {STAGE_META[stage].label}
+                              {stageLabel(stage)}
                             </span>
+                            {isCoaching && inq.targetExam && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-violet-500/15 text-violet-300 border border-violet-500/30">
+                                {inq.targetExam}
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs text-slate-400 mt-0.5">
-                            Parent: <strong className="text-slate-200">{inq.name}</strong> · Target:{" "}
+                            {isCoaching ? "Guardian/Contact" : "Parent"}: <strong className="text-slate-200">{inq.name}</strong> · {terms.classLabel}:{" "}
                             <strong className="text-emerald-400">{inq.studentClass || "General"}</strong>
                             {inq.source ? ` · via ${inq.source.replace("_", " ")}` : ""}
                           </p>
@@ -437,7 +465,7 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                         >
                           {Object.entries(STAGE_META).map(([k, v]) => (
                             <option key={k} value={k}>
-                              {v.label}
+                              {stageLabel(k as InquiryStage) || v.label}
                             </option>
                           ))}
                         </select>
@@ -457,7 +485,17 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                         {inq.visitDate && (
                           <span className="flex items-center gap-1 text-amber-300 font-semibold">
                             <MapPin className="w-3 h-3" />
-                            Visit: {inq.visitDate} {inq.visitTime || ""}
+                            {isCoaching ? "Demo:" : "Visit:"} {inq.visitDate} {inq.visitTime || ""}
+                          </span>
+                        )}
+                        {isCoaching && typeof inq.demoDaysAttended === "number" && inq.demoDaysAttended > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-bold tabular-nums">
+                            {inq.demoDaysAttended} Demo Day(s)
+                          </span>
+                        )}
+                        {isCoaching && inq.demoStatus && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-bold uppercase text-[10px]">
+                            Demo: {inq.demoStatus}
                           </span>
                         )}
                         {inq.followUpDate && (
@@ -543,17 +581,19 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
           <div className="p-4 border-b border-slate-800 flex items-center justify-between">
             <h3 className="text-sm font-black text-white flex items-center gap-2">
               <Building2 className="w-4 h-4 text-emerald-400" />
-              <span>Class-Wise Seat Capacity &amp; Vacancy Monitor</span>
+              <span>
+                {isCoaching ? "Batch-Wise Seat Capacity & Vacancy Monitor" : "Class-Wise Seat Capacity & Vacancy Monitor"}
+              </span>
             </h3>
             <span className="text-[11px] text-slate-400">
-              Auto-syncs live occupied seats from student roster
+              Auto-syncs live occupied seats from {isCoaching ? "enrolled batch roster" : "student roster"}
             </span>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-slate-300">
               <thead className="bg-slate-950 text-[11px] uppercase text-slate-400 border-b border-slate-800">
                 <tr>
-                  <th className="py-3 px-4">Class</th>
+                  <th className="py-3 px-4">{terms.classLabel}</th>
                   <th className="py-3 px-4">Total Seats</th>
                   <th className="py-3 px-4">Enrolled</th>
                   <th className="py-3 px-4">Reserved</th>
@@ -628,7 +668,7 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
             <div className="flex items-center justify-between pb-2 border-b border-slate-800">
               <h3 className="text-sm font-black flex items-center gap-2">
                 <UserPlus className="w-4 h-4 text-emerald-400" />
-                <span>Log New Admission Enquiry</span>
+                <span>{isCoaching ? "Log Demo Class / Batch Lead" : "Log New Admission Enquiry"}</span>
               </h3>
               <button type="button" onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-white cursor-pointer">
                 <X className="w-4 h-4" />
@@ -636,7 +676,9 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-slate-400 font-bold mb-1">Parent Name *</label>
+                <label className="block text-slate-400 font-bold mb-1">
+                  {isCoaching ? "Parent / Contact Name *" : "Parent Name *"}
+                </label>
                 <input
                   type="text"
                   required
@@ -646,7 +688,9 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="block text-slate-400 font-bold mb-1">Student Name</label>
+                <label className="block text-slate-400 font-bold mb-1">
+                  {isCoaching ? "Aspirant / Student Name" : "Student Name"}
+                </label>
                 <input
                   type="text"
                   value={leadForm.studentName}
@@ -665,13 +709,15 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="block text-slate-400 font-bold mb-1">Class Seeking</label>
+                <label className="block text-slate-400 font-bold mb-1">
+                  {isCoaching ? "Target Batch / Course" : "Class Seeking"}
+                </label>
                 <select
                   value={leadForm.studentClass}
                   onChange={(e) => setLeadForm({ ...leadForm, studentClass: e.target.value })}
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700"
                 >
-                  <option value="">Select Class</option>
+                  <option value="">Select {terms.classLabel}</option>
                   {sortedClasses.map((c) => (
                     <option key={c.id} value={c.name}>
                       {c.name} {c.section ? `(${c.section})` : ""}
@@ -679,6 +725,20 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                   ))}
                 </select>
               </div>
+              {isCoaching && (
+                <div>
+                  <label className="block text-slate-400 font-bold mb-1">Target Exam</label>
+                  <select
+                    value={leadForm.targetExam}
+                    onChange={(e) => setLeadForm({ ...leadForm, targetExam: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700"
+                  >
+                    {COACHING_TARGET_EXAMS.map((exam) => (
+                      <option key={exam} value={exam}>{exam}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div>
                 <label className="block text-slate-400 font-bold mb-1">Enquiry Source</label>
                 <select
@@ -686,15 +746,17 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                   onChange={(e) => setLeadForm({ ...leadForm, source: e.target.value as any })}
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700"
                 >
-                  <option value="walkin">Walk-In Campus</option>
+                  <option value="walkin">Walk-In {isCoaching ? "Center" : "Campus"}</option>
                   <option value="phone">Phone Call</option>
                   <option value="whatsapp">WhatsApp</option>
-                  <option value="website">School Website</option>
-                  <option value="referral">Parent/Teacher Referral</option>
+                  <option value="website">Institute Website</option>
+                  <option value="referral">Student/Teacher Referral</option>
                 </select>
               </div>
               <div>
-                <label className="block text-slate-400 font-bold mb-1">Campus Visit Date</label>
+                <label className="block text-slate-400 font-bold mb-1">
+                  {isCoaching ? "Free Demo Class Date" : "Campus Visit Date"}
+                </label>
                 <input
                   type="date"
                   value={leadForm.visitDate}
@@ -710,7 +772,7 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                 value={leadForm.message}
                 onChange={(e) => setLeadForm({ ...leadForm, message: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700"
-                placeholder="Parent requirements, transport route query, scholarship interest..."
+                placeholder={isCoaching ? "Target exam score, preferred timing, scholarship test query..." : "Parent requirements, transport route query, scholarship interest..."}
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -718,7 +780,7 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                 Cancel
               </button>
               <button type="submit" className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black cursor-pointer">
-                Save Enquiry
+                {isCoaching ? "Save Demo Lead" : "Save Enquiry"}
               </button>
             </div>
           </form>
@@ -733,7 +795,9 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
             className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3 text-xs text-white"
           >
             <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-              <h3 className="text-sm font-black">Follow-up &amp; Visit Scheduler</h3>
+              <h3 className="text-sm font-black">
+                {isCoaching ? "Follow-up & Free Demo Scheduler" : "Follow-up & Visit Scheduler"}
+              </h3>
               <button type="button" onClick={() => setEditingLead(null)} className="text-slate-400 hover:text-white cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
@@ -752,7 +816,9 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="block text-slate-400 font-bold mb-1">Campus Visit Date</label>
+                <label className="block text-slate-400 font-bold mb-1">
+                  {isCoaching ? "Demo Class Date" : "Campus Visit Date"}
+                </label>
                 <input
                   type="date"
                   value={editingLead.visitDate || ""}
@@ -761,7 +827,9 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                 />
               </div>
               <div>
-                <label className="block text-slate-400 font-bold mb-1">Visit Time</label>
+                <label className="block text-slate-400 font-bold mb-1">
+                  {isCoaching ? "Demo Timing" : "Visit Time"}
+                </label>
                 <input
                   type="text"
                   placeholder="10:30 AM"
@@ -780,6 +848,35 @@ export const AdmissionEnquiryCrm: React.FC<Props> = ({
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700"
                 />
               </div>
+              {isCoaching && (
+                <>
+                  <div>
+                    <label className="block text-slate-400 font-bold mb-1">Demo Days Attended</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={editingLead.demoDaysAttended ?? 0}
+                      onChange={(e) => setEditingLead({ ...editingLead, demoDaysAttended: Math.max(0, Number(e.target.value) || 0) })}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-400 font-bold mb-1">Demo Status</label>
+                    <select
+                      value={editingLead.demoStatus || "scheduled"}
+                      onChange={(e) => setEditingLead({ ...editingLead, demoStatus: e.target.value as any })}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700"
+                    >
+                      <option value="scheduled">Scheduled</option>
+                      <option value="attending">Attending</option>
+                      <option value="completed">Completed</option>
+                      <option value="enrolled">Enrolled</option>
+                      <option value="dropped">Dropped</option>
+                    </select>
+                  </div>
+                </>
+              )}
             </div>
             <div>
               <label className="block text-slate-400 font-bold mb-1">Call Remarks / Next Step</label>

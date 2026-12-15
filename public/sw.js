@@ -2,18 +2,18 @@
  * Handles offline app-shell caching, runtime asset caching, background Web Push & Firebase Messaging.
  * Guarantees offline app opening and Android WebAPK app attribution (SCHOOL+ name and logo).
  */
-const SHELL_CACHE = 'nsta-shell-v3';
-const PAGE_CACHE = 'nsta-pages-v3';
-const ASSET_CACHE = 'nsta-assets-v3';
+const SHELL_CACHE = 'nsta-shell-v4';
+const PAGE_CACHE = 'nsta-pages-v4';
+const ASSET_CACHE = 'nsta-assets-v4';
 const CORE_SHELL_URLS = [
   '/',
   '/manifest.webmanifest',
-  '/favicon.svg',
-  '/icons/icon-192.png?v=4',
-  '/icons/icon-512.png?v=4',
-  '/icons/apple-touch-icon.png?v=4',
+  '/icons/icon-192.png?v=8',
+  '/icons/icon-512.png?v=8',
+  '/icons/apple-touch-icon.png?v=8',
   '/branding/nsta-logo.png',
   '/branding/schoolplus-splash-logo.png',
+  '/branding/lmps-default-logo.png',
 ];
 
 function isViteDevRequestPath(pathname) {

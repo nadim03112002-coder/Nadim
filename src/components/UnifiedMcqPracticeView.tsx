@@ -12,6 +12,7 @@ import McqQuestionDisplay from './McqQuestionDisplay';
 import { getSkipDurationSeconds, getQuestionTimerDurationSeconds, formatDurationLabel, SkipEntry } from '../utils/officialMcqBank';
 import { rotateScreen } from '../utils/displayPrefs';
 import { tryEarnScore } from '../utils/scoreSystem';
+import { useScreenCaptureGuard } from '../utils/examSecurityGuard';
 
 const EMPTY_MCQ_QUESTION: any = {};
 
@@ -72,6 +73,7 @@ export const UnifiedMcqPracticeView: React.FC<UnifiedMcqPracticeProps> = ({
   user,
   settings,
 }) => {
+  useScreenCaptureGuard(user?.role !== 'ADMIN', { label: 'MCQ प्रैक्टिस सुरक्षा' });
   const [answers, setAnswers] = useState<Record<number, number>>(initialAnswers);
   const [bookmarked, setBookmarked] = useState<Set<number>>(new Set());
   const [skipped, setSkipped] = useState<Set<number>>(new Set());

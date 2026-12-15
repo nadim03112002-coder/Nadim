@@ -42,6 +42,7 @@ import {
   NSTA_STATUS_TTL_MS,
 } from "../../school-firebase";
 import { uploadToCloudinary } from "../../services/cloudinaryService";
+import { compressImage, uploadImageToImgBB } from "../../services/imgbbService";
 import { sendSchoolPushNotification } from "../../utils/schoolPushClient";
 
 interface NstaStatusStudioProps {
@@ -346,13 +347,26 @@ export const NstaStatusStudio: React.FC<NstaStatusStudioProps> = ({
         try {
           const res = await uploadToCloudinary(selectedMediaFile, "image", (pct) => setUploadProgress(pct));
           mediaUrl = res?.secure_url || res?.url || "";
-        } catch {
-          mediaUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result as string);
-            reader.onerror = reject;
-            reader.readAsDataURL(selectedMediaFile);
-          });
+        } catch {}
+        if (!mediaUrl || mediaUrl.startsWith("blob:")) {
+          try {
+            mediaUrl = await uploadImageToImgBB(
+              selectedMediaFile,
+              `nsta_status_${safeSchoolId}_${Date.now()}.jpg`
+            );
+          } catch {}
+        }
+        if (!mediaUrl || mediaUrl.startsWith("blob:")) {
+          try {
+            mediaUrl = await compressImage(selectedMediaFile, 1080, 0.78);
+          } catch {
+            mediaUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result as string);
+              reader.onerror = reject;
+              reader.readAsDataURL(selectedMediaFile);
+            });
+          }
         }
       } else if (createMode === "EVENT_VIDEO") {
         isEventVideo = true;

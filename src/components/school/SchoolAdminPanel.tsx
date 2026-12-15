@@ -91,6 +91,7 @@ const FeeManager = lazyWithRetry(() => import("./FeeManager").then(m => ({ defau
 const ReportCard = lazyWithRetry(() => import("./ReportCard").then(m => ({ default: m.ReportCard })), "Report Card");
 const MarksManager = lazyWithRetry(() => import("./MarksManager").then(m => ({ default: m.MarksManager })), "Marks Manager");
 const ExamResultsPanel = lazyWithRetry(() => import("./ExamResultsPanel").then(m => ({ default: m.ExamResultsPanel })), "Exam Results");
+const CoachingTestSeriesManager = lazyWithRetry(() => import("./CoachingTestSeriesManager").then(m => ({ default: m.CoachingTestSeriesManager })), "Coaching Test Series");
 import { DirectUploadButton } from "../DirectUploadButton";
 const IdCardManager = lazyWithRetry(loadIdCardManager, "ID Card Manager");
 const AdmitCardManager = lazyWithRetry(loadAdmitCardManager, "Admit Card Manager");
@@ -208,7 +209,7 @@ const DocumentVerificationView = lazyWithRetry(loadDocumentVerificationView, "Do
 const AdmissionEnquiryCrm = lazyWithRetry(() => import("./AdmissionEnquiryCrm").then(m => ({ default: m.AdmissionEnquiryCrm })), "Admission CRM");
 const TeacherAdminGrowthHub = lazyWithRetry(() => import("./TeacherAdminGrowthHub").then(m => ({ default: m.TeacherAdminGrowthHub })), "Growth Hub");
 const EntranceTestAdminManager = lazyWithRetry(loadEntranceTestAdminManager, "Entrance Test Hub");
-const HomeDailyRoutineWidget = lazyWithRetry(() => import("./HomeDailyRoutineWidget").then(m => ({ default: m.HomeDailyRoutineWidget })), "Daily Routine");
+import { HomeDailyRoutineWidget } from "./HomeDailyRoutineWidget";
 const AdminDashboardCharts = lazyWithRetry(() => import("./AdminDashboardCharts").then(m => ({ default: m.AdminDashboardCharts })), "Dashboard Charts");
 const LessonTopicManagerPanel = lazyWithRetry(() => import("./LessonTopicManagerPanel").then(m => ({ default: m.LessonTopicManagerPanel })), "Lesson Topics");
 const RolesPermissionsManager = lazyWithRetry(() => import("./RolesPermissionsManager").then(m => ({ default: m.RolesPermissionsManager })), "Roles & Permissions");
@@ -219,7 +220,14 @@ import {
   resolveAdminProfilePermissions,
   resolveSchoolAdminIdentity,
 } from "../../utils/schoolRolePermissions";
-import type { SchoolAdminProfile } from "../../school-types";
+import type { SchoolAdminProfile, InstituteType, CoachingBatchFeeMode } from "../../school-types";
+import {
+  COACHING_BATCH_PRESETS,
+  COACHING_TARGET_EXAMS,
+  getDefaultCoachingConfig,
+  getInstituteTerms,
+  isCoachingInstitute,
+} from "../../utils/instituteMode";
 const PendingUpiApprovalsPanel = lazyWithRetry(() => import("./PendingUpiApprovalsPanel").then(m => ({ default: m.PendingUpiApprovalsPanel })), "UPI Approvals");
 const UpiProofVerificationPopup = lazyWithRetry(() => import("./UpiProofVerificationPopup").then(m => ({ default: m.UpiProofVerificationPopup })), "UPI Popup");
 const OfficialFeeReceiptModal = lazyWithRetry(() => import("./OfficialFeeReceiptModal").then(m => ({ default: m.OfficialFeeReceiptModal })), "Fee Receipt");
@@ -262,7 +270,7 @@ type AdminView =
   | "community"
   | "absentee"
   | "sessions" | "classes" | "subjects" | "teachers" | "students"
-  | "content" | "class_notes_manager" | "attendance" | "fees" | "fee_class" | "fee_all" | "fee_structure" | "term_scheduler" | "admission_kit" | "fee_tagada" | "bus_transport" | "live_bus_map" | "qr_pay" | "fee_alerts" | "receipt_header" | "discount_list" | "report_card" | "marks" | "results"
+  | "content" | "class_notes_manager" | "attendance" | "fees" | "fee_class" | "fee_all" | "fee_structure" | "term_scheduler" | "admission_kit" | "fee_tagada" | "bus_transport" | "live_bus_map" | "qr_pay" | "fee_alerts" | "receipt_header" | "discount_list" | "report_card" | "marks" | "coaching_test_series" | "results"
   | "sibling_profiles"
   | "store" | "subscription"
   | "id_cards" | "admit_cards" | "certificates" | "marksheet_hub" | "readmission" | "notices" | "holidays" | "staff_hrm" | "reports_hub"
@@ -338,6 +346,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     }
   }, [schoolId]);
   const [school, setSchool] = useState<School | null>(initialCachedSchool);
+  const isCoaching = isCoachingInstitute(school);
+  const instituteTerms = useMemo(() => getInstituteTerms(school), [school]);
+  const showTransportAndHostel = isCoaching
+    ? Boolean(school?.coachingConfig?.showTransportAndHostel)
+    : true;
   const [showLeaveConfirmModal, setShowLeaveConfirmModal] = useState(false);
   const [leavingSchoolLoading, setLeavingSchoolLoading] = useState(false);
   const [schoolLoading, setSchoolLoading] = useState<boolean>(() => !initialCachedSchool);
@@ -764,7 +777,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     adminName: "", adminPhone: "",
     principalName: "", principalPhone: "", directorName: "", directorPhone: "",
     managerName: "", managerPhone: "", accountantName: "",
-    mobile: "", address: "", tagline: "", bannerColor: ""
+    mobile: "", address: "", tagline: "", bannerColor: "",
+    instituteType: "school" as InstituteType,
+    showTransportAndHostel: false,
   });
   const [savingSchoolInfo, setSavingSchoolInfo] = useState(false);
   const [savingSignatureRouting, setSavingSignatureRouting] = useState(false);
@@ -786,6 +801,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         address: school.address || "",
         tagline: school.tagline || "",
         bannerColor: school.bannerColor || "",
+        instituteType: isCoachingInstitute(school) ? "coaching" : "school",
+        showTransportAndHostel: Boolean(school.coachingConfig?.showTransportAndHostel),
       });
     }
   }, [school, editingSchoolInfo]);
@@ -1268,7 +1285,18 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   const [discountLedgerFilter, setDiscountLedgerFilter] = useState<string>("all");
   const [selectedSectionFilter, setSelectedSectionFilter] = useState<string>("ALL");
   const [copyClassesFromCurrent, setCopyClassesFromCurrent] = useState<boolean>(true);
-  const [classForm, setClassForm] = useState({ name: "", section: "", stream: "Science", autoAddSubjects: true, defaultFee: 0 });
+  const [classForm, setClassForm] = useState({
+    name: "",
+    section: "",
+    stream: "Science",
+    autoAddSubjects: true,
+    defaultFee: 0,
+    batchTiming: "",
+    batchDays: "Mon–Sat",
+    courseDuration: "",
+    targetExam: COACHING_TARGET_EXAMS[0],
+    batchFeeMode: "monthly" as CoachingBatchFeeMode,
+  });
   const [subjectForm, setSubjectForm] = useState({ name: "" });
   const [multiBookQueue, setMultiBookQueue] = useState<string[]>([]);
   const [customMultiBooksText, setCustomMultiBooksText] = useState("");
@@ -1300,7 +1328,17 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editSessionForm, setEditSessionForm] = useState({ name: "", startDate: "", endDate: "" });
   const [editingClassId, setEditingClassId] = useState<string | null>(null);
-  const [editClassForm, setEditClassForm] = useState({ name: "", section: "", stream: "", defaultFee: 0 });
+  const [editClassForm, setEditClassForm] = useState({
+    name: "",
+    section: "",
+    stream: "",
+    defaultFee: 0,
+    batchTiming: "",
+    batchDays: "",
+    courseDuration: "",
+    targetExam: "",
+    batchFeeMode: "monthly" as CoachingBatchFeeMode,
+  });
   const [editingTeacherId, setEditingTeacherId] = useState<string | null>(null);
   const [roleConvertTarget, setRoleConvertTarget] = useState<{
     person: any;
@@ -2255,13 +2293,23 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         section: classForm.section,
         stream: streamVal,
         defaultFee: Number(classForm.defaultFee) || 0,
+        ...(isCoaching ? {
+          batchTiming: classForm.batchTiming.trim() || undefined,
+          batchDays: classForm.batchDays.trim() || undefined,
+          courseDuration: classForm.courseDuration.trim() || undefined,
+          targetExam: classForm.targetExam.trim() || undefined,
+          batchFeeMode: classForm.batchFeeMode || "monthly",
+        } : {}),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       });
 
-      // Auto-create pre-configured stream / grade subjects
+      // Auto-create pre-configured stream / grade / coaching batch subjects
       if (classForm.autoAddSubjects) {
-        const defaultSubs = getDefaultSubjectsForClass(classForm.name, streamVal);
+        const matchedPreset = isCoaching
+          ? COACHING_BATCH_PRESETS.find((p) => p.name.toLowerCase() === classForm.name.trim().toLowerCase())
+          : undefined;
+        const defaultSubs = matchedPreset?.defaultSubjects || getDefaultSubjectsForClass(classForm.name, streamVal);
         if (defaultSubs && defaultSubs.length > 0) {
           const newSubs: SchoolSubject[] = defaultSubs.map(subName => ({
             id: generateId(),
@@ -2276,11 +2324,22 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         }
       }
 
-      setClassForm({ name: "", section: "", stream: "Science", autoAddSubjects: true, defaultFee: 0 });
+      setClassForm({
+        name: "",
+        section: "",
+        stream: "Science",
+        autoAddSubjects: true,
+        defaultFee: 0,
+        batchTiming: "",
+        batchDays: "Mon–Sat",
+        courseDuration: "",
+        targetExam: COACHING_TARGET_EXAMS[0],
+        batchFeeMode: "monthly",
+      });
       setShowForm(null);
       toast.success(`✅ ${classForm.name} save ho gayi`);
     } catch (err: any) {
-      toast.error(err?.message || "Class save karne me samasya aayi.");
+      toast.error(err?.message || `${instituteTerms.classLabel} save karne me samasya aayi.`);
     } finally {
       setSaving(false);
     }
@@ -2566,6 +2625,13 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         section: editClassForm.section,
         stream: streamVal,
         defaultFee: updatedDefaultFee,
+        ...(isCoaching ? {
+          batchTiming: editClassForm.batchTiming.trim() || undefined,
+          batchDays: editClassForm.batchDays.trim() || undefined,
+          courseDuration: editClassForm.courseDuration.trim() || undefined,
+          targetExam: editClassForm.targetExam.trim() || undefined,
+          batchFeeMode: editClassForm.batchFeeMode || "monthly",
+        } : {}),
         feeStructure: {
           ...(previousClass?.feeStructure || {}),
           tuitionFee: updatedDefaultFee,
@@ -3126,8 +3192,16 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   const saveSchoolInfo = async () => {
     setSavingSchoolInfo(true);
     const cleanedName = schoolInfoForm.name.trim();
+    const nextType: InstituteType = schoolInfoForm.instituteType === "coaching" ? "coaching" : "school";
     const patch: any = {
       ...(cleanedName ? { name: cleanedName } : {}),
+      instituteType: nextType,
+      coachingConfig: nextType === "coaching"
+        ? {
+            ...getDefaultCoachingConfig(school?.coachingConfig),
+            showTransportAndHostel: Boolean(schoolInfoForm.showTransportAndHostel),
+          }
+        : school?.coachingConfig,
       adminName: schoolInfoForm.adminName.trim(),
       adminPhone: schoolInfoForm.adminPhone.trim(),
       principalName: schoolInfoForm.principalName,
@@ -3151,7 +3225,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     try {
       window.dispatchEvent(new CustomEvent("nst_school_identity_updated"));
     } catch {}
-    toast.success("✅ स्कूल प्रोफाइल जानकारी सफलतापूर्वक सेव हो गई!");
+    toast.success(`✅ ${nextType === "coaching" ? "कोचिंग" : "स्कूल"} प्रोफाइल जानकारी सफलतापूर्वक सेव हो गई!`);
     setEditingSchoolInfo(false);
     setSavingSchoolInfo(false);
   };
@@ -3219,6 +3293,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
   const openEditSchoolInfo = () => {
     setSchoolInfoForm({
+      name: school?.name || "",
+      adminName: school?.adminName || "",
+      adminPhone: school?.adminPhone || "",
       principalName: school?.principalName || "",
       principalPhone: school?.principalPhone || "",
       directorName: school?.directorName || "",
@@ -3230,6 +3307,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       address: school?.address || "",
       tagline: school?.tagline || "",
       bannerColor: school?.bannerColor || "",
+      instituteType: isCoachingInstitute(school) ? "coaching" : "school",
+      showTransportAndHostel: Boolean(school?.coachingConfig?.showTransportAndHostel),
     });
     setEditingSchoolInfo(true);
     setSchoolCardExpanded(true);
@@ -3679,17 +3758,18 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         hoverBg: "hover:bg-blue-950/40 hover:text-blue-200",
       },
       items: [
-        { id: "students" as AdminView, label: "Students Directory (छात्र सूची)", icon: Users, desc: "कक्षा व सेक्शन अनुसार छात्र, नया छात्र, एडिट/डिलीट" },
-        { id: "online_admissions" as AdminView, label: "Online Admissions", icon: UserPlus, desc: "नवीन ऑनलाइन प्रवेश आवेदन व अप्रूवल" },
+        { id: "students" as AdminView, label: isCoaching ? "Students / Aspirants Directory" : "Students Directory (छात्र सूची)", icon: Users, desc: isCoaching ? "बैच अनुसार छात्र, नया एनरोलमेंट, एडिट/डिलीट" : "कक्षा व सेक्शन अनुसार छात्र, नया छात्र, एडिट/डिलीट" },
+        { id: "admission_crm" as AdminView, label: isCoaching ? "Demo Class & Enquiry CRM" : "Admission Enquiry CRM", icon: PhoneCall, desc: isCoaching ? "फ्री डेमो क्लास बुकिंग, फॉलो-अप व बैच सीट मैट्रिक्स" : "वेबसाइट/वॉक-इन लीड फनल व सीट मैट्रिक्स" },
+        { id: "online_admissions" as AdminView, label: isCoaching ? "Online Enrolments" : "Online Admissions", icon: UserPlus, desc: isCoaching ? "नवीन ऑनलाइन बैच प्रवेश व अप्रूवल" : "नवीन ऑनलाइन प्रवेश आवेदन व अप्रूवल" },
         { id: "id_cards" as AdminView, label: "QR ID Cards", icon: CreditCard, desc: "स्मार्ट क्यूआर छात्र पहचान पत्र जनरेटर" },
         { id: "sibling_profiles" as AdminView, label: "Sibling Profiles (भाई-बहन प्रोफाइल)", icon: Users, desc: "ऑटो भाई-बहन फैमिली ग्रुप, रियायत व 100% फ्री शिक्षा" },
         { id: "leaves_desk" as AdminView, label: "Student Leaves Desk", icon: Calendar, desc: "अभिभावक छुट्टी आवेदन व 1-टैप अप्रूवल" },
-        { id: "readmission" as AdminView, label: "Re-Admission (पुनः प्रवेश)", icon: UserPlus, desc: "पुराने बकाया के साथ नए सत्र में छात्रों का पुनः प्रवेश" },
+        { id: "readmission" as AdminView, label: isCoaching ? "Batch Renewal / Re-Enrol" : "Re-Admission (पुनः प्रवेश)", icon: UserPlus, desc: "पुराने बकाया के साथ नए सत्र में छात्रों का पुनः प्रवेश" },
       ]
     },
     {
       id: "teachers",
-      title: "शिक्षक व स्टाफ (Teachers & Staff)",
+      title: isCoaching ? "फैकल्टी व स्टाफ (Faculty & Staff)" : "शिक्षक व स्टाफ (Teachers & Staff)",
       theme: {
         pillBg: "bg-violet-950/60 border border-violet-500/30",
         titleColor: "text-violet-300",
@@ -3698,8 +3778,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         hoverBg: "hover:bg-violet-950/40 hover:text-violet-200",
       },
       items: [
-        { id: "teachers" as AdminView, label: "Teachers & Faculty (शिक्षक व स्टाफ हब)", icon: GraduationCap, desc: "शिक्षक सूची, Leave Requests, सैलरी व पेरोल सब एक जगह" },
-        { id: "roles_permissions" as AdminView, label: "Admin, Principal & Roles (नाम व पावर)", icon: ShieldCheck, desc: "Principal, Manager, Accountant प्रोफाइल जोड़ें व सभी के पावर तय करें" },
+        { id: "teachers" as AdminView, label: isCoaching ? "Faculty & Staff Hub" : "Teachers & Faculty (शिक्षक व स्टाफ हब)", icon: GraduationCap, desc: "शिक्षक सूची, Leave Requests, सैलरी व पेरोल सब एक जगह" },
+        { id: "roles_permissions" as AdminView, label: "Admin, Director & Roles (नाम व पावर)", icon: ShieldCheck, desc: "Director, Principal, Manager, Accountant प्रोफाइल व पावर तय करें" },
       ]
     },
     {
@@ -3728,19 +3808,19 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         hoverBg: "hover:bg-amber-950/40 hover:text-amber-200",
       },
       items: [
-        { id: "fees" as AdminView, label: "Fee Collection & Ledger (फीस लेजर)", icon: IndianRupee, desc: "मासिक शुल्क वसूली, चालान व छात्र लेजर" },
+        { id: "fees" as AdminView, label: "Fee Collection & Ledger (फीस लेजर)", icon: IndianRupee, desc: isCoaching ? "बैच फीस / किस्त वसूली, चालान व छात्र लेजर" : "मासिक शुल्क वसूली, चालान व छात्र लेजर" },
         { id: "fee_tagada" as AdminView, label: "Fee Tagada • Offline Caller", icon: PhoneCall, desc: "SIM कॉल रिकॉर्ड, Promise Date सेट करें व न जमा होने पर अगले दिन ऑटो लिस्ट" },
-        { id: "fee_structure" as AdminView, label: "Fee Structure & Admission Heads", icon: Sparkles, desc: "कक्षा-वार मासिक, वार्षिक व Online Admission शुल्क सेट-अप" },
-        { id: "term_scheduler" as AdminView, label: "Exam & Event Term Fees (Monthly)", icon: CalendarClock, desc: "2-Monthly Exam Fee, 15 Aug / 26 Jan / Sports व Monthly Events शेड्यूल करें" },
-        { id: "admission_kit" as AdminView, label: "Admission & Kit Counter (Slip & Rates)", icon: Package, desc: "बकाया Admission/Kit आइटम चुनकर जमा करें, अलग Pending Slip निकालें व Kit Delivery देखें" },
-        { id: "discount_list" as AdminView, label: "Fee Discount List (छूट सूची)", icon: Award, desc: "किसको कितना व कहाँ डिस्काउंट मिला" },
+        { id: "fee_structure" as AdminView, label: isCoaching ? "Batch Fee & Course Heads" : "Fee Structure & Admission Heads", icon: Sparkles, desc: isCoaching ? "बैच-वार मासिक, लम्प-सम व कोर्स शुल्क सेट-अप" : "कक्षा-वार मासिक, वार्षिक व Online Admission शुल्क सेट-अप" },
+        { id: "term_scheduler" as AdminView, label: "Exam & Event Term Fees (Monthly)", icon: CalendarClock, desc: "टेस्ट सीरीज शुल्क, किस्त व इवेंट शेड्यूल करें" },
+        { id: "admission_kit" as AdminView, label: isCoaching ? "Study Kit & Material Counter" : "Admission & Kit Counter (Slip & Rates)", icon: Package, desc: "बकाया किट / मॉड्यूल आइटम चुनकर जमा करें व Delivery देखें" },
+        { id: "discount_list" as AdminView, label: isCoaching ? "Scholarship & Fee Discount List" : "Fee Discount List (छूट सूची)", icon: Award, desc: "किसको कितना व कहाँ डिस्काउंट / स्कॉलरशिप मिला" },
         { id: "expenses" as AdminView, label: "Expense & Daily Cashbook", icon: Receipt, desc: "दैनिक खर्च, पेटी कैश व नेट क्लोजिंग बैलेंस" },
         { id: "qr_pay" as AdminView, label: "Scan QR to Pay (फास्ट पे)", icon: QrCode, desc: "स्मार्ट आईडी कार्ड क्यूआर स्कैनर से फीस" },
       ]
     },
     {
       id: "academics",
-      title: "क्लासरूम व शिक्षण (Academics)",
+      title: isCoaching ? "बैच व क्लासरूम (Batches & Study)" : "क्लासरूम व शिक्षण (Academics)",
       theme: {
         pillBg: "bg-teal-950/60 border border-teal-500/30",
         titleColor: "text-teal-300",
@@ -3749,19 +3829,19 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         hoverBg: "hover:bg-teal-950/40 hover:text-teal-200",
       },
       items: [
-        { id: "classes" as AdminView, label: "Classes & Sections", icon: BookOpen, desc: "कक्षाएं, वर्ग, विषय, पाठ व टॉपिक्स प्रबंधन" },
-        { id: "homework" as AdminView, label: "Daily Homework", icon: BookOpen, desc: "दैनिक गृहकार्य, नोट्स पिक्स व छात्र डायरी" },
+        { id: "classes" as AdminView, label: isCoaching ? "Batches & Timings (बैच प्रबंधन)" : "Classes & Sections", icon: BookOpen, desc: isCoaching ? "बैच टाइमिंग, टारगेट एग्जाम, ड्यूरेशन व विषय प्रबंधन" : "कक्षाएं, वर्ग, विषय, पाठ व टॉपिक्स प्रबंधन" },
+        { id: "homework" as AdminView, label: isCoaching ? "Daily DPP & Homework" : "Daily Homework", icon: BookOpen, desc: isCoaching ? "दैनिक DPP, अभ्यास प्रश्न व छात्र डायरी" : "दैनिक गृहकार्य, नोट्स पिक्स व छात्र डायरी" },
         { id: "student_growth_safety" as AdminView, label: "Growth Diary, Skills & SOS", icon: Sparkles, desc: "डेली डायरी, 6-स्किल्स, पोर्टफोलियो, हेल्थ व आपात अलर्ट" },
-        { id: "class_notes_manager" as AdminView, label: "Class 1-12 Notes Manager", icon: Sparkles, desc: "स्कूल पाठ्यक्रम नोट्स, MCQ, Video व PDF" },
-        { id: "video_lectures" as AdminView, label: "Class Video Archive", icon: Youtube, desc: "यूट्यूब वीडियो लेक्चर्स व डिजिटल क्लास" },
+        { id: "class_notes_manager" as AdminView, label: instituteTerms.notesManagerLabel, icon: Sparkles, desc: "पाठ्यक्रम नोट्स, MCQ, Video व PDF" },
+        { id: "video_lectures" as AdminView, label: isCoaching ? "Recorded Lectures Archive" : "Class Video Archive", icon: Youtube, desc: "यूट्यूब वीडियो लेक्चर्स व डिजिटल क्लास" },
         { id: "library" as AdminView, label: "Library Management", icon: Book, desc: "पुस्तकालय व पुस्तक वितरण" },
-        { id: "syllabus_pacing" as AdminView, label: "Syllabus Pacing Tracker", icon: TrendingUp, desc: "कक्षा व विषय-वार पाठ्यक्रम प्रगति व रिपोर्ट" },
-        { id: "annual_activity_plan" as AdminView, label: "Annual Activity Plan (वार्षिक कैलेंडर)", icon: CalendarDays, desc: "April–March 90+ Activities, Saturday Clubs, PTM व PDF प्रिंट" },
+        { id: "syllabus_pacing" as AdminView, label: "Syllabus Pacing Tracker", icon: TrendingUp, desc: "बैच व विषय-वार पाठ्यक्रम प्रगति व रिपोर्ट" },
+        { id: "annual_activity_plan" as AdminView, label: "Annual Activity Plan (वार्षिक कैलेंडर)", icon: CalendarDays, desc: "टेस्ट कैलेंडर, ओरिएंटेशन, PTM व PDF प्रिंट" },
       ]
     },
     {
       id: "exams",
-      title: "परीक्षा व परिणाम (Exams & Records)",
+      title: isCoaching ? "टेस्ट सीरीज व रैंक (Test Series & Exams)" : "परीक्षा व परिणाम (Exams & Records)",
       theme: {
         pillBg: "bg-purple-950/60 border border-purple-500/30",
         titleColor: "text-purple-300",
@@ -3770,6 +3850,14 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         hoverBg: "hover:bg-purple-950/40 hover:text-purple-200",
       },
       items: [
+        ...(isCoaching
+          ? [{
+              id: "coaching_test_series" as AdminView,
+              label: "Test Series & Rank Engine (+4/-1)",
+              icon: BarChart3,
+              desc: "ऑफलाइन/ऑनलाइन मॉक टेस्ट, निगेटिव मार्किंग, ऑटो बैच रैंक व पब्लिश",
+            }]
+          : []),
         {
           id: "school_study_room" as AdminView,
           label: "Online Test (Study Room)",
@@ -3783,7 +3871,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           desc: !hasEntranceExamAccess(school)
             ? "Elite Only: Lite में Entrance Exam (500 Qs/Subject) लॉक है"
             : isEntranceExamFeatureEnabled(school)
-            ? "Elite Active (Live): Class 1–8 (500 Qs/Subject · 17,500 MCQs), 100 सेट व PDF"
+            ? "Elite Active (Live): 500 Qs/Subject बैंक, 100 सेट व PDF"
             : "Website OFF: 500 Qs/Sub बैंक व PDF चालू (वेबसाइट पर छुपा है)",
         },
         {
@@ -3794,14 +3882,14 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             ? "Elite Only: Session-wise Saved Question Papers & Answer Keys"
             : "सभी सेव Question Papers, Version History, PDF & Student Publish कंट्रोल",
         },
-        { id: "question_paper_builder" as AdminView, label: "Manual Question Paper Maker", icon: FileText, desc: "मैनुअल प्रश्न टाइप करके अर्धवार्षिक व वार्षिक पेपर बनाएं" },
+        { id: "question_paper_builder" as AdminView, label: "Manual Question Paper Maker", icon: FileText, desc: "मैनुअल प्रश्न टाइप करके परीक्षा व टेस्ट पेपर बनाएं" },
         { id: "admit_cards" as AdminView, label: "Exam Admit Cards", icon: FileText, desc: "परीक्षा प्रवेश पत्र (हॉल टिकट)" },
-        { id: "marks" as AdminView, label: "Marks Entry (परीक्षा अंक प्रविष्टि)", icon: Edit3, desc: "कक्षा व विषय अनुसार परीक्षा अंक प्रविष्टि" },
-        { id: "results" as AdminView, label: "Exam Results (मेरिट लिस्ट व परिणाम)", icon: Award, desc: "कक्षा मेरिट लिस्ट, रैंक, टॉपर्स व उत्तीर्ण परिणाम" },
+        { id: "marks" as AdminView, label: "Marks Entry (परीक्षा अंक प्रविष्टि)", icon: Edit3, desc: "बैच/कक्षा व विषय अनुसार परीक्षा अंक प्रविष्टि" },
+        { id: "results" as AdminView, label: "Exam Results (मेरिट लिस्ट व परिणाम)", icon: Award, desc: "मेरिट लिस्ट, रैंक, टॉपर्स व उत्तीर्ण परिणाम" },
         { id: "marksheet_hub" as AdminView, label: "Marksheet & Results Hub", icon: FileSpreadsheet, desc: "ऑफिशियल अंकपत्र व रिपोर्ट कार्ड" },
-        { id: "certificates" as AdminView, label: "Certificates (TC & Merit)", icon: Award, desc: "स्थानांतरण व चरित्र प्रमाण पत्र" },
-        { id: "document_templates" as AdminView, label: "Document Templates (60 Layouts)", icon: Palette, desc: "ID Card, Admit Card, Marksheet, Fee Slip व Certificate के 60 स्ट्रक्चरल लेआउट्स (10 क्लासिक + 50 नए) व कलर चेंजर" },
-        { id: "reports_hub" as AdminView, label: "Register Reports & Print", icon: FileSpreadsheet, desc: "40+ मास्टर स्कूल रजिस्टर्स" },
+        { id: "certificates" as AdminView, label: isCoaching ? "Completion & Merit Certificates" : "Certificates (TC & Merit)", icon: Award, desc: isCoaching ? "कोर्स पूर्णता व मेरिट प्रमाण पत्र" : "स्थानांतरण व चरित्र प्रमाण पत्र" },
+        { id: "document_templates" as AdminView, label: "Document Templates (60 Layouts)", icon: Palette, desc: "ID Card, Admit Card, Marksheet, Fee Slip व Certificate लेआउट्स" },
+        { id: "reports_hub" as AdminView, label: "Register Reports & Print", icon: FileSpreadsheet, desc: "40+ मास्टर रजिस्टर्स" },
       ]
     },
     {
@@ -3815,12 +3903,16 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         hoverBg: "hover:bg-orange-950/40 hover:text-orange-200",
       },
       items: [
-        { id: "live_bus_map" as AdminView, label: "Live Bus, Routes & Student Stops", icon: MapPin, desc: "स्कूल से Route 1 / Route 2 लाइव मैप व सभी बच्चों के स्टॉप्स देखें" },
-        { id: "bus_transport" as AdminView, label: "Bus & Transport Service", icon: Bus, desc: "बस रूट, स्टॉप व वाहन शुल्क प्रबंधन" },
-        { id: "bus_logbook" as AdminView, label: "Transport Fuel & Fitness Log", icon: Bus, desc: "डीजल/CNG खर्च, माइलेज व फिटनेस/बीमा एक्सपायरी" },
-        { id: "hostel_mess" as AdminView, label: "Hostel & Mess Management", icon: Building2, desc: "छात्रावास भवन, कमरा/बेड आवंटन व मेस मेनू" },
-        { id: "inventory_store" as AdminView, label: "School Store & Uniform", icon: Package, desc: "ड्रेस, किताबें व स्टोर पीओएस बिल" },
-        { id: "visitor_security" as AdminView, label: "Visitor & Main Gate Security", icon: Shield, desc: "गेट-पास पर्ची, गार्ड चेक-इन व स्टूडेंट अर्ली एग्जिट पास" },
+        ...(showTransportAndHostel
+          ? [
+              { id: "live_bus_map" as AdminView, label: "Live Bus, Routes & Student Stops", icon: MapPin, desc: "लाइव मैप व सभी बच्चों के स्टॉप्स देखें" },
+              { id: "bus_transport" as AdminView, label: "Bus & Transport Service", icon: Bus, desc: "बस रूट, स्टॉप व वाहन शुल्क प्रबंधन" },
+              { id: "bus_logbook" as AdminView, label: "Transport Fuel & Fitness Log", icon: Bus, desc: "डीजल/CNG खर्च, माइलेज व फिटनेस/बीमा एक्सपायरी" },
+              { id: "hostel_mess" as AdminView, label: "Hostel & Mess Management", icon: Building2, desc: "छात्रावास भवन, कमरा/बेड आवंटन व मेस मेनू" },
+            ]
+          : []),
+        { id: "inventory_store" as AdminView, label: isCoaching ? "Study Module & Book Store" : "School Store & Uniform", icon: Package, desc: isCoaching ? "मॉड्यूल, बुक्स, टेस्ट शीट व स्टोर पीओएस बिल" : "ड्रेस, किताबें व स्टोर पीओएस बिल" },
+        { id: "visitor_security" as AdminView, label: "Visitor & Main Gate Security", icon: Shield, desc: "गेट-पास पर्ची, गार्ड चेक-इन व सुरक्षा पास" },
       ]
     },
     {
@@ -3834,24 +3926,24 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         hoverBg: "hover:bg-rose-950/40 hover:text-rose-200",
       },
       items: [
-        { id: "nsta_broadcast" as AdminView, label: "NSTA Messenger Suite", icon: MessageSquare, desc: "क्लास ग्रुप्स व 1-क्लिक अलर्ट्स" },
-        { id: "ptm_scheduler" as AdminView, label: "PTM Slot Scheduler", icon: Users, desc: "अभिभावक-शिक्षक बैठक स्लॉट बुकिंग" },
+        { id: "nsta_broadcast" as AdminView, label: "NSTA Messenger Suite", icon: MessageSquare, desc: "ग्रुप्स व 1-क्लिक अलर्ट्स" },
+        { id: "ptm_scheduler" as AdminView, label: "PTM Slot Scheduler", icon: Users, desc: "पैरेंट्स-मेंटर मीटिंग स्लॉट बुकिंग" },
         { id: "notices" as AdminView, label: "Notice Board Circulars", icon: Megaphone, desc: "आधिकारिक परिपत्र व सूचना" },
-        { id: "memories" as AdminView, label: "Memories & Events", icon: Camera, desc: "स्कूल की फोटो व वीडियो यादें" },
+        { id: "memories" as AdminView, label: "Memories & Events", icon: Camera, desc: "संस्थान की फोटो व वीडियो यादें" },
         { id: "community" as AdminView, label: "Community Feed", icon: Megaphone, desc: "लाइव कैंपस पोस्ट्स व अपडेट्स" },
-        { id: "parent_queries" as AdminView, label: "Parent Helpdesk", icon: MessageSquare, desc: "अभिभावक शिकायत व सहायता डेस्क" },
-        { id: "multi_branch" as AdminView, label: "Multi-Branch & Franchise Hub", icon: Building2, desc: "मल्टी-कैंपस 1-क्लिक स्विचिंग व इंटर-ब्रांच ट्रांसफर" },
-        { id: "backup_recovery" as AdminView, label: "Backup & Disaster Recovery", icon: ShieldCheck, desc: "1-क्लिक सम्पूर्ण स्कूल डेटा ZIP बैकअप व रीस्टोर" },
-        { id: "crash_reports" as AdminView, label: "App Crash & Error Monitor", icon: AlertTriangle, desc: "पैरेंट्स/यूज़र ऐप क्रैश, कारण, मॉड्यूल, फंक्शन व Copy रिपोर्ट" },
+        { id: "parent_queries" as AdminView, label: isCoaching ? "Student & Parent Helpdesk" : "Parent Helpdesk", icon: MessageSquare, desc: "शिकायत व सहायता डेस्क" },
+        { id: "multi_branch" as AdminView, label: "Multi-Branch & Franchise Hub", icon: Building2, desc: "मल्टी-ब्रांच 1-क्लिक स्विचिंग व ट्रांसफर" },
+        { id: "backup_recovery" as AdminView, label: "Backup & Disaster Recovery", icon: ShieldCheck, desc: "1-क्लिक सम्पूर्ण डेटा ZIP बैकअप व रीस्टोर" },
+        { id: "crash_reports" as AdminView, label: "App Crash & Error Monitor", icon: AlertTriangle, desc: "ऐप क्रैश, कारण, मॉड्यूल व Copy रिपोर्ट" },
         {
           id: "website_cms" as AdminView,
           label: "Website Manager (CMS व फोटो)",
           icon: Globe,
           desc: isSchoolEliteCurriculum(school)
-            ? "Elite Active: बैनर, प्रिंसिपल संदेश, शिक्षक फोटो व गैलरी बदलें"
+            ? "Elite Active: बैनर, हेड संदेश, फैकल्टी फोटो व गैलरी बदलें"
             : "Elite Only: Lite में केवल Default Website दिखती है (CMS बंद)",
         },
-        { id: "public_website" as AdminView, label: "Public School Website", icon: Globe, desc: isSchoolEliteCurriculum(school) ? "लाइव कस्टम स्कूल वेबसाइट देखें" : "डिफ़ॉल्ट स्कूल वेबसाइट देखें (Lite)" },
+        { id: "public_website" as AdminView, label: isCoaching ? "Public Coaching Website" : "Public School Website", icon: Globe, desc: isSchoolEliteCurriculum(school) ? "लाइव कस्टम वेबसाइट देखें" : "डिफ़ॉल्ट वेबसाइट देखें (Lite)" },
         { id: "subscription" as AdminView, label: "Plan & Subscription", icon: Crown, desc: "सत्र वैधता व ईआरपी स्थिति" },
       ]
     }
@@ -5331,11 +5423,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                           <CreditCard className="w-4 h-4" />
                         </div>
                         <div className="min-w-0">
-                          <p className="text-xs font-black truncate">Razorpay Auto-Webhook Setup</p>
+                          <p className="text-xs font-black truncate">Online Fee Pay &amp; Razorpay Setup</p>
                           <p className={`text-[10px] truncate ${
                             view === "razorpay_setup" ? "text-indigo-100" : isWhite ? "text-slate-500" : "text-slate-400"
                           }`}>
-                            ऑनलाइन फीस गेटवे व ऑटो-रसीद वेबहुक
+                            ऑनलाइन फीस पेमेंट (Default OFF) व ऑटो-रसीद वेबहुक
                           </p>
                         </div>
                       </div>
@@ -8179,13 +8271,61 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2 p-3.5 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/25 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs font-black text-slate-800 dark:text-white block">Institute Type (संस्थान मोड)</span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    School (Class/Section/Bus/TC) ya Coaching Center (Batches/Test Series/Rank/Demo CRM) chunein
+                  </span>
+                </div>
+                <div className="inline-flex gap-1.5 p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => setSchoolInfoForm(p => ({ ...p, instituteType: "school" }))}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      schoolInfoForm.instituteType === "school"
+                        ? "bg-blue-600 text-white shadow-xs"
+                        : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    🏫 School ERP
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSchoolInfoForm(p => ({ ...p, instituteType: "coaching" }))}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      schoolInfoForm.instituteType === "coaching"
+                        ? "bg-violet-600 text-white shadow-xs"
+                        : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    🎓 Coaching Center
+                  </button>
+                </div>
+              </div>
+              {schoolInfoForm.instituteType === "coaching" && (
+                <label className="flex items-center gap-2 pt-1 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={schoolInfoForm.showTransportAndHostel}
+                    onChange={e => setSchoolInfoForm(p => ({ ...p, showTransportAndHostel: e.target.checked }))}
+                    className="w-4 h-4 accent-violet-600 rounded"
+                  />
+                  <span>Show Bus Transport &amp; Hostel Modules in Coaching ERP (आवश्यक हो तो चालू करें)</span>
+                </label>
+              )}
+            </div>
+
             <div className="sm:col-span-2">
-              <label className="text-xs font-bold text-slate-600 dark:text-slate-300 mb-1 block">School Name (स्कूल का नाम)</label>
+              <label className="text-xs font-bold text-slate-600 dark:text-slate-300 mb-1 block">
+                {schoolInfoForm.instituteType === "coaching" ? "Coaching Institute Name (कोचिंग का नाम)" : "School Name (स्कूल का नाम)"}
+              </label>
               <input
                 type="text"
                 value={schoolInfoForm.name}
                 onChange={e => setSchoolInfoForm(p => ({ ...p, name: e.target.value }))}
-                placeholder="e.g. Life Maker Public School"
+                placeholder={schoolInfoForm.instituteType === "coaching" ? "e.g. Apex Career Coaching Institute" : "e.g. Life Maker Public School"}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent text-slate-900 dark:text-white text-xs font-bold focus:ring-2 focus:ring-blue-500"
               />
             </div>
@@ -8508,6 +8648,59 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           </div>
         </div>
 
+        {/* Box 3.5: Student Portal Online Fee Payment (Default OFF) */}
+        <div className={`rounded-3xl p-5 border shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition ${
+          school?.onlineFeePayEnabled
+            ? "bg-emerald-50/80 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-700"
+            : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700"
+        }`}>
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center flex-wrap gap-2">
+              <CreditCard className={`w-4 h-4 ${school?.onlineFeePayEnabled ? "text-emerald-600 dark:text-emerald-400" : "text-slate-500 dark:text-slate-400"}`} />
+              <h4 className="font-black text-sm text-slate-900 dark:text-white">
+                Student Online Fee Payment (Pay Fee Option)
+              </h4>
+              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black ${
+                school?.onlineFeePayEnabled
+                  ? "bg-emerald-600 text-white"
+                  : "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200"
+              }`}>
+                {school?.onlineFeePayEnabled ? "ON ✓ Active" : "OFF (Default)"}
+              </span>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              डिफ़ॉल्ट रूप से Student Portal में ऑनलाइन फीस जमा (Pay Fee / UPI / Razorpay) <strong>बंद (OFF)</strong> रहता है — छात्रों को केवल मांग पर्ची (Demand Slip) और रसीद दिखती है। ऑनलाइन फीस पेमेंट चालू करने के लिए इसे यहाँ से ON करें।
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              const nextVal = !Boolean(school?.onlineFeePayEnabled);
+              try {
+                await updateSchool(schoolId, { onlineFeePayEnabled: nextVal });
+                setSchool(prev => prev ? { ...prev, onlineFeePayEnabled: nextVal } : prev);
+                try {
+                  window.dispatchEvent(new CustomEvent("nst_school_identity_updated"));
+                } catch {}
+                toast.success(
+                  nextVal
+                    ? "✅ Student Online Fee Pay ON हो गया! अब छात्र ऑनलाइन फीस जमा कर सकते हैं।"
+                    : "⏸️ Student Online Fee Pay OFF (Default) कर दिया गया है।"
+                );
+              } catch {
+                toast.error("सेटिंग सेव करने में समस्या आई।");
+              }
+            }}
+            className={`shrink-0 py-2.5 px-5 rounded-xl font-black text-xs shadow-sm transition active:scale-95 cursor-pointer flex items-center justify-center gap-2 ${
+              school?.onlineFeePayEnabled
+                ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                : "bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white"
+            }`}
+          >
+            <span>{school?.onlineFeePayEnabled ? "ON ✓ (बंद करें)" : "OFF (चालू करें)"}</span>
+          </button>
+        </div>
+
         {/* Box 4: Receipt Header & Letterhead + Razorpay Auto-Webhook Setup */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
           <div className="bg-white dark:bg-slate-800 rounded-3xl p-5 border border-slate-200 dark:border-slate-700 shadow-sm space-y-3 flex flex-col justify-between">
@@ -8532,12 +8725,21 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
           <div className="bg-white dark:bg-slate-800 rounded-3xl p-5 border border-slate-200 dark:border-slate-700 shadow-sm space-y-3 flex flex-col justify-between">
             <div className="space-y-2">
-              <div className="flex items-center gap-2">
-                <CreditCard className="w-4 h-4 text-indigo-500" />
-                <h4 className="font-bold text-sm text-slate-800 dark:text-white">Razorpay Auto-Webhook Setup</h4>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-indigo-500" />
+                  <h4 className="font-bold text-sm text-slate-800 dark:text-white">Online Fee &amp; Razorpay Setup</h4>
+                </div>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                  school?.onlineFeePayEnabled
+                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+                    : "bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+                }`}>
+                  {school?.onlineFeePayEnabled ? "Pay ON" : "Pay OFF"}
+                </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                ऑनलाइन फीस गेटवे व ऑटो-रसीद वेबहुक सेटिंग्स यहाँ से कॉन्फ़िगर करें।
+                ऑनलाइन फीस पेमेंट विकल्प, Razorpay गेटवे व ऑटो-रसीद वेबहुक सेटिंग्स यहाँ से कॉन्फ़िगर करें।
               </p>
             </div>
             <button
@@ -8546,7 +8748,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               className="w-full py-2.5 px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 font-bold text-xs border border-indigo-200 dark:border-indigo-800 transition cursor-pointer flex items-center justify-center gap-1.5"
             >
               <CreditCard className="w-3.5 h-3.5" />
-              <span>Razorpay Auto-Webhook Setup खोलें</span>
+              <span>Online Fee &amp; Razorpay Setup खोलें</span>
             </button>
           </div>
         </div>
@@ -12176,7 +12378,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         schoolName={school?.name}
         adminUid={adminUid}
         onSaved={() => {
-          toast.success("Razorpay Online Fee & Auto-Webhook settings saved!");
+          getSchool(schoolId, true)
+            .then((s) => {
+              if (s) setSchool(s);
+            })
+            .catch(() => {});
         }}
       />
     );
@@ -12275,6 +12481,25 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     );
   }
 
+  if (view === "coaching_test_series") {
+    return renderErpShell(
+      <div className="space-y-3 min-w-0 w-full max-w-6xl mx-auto">
+        {renderSubPageHeader("Test Series & Rank Engine (+4/-1)", "dashboard", "Home")}
+        <LazyPanelBoundary panelName="Coaching Test Series">
+          <Suspense fallback={<div className="p-8 text-center text-slate-400 text-xs">Loading Test Series &amp; Rank Engine...</div>}>
+            <CoachingTestSeriesManager
+              school={school!}
+              classes={displayedClasses}
+              students={displayedStudents}
+              sessionId={activeSession?.id}
+              actorName={activeAdminDisplayName}
+            />
+          </Suspense>
+        </LazyPanelBoundary>
+      </div>
+    );
+  }
+
   if (view === "marks") {
     const activeClass = selectedClass || (displayedClasses.length > 0 ? displayedClasses[0] : null);
     return renderErpShell(
@@ -12283,7 +12508,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           <div className="bg-slate-900 border-b border-slate-800 p-2.5 px-4 w-full max-w-full min-w-0 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar">
             <div className="flex items-center gap-1.5 shrink-0">
               <Edit3 className="w-4 h-4 text-orange-400" />
-              <span className="text-xs font-black text-white">कक्षा चुनें (Class):</span>
+              <span className="text-xs font-black text-white">{instituteTerms.classLabel} चुनें:</span>
             </div>
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               {displayedClasses.map(c => (
@@ -12316,7 +12541,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             onBack={() => setView("classes")}
           />
         ) : (
-          <div className="p-8 text-center text-slate-400">Pehle koi Class add karein.</div>
+          <div className="p-8 text-center text-slate-400">Pehle koi {instituteTerms.classLabel} add karein.</div>
         )}
       </div>
     );
@@ -13088,45 +13313,57 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   }
 
   const menuItems = [
+    ...(isCoaching
+      ? [
+          { label: "Test Series & Rank Engine", subtitle: "+4 / -1 Mock Tests, Rank & Publish", icon: <BarChart3 className="w-5 h-5 text-violet-500" />, view: "coaching_test_series", count: "Rank ⚡", locked: false, featured: true },
+          { label: "Demo Class & Enquiry CRM", subtitle: "Free Demo Class Tracking & Batch Seats", icon: <PhoneCall className="w-5 h-5 text-emerald-500" />, view: "admission_crm", count: "Demo CRM", locked: false, featured: true },
+        ]
+      : [
+          { label: "Admission Enquiry CRM", subtitle: "Walk-In, Website Leads & Seat Matrix", icon: <PhoneCall className="w-5 h-5 text-emerald-500" />, view: "admission_crm", count: "CRM", locked: false, featured: true },
+        ]),
     { label: "Growth Diary, Skills & SOS", subtitle: "Daily Diary, 6-Skills, Health & Alerts", icon: <Sparkles className="w-5 h-5 text-indigo-400" />, view: "student_growth_safety", count: "Trust ⚡", locked: false, featured: true },
     { label: "Multi-Branch & Franchise Hub", subtitle: "1-Click Campus Switcher & Consolidated Stats", icon: <Building2 className="w-5 h-5 text-indigo-500" />, view: "multi_branch", count: "Multi-Campus 🏢", locked: false, featured: true },
-    { label: "Hostel & Mess Management", subtitle: "Rooms, Bed Allocation & 7-Day Diet Plan", icon: <Building2 className="w-5 h-5 text-amber-500" />, view: "hostel_mess", count: "Hostel 🛏️", locked: false, featured: true },
+    ...(showTransportAndHostel
+      ? [
+          { label: "Hostel & Mess Management", subtitle: "Rooms, Bed Allocation & 7-Day Diet Plan", icon: <Building2 className="w-5 h-5 text-amber-500" />, view: "hostel_mess", count: "Hostel 🛏️", locked: false, featured: true },
+          { label: "Transport Fuel & Mileage Log", subtitle: "Daily Diesel/CNG & RTO Fitness Alarms", icon: <Bus className="w-5 h-5 text-blue-500" />, view: "bus_logbook", count: "Fuel & RTO ⛽", locked: false, featured: true },
+        ]
+      : []),
     { label: "Syllabus Pacing Tracker", subtitle: "Chapter Velocity, Backlog & Teacher Alerts", icon: <TrendingUp className="w-5 h-5 text-emerald-500" />, view: "syllabus_pacing", count: "Pacing 🎯", locked: false, featured: true },
-    { label: "Transport Fuel & Mileage Log", subtitle: "Daily Diesel/CNG & RTO Fitness Alarms", icon: <Bus className="w-5 h-5 text-blue-500" />, view: "bus_logbook", count: "Fuel & RTO ⛽", locked: false, featured: true },
     { label: "Visitor & Security Desk", subtitle: "Visitor Gate Pass & Student Early Exit", icon: <Shield className="w-5 h-5 text-cyan-500" />, view: "visitor_security", count: "Gate Pass 🛡️", locked: false, featured: true },
     { label: "Absenty Action Center", subtitle: "1-Day Push Notice & 2-Day+ Direct Call Tracker", icon: <AlertCircle className="w-5 h-5 text-rose-500" />, view: "absentee", count: "Action 🚨", locked: false, featured: true },
     { label: "NSTA Messenger", subtitle: "Class Groups, School Desk & Teacher Chat", icon: <MessageSquare className="w-5 h-5 text-indigo-500" />, view: "nsta_broadcast", count: "3 Screens ⚡", locked: false, featured: true },
     { label: "School Community", subtitle: "Photo, Video & Chhutti Post", icon: <ImageIcon className="w-5 h-5 text-rose-500" />, view: "community", count: "LIVE", locked: false, featured: true },
     { label: "Timetable & Routine", subtitle: "Weekly Periods & Routine", icon: <Clock className="w-5 h-5 text-amber-500" />, view: "timetable", count: "8 Periods", locked: false },
-    { label: "Class 1-12 Notes Manager", subtitle: "School Custom Curriculum, Notes & MCQ", icon: <Sparkles className="w-5 h-5 text-emerald-500" />, view: "class_notes_manager", count: isSchoolEliteCurriculum(school) ? "Elite 👑" : "Elite Req", locked: false, featured: true },
-    { label: "Entrance Test & 500-Q Bank", subtitle: "Class 1-8 (500 Qs/Sub · 17,500 MCQs) & 100-Set PDF", icon: <GraduationCap className="w-5 h-5 text-indigo-500" />, view: "entrance_test_hub", count: !hasEntranceExamAccess(school) ? "🔒 Elite Lock" : isEntranceExamFeatureEnabled(school) ? "500 Q/Sub 👑" : "Website OFF", locked: !hasEntranceExamAccess(school), featured: true },
+    { label: instituteTerms.notesManagerLabel, subtitle: "Custom Curriculum, Notes & MCQ", icon: <Sparkles className="w-5 h-5 text-emerald-500" />, view: "class_notes_manager", count: isSchoolEliteCurriculum(school) ? "Elite 👑" : "Elite Req", locked: false, featured: true },
+    { label: "Entrance Test & 500-Q Bank", subtitle: "500 Qs/Sub Bank & 100-Set PDF", icon: <GraduationCap className="w-5 h-5 text-indigo-500" />, view: "entrance_test_hub", count: !hasEntranceExamAccess(school) ? "🔒 Elite Lock" : isEntranceExamFeatureEnabled(school) ? "500 Q/Sub 👑" : "Website OFF", locked: !hasEntranceExamAccess(school), featured: true },
     { label: "Digital Library (Question Archive)", subtitle: "Session-wise Saved Papers, PDF, Answer Key & Publish", icon: <BookOpen className="w-5 h-5 text-emerald-500" />, view: "digital_paper_library", count: !hasEntranceExamAccess(school) ? "🔒 Elite Lock" : "Archive 📚", locked: !hasEntranceExamAccess(school), featured: true },
-    { label: "Class Video Archive", subtitle: "Daily YouTube Lectures & Routine", icon: <Youtube className="w-5 h-5 text-red-500" />, view: "video_lectures", count: isSchoolEliteCurriculum(school) ? "Elite 👑" : "Elite Req", locked: false, featured: true },
-    { label: "School Online Test", subtitle: "Live MCQ Online Test with School Curriculum", icon: <Users className="w-5 h-5 text-purple-600" />, view: "school_study_room", count: isSchoolEliteCurriculum(school) ? "Elite 👑" : "Elite Req", locked: false, featured: true },
-    { label: "Daily Homework", subtitle: "Diary & Notebook Submission", icon: <BookOpen className="w-5 h-5 text-purple-600" />, view: "homework", count: "Diary", locked: false },
+    { label: isCoaching ? "Recorded Lectures Archive" : "Class Video Archive", subtitle: "Daily YouTube Lectures & Routine", icon: <Youtube className="w-5 h-5 text-red-500" />, view: "video_lectures", count: isSchoolEliteCurriculum(school) ? "Elite 👑" : "Elite Req", locked: false, featured: true },
+    { label: "Online Test (Study Room)", subtitle: "Live MCQ Online Test with Institute Curriculum", icon: <Users className="w-5 h-5 text-purple-600" />, view: "school_study_room", count: isSchoolEliteCurriculum(school) ? "Elite 👑" : "Elite Req", locked: false, featured: true },
+    { label: isCoaching ? "Daily DPP & Homework" : "Daily Homework", subtitle: "Diary, DPP & Notebook Submission", icon: <BookOpen className="w-5 h-5 text-purple-600" />, view: "homework", count: "Diary", locked: false },
     { label: "Library Management", subtitle: "Books Catalog & Issue/Return", icon: <Book className="w-5 h-5 text-emerald-600" />, view: "library", count: "Books", locked: false },
-    { label: "Parent-Teacher Query", subtitle: "Helpdesk & Leave Requests", icon: <MessageSquare className="w-5 h-5 text-blue-600" />, view: "parent_queries", count: "Helpdesk", locked: false },
-    { label: "School Store & Stock", subtitle: "Uniforms, Books & POS Bill", icon: <Package className="w-5 h-5 text-orange-500" />, view: "inventory_store", count: "Stock", locked: false },
-    { label: "Students", subtitle: "Admissions & Profiles", icon: <Users className="w-5 h-5 text-orange-500" />, view: "students", count: displayedStudents.length, locked: false },
-    { label: "Fee Collection", subtitle: "Monthly Ledger & Receipts", icon: <IndianRupee className="w-5 h-5 text-emerald-500" />, view: "fees", count: "Live Sync", locked: false },
+    { label: isCoaching ? "Student & Parent Helpdesk" : "Parent-Teacher Query", subtitle: "Helpdesk & Leave Requests", icon: <MessageSquare className="w-5 h-5 text-blue-600" />, view: "parent_queries", count: "Helpdesk", locked: false },
+    { label: isCoaching ? "Module & Book Store" : "School Store & Stock", subtitle: "Modules, Books & POS Bill", icon: <Package className="w-5 h-5 text-orange-500" />, view: "inventory_store", count: "Stock", locked: false },
+    { label: instituteTerms.studentPlural, subtitle: isCoaching ? "Enrolments & Aspirant Profiles" : "Admissions & Profiles", icon: <Users className="w-5 h-5 text-orange-500" />, view: "students", count: displayedStudents.length, locked: false },
+    { label: "Fee Collection", subtitle: isCoaching ? "Batch Fees, Installments & Receipts" : "Monthly Ledger & Receipts", icon: <IndianRupee className="w-5 h-5 text-emerald-500" />, view: "fees", count: "Live Sync", locked: false },
     { label: "Fee Tagada Caller", subtitle: "Offline SIM Call & Promise Date", icon: <PhoneCall className="w-5 h-5 text-emerald-600" />, view: "fee_tagada", count: hasEliteFeeTagadaAccess(school) ? "Tagada 📞" : "🔒 Elite Lock", locked: !hasEliteFeeTagadaAccess(school), featured: true },
     { label: "Scan QR to Pay", subtitle: "Instant ID Card Fee Collect", icon: <QrCode className="w-5 h-5 text-cyan-500" />, view: "qr_pay", count: "Fast Pay", locked: false, featured: true },
     { label: "QR ID Cards", subtitle: "Print & Scan Student ID", icon: <CreditCard className="w-5 h-5 text-indigo-500" />, view: "id_cards", count: "Live QR", locked: false },
-    { label: "Classes", subtitle: "Sections, Attendance & Marks", icon: <BookOpen className="w-5 h-5 text-purple-500" />, view: "classes", count: displayedClasses.length, locked: false },
-    { label: "Teachers & Staff Hub", subtitle: "Directory, Salary, Slips & HRM", icon: <Users className="w-5 h-5 text-green-500" />, view: "teachers", count: displayedTeachers.length, locked: false },
-    { label: "Fee Structure & Heads", subtitle: "Class & Online Admission Heads", icon: <IndianRupee className="w-5 h-5 text-emerald-600" />, view: "fee_structure", count: "Class + Adm", locked: false },
-    { label: "Term / Exam Fee & Month Add", subtitle: "2-Monthly Exam, Reg-Only Defer & Exempt", icon: <CalendarClock className="w-5 h-5 text-indigo-500" />, view: "term_scheduler", count: "NEW ⚡", locked: false, featured: true },
-    { label: "Admission Kit Control", subtitle: "One-Time Rates, JSON & Kit Tracker", icon: <Package className="w-5 h-5 text-emerald-600" />, view: "admission_kit", count: "Kit Hub", locked: false, featured: true },
+    { label: instituteTerms.classPlural, subtitle: isCoaching ? "Batches, Timings, Attendance & Marks" : "Sections, Attendance & Marks", icon: <BookOpen className="w-5 h-5 text-purple-500" />, view: "classes", count: displayedClasses.length, locked: false },
+    { label: instituteTerms.teacherPlural, subtitle: "Directory, Salary, Slips & HRM", icon: <Users className="w-5 h-5 text-green-500" />, view: "teachers", count: displayedTeachers.length, locked: false },
+    { label: isCoaching ? "Batch Fee & Course Heads" : "Fee Structure & Heads", subtitle: isCoaching ? "Batch & Online Enrolment Heads" : "Class & Online Admission Heads", icon: <IndianRupee className="w-5 h-5 text-emerald-600" />, view: "fee_structure", count: "Setup", locked: false },
+    { label: "Term / Exam Fee & Month Add", subtitle: "Test Fees, Reg-Only Defer & Exempt", icon: <CalendarClock className="w-5 h-5 text-indigo-500" />, view: "term_scheduler", count: "NEW ⚡", locked: false, featured: true },
+    { label: isCoaching ? "Study Kit Control" : "Admission Kit Control", subtitle: "One-Time Rates, JSON & Kit Tracker", icon: <Package className="w-5 h-5 text-emerald-600" />, view: "admission_kit", count: "Kit Hub", locked: false, featured: true },
     { label: "Marksheet (रिजल्ट)", subtitle: "Report Card & Print", icon: <FileSpreadsheet className="w-5 h-5 text-emerald-600" />, view: "marksheet_hub", count: "Official", locked: false },
     { label: "Notice Board & Holidays", subtitle: "Circulars & Festival Holidays", icon: <Megaphone className="w-5 h-5 text-purple-600" />, view: "notices", count: "Circulars", locked: false },
     { label: "Annual Activity Plan", subtitle: "April–March 90+ Activities & PDF", icon: <CalendarDays className="w-5 h-5 text-indigo-600" />, view: "annual_activity_plan", count: "Apr–Mar ⚡", locked: false, featured: true },
     { label: "Admit Cards", subtitle: "Exam Hall Tickets", icon: <FileText className="w-5 h-5 text-rose-500" />, view: "admit_cards", count: "Hall Ticket", locked: false },
-    { label: "Certificates", subtitle: "TC, Bonafide & Merit", icon: <Award className="w-5 h-5 text-amber-500" />, view: "certificates", count: "TC & Merit", locked: false },
-    { label: "Re-Admission (पुनः प्रवेश)", subtitle: "Back Due & Next Session", icon: <UserPlus className="w-5 h-5 text-blue-600" />, view: "readmission", count: "पुनः प्रवेश", locked: false },
+    { label: "Certificates", subtitle: isCoaching ? "Completion, Bonafide & Merit" : "TC, Bonafide & Merit", icon: <Award className="w-5 h-5 text-amber-500" />, view: "certificates", count: "Merit", locked: false },
+    { label: isCoaching ? "Batch Renewal / Re-Enrol" : "Re-Admission (पुनः प्रवेश)", subtitle: "Back Due & Next Session", icon: <UserPlus className="w-5 h-5 text-blue-600" />, view: "readmission", count: "पुनः प्रवेश", locked: false },
     { label: "Reports & Print", subtitle: "40+ Register Sheets", icon: <FileSpreadsheet className="w-5 h-5 text-cyan-600" />, view: "reports_hub", count: "40+ Reports", locked: false },
     { label: "Website Manager (CMS)", subtitle: "Custom Banner, Photos & Gallery", icon: <Sparkles className="w-5 h-5 text-amber-500" />, view: "website_cms", count: isSchoolEliteCurriculum(school) ? "Elite 👑" : "Elite Req", locked: false, featured: true },
-    { label: "Public Website", subtitle: isSchoolEliteCurriculum(school) ? "Live Custom School Portal" : "Default Website (Lite)", icon: <Globe className="w-5 h-5 text-indigo-500" />, view: "public_website", count: "Live", locked: false },
-    { label: "Online Admissions", subtitle: "New Enquiries", icon: <UserPlus className="w-5 h-5 text-amber-500" />, view: "online_admissions", count: "Portal", locked: false },
+    { label: "Public Website", subtitle: isSchoolEliteCurriculum(school) ? "Live Custom Portal" : "Default Website (Lite)", icon: <Globe className="w-5 h-5 text-indigo-500" />, view: "public_website", count: "Live", locked: false },
+    { label: isCoaching ? "Online Enrolments" : "Online Admissions", subtitle: "New Enquiries", icon: <UserPlus className="w-5 h-5 text-amber-500" />, view: "online_admissions", count: "Portal", locked: false },
   ];
 
   // ── ACCOUNT & SWITCH HUB PAGE (Dedicated screen for role switch, app explore & account actions) ──
@@ -14011,16 +14248,16 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   <div className="flex items-center gap-2">
                     <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
                       <GraduationCap className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                      <span>Class Management</span>
+                      <span>{instituteTerms.classListTitle}</span>
                     </h2>
                     <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-500/30">
                       {activeSession.name}
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-2 flex-wrap">
-                    <span>{displayedClasses.length} Total Classes</span>
+                    <span>{displayedClasses.length} Total {instituteTerms.classPlural}</span>
                     <span>•</span>
-                    <span>{displayedStudents.length} Enrolled Students</span>
+                    <span>{displayedStudents.length} Enrolled {instituteTerms.studentPlural}</span>
                     <span>•</span>
                     <span>{subjects.length} Subjects</span>
                   </p>
@@ -14031,10 +14268,10 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                     type="button"
                     onClick={() => setView("fee_structure")}
                     className="flex-1 sm:flex-none px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 shadow-md shadow-emerald-500/20 active:scale-95 transition-all cursor-pointer"
-                    title="Admission Fee, Tuition Fee, Caution Money, Annual Charges, Bus Fee edit karein"
+                    title="Admission Fee, Tuition Fee, Caution Money, Annual Charges edit karein"
                   >
                     <IndianRupee className="w-4 h-4" />
-                    <span>Class Fee Setup (5 Heads)</span>
+                    <span>{isCoaching ? "Batch Fee Setup" : "Class Fee Setup (5 Heads)"}</span>
                   </button>
                   <button
                     type="button"
@@ -14042,12 +14279,12 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                     className="flex-1 sm:flex-none px-4 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-md shadow-blue-500/20 active:scale-95 transition-all cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
-                    <span>Add New Class</span>
+                    <span>{isCoaching ? "Add New Batch" : "Add New Class"}</span>
                   </button>
                 </div>
               </div>
 
-              {/* Class Search Bar */}
+              {/* Class / Batch Search Bar */}
               {classes.length > 0 && (
                 <div className="relative">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -14055,7 +14292,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                     type="text"
                     value={classSearchQuery}
                     onChange={e => setClassSearchQuery(e.target.value)}
-                    placeholder="Search class by name or section (e.g. Class 10, Nursery, A)..."
+                    placeholder={isCoaching ? "Search batch by name, target exam, or timing (e.g. NEET, JEE, Morning)..." : "Search class by name or section (e.g. Class 10, Nursery, A)..."}
                     className="w-full pl-9 pr-8 py-2.5 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition shadow-2xs"
                   />
                   {classSearchQuery && (
@@ -14070,13 +14307,13 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* Add Class Form Modal / Collapsible */}
+              {/* Add Class / Batch Form Modal / Collapsible */}
               {showForm === "class" && !editingClassId && (
                 <div className="bg-white dark:bg-slate-800 rounded-2xl p-5 border-2 border-blue-500/30 shadow-lg space-y-4 animate-in fade-in duration-150">
                   <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-700">
                     <p className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-1.5">
                       <Plus className="w-4 h-4 text-blue-600" />
-                      <span>Create New Class</span>
+                      <span>{isCoaching ? "Create New Coaching Batch" : "Create New Class"}</span>
                     </p>
                     <button
                       type="button"
@@ -14087,50 +14324,133 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                     </button>
                   </div>
 
-                  <div>
-                    <p className="text-xs text-slate-500 font-bold mb-1.5">Quick Grade Presets:</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {CLASS_PRESETS.map((preset, idx) => (
-                        <button
-                          key={`quick-preset-${preset}-${idx}`}
-                          type="button"
-                          onClick={() => setClassForm(p => ({ ...p, name: preset }))}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-all ${
-                            classForm.name === preset
-                              ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                              : 'bg-slate-50 dark:bg-slate-700 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-600 hover:border-blue-400'
-                          }`}
-                        >
-                          {preset}
-                        </button>
-                      ))}
+                  {isCoaching ? (
+                    <div>
+                      <p className="text-xs text-slate-500 font-bold mb-1.5">1-Click Coaching Batch Presets:</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {COACHING_BATCH_PRESETS.map((preset) => (
+                          <button
+                            key={preset.name}
+                            type="button"
+                            onClick={() => setClassForm(p => ({
+                              ...p,
+                              name: preset.name,
+                              targetExam: preset.targetExam,
+                              batchTiming: preset.batchTiming,
+                              courseDuration: preset.courseDuration,
+                            }))}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                              classForm.name === preset.name
+                                ? 'bg-violet-600 text-white border-violet-600 shadow-xs'
+                                : 'bg-slate-50 dark:bg-slate-700 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-600 hover:border-violet-400'
+                            }`}
+                          >
+                            {preset.name}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div>
+                      <p className="text-xs text-slate-500 font-bold mb-1.5">Quick Grade Presets:</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {CLASS_PRESETS.map((preset, idx) => (
+                          <button
+                            key={`quick-preset-${preset}-${idx}`}
+                            type="button"
+                            onClick={() => setClassForm(p => ({ ...p, name: preset }))}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-all ${
+                              classForm.name === preset
+                                ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                                : 'bg-slate-50 dark:bg-slate-700 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-600 hover:border-blue-400'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                        Class Name *
+                        {isCoaching ? "Batch / Course Name *" : "Class Name *"}
                       </label>
                       <input
                         value={classForm.name}
                         onChange={e => setClassForm(p => ({ ...p, name: e.target.value }))}
-                        placeholder="e.g. Class 10"
+                        placeholder={isCoaching ? "e.g. NEET Target Morning" : "e.g. Class 10"}
                         className="w-full px-3 py-2 border dark:border-slate-600 rounded-xl bg-transparent text-slate-800 dark:text-white text-sm"
                       />
                     </div>
                     <div>
                       <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                        Section (Optional)
+                        {isCoaching ? "Batch Code / Wing (Optional)" : "Section (Optional)"}
                       </label>
                       <input
                         value={classForm.section}
                         onChange={e => setClassForm(p => ({ ...p, section: e.target.value }))}
-                        placeholder="e.g. A, B, Science"
+                        placeholder={isCoaching ? "e.g. Batch A, Hall 2" : "e.g. A, B, Science"}
                         className="w-full px-3 py-2 border dark:border-slate-600 rounded-xl bg-transparent text-slate-800 dark:text-white text-sm"
                       />
                     </div>
                   </div>
+
+                  {isCoaching && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800/50">
+                      <div>
+                        <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">Target Exam</label>
+                        <select
+                          value={classForm.targetExam}
+                          onChange={e => setClassForm(p => ({ ...p, targetExam: e.target.value }))}
+                          className="w-full px-3 py-2 border dark:border-slate-600 rounded-xl bg-white dark:bg-slate-800 text-slate-800 dark:text-white text-xs font-semibold"
+                        >
+                          {COACHING_TARGET_EXAMS.map(ex => (
+                            <option key={ex} value={ex}>{ex}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">Batch Timing</label>
+                        <input
+                          value={classForm.batchTiming}
+                          onChange={e => setClassForm(p => ({ ...p, batchTiming: e.target.value }))}
+                          placeholder="e.g. 07:00 AM - 10:30 AM"
+                          className="w-full px-3 py-2 border dark:border-slate-600 rounded-xl bg-white dark:bg-slate-800 text-slate-800 dark:text-white text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">Course Duration &amp; Days</label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            value={classForm.courseDuration}
+                            onChange={e => setClassForm(p => ({ ...p, courseDuration: e.target.value }))}
+                            placeholder="e.g. 1 Year"
+                            className="w-full px-2.5 py-2 border dark:border-slate-600 rounded-xl bg-white dark:bg-slate-800 text-slate-800 dark:text-white text-xs"
+                          />
+                          <input
+                            value={classForm.batchDays}
+                            onChange={e => setClassForm(p => ({ ...p, batchDays: e.target.value }))}
+                            placeholder="Mon-Sat"
+                            className="w-full px-2.5 py-2 border dark:border-slate-600 rounded-xl bg-white dark:bg-slate-800 text-slate-800 dark:text-white text-xs"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">Fee Collection Mode</label>
+                        <select
+                          value={classForm.batchFeeMode}
+                          onChange={e => setClassForm(p => ({ ...p, batchFeeMode: e.target.value as CoachingBatchFeeMode }))}
+                          className="w-full px-3 py-2 border dark:border-slate-600 rounded-xl bg-white dark:bg-slate-800 text-slate-800 dark:text-white text-xs font-semibold"
+                        >
+                          <option value="monthly">Monthly Fee</option>
+                          <option value="lump_sum">Course Lump-Sum</option>
+                          <option value="installments">Installments</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Stream Selection for Class 11 and Class 12 */}
                   {isSeniorClass(classForm.name) && (
@@ -14186,13 +14506,15 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                     <span>
                       {isSeniorClass(classForm.name)
                         ? `Auto-create Stream Subjects (स्ट्रीम के ${getDefaultSubjectsForClass(classForm.name, classForm.stream || "Science").length} विषय अपने आप जोड़ें)`
+                        : isCoaching
+                        ? `Auto-create Coaching Batch Subjects (कोचिंग विषय अपने आप जोड़ें)`
                         : `Auto-create Standard Subjects (कक्षा के मानक विषय अपने आप जोड़ें)`}
                     </span>
                   </label>
 
                   <div className="flex items-center gap-3">
                     <label className="text-xs font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                      Default Monthly Fee (₹):
+                      {isCoaching ? "Default Batch Fee (₹):" : "Default Monthly Fee (₹):"}
                     </label>
                     <input
                       type="number"
@@ -14210,7 +14532,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                       disabled={saving}
                       className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-black disabled:opacity-60 shadow-md active:scale-95 transition"
                     >
-                      {saving ? "Saving Class..." : "Create Class"}
+                      {saving ? `Saving ${instituteTerms.classLabel}...` : `Create ${instituteTerms.classLabel}`}
                     </button>
                     <button
                       type="button"
@@ -14223,14 +14545,14 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 </div>
               )}
 
-              {/* Class Cards List */}
+              {/* Class / Batch Cards List */}
               {filteredClasses.length === 0 ? (
                 <div className="text-center py-12 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-6">
                   <p className="text-base font-bold text-slate-700 dark:text-slate-300">
-                    {classSearchQuery ? "Koi class match nahi hui" : "Abhi koi class nahi bani"}
+                    {classSearchQuery ? `Koi ${instituteTerms.classLabel.toLowerCase()} match nahi hui` : `Abhi koi ${instituteTerms.classLabel.toLowerCase()} nahi bani`}
                   </p>
                   <p className="text-xs text-slate-400 mt-1">
-                    {classSearchQuery ? `"${classSearchQuery}" se match hone wali koi class nahi hai.` : "Upar diye '+ Add New Class' button se apni pehli class banayein."}
+                    {classSearchQuery ? `"${classSearchQuery}" se match hone wala koi record nahi hai.` : `Upar diye '${instituteTerms.classAddLabel}' button se shuru karein.`}
                   </p>
                 </div>
               ) : (
@@ -14255,42 +14577,80 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                           <div className="flex items-center justify-between">
                             <p className="text-xs font-black text-blue-600 uppercase tracking-wider flex items-center gap-1.5">
                               <Edit3 className="w-3.5 h-3.5" />
-                              <span>Edit Class Settings</span>
+                              <span>Edit {instituteTerms.classLabel} Settings</span>
                             </p>
                             <span className="text-[10px] text-slate-400 font-bold">ID: #{cls.id.slice(0, 6)}</span>
                           </div>
 
-                          <div className="flex flex-wrap gap-1.5">
-                            {CLASS_PRESETS.map((preset, pIdx) => (
-                              <button
-                                key={`edit-preset-${cls.id || idx}-${preset}-${pIdx}`}
-                                type="button"
-                                onClick={() => setEditClassForm(p => ({ ...p, name: preset }))}
-                                className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
-                                  editClassForm.name === preset
-                                    ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                                    : 'bg-white dark:bg-slate-700 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-600'
-                                }`}
-                              >
-                                {preset}
-                              </button>
-                            ))}
-                          </div>
+                          {!isCoaching && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {CLASS_PRESETS.map((preset, pIdx) => (
+                                <button
+                                  key={`edit-preset-${cls.id || idx}-${preset}-${pIdx}`}
+                                  type="button"
+                                  onClick={() => setEditClassForm(p => ({ ...p, name: preset }))}
+                                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                                    editClassForm.name === preset
+                                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                                      : 'bg-white dark:bg-slate-700 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-600'
+                                  }`}
+                                >
+                                  {preset}
+                                </button>
+                              ))}
+                            </div>
+                          )}
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <input
                               value={editClassForm.name}
                               onChange={e => setEditClassForm(p => ({ ...p, name: e.target.value }))}
-                              placeholder="Class Name"
+                              placeholder={isCoaching ? "Batch Name" : "Class Name"}
                               className="w-full px-3 py-2 border dark:border-slate-600 rounded-xl bg-white dark:bg-slate-800 text-slate-800 dark:text-white text-sm"
                             />
                             <input
                               value={editClassForm.section}
                               onChange={e => setEditClassForm(p => ({ ...p, section: e.target.value }))}
-                              placeholder="Section (optional)"
+                              placeholder={isCoaching ? "Batch Code / Hall (optional)" : "Section (optional)"}
                               className="w-full px-3 py-2 border dark:border-slate-600 rounded-xl bg-white dark:bg-slate-800 text-slate-800 dark:text-white text-sm"
                             />
                           </div>
+
+                          {isCoaching && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800">
+                              <select
+                                value={editClassForm.targetExam}
+                                onChange={e => setEditClassForm(p => ({ ...p, targetExam: e.target.value }))}
+                                className="w-full px-3 py-2 border dark:border-slate-600 rounded-xl bg-white dark:bg-slate-800 text-slate-800 dark:text-white text-xs font-semibold"
+                              >
+                                <option value="">Target Exam (Optional)</option>
+                                {COACHING_TARGET_EXAMS.map(ex => (
+                                  <option key={ex} value={ex}>{ex}</option>
+                                ))}
+                              </select>
+                              <input
+                                value={editClassForm.batchTiming}
+                                onChange={e => setEditClassForm(p => ({ ...p, batchTiming: e.target.value }))}
+                                placeholder="Batch Timing (e.g. 07:00 AM - 10:00 AM)"
+                                className="w-full px-3 py-2 border dark:border-slate-600 rounded-xl bg-white dark:bg-slate-800 text-slate-800 dark:text-white text-xs"
+                              />
+                              <input
+                                value={editClassForm.courseDuration}
+                                onChange={e => setEditClassForm(p => ({ ...p, courseDuration: e.target.value }))}
+                                placeholder="Duration (e.g. 1 Year)"
+                                className="w-full px-3 py-2 border dark:border-slate-600 rounded-xl bg-white dark:bg-slate-800 text-slate-800 dark:text-white text-xs"
+                              />
+                              <select
+                                value={editClassForm.batchFeeMode}
+                                onChange={e => setEditClassForm(p => ({ ...p, batchFeeMode: e.target.value as CoachingBatchFeeMode }))}
+                                className="w-full px-3 py-2 border dark:border-slate-600 rounded-xl bg-white dark:bg-slate-800 text-slate-800 dark:text-white text-xs font-semibold"
+                              >
+                                <option value="monthly">Monthly Fee</option>
+                                <option value="lump_sum">Course Lump-Sum</option>
+                                <option value="installments">Installments</option>
+                              </select>
+                            </div>
+                          )}
 
                           {/* Stream Selection for Class 11 and 12 in Edit */}
                           {isSeniorClass(editClassForm.name) && (
@@ -14354,7 +14714,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                             <div className="flex items-center gap-3.5 min-w-0">
                               <div className="w-13 h-13 rounded-2xl bg-gradient-to-br from-indigo-600 via-indigo-700 to-blue-700 text-white flex flex-col items-center justify-center shadow-md shadow-indigo-500/25 shrink-0 border border-white/20 select-none">
                                 <span className="text-base font-black tracking-tight leading-none">{badgeNumber}</span>
-                                <span className="text-[9px] font-bold text-indigo-200 uppercase tracking-widest leading-none mt-1">Grade</span>
+                                <span className="text-[9px] font-bold text-indigo-200 uppercase tracking-widest leading-none mt-1">
+                                  {isCoaching ? "Batch" : "Grade"}
+                                </span>
                               </div>
 
                               <div className="min-w-0">
@@ -14364,7 +14726,12 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                                   </h3>
                                   {cls.section && (
                                     <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60">
-                                      Section {cls.section}
+                                      {isCoaching ? cls.section : `Section ${cls.section}`}
+                                    </span>
+                                  )}
+                                  {isCoaching && cls.targetExam && (
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold tracking-wide bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-200 dark:border-violet-800/60">
+                                      {cls.targetExam}
                                     </span>
                                   )}
                                   {(cls.stream || isSeniorClass(cls.name)) && (
@@ -14385,12 +14752,27 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                                     <BookOpen className="w-3.5 h-3.5" />
                                     <span>{classSubjects.length} Subjects</span>
                                   </span>
+                                  {cls.batchTiming && (
+                                    <>
+                                      <span>•</span>
+                                      <span className="flex items-center gap-1 text-violet-600 dark:text-violet-300">
+                                        <Clock className="w-3.5 h-3.5" />
+                                        <span>{cls.batchTiming}</span>
+                                      </span>
+                                    </>
+                                  )}
+                                  {cls.courseDuration && (
+                                    <>
+                                      <span>•</span>
+                                      <span>{cls.courseDuration}</span>
+                                    </>
+                                  )}
                                   {defaultFee > 0 && (
                                     <>
                                       <span>•</span>
                                       <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
                                         <IndianRupee className="w-3.5 h-3.5" />
-                                        <span>₹{defaultFee}/mo</span>
+                                        <span>₹{defaultFee}{cls.batchFeeMode === "lump_sum" ? " total" : "/mo"}</span>
                                       </span>
                                     </>
                                   )}
@@ -14402,7 +14784,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                               <button
                                 type="button"
                                 onClick={() => setQrModalClass(cls)}
-                                title="Class Attendance QR Code"
+                                title="Attendance QR Code"
                                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-500/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition active:scale-95 shadow-2xs cursor-pointer"
                               >
                                 <QrCode className="w-3.5 h-3.5" />
@@ -14421,7 +14803,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                                   });
                                   setView("students");
                                 }}
-                                title="Add Student directly to this class"
+                                title={`Add Student directly to this ${instituteTerms.classLabel.toLowerCase()}`}
                                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300 border border-blue-500/30 hover:bg-blue-100 dark:hover:bg-blue-900/40 transition active:scale-95 shadow-2xs cursor-pointer"
                               >
                                 <UserPlus className="w-3.5 h-3.5" />
@@ -14432,10 +14814,20 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                                 type="button"
                                 onClick={() => {
                                   setEditingClassId(cls.id);
-                                  setEditClassForm({ name: cls.name, section: cls.section || "", stream: cls.stream || (isSeniorClass(cls.name) ? "Science" : ""), defaultFee });
+                                  setEditClassForm({
+                                    name: cls.name,
+                                    section: cls.section || "",
+                                    stream: cls.stream || (isSeniorClass(cls.name) ? "Science" : ""),
+                                    defaultFee,
+                                    batchTiming: cls.batchTiming || "",
+                                    batchDays: cls.batchDays || "",
+                                    courseDuration: cls.courseDuration || "",
+                                    targetExam: cls.targetExam || "",
+                                    batchFeeMode: cls.batchFeeMode || "monthly",
+                                  });
                                   setShowForm(null);
                                 }}
-                                title="Edit Class Name & Fees"
+                                title="Edit Name & Fees"
                                 className="p-2 rounded-xl text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition cursor-pointer"
                               >
                                 <Edit3 className="w-4 h-4" />

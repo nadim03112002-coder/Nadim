@@ -52,6 +52,7 @@ import { getMcqStatements } from '../utils/mcqStructure';
 import { extractStatements } from '../utils/mcqParser';
 import { MathLessonViewer } from './MathLessonViewer';
 import { resolveTelegramUrl, handleTelegramImageError } from '../services/telegramStorageService';
+import { useScreenCaptureGuard } from '../utils/examSecurityGuard';
 
 
 interface Props {
@@ -118,6 +119,7 @@ export const LessonView: React.FC<Props> = ({
   onSendToMcqCommunity,
   onSessionCreditsEarned,
 }) => {
+  useScreenCaptureGuard(user?.role !== 'ADMIN', { label: 'लेसन सुरक्षा' });
   const appTheme = useAppTheme();
   const [mcqState, setMcqState] = useState<Record<number, number | null>>({});
   const [mcqStreak, setMcqStreak] = useState(0);

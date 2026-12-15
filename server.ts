@@ -2552,33 +2552,7 @@ async function startServer() {
   // Dev-only Source Code ZIP export endpoint (restricted to authenticated SuperAdmin in dev)
   const devSourceZipTokens = new Map<string, number>();
 
-  app.post("/api/export-source-zip-link", async (req, res) => {
-    if (isProduction) {
-      return res.status(403).json({ ok: false, error: "Source export is disabled in production" });
-    }
-    const caller = await authenticateRequest(req);
-    if (!caller || caller.isAnonymous || !caller.isSuperAdmin) {
-      return res.status(403).json({ ok: false, error: "Only SuperAdmin can generate source ZIP link" });
-    }
-    const now = Date.now();
-    for (const [k, exp] of devSourceZipTokens.entries()) {
-      if (exp < now) devSourceZipTokens.delete(k);
-    }
-    const dlToken = crypto.randomBytes(24).toString("hex");
-    devSourceZipTokens.set(dlToken, now + 15 * 60 * 1000);
-    const origin = getServerRequestOrigin(req);
-    return res.status(200).json({
-      ok: true,
-      expiresInMinutes: 15,
-      fullUrl: `${origin}/api/export-source-zip?dlToken=${encodeURIComponent(dlToken)}`,
-      liteUrl: `${origin}/api/export-source-zip?dlToken=${encodeURIComponent(dlToken)}&lite=1`,
-    });
-  });
-
-  app.get("/api/export-source-zip", async (req, res) => {
-    if (isProduction) {
-      return res.status(403).json({ error: "Source export is disabled in production" });
-    }
+  const isAuthorizedDevZipRequest = async (req: express.Request): Promise<{ ok: boolean; dlToken: string }> => {
     const dlToken = String(req.query?.dlToken || "").trim();
     const tokenExpiry = dlToken ? devSourceZipTokens.get(dlToken) : undefined;
     let hasValidDlToken = Boolean(tokenExpiry && Date.now() <= tokenExpiry);
@@ -2604,7 +2578,251 @@ async function startServer() {
       } catch {}
     }
     const caller = hasValidDlToken ? null : await authenticateRequest(req);
-    if (!hasValidDlToken && (!caller || caller.isAnonymous || !caller.isSuperAdmin)) {
+    const ok = hasValidDlToken || Boolean(caller && !caller.isAnonymous && caller.isSuperAdmin);
+    return { ok, dlToken };
+  };
+
+  app.get("/api/vendor/jszip.min.js", (_req, res) => {
+    const jszipPath = path.join(ROOT_DIR, "node_modules/jszip/dist/jszip.min.js");
+    if (!fs.existsSync(jszipPath)) {
+      return res.status(404).type("text/plain").send("jszip.min.js not found");
+    }
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    return res.sendFile(jszipPath);
+  });
+
+  app.get("/api/download-merged-zip", async (req, res) => {
+    if (isProduction) {
+      return res.status(403).type("text/plain").send("Source export is disabled in production");
+    }
+    const authCheck = await isAuthorizedDevZipRequest(req);
+    if (!authCheck.ok) {
+      return res.status(403).type("text/plain").send("Source export link expired or restricted to SuperAdmin in dev");
+    }
+    const safeTokenJson = JSON.stringify(authCheck.dlToken || "");
+    const safeDateTagJson = JSON.stringify(new Date().toISOString().slice(0, 10));
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>SCHOOL+ Complete Project ZIP Downloader</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #020617; color: #f8fafc; display: flex; align-items: center; justify-content: center; padding: 16px;
+    }
+    .card {
+      width: 100%; max-width: 520px; background: #0f172a; border: 1px solid #1e293b;
+      border-radius: 20px; padding: 24px; box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+    }
+    h1 { margin: 0 0 6px; font-size: 19px; font-weight: 800; }
+    .sub { margin: 0 0 18px; font-size: 13px; color: #94a3b8; line-height: 1.45; }
+    .status { font-size: 13px; font-weight: 700; color: #34d399; margin-bottom: 10px; min-height: 20px; }
+    .bar-wrap { width: 100%; height: 12px; background: #1e293b; border-radius: 999px; overflow: hidden; margin-bottom: 8px; }
+    .bar { height: 100%; width: 0%; background: linear-gradient(90deg, #10b981, #38bdf8); transition: width 0.2s ease; }
+    .meta { display: flex; justify-content: space-between; font-size: 12px; color: #cbd5e1; margin-bottom: 18px; font-variant-numeric: tabular-nums; }
+    .btn {
+      width: 100%; min-height: 46px; border: 0; border-radius: 12px; font-size: 14px; font-weight: 700;
+      cursor: pointer; display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
+    }
+    .btn-primary { background: #10b981; color: #022c22; }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-sec { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; font-size: 12px; min-height: 40px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+    .err { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: rgba(244,63,94,0.12); border: 1px solid rgba(244,63,94,0.35); color: #fda4af; font-size: 12px; display: none; }
+    .note { margin-top: 14px; font-size: 11px; color: #64748b; line-height: 1.4; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Complete Project ZIP (Auto-Merge)</h1>
+    <p class="sub">Dono parts (App Source + MCQ + Android + Face Attendance ArcFace-512 &amp; ONNX WASM) browser me combine ho kar <strong>ek single ZIP file</strong> ban kar download honge.</p>
+    <div id="statusText" class="status">Starting download...</div>
+    <div class="bar-wrap"><div id="bar" class="bar"></div></div>
+    <div class="meta"><span id="detailText">Preparing...</span><span id="pctText">0%</span></div>
+    <button id="actionBtn" class="btn btn-primary" type="button">Start / Save Complete ZIP</button>
+    <div id="errBox" class="err"></div>
+    <div class="grid">
+      <a id="part1Link" class="btn btn-sec" href="#">Part 1: Source &amp; MCQ</a>
+      <a id="part2Link" class="btn btn-sec" href="#">Part 2: Face AI Models</a>
+    </div>
+    <p class="note">Agar kisi mobile browser me auto-save block ho to upar wale green button par ek baar tap karein.</p>
+  </div>
+  <script src="/api/vendor/jszip.min.js"></script>
+  <script>
+    (function () {
+      var token = ${safeTokenJson};
+      var dateTag = ${safeDateTagJson};
+      var q = token ? ("dlToken=" + encodeURIComponent(token) + "&") : "";
+      var part1Url = "/api/export-source-zip?" + q + "lite=1";
+      var part2Url = "/api/export-source-zip?" + q + "onlyModels=1";
+      document.getElementById("part1Link").href = part1Url;
+      document.getElementById("part2Link").href = part2Url;
+
+      var statusEl = document.getElementById("statusText");
+      var detailEl = document.getElementById("detailText");
+      var pctEl = document.getElementById("pctText");
+      var barEl = document.getElementById("bar");
+      var btnEl = document.getElementById("actionBtn");
+      var errEl = document.getElementById("errBox");
+
+      var readyBlobUrl = null;
+      var readyFileName = "school-plus-complete-" + dateTag + ".zip";
+      var running = false;
+
+      function setProgress(pct, status, detail) {
+        var clamped = Math.max(0, Math.min(100, Math.round(pct)));
+        barEl.style.width = clamped + "%";
+        pctEl.textContent = clamped + "%";
+        if (status) statusEl.textContent = status;
+        if (detail !== undefined) detailEl.textContent = detail;
+      }
+
+      function triggerSave() {
+        if (!readyBlobUrl) return;
+        var a = document.createElement("a");
+        a.href = readyBlobUrl;
+        a.download = readyFileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
+
+      async function fetchWithProgress(url, label, startPct, spanPct) {
+        var resp = await fetch(url, { credentials: "same-origin" });
+        if (!resp.ok) throw new Error(label + " failed (HTTP " + resp.status + ")");
+        var total = Number(resp.headers.get("content-length") || 0);
+        if (!resp.body || !resp.body.getReader) {
+          var buf = await resp.arrayBuffer();
+          setProgress(startPct + spanPct, label + " downloaded", (buf.byteLength / 1048576).toFixed(1) + " MB");
+          return buf;
+        }
+        var reader = resp.body.getReader();
+        var chunks = [];
+        var received = 0;
+        while (true) {
+          var step = await reader.read();
+          if (step.done) break;
+          chunks.push(step.value);
+          received += step.value.byteLength;
+          var frac = total > 0 ? Math.min(1, received / total) : 0.5;
+          var mbRec = (received / 1048576).toFixed(1);
+          var mbTot = total > 0 ? (total / 1048576).toFixed(1) + " MB" : "...";
+          setProgress(startPct + frac * spanPct, label + "...", mbRec + " / " + mbTot);
+        }
+        var merged = new Uint8Array(received);
+        var offset = 0;
+        for (var i = 0; i < chunks.length; i++) {
+          merged.set(chunks[i], offset);
+          offset += chunks[i].byteLength;
+        }
+        return merged.buffer;
+      }
+
+      async function buildAndDownload() {
+        if (readyBlobUrl) {
+          triggerSave();
+          return;
+        }
+        if (running) return;
+        running = true;
+        errEl.style.display = "none";
+        btnEl.disabled = true;
+        btnEl.textContent = "Downloading & Merging...";
+        try {
+          if (typeof JSZip === "undefined") throw new Error("JSZip library failed to load");
+          var buf1 = await fetchWithProgress(part1Url, "Part 1 (App Source & MCQ)", 0, 35);
+          var buf2 = await fetchWithProgress(part2Url, "Part 2 (ArcFace-512 & ONNX WASM)", 35, 35);
+
+          setProgress(72, "Combining both parts into 1 ZIP...", "Reading files...");
+          var z1 = await JSZip.loadAsync(buf1);
+          var z2 = await JSZip.loadAsync(buf2);
+          var outZip = new JSZip();
+
+          var copyEntries = async function (srcZip) {
+            var names = Object.keys(srcZip.files);
+            for (var i = 0; i < names.length; i++) {
+              var name = names[i];
+              var entry = srcZip.files[name];
+              if (!entry || entry.dir) continue;
+              var data = await entry.async("uint8array");
+              outZip.file(name, data);
+            }
+          };
+
+          await copyEntries(z1);
+          await copyEntries(z2);
+
+          setProgress(78, "Packing complete ZIP...", "Compressing files...");
+          var finalBlob = await outZip.generateAsync(
+            { type: "blob", compression: "DEFLATE", compressionOptions: { level: 4 } },
+            function (meta) {
+              setProgress(78 + (meta.percent || 0) * 0.22, "Packing complete ZIP...", Math.round(meta.percent || 0) + "%");
+            }
+          );
+
+          readyBlobUrl = URL.createObjectURL(finalBlob);
+          var totalMb = (finalBlob.size / 1048576).toFixed(1);
+          setProgress(100, "Complete ZIP Ready! (" + totalMb + " MB)", readyFileName);
+          btnEl.disabled = false;
+          btnEl.textContent = "Save Complete ZIP (" + totalMb + " MB)";
+          triggerSave();
+        } catch (err) {
+          btnEl.disabled = false;
+          btnEl.textContent = "Retry Complete ZIP";
+          errEl.textContent = (err && err.message) ? err.message : "Download failed. Niche Part 1 & Part 2 alag-alag try karein.";
+          errEl.style.display = "block";
+          setProgress(0, "Error", "Please retry or use Part 1 & Part 2 below");
+        } finally {
+          running = false;
+        }
+      }
+
+      btnEl.addEventListener("click", buildAndDownload);
+      window.addEventListener("load", function () { setTimeout(buildAndDownload, 250); });
+    })();
+  </script>
+</body>
+</html>`;
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(200).send(html);
+  });
+
+  app.post("/api/export-source-zip-link", async (req, res) => {
+    if (isProduction) {
+      return res.status(403).json({ ok: false, error: "Source export is disabled in production" });
+    }
+    const caller = await authenticateRequest(req);
+    if (!caller || caller.isAnonymous || !caller.isSuperAdmin) {
+      return res.status(403).json({ ok: false, error: "Only SuperAdmin can generate source ZIP link" });
+    }
+    const now = Date.now();
+    for (const [k, exp] of devSourceZipTokens.entries()) {
+      if (exp < now) devSourceZipTokens.delete(k);
+    }
+    const dlToken = crypto.randomBytes(24).toString("hex");
+    devSourceZipTokens.set(dlToken, now + 15 * 60 * 1000);
+    const origin = getServerRequestOrigin(req);
+    return res.status(200).json({
+      ok: true,
+      expiresInMinutes: 15,
+      mergedUrl: `${origin}/api/download-merged-zip?dlToken=${encodeURIComponent(dlToken)}`,
+      fullUrl: `${origin}/api/export-source-zip?dlToken=${encodeURIComponent(dlToken)}`,
+      liteUrl: `${origin}/api/export-source-zip?dlToken=${encodeURIComponent(dlToken)}&lite=1`,
+    });
+  });
+
+  app.get("/api/export-source-zip", async (req, res) => {
+    if (isProduction) {
+      return res.status(403).json({ error: "Source export is disabled in production" });
+    }
+    const authCheck = await isAuthorizedDevZipRequest(req);
+    if (!authCheck.ok) {
       return res.status(403).json({ error: "Source export is restricted to SuperAdmin in dev" });
     }
     try {

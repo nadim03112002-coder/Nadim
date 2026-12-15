@@ -665,10 +665,23 @@ export interface AnnualActivityPlanConfig {
   items: AnnualActivityItem[];
 }
 
+export type InstituteType = 'school' | 'coaching';
+export type CoachingBatchFeeMode = 'monthly' | 'lump_sum' | 'installments';
+
+export interface CoachingInstituteConfig {
+  showTransportAndHostel?: boolean;
+  defaultNegativeMarking?: number;
+  defaultMarksPerQuestion?: number;
+  enableDemoClassTracking?: boolean;
+  feeCollectionStyle?: 'monthly' | 'batch_installment';
+}
+
 export interface School {
   id: string;
   name: string;
   code: string; // short code e.g. "DPS_DEL"
+  instituteType?: InstituteType;
+  coachingConfig?: CoachingInstituteConfig;
   address?: string;
   phone?: string;
   email: string;
@@ -711,6 +724,7 @@ export interface School {
   admissionFieldSettings?: AdmissionFormFieldSettings;
   upiId?: string; // Official School UPI ID for Scan & Pay on Fee Due Slips
   upiAlertReceivers?: UpiAlertReceiverTarget[]; // Admin-selected staff who receive BharatPe/UPI screenshot popups & alerts
+  onlineFeePayEnabled?: boolean; // Default false (OFF): Must be explicitly turned ON in Settings to enable Student Portal online fee payment
   tagline?: string; // Short tagline shown on school card
   bannerColor?: string; // Hex color for card banner
   subscription: SchoolSubscription;
@@ -1123,6 +1137,11 @@ export interface SchoolClass {
   classTeacherId?: string;
   defaultFee?: number;
   feeStructure?: ClassFeeStructure;
+  batchTiming?: string;
+  batchDays?: string;
+  courseDuration?: string;
+  targetExam?: string;
+  batchFeeMode?: CoachingBatchFeeMode;
   createdAt: string;
   updatedAt?: string;
 }
@@ -1402,6 +1421,9 @@ export interface SchoolStudent {
   welcomeAcknowledgedAt?: string;
   welcomeAcknowledgedBy?: string;
   activationHistory?: StudentActivationEvent[];
+  targetExam?: string;
+  batchTiming?: string;
+  coachingRollCode?: string;
 }
 
 // ── CANONICAL CLASS & STREAM CONFIGURATION ──────────────────────────────────
@@ -2462,6 +2484,9 @@ export interface SchoolPublicInquiry {
   counsellorName?: string;
   remarks?: string;
   lostReason?: string;
+  demoDaysAttended?: number;
+  demoStatus?: 'scheduled' | 'attending' | 'completed' | 'enrolled' | 'dropped';
+  targetExam?: string;
   updatedAt?: string;
 }
 
@@ -3411,9 +3436,11 @@ export interface SavedPaperVersionSnapshot {
   printOrientation?: PaperPrintOrientation;
   fontSizePx?: number;
   twoColObjective?: boolean;
+  forceSingleColObjective?: boolean;
   twoColSubjective?: boolean;
   showStudentStrip?: boolean;
   paperTheme?: string;
+  answerKeyStyle?: "detailed" | "compact_grid";
   manualPageOverrides?: Record<string, number>;
   objectiveQuestions: EntranceTestQuestion[];
   subjectiveQuestions: EntranceTestQuestion[];
@@ -3439,9 +3466,11 @@ export interface SavedSchoolQuestionPaper {
   printOrientation?: PaperPrintOrientation;
   fontSizePx?: number;
   twoColObjective?: boolean;
+  forceSingleColObjective?: boolean;
   twoColSubjective?: boolean;
   showStudentStrip?: boolean;
   paperTheme?: string;
+  answerKeyStyle?: "detailed" | "compact_grid";
   manualPageOverrides?: Record<string, number>;
   objectiveQuestions: EntranceTestQuestion[];
   subjectiveQuestions: EntranceTestQuestion[];
@@ -3653,6 +3682,49 @@ export interface WebsiteThemeConfig {
   fontMood: SchoolThemeFontMood;
   updatedAt?: string;
 }
+
+export interface CoachingTestScoreEntry {
+  studentId: string;
+  studentName: string;
+  rollNo?: string;
+  rollNumber?: string;
+  correctCount?: number;
+  wrongCount?: number;
+  unattemptedCount?: number;
+  netScore: number;
+  maxMarks?: number;
+  percentage: number;
+  accuracyPct?: number;
+  rank?: number;
+  absent?: boolean;
+  remarks?: string;
+}
+
+export interface CoachingTestSeries {
+  id: string;
+  schoolId: string;
+  sessionId?: string;
+  title: string;
+  testType?: "weekly" | "minor" | "major" | "aits" | "full_syllabus";
+  testDate: string;
+  batchId: string;
+  batchName: string;
+  targetExam: string;
+  subjectPattern?: string;
+  subjectBreakdown?: string;
+  totalQuestions: number;
+  marksPerQuestion: number;
+  negativeMarksPerWrong: number;
+  maxMarks: number;
+  durationMinutes: number;
+  publishedToStudents: boolean;
+  publishedAt?: string;
+  createdBy?: string;
+  scores: CoachingTestScoreEntry[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
 
 
 

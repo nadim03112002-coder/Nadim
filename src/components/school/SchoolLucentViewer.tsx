@@ -63,6 +63,7 @@ import {
   getPageTime,
 } from '../../utils/routineAutoTrack';
 import type { MCQItem, User } from '../../types';
+import { useScreenCaptureGuard } from '../../utils/examSecurityGuard';
 
 export type LucentViewerTab =
   | 'reading'
@@ -168,6 +169,7 @@ export const SchoolLucentViewer: React.FC<SchoolLucentViewerProps> = ({
   onBack,
   onOpenStudyRoom,
 }) => {
+  useScreenCaptureGuard(true, { label: 'स्टडी मटेरियल सुरक्षा' });
   const formatViewerClassLabel = (lvl: string) => {
     const clean = String(lvl || '').trim();
     if (/^(Nursery|Pre-?Nursery|LKG|UKG|KG|Play|Prep)/i.test(clean)) return clean;

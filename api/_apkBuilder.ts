@@ -828,6 +828,7 @@ export async function saveSchoolApkDeveloperName(input: {
 function isDefaultPlatformLogoUrl(raw?: string | null): boolean {
   const lower = String(raw || "").trim().toLowerCase();
   if (!lower) return false;
+  if (lower.includes("lmps-default-logo")) return false;
   return (
     lower.includes("/icons/icon-") ||
     lower.includes("/branding/") ||
@@ -1004,6 +1005,8 @@ export async function triggerSchoolApkBuild(input: {
     )}&jobId=${encodeURIComponent(jobId)}&strict=1&size=512`;
   } else if (isSafeHttpsUrl(rawLogo)) {
     schoolLogoUrl = rawLogo;
+  } else {
+    schoolLogoUrl = `${assetOrigin}/icons/icon-512.png?v=8`;
   }
 
   // Resolve optional per-school loading screen videos to bundle inside APK (zero-internet first launch)

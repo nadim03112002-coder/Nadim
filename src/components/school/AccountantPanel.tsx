@@ -138,6 +138,7 @@ const StudentReAdmissionManager = lazyWithRetry(() => import("./StudentReAdmissi
 const AdmissionKitManager = lazyWithRetry(() => import("./AdmissionKitManager").then(m => ({ default: m.AdmissionKitManager })), "Admission Kit");
 const TeacherRulesRegulationsView = lazyWithRetry(() => import("./TeacherRulesRegulationsView").then(m => ({ default: m.TeacherRulesRegulationsView })), "Staff Rules");
 import { resolveAccountantPermissions } from "../../utils/schoolRolePermissions";
+import { isCoachingInstitute } from "../../utils/instituteMode";
 import { ScreenInfoGuideButton } from "./ScreenInfoGuideButton";
 import {
   printPosSlipDirect,
@@ -325,6 +326,8 @@ export const AccountantPanel: React.FC<Props> = ({
   const pendingUpiCount = upiProofs.filter((p) => p.status === "PENDING").length;
 
   const [school, setSchool] = useState<School | null>(() => cachedBootstrap?.sch || null);
+  const isCoaching = isCoachingInstitute(school);
+  const showTransportAndHostel = isCoaching ? Boolean(school?.coachingConfig?.showTransportAndHostel) : true;
   const [classes, setClasses] = useState<SchoolClass[]>(() => cachedBootstrap?.clsFiltered || []);
   const [allClasses, setAllClasses] = useState<SchoolClass[]>(() => cachedBootstrap?.clsAll || []);
   const [sessions, setSessions] = useState<SchoolSession[]>(() => cachedBootstrap?.rawSess || []);
@@ -979,11 +982,11 @@ export const AccountantPanel: React.FC<Props> = ({
             counter: "Accountant Counter (Accounts Desk)",
             dues_defaulters: "Fee Dues & Defaulters",
             daybook: "Daily Cashbook & Settlement",
-            expenses: "School Expense Vouchers",
+            expenses: isCoaching ? "Coaching Expense Vouchers" : "School Expense Vouchers",
             bus_fees: "Bus & Transport Dues",
             absentee: "Absentee Desk",
             fee_collection: "Fee Collection",
-            admissions: "Online & Direct Admission",
+            admissions: isCoaching ? "Online & Direct Enrolment" : "Online & Direct Admission",
           };
           const pageTitle = tabTitleMap[activeTab] || String(activeTab).replace(/_/g, " ");
           return (
@@ -1077,7 +1080,7 @@ export const AccountantPanel: React.FC<Props> = ({
                         ? "bg-amber-50 text-amber-800 border-amber-200"
                         : "bg-amber-500/15 text-amber-300 border-amber-500/30"
                     }`}>
-                      Accountant
+                      {isCoaching ? "Coaching Accountant" : "Accountant"}
                     </span>
                   </div>
                   <div className={`flex items-center gap-1.5 text-[11px] ${isWhite ? "text-slate-600" : "text-slate-400"}`}>
@@ -1331,7 +1334,7 @@ export const AccountantPanel: React.FC<Props> = ({
                 }`}
               >
                 <UserPlus className="w-4 h-4 shrink-0" />
-                <span>Online &amp; Direct Admission</span>
+                <span>{isCoaching ? "Online & Direct Enrolment" : "Online & Direct Admission"}</span>
               </button>
             )}
 
@@ -1380,11 +1383,11 @@ export const AccountantPanel: React.FC<Props> = ({
                 }`}
               >
                 <DollarSign className="w-4 h-4 shrink-0" />
-                <span>School Expense Vouchers</span>
+                <span>{isCoaching ? "Coaching Expense Vouchers" : "School Expense Vouchers"}</span>
               </button>
             )}
 
-            {permissions.canManageBusFee && (
+            {permissions.canManageBusFee && showTransportAndHostel && (
               <button
                 onClick={() => setActiveTab("bus_fees")}
                 className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs transition text-left cursor-pointer ${
@@ -1776,11 +1779,11 @@ export const AccountantPanel: React.FC<Props> = ({
                     }`}
                   >
                     <DollarSign className="w-4 h-4 shrink-0" />
-                    <span>School Expense Vouchers</span>
+                    <span>{isCoaching ? "Coaching Expense Vouchers" : "School Expense Vouchers"}</span>
                   </button>
                 )}
 
-                {permissions.canManageBusFee && (
+                {permissions.canManageBusFee && showTransportAndHostel && (
                   <button
                     onClick={() => {
                       setActiveTab("bus_fees");
@@ -2876,7 +2879,7 @@ export const AccountantPanel: React.FC<Props> = ({
                       </div>
                       <div>
                         <h4 className="font-bold text-sm text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition">
-                          Online &amp; Direct Admission
+                          {isCoaching ? "Online & Direct Enrolment" : "Online & Direct Admission"}
                         </h4>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                           नए छात्र का फॉर्म भरें व प्रवेश रसीद जारी करें।
@@ -3837,7 +3840,7 @@ export const AccountantPanel: React.FC<Props> = ({
           )}
 
           {/* TAB 7: BUS & TRANSPORT DUES */}
-          {activeTab === "bus_fees" && (
+          {activeTab === "bus_fees" && showTransportAndHostel && (
             <div className="max-w-6xl mx-auto space-y-6">
               <div className="bg-white dark:bg-slate-900 p-5 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between flex-wrap gap-4">
                 <div>

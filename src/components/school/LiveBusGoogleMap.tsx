@@ -162,108 +162,96 @@ function build3DSchoolVanSvg(opts: {
   isLive: boolean;
   isSelected: boolean;
   size?: number;
+  headingDeg?: number;
 }): string {
   const uid = String(opts.idKey || "van").replace(/[^a-zA-Z0-9_-]/g, "") || "van";
-  const w = opts.size || (opts.isSelected ? 64 : 56);
-  const h = Math.round(w * 0.82);
+  const w = opts.size || (opts.isSelected ? 54 : 46);
+  const h = w;
+  const heading = Number.isFinite(Number(opts.headingDeg)) ? Number(opts.headingDeg) : 0;
   const bodyTop = opts.isSelected ? "#fde047" : "#fbbf24";
-  const bodySide = opts.isSelected ? "#f59e0b" : "#d97706";
-  const bodyFront = opts.isSelected ? "#fcd34d" : "#f59e0b";
-  const bodyDark = "#b45309";
+  const bodyMid = opts.isSelected ? "#facc15" : "#f59e0b";
+  const bodyEdge = "#d97706";
   const strokeMain = opts.isSelected ? "#ffffff" : "#fef3c7";
 
+  // Google-Maps style Top-Down (Bird's-Eye Overhead) School Van pointing North (0 deg), rotated smoothly by heading
   return `
-    <svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 120 98" style="overflow:visible;filter:drop-shadow(0 8px 10px rgba(2,6,23,0.48));">
-      <defs>
-        <linearGradient id="roof_${uid}" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#fef08a"/>
-          <stop offset="65%" stop-color="${bodyTop}"/>
-          <stop offset="100%" stop-color="${bodySide}"/>
-        </linearGradient>
-        <linearGradient id="side_${uid}" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="${bodyFront}"/>
-          <stop offset="100%" stop-color="${bodyDark}"/>
-        </linearGradient>
-        <linearGradient id="glass_${uid}" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#bae6fd"/>
-          <stop offset="40%" stop-color="#38bdf8"/>
-          <stop offset="100%" stop-color="#0f172a"/>
-        </linearGradient>
-        <linearGradient id="beam_${uid}" x1="0" y1="0" x2="1" y2="0.5">
-          <stop offset="0%" stop-color="rgba(254,240,138,0.75)"/>
-          <stop offset="100%" stop-color="rgba(254,240,138,0)"/>
-        </linearGradient>
-      </defs>
+    <div style="width:${w}px;height:${h}px;display:flex;align-items:center;justify-content:center;transform:rotate(${heading}deg);transform-origin:center center;transition:transform 0.35s ease-out;">
+      <svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 100 100" style="overflow:visible;filter:drop-shadow(0 5px 8px rgba(2,6,23,0.48));">
+        <defs>
+          <linearGradient id="top_roof_${uid}" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#fef08a"/>
+            <stop offset="55%" stop-color="${bodyTop}"/>
+            <stop offset="100%" stop-color="${bodyMid}"/>
+          </linearGradient>
+          <linearGradient id="top_body_${uid}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${bodyTop}"/>
+            <stop offset="100%" stop-color="${bodyEdge}"/>
+          </linearGradient>
+          <linearGradient id="top_glass_${uid}" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="#7dd3fc"/>
+            <stop offset="45%" stop-color="#0284c7"/>
+            <stop offset="100%" stop-color="#0f172a"/>
+          </linearGradient>
+          <linearGradient id="top_beam_${uid}" x1="0" y1="1" x2="0" y2="0">
+            <stop offset="0%" stop-color="rgba(254,240,138,0.68)"/>
+            <stop offset="100%" stop-color="rgba(254,240,138,0)"/>
+          </linearGradient>
+        </defs>
 
-      <!-- 3D Ground Contact Shadow -->
-      <ellipse cx="58" cy="84" rx="44" ry="11" fill="rgba(2,6,23,0.42)"/>
-      ${opts.isLive ? `<ellipse cx="58" cy="83" rx="48" ry="13" fill="none" stroke="#10b981" stroke-width="2" stroke-opacity="0.7"/>` : ""}
+        <!-- Live GPS Halo Ring (Top-down Google Maps style) -->
+        ${opts.isLive ? `<circle cx="50" cy="52" r="39" fill="rgba(16,185,129,0.12)" stroke="#10b981" stroke-width="2" stroke-opacity="0.78"/>` : ""}
 
-      <!-- Live Headlight Cones -->
-      ${opts.isLive ? `
-        <polygon points="97,65 128,74 122,86 91,71" fill="url(#beam_${uid})"/>
-        <polygon points="108,58 134,65 129,74 103,64" fill="url(#beam_${uid})"/>
-      ` : ""}
+        <!-- Forward Headlight Beams (pointing UP before heading rotation) -->
+        ${opts.isLive ? `
+          <polygon points="33,19 25,-3 44,-3 42,19" fill="url(#top_beam_${uid})"/>
+          <polygon points="58,19 56,-3 75,-3 67,19" fill="url(#top_beam_${uid})"/>
+        ` : ""}
 
-      <!-- Far/Back Wheels Hint -->
-      <ellipse cx="32" cy="73" rx="7" ry="9" fill="#0f172a"/>
+        <!-- Overhead Contact Shadow -->
+        <rect x="30" y="19" width="44" height="67" rx="13" fill="rgba(2,6,23,0.42)"/>
 
-      <!-- Left Isometric Body Wall (Side) -->
-      <path d="M16,36 L58,56 L58,77 L16,57 Q12,55 12,50 L12,41 Q12,37 16,36 Z" fill="url(#side_${uid})" stroke="${strokeMain}" stroke-width="1.2" stroke-linejoin="round"/>
+        <!-- Left & Right Side Mirrors (Overhead view silhouette) -->
+        <rect x="23.5" y="31" width="5.5" height="8" rx="2" fill="#0f172a" stroke="${strokeMain}" stroke-width="0.9"/>
+        <rect x="71" y="31" width="5.5" height="8" rx="2" fill="#0f172a" stroke="${strokeMain}" stroke-width="0.9"/>
 
-      <!-- Front Isometric Nose & Hood -->
-      <path d="M58,56 L102,38 L108,46 Q111,51 110,57 L109,62 L76,77 Q66,81 58,77 Z" fill="${bodyFront}" stroke="${strokeMain}" stroke-width="1.2" stroke-linejoin="round"/>
+        <!-- Outer Top-Down Van Chassis -->
+        <rect x="29" y="17" width="42" height="66" rx="12" fill="url(#top_body_${uid})" stroke="${strokeMain}" stroke-width="1.6"/>
 
-      <!-- Front Lower Bumper -->
-      <path d="M58,74 L109,57 L110,63 L75,80 Q65,83 58,79 Z" fill="#1e293b" stroke="#94a3b8" stroke-width="0.9"/>
+        <!-- Front Hood Crease Lines -->
+        <line x1="37" y1="20" x2="39" y2="27" stroke="#b45309" stroke-width="1" stroke-opacity="0.45" stroke-linecap="round"/>
+        <line x1="63" y1="20" x2="61" y2="27" stroke="#b45309" stroke-width="1" stroke-opacity="0.45" stroke-linecap="round"/>
 
-      <!-- 3D Roof Top Plane -->
-      <path d="M14,35 L58,16 Q63,14 68,16 L96,29 L58,51 Q54,53 49,50 L14,35 Z" fill="url(#roof_${uid})" stroke="${strokeMain}" stroke-width="1.4" stroke-linejoin="round"/>
+        <!-- Front Panoramic Windshield (Seen from directly above) -->
+        <path d="M33,28 Q50,23.5 67,28 L64.5,38 Q50,35.5 35.5,38 Z" fill="url(#top_glass_${uid})" stroke="#0f172a" stroke-width="1.2" stroke-linejoin="round"/>
+        <!-- Glass Sheen -->
+        <polygon points="38,29 46,27.5 44,36 37,37" fill="rgba(255,255,255,0.34)"/>
 
-      <!-- Roof School Van AC Vent & Amber Beacon -->
-      <path d="M40,29 L56,22 L66,27 L50,34 Z" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.9"/>
-      <ellipse cx="75" cy="24" rx="4.5" ry="2.5" fill="${opts.isLive ? "#10b981" : "#f97316"}" stroke="#ffffff" stroke-width="1"/>
+        <!-- Elevated Roof Deck (Overhead) -->
+        <rect x="33.5" y="39" width="33" height="35" rx="6" fill="url(#top_roof_${uid})" stroke="#b45309" stroke-width="1"/>
 
-      <!-- Panoramic Front Windshield (Tilted 3D) -->
-      <path d="M59,49 L95,31 L104,40 L66,58 Z" fill="url(#glass_${uid})" stroke="#0f172a" stroke-width="1.4" stroke-linejoin="round"/>
-      <!-- Windshield Glass Reflection -->
-      <polygon points="67,48 77,43 81,50 71,55" fill="rgba(255,255,255,0.42)"/>
+        <!-- Roof Center Navy Safety Stripe -->
+        <rect x="47.5" y="40.5" width="5" height="32" rx="2" fill="#1e3a8a" fill-opacity="0.82"/>
 
-      <!-- Side Windows (3D Recessed Glass Strip) -->
-      <polygon points="18,40 31,46 31,55 18,49" fill="url(#glass_${uid})" stroke="#0f172a" stroke-width="1"/>
-      <polygon points="34,47 47,53 47,62 34,56" fill="url(#glass_${uid})" stroke="#0f172a" stroke-width="1"/>
-      <polygon points="49,54 56,57 56,66 49,63" fill="url(#glass_${uid})" stroke="#0f172a" stroke-width="1"/>
+        <!-- Roof AC Unit & Hatch (Top view) -->
+        <rect x="41" y="47" width="18" height="12" rx="3" fill="#f8fafc" stroke="#94a3b8" stroke-width="1"/>
+        <line x1="44" y1="51" x2="56" y2="51" stroke="#cbd5e1" stroke-width="1"/>
+        <line x1="44" y1="55" x2="56" y2="55" stroke="#cbd5e1" stroke-width="1"/>
 
-      <!-- Navy Safety Stripe along Side -->
-      <polygon points="14,52 57,72 57,75 14,55" fill="#1e3a8a"/>
+        <!-- Roof Live Status Beacon Dot -->
+        <circle cx="50" cy="66" r="3.6" fill="${opts.isLive ? "#10b981" : "#f97316"}" stroke="#ffffff" stroke-width="1.2"/>
 
-      <!-- Front Grille & Headlights -->
-      <polygon points="82,61 101,53 101,59 82,67" fill="#0f172a" stroke="#64748b" stroke-width="0.8"/>
-      <line x1="86" y1="60" x2="86" y2="65" stroke="#94a3b8" stroke-width="1"/>
-      <line x1="91" y1="58" x2="91" y2="63" stroke="#94a3b8" stroke-width="1"/>
-      <line x1="96" y1="56" x2="96" y2="61" stroke="#94a3b8" stroke-width="1"/>
+        <!-- Rear Window (Seen from above) -->
+        <path d="M36,75 Q50,76.5 64,75 L66,80 Q50,82 34,80 Z" fill="#0f172a" stroke="#334155" stroke-width="0.9" stroke-linejoin="round"/>
 
-      <!-- Dual Headlights -->
-      <ellipse cx="75" cy="67" rx="4" ry="2.8" fill="${opts.isLive ? "#fef08a" : "#fde68a"}" stroke="#ffffff" stroke-width="0.9"/>
-      <ellipse cx="105" cy="54" rx="3.4" ry="2.4" fill="${opts.isLive ? "#fef08a" : "#fde68a"}" stroke="#ffffff" stroke-width="0.9"/>
+        <!-- Front Headlight Lenses -->
+        <rect x="32.5" y="17.5" width="7" height="3.2" rx="1.4" fill="${opts.isLive ? "#fef08a" : "#fde68a"}" stroke="#ffffff" stroke-width="0.6"/>
+        <rect x="60.5" y="17.5" width="7" height="3.2" rx="1.4" fill="${opts.isLive ? "#fef08a" : "#fde68a"}" stroke="#ffffff" stroke-width="0.6"/>
 
-      <!-- Side Mirror -->
-      <rect x="57" y="45" width="4" height="6" rx="1.2" fill="#0f172a" stroke="#e2e8f0" stroke-width="0.7"/>
-
-      <!-- 3D Rear Tire -->
-      <g transform="translate(26,64)">
-        <ellipse cx="0" cy="0" rx="7.5" ry="9.5" fill="#090d16" stroke="#334155" stroke-width="1.2"/>
-        <ellipse cx="1" cy="0" rx="3.8" ry="5.2" fill="#cbd5e1"/>
-        <ellipse cx="1.5" cy="0" rx="1.6" ry="2.2" fill="#475569"/>
-      </g>
-
-      <!-- 3D Front Tire -->
-      <g transform="translate(50,75)">
-        <ellipse cx="0" cy="0" rx="8" ry="10" fill="#090d16" stroke="#334155" stroke-width="1.2"/>
-        <ellipse cx="1" cy="0" rx="4.2" ry="5.5" fill="#cbd5e1"/>
-        <ellipse cx="1.6" cy="0" rx="1.8" ry="2.4" fill="#475569"/>
-      </g>
-    </svg>
+        <!-- Rear Red Tail Lights -->
+        <rect x="33" y="80" width="6.5" height="2.6" rx="1.2" fill="#ef4444" stroke="#fecaca" stroke-width="0.5"/>
+        <rect x="60.5" y="80" width="6.5" height="2.6" rx="1.2" fill="#ef4444" stroke="#fecaca" stroke-width="0.5"/>
+      </svg>
+    </div>
   `;
 }
 
@@ -836,7 +824,8 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
         idKey: bus.busId || String(idx),
         isLive,
         isSelected,
-        size: isSelected ? 64 : 56,
+        size: isSelected ? 54 : 46,
+        headingDeg,
       });
 
       const icon = L.divIcon({
@@ -1293,7 +1282,8 @@ const BusAdvancedMarker: React.FC<BusMarkerProps> = ({
                 idKey: `gm_${bus.busId}`,
                 isLive,
                 isSelected,
-                size: isSelected ? 64 : 56,
+                size: isSelected ? 54 : 46,
+                headingDeg: Number.isFinite(Number(bus.heading)) ? Number(bus.heading) : 0,
               }),
             }}
           />

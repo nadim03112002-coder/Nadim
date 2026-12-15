@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { Youtube, ArrowLeft, RotateCcw } from 'lucide-react';
 import { getOptimizedVideoUrl } from '../services/cloudinaryService';
+import { useScreenCaptureGuard } from '../utils/examSecurityGuard';
 
 
 interface BadgePos {
@@ -51,6 +52,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
     badgePos, isAdmin, onBadgePosChange, badgeLabel,
     forceRotate, videoTitle, onRotate, hideYtLogoBlocker, onEnded, hideHeader,
 }) => {
+    useScreenCaptureGuard(true, { label: 'वीडियो सुरक्षा' });
     const containerRef  = useRef<HTMLDivElement>(null);
     const hideTimer     = useRef<ReturnType<typeof setTimeout> | null>(null);
     const topBarTimer   = useRef<ReturnType<typeof setTimeout> | null>(null);

@@ -6,21 +6,26 @@ import {
   Building2,
   ChevronDown,
   ClipboardCheck,
+  Clock,
   GraduationCap,
   Loader2,
   LogIn,
+  MapPin,
   Megaphone,
   Phone,
+  ShieldCheck,
   Sparkles,
   UserPlus,
   X,
 } from "lucide-react";
-import type { School, SchoolSession } from "../../school-types";
+import type { School, SchoolNotice, SchoolSession } from "../../school-types";
 import {
   getSavedSchoolLogo,
   getVisibleSchoolRegNo,
   isAppLogo,
 } from "../../utils/schoolLogoUtils";
+import { getNotices } from "../../school-firebase";
+import { isCoachingInstitute } from "../../utils/instituteMode";
 import { resolveTelegramUrl } from "../../services/telegramStorageService";
 import {
   darkenHex,
@@ -78,6 +83,7 @@ export const PublicLaunchHub: React.FC<Props> = ({
   onOpenLogin,
   onOpenEntranceExam,
   onOpenBoardTest,
+  onOpenVerification,
 }) => {
   const [lang] = useAppLang();
   const [logoFailed, setLogoFailed] = useState(false);
@@ -87,6 +93,8 @@ export const PublicLaunchHub: React.FC<Props> = ({
   const [isNstaOpen, setIsNstaOpen] = useState(false);
   const [nstaLoading, setNstaLoading] = useState(true);
   const [nstaClickShield, setNstaClickShield] = useState(false);
+  const [notices, setNotices] = useState<SchoolNotice[]>([]);
+  const [noticesLoading, setNoticesLoading] = useState<boolean>(false);
   const clickShieldTimerRef = useRef<number | null>(null);
 
   const [swipeFeedback, setSwipeFeedback] = useState<{
@@ -116,6 +124,38 @@ export const PublicLaunchHub: React.FC<Props> = ({
     setLogoFailed(false);
     setLogoLoaded(false);
   }, [resolvedLogoUrl, school?.id]);
+
+  useEffect(() => {
+    const sid = school?.id;
+    if (!sid) {
+      setNotices([]);
+      return;
+    }
+    let alive = true;
+    setNoticesLoading(true);
+    getNotices(sid)
+      .then((list) => {
+        if (!alive) return;
+        const publicList = (Array.isArray(list) ? list : [])
+          .filter((n) => !n.audience || n.audience === "all" || n.audience === "students")
+          .sort((a, b) => {
+            if (Boolean(b.pinned) !== Boolean(a.pinned)) return b.pinned ? 1 : -1;
+            return String(b.date || b.createdAt || "").localeCompare(
+              String(a.date || a.createdAt || "")
+            );
+          });
+        setNotices(publicList);
+      })
+      .catch(() => {
+        if (alive) setNotices([]);
+      })
+      .finally(() => {
+        if (alive) setNoticesLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [school?.id]);
 
   useEffect(() => {
     return () => {
@@ -236,20 +276,33 @@ export const PublicLaunchHub: React.FC<Props> = ({
     [school, activeSessionObj, sessions]
   );
 
+  const isCoaching = isCoachingInstitute(school);
   const hasMultipleSchools = schools.length > 1 && Boolean(onSelectSchool);
   const rawWebsiteCfg = school?.websiteConfig || {};
   const admissionsOpen = rawWebsiteCfg.admissionsOpen !== false;
   const primaryPhone = String(school?.phone || school?.mobile || "")
     .split(",")[0]
     .trim();
+  const officeHours = String(rawWebsiteCfg.officeHours || "").trim();
+  const schoolAddress = String(school?.address || "").trim();
   const regNo = school ? getVisibleSchoolRegNo(school) : "";
   const schoolDisplayName = (school?.name || "SCHOOL+").trim();
   const schoolInitials = schoolDisplayName.slice(0, 2).toUpperCase();
   const schoolSubtitle = (
     school?.tagline ||
     rawWebsiteCfg?.heroSubheadline ||
-    school?.address ||
-    pickLang(lang, "स्कूल पोर्टल · फीस · नोटिस · एडमिशन", "School Portal · Fees · Notices · Admissions")
+    schoolAddress ||
+    (isCoaching
+      ? pickLang(
+          lang,
+          "कोचिंग पोर्टल · बैच · फीस · टेस्ट रैंक",
+          "Coaching Portal · Batches · Fees · Test Ranks"
+        )
+      : pickLang(
+          lang,
+          "स्कूल पोर्टल · फीस · नोटिस · एडमिशन",
+          "School Portal · Fees · Notices · Admissions"
+        ))
   ).trim();
 
   const topTickerEnabled = rawWebsiteCfg.topTickerEnabled ?? true;
@@ -519,237 +572,404 @@ export const PublicLaunchHub: React.FC<Props> = ({
         </header>
       </div>
 
-      {/* Main Bento Launch Layout — Single Viewport Mobile Fit + Clean Desktop Presence */}
-      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-7 pb-8 flex flex-col gap-3.5 sm:gap-5">
-        {/* 1. Primary Focal Anchor: School-Branded Hero Card (Replaces generic "Website" card) */}
-        <section
-          style={{
-            background: `linear-gradient(135deg, ${webTheme.primaryColor} 0%, ${heroDarkEnd} 100%)`,
-            color: primaryInk,
-          }}
-          className="relative rounded-3xl p-5 sm:p-7 shadow-lg ring-1 ring-black/10 dark:ring-white/15 overflow-hidden"
-        >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 sm:gap-6">
-            <div className="flex items-start sm:items-center gap-3.5 sm:gap-4 min-w-0">
-              <div
-                className="relative w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white text-slate-900 font-extrabold text-lg flex items-center justify-center shrink-0 overflow-hidden shadow-md ring-2 ring-white/40"
-              >
-                <span aria-hidden={hasValidLogo && logoLoaded}>{schoolInitials}</span>
-                {hasValidLogo && (
-                  <img
-                    src={resolvedLogoUrl}
-                    alt={schoolDisplayName}
-                    referrerPolicy="no-referrer"
-                    onLoad={(e) => {
-                      if (e.currentTarget.naturalWidth > 0) setLogoLoaded(true);
-                      else setLogoFailed(true);
-                    }}
-                    onError={() => setLogoFailed(true)}
-                    className={`absolute inset-0 w-full h-full object-contain bg-white p-1 transition-opacity duration-200 ${
-                      logoLoaded ? "opacity-100" : "opacity-0"
+      {/* Main Bento Launch Layout — Balanced Full-Viewport Mobile Fit + Clean Desktop Presence */}
+      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-3.5 sm:py-6 pb-5 flex flex-col justify-between gap-3 sm:gap-4">
+        <div className="flex flex-col gap-3 sm:gap-4 flex-1 justify-between">
+          {/* 1. Primary Focal Anchor: School / Coaching Branded Hero Card */}
+          <section
+            style={{
+              background: `linear-gradient(135deg, ${webTheme.primaryColor} 0%, ${heroDarkEnd} 100%)`,
+              color: primaryInk,
+            }}
+            className="relative rounded-3xl p-5 sm:p-7 shadow-lg ring-1 ring-black/10 dark:ring-white/15 overflow-hidden"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 sm:gap-6">
+              <div className="flex items-start sm:items-center gap-3.5 sm:gap-4 min-w-0">
+                <div className="relative w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white text-slate-900 font-extrabold text-lg flex items-center justify-center shrink-0 overflow-hidden shadow-md ring-2 ring-white/40">
+                  <span aria-hidden={hasValidLogo && logoLoaded}>{schoolInitials}</span>
+                  {hasValidLogo && (
+                    <img
+                      src={resolvedLogoUrl}
+                      alt={schoolDisplayName}
+                      referrerPolicy="no-referrer"
+                      onLoad={(e) => {
+                        if (e.currentTarget.naturalWidth > 0) setLogoLoaded(true);
+                        else setLogoFailed(true);
+                      }}
+                      onError={() => setLogoFailed(true)}
+                      className={`absolute inset-0 w-full h-full object-contain bg-white p-1 transition-opacity duration-200 ${
+                        logoLoaded ? "opacity-100" : "opacity-0"
+                      }`}
+                    />
+                  )}
+                </div>
+
+                <div className="min-w-0">
+                  <div
+                    className={`text-xs font-medium tracking-wide flex flex-wrap items-center gap-x-2 gap-y-0.5 ${
+                      isLightPrimaryHero ? "text-slate-700" : "text-white/80"
                     }`}
-                  />
+                  >
+                    <span>
+                      {pickLang(lang, `सत्र ${sessionLabel}`, `Session ${sessionLabel}`)}
+                    </span>
+                    {isCoaching && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{pickLang(lang, "कोचिंग सेंटर", "Coaching Institute")}</span>
+                      </>
+                    )}
+                    {regNo && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{regNo}</span>
+                      </>
+                    )}
+                  </div>
+
+                  <h1
+                    className="mt-1 text-xl sm:text-3xl font-extrabold tracking-tight leading-snug text-balance"
+                    style={{ fontFamily: webFonts.display }}
+                  >
+                    {schoolDisplayName}
+                  </h1>
+
+                  <p
+                    className={`mt-1 text-xs sm:text-sm line-clamp-2 ${
+                      isLightPrimaryHero ? "text-slate-800/90" : "text-white/85"
+                    }`}
+                  >
+                    {schoolSubtitle}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Primary Action Row: Student/Staff Portal Login + Institute Info & Fees */}
+            <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+              <button
+                type="button"
+                onClick={onOpenLogin}
+                className={`min-h-[48px] px-4 py-3 rounded-2xl font-bold text-sm flex items-center justify-between gap-2.5 shadow-sm transition-transform active:scale-[0.985] cursor-pointer ${
+                  isLightPrimaryHero
+                    ? "bg-slate-950 text-white hover:bg-slate-900"
+                    : "bg-white text-slate-950 hover:bg-slate-100"
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <GraduationCap className="w-5 h-5 shrink-0" />
+                  <span className="truncate">
+                    {isCoaching
+                      ? pickLang(lang, "स्टूडेंट / कोचिंग पोर्टल लॉगिन", "Student & Batch Portal Login")
+                      : pickLang(lang, "स्टूडेंट / स्कूल पोर्टल लॉगिन", "Student & Staff Portal Login")}
+                  </span>
+                </span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenSchoolWebsite}
+                className={`min-h-[48px] px-4 py-3 rounded-2xl font-semibold text-sm flex items-center justify-between gap-2.5 border transition-colors active:scale-[0.985] cursor-pointer ${
+                  isLightPrimaryHero
+                    ? "bg-slate-950/10 hover:bg-slate-950/15 border-slate-950/20 text-slate-950"
+                    : "bg-white/15 hover:bg-white/22 border-white/25 text-white backdrop-blur-sm"
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <Building2 className="w-4.5 h-4.5 shrink-0" />
+                  <span className="truncate">
+                    {isCoaching
+                      ? pickLang(lang, "कोचिंग बैच, फीस व नोटिस", "Batches, Fees & Notices")
+                      : pickLang(lang, "स्कूल जानकारी, फीस व नोटिस", "School Info, Fees & Notices")}
+                  </span>
+                </span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            </div>
+
+            {admissionsOpen && (
+              <button
+                type="button"
+                onClick={onOpenAdmission}
+                className={`mt-3 w-full min-h-[44px] pt-3 border-t flex items-center justify-between gap-2 text-xs sm:text-sm font-semibold cursor-pointer transition-opacity hover:opacity-90 ${
+                  isLightPrimaryHero
+                    ? "border-slate-950/15 text-slate-900"
+                    : "border-white/20 text-white/95"
+                }`}
+              >
+                <span className="inline-flex items-center gap-2 truncate">
+                  <UserPlus className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    {isCoaching
+                      ? pickLang(
+                          lang,
+                          `नया बैच / फ्री डेमो क्लास ${sessionLabel} · अभी जुड़ें`,
+                          `New Batch / Free Demo Class ${sessionLabel} · Join Now`
+                        )
+                      : pickLang(
+                          lang,
+                          `ऑनलाइन एडमिशन ${sessionLabel} · अभी आवेदन करें`,
+                          `Online Admission ${sessionLabel} · Apply Now`
+                        )}
+                  </span>
+                </span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </button>
+            )}
+          </section>
+
+          {/* 2. Middle Row: 2 Distinct Side-by-Side Academic Cards */}
+          <section className="grid grid-cols-2 gap-3 sm:gap-4 items-stretch">
+            <button
+              type="button"
+              onClick={onOpenEntranceExam}
+              className="group min-h-[148px] sm:min-h-[164px] text-left rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between shadow-xs hover:border-amber-300 dark:hover:border-amber-700/80 transition-all active:scale-[0.985] cursor-pointer"
+            >
+              <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200/70 dark:border-amber-800/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                <ClipboardCheck className="w-5 h-5" />
+              </div>
+
+              <div className="mt-3">
+                <h2
+                  className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white leading-snug"
+                  style={{ fontFamily: webFonts.display }}
+                >
+                  {isCoaching
+                    ? pickLang(lang, "डेली टेस्ट / रैंक", "Daily Test & Rank")
+                    : pickLang(lang, "एंट्रेंस एग्जाम", "Entrance Exam")}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                  {isCoaching
+                    ? pickLang(lang, "बैच ऑब्जेक्टिव टेस्ट व रैंक", "Batch Objective Test & Merit")
+                    : pickLang(lang, "कक्षा 1 से 8 · एडमिशन टेस्ट", "Class 1 to 8 · Admission Test")}
+                </p>
+              </div>
+
+              <div className="mt-3 flex items-center justify-between text-xs font-semibold text-amber-700 dark:text-amber-400">
+                <span>
+                  {isCoaching
+                    ? pickLang(lang, "टेस्ट दें", "Take Test")
+                    : pickLang(lang, "परीक्षा दें", "Start Test")}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenBoardTest}
+              className="group min-h-[148px] sm:min-h-[164px] text-left rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between shadow-xs hover:border-emerald-300 dark:hover:border-emerald-700/80 transition-all active:scale-[0.985] cursor-pointer"
+            >
+              <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/70 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                <BookOpenCheck className="w-5 h-5" />
+              </div>
+
+              <div className="mt-3">
+                <h2
+                  className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white leading-snug"
+                  style={{ fontFamily: webFonts.display }}
+                >
+                  {pickLang(lang, "बोर्ड क्विज़", "Board Quiz")}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                  {pickLang(lang, "1वीं–12वीं · CBSE & BSEB", "1st–12th · CBSE & BSEB")}
+                </p>
+              </div>
+
+              <div className="mt-3 flex items-center justify-between text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                <span>{pickLang(lang, "अभ्यास करें", "Practice Now")}</span>
+                <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+              </div>
+            </button>
+          </section>
+
+          {/* 3. NSTA Self-Study Strip */}
+          <section>
+            <button
+              type="button"
+              onClick={handleOpenNsta}
+              className="group w-full min-h-[68px] text-left rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200/90 dark:border-slate-800 px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between gap-3.5 shadow-xs hover:border-violet-300 dark:hover:border-violet-700/80 transition-all active:scale-[0.99] cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                {!nstaLogoFailed ? (
+                  <div className="w-11 h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                    <img
+                      src="/branding/nsta-study-app-logo.png"
+                      alt="NSTA"
+                      onError={() => setNstaLogoFailed(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                ) : (
+                  <div className="w-11 h-11 rounded-xl bg-violet-50 dark:bg-violet-950/60 border border-violet-200/70 dark:border-violet-800/60 text-violet-700 dark:text-violet-300 flex items-center justify-center shrink-0">
+                    <Sparkles className="w-5 h-5" />
+                  </div>
+                )}
+
+                <div className="min-w-0">
+                  <h2
+                    className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug truncate"
+                    style={{ fontFamily: webFonts.display }}
+                  >
+                    NSTA
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    National Study &amp; Tracking App
+                  </p>
+                </div>
+              </div>
+
+              <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-violet-700 dark:text-violet-400 whitespace-nowrap shrink-0">
+                <span>{pickLang(lang, "खोलें", "Launch")}</span>
+                <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
+              </span>
+            </button>
+          </section>
+
+          {/* 4. Latest Notice / Today's Updates Card */}
+          <section className="rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 shadow-xs flex flex-col justify-between gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/60 border border-sky-200/70 dark:border-sky-800/60 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0">
+                  <Megaphone className="w-4 h-4" />
+                </div>
+                <h2
+                  className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate"
+                  style={{ fontFamily: webFonts.display }}
+                >
+                  {isCoaching
+                    ? pickLang(lang, "ताज़ा बैच व टेस्ट अपडेट्स", "Latest Batch & Test Updates")
+                    : pickLang(lang, "ताज़ा सूचनाएं व अपडेट्स", "Latest Notices & Updates")}
+                </h2>
+              </div>
+
+              <button
+                type="button"
+                onClick={onOpenSchoolWebsite}
+                className="min-h-[44px] px-2.5 text-xs font-semibold text-sky-700 dark:text-sky-400 hover:underline whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <span>{pickLang(lang, "सभी देखें", "View All")}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {noticesLoading && notices.length === 0 ? (
+              <div className="py-2 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>{pickLang(lang, "नवीनतम सूचनाएं लोड हो रही हैं...", "Loading latest notices...")}</span>
+              </div>
+            ) : notices.length > 0 ? (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {notices.slice(0, 2).map((notice) => (
+                  <button
+                    key={notice.id}
+                    type="button"
+                    onClick={onOpenSchoolWebsite}
+                    className="w-full py-2 first:pt-0.5 last:pb-0 text-left flex items-center justify-between gap-3 group cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate group-hover:text-sky-700 dark:group-hover:text-sky-300 transition-colors">
+                        {notice.title}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {notice.date ? <span className="tabular-nums">{notice.date}</span> : null}
+                        {notice.date && notice.content ? <span aria-hidden="true"> · </span> : null}
+                        {notice.content || notice.type}
+                      </p>
+                    </div>
+                    <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-sky-600 shrink-0 transition-transform group-hover:translate-x-0.5" />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {(topTickerItems.length > 0
+                  ? topTickerItems.slice(0, 2)
+                  : [
+                      isCoaching
+                        ? pickLang(
+                            lang,
+                            `सत्र ${sessionLabel} · नए बैच व डेली टेस्ट शेड्यूल के लिए लॉगिन करें`,
+                            `Session ${sessionLabel} · Login for batch schedule & daily test ranks`
+                          )
+                        : pickLang(
+                            lang,
+                            `सत्र ${sessionLabel} · प्रवेश, फीस व नोटिस की जानकारी के लिए देखें`,
+                            `Session ${sessionLabel} · Check admission dates, fees & campus circulars`
+                          ),
+                    ]
+                ).map((item, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={onOpenSchoolWebsite}
+                    className="w-full py-2 first:pt-0.5 last:pb-0 text-left flex items-center justify-between gap-3 group cursor-pointer"
+                  >
+                    <p className="text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 line-clamp-1 group-hover:text-sky-700 dark:group-hover:text-sky-300">
+                      {item}
+                    </p>
+                    <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-sky-600 shrink-0" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* 5. Quick Contact, Timing & Verification Footer Card */}
+          <footer className="rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200/90 dark:border-slate-800 p-4 shadow-xs flex flex-col gap-3">
+            {(schoolAddress || officeHours) && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                {schoolAddress && (
+                  <div className="flex items-start gap-2 min-w-0">
+                    <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                    <span className="line-clamp-1">{schoolAddress}</span>
+                  </div>
+                )}
+                {officeHours && (
+                  <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                    <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>{officeHours}</span>
+                  </div>
                 )}
               </div>
+            )}
 
-              <div className="min-w-0">
-                <div
-                  className={`text-xs font-medium tracking-wide flex flex-wrap items-center gap-x-2 gap-y-0.5 ${
-                    isLightPrimaryHero ? "text-slate-700" : "text-white/80"
-                  }`}
+            <div className="grid grid-cols-2 gap-2.5">
+              {primaryPhone ? (
+                <a
+                  href={`tel:${primaryPhone}`}
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap tabular-nums"
                 >
-                  <span>
-                    {pickLang(lang, `सत्र ${sessionLabel}`, `Session ${sessionLabel}`)}
-                  </span>
-                  {regNo && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>{regNo}</span>
-                    </>
-                  )}
-                </div>
-
-                <h1
-                  className="mt-1 text-xl sm:text-3xl font-extrabold tracking-tight leading-snug text-balance"
-                  style={{ fontFamily: webFonts.display }}
-                >
-                  {schoolDisplayName}
-                </h1>
-
-                <p
-                  className={`mt-1 text-xs sm:text-sm line-clamp-2 ${
-                    isLightPrimaryHero ? "text-slate-800/90" : "text-white/85"
-                  }`}
-                >
-                  {schoolSubtitle}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Primary Action Row: Student/Staff Portal Login + School Info & Fees */}
-          <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
-            <button
-              type="button"
-              onClick={onOpenLogin}
-              className={`min-h-[48px] px-4 py-3 rounded-2xl font-bold text-sm flex items-center justify-between gap-2.5 shadow-sm transition-transform active:scale-[0.985] cursor-pointer ${
-                isLightPrimaryHero
-                  ? "bg-slate-950 text-white hover:bg-slate-900"
-                  : "bg-white text-slate-950 hover:bg-slate-100"
-              }`}
-            >
-              <span className="inline-flex items-center gap-2.5 min-w-0">
-                <GraduationCap className="w-5 h-5 shrink-0" />
-                <span className="truncate">
-                  {pickLang(lang, "स्टूडेंट / स्कूल पोर्टल लॉगिन", "Student & Staff Portal Login")}
-                </span>
-              </span>
-              <ArrowRight className="w-4 h-4 shrink-0" />
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenSchoolWebsite}
-              className={`min-h-[48px] px-4 py-3 rounded-2xl font-semibold text-sm flex items-center justify-between gap-2.5 border transition-colors active:scale-[0.985] cursor-pointer ${
-                isLightPrimaryHero
-                  ? "bg-slate-950/10 hover:bg-slate-950/15 border-slate-950/20 text-slate-950"
-                  : "bg-white/15 hover:bg-white/22 border-white/25 text-white backdrop-blur-sm"
-              }`}
-            >
-              <span className="inline-flex items-center gap-2.5 min-w-0">
-                <Building2 className="w-4.5 h-4.5 shrink-0" />
-                <span className="truncate">
-                  {pickLang(lang, "स्कूल जानकारी, फीस व नोटिस", "School Info, Fees & Notices")}
-                </span>
-              </span>
-              <ArrowRight className="w-4 h-4 shrink-0" />
-            </button>
-          </div>
-
-          {admissionsOpen && (
-            <button
-              type="button"
-              onClick={onOpenAdmission}
-              className={`mt-3 w-full min-h-[44px] pt-3 border-t flex items-center justify-between gap-2 text-xs sm:text-sm font-semibold cursor-pointer transition-opacity hover:opacity-90 ${
-                isLightPrimaryHero
-                  ? "border-slate-950/15 text-slate-900"
-                  : "border-white/20 text-white/95"
-              }`}
-            >
-              <span className="inline-flex items-center gap-2 truncate">
-                <UserPlus className="w-4 h-4 shrink-0" />
-                <span className="truncate">
-                  {pickLang(
-                    lang,
-                    `ऑनलाइन एडमिशन ${sessionLabel} · अभी आवेदन करें`,
-                    `Online Admission ${sessionLabel} · Apply Now`
-                  )}
-                </span>
-              </span>
-              <ArrowRight className="w-4 h-4 shrink-0" />
-            </button>
-          )}
-        </section>
-
-        {/* 2. Middle Row: 2 Distinct Side-by-Side Academic Cards (Clean Elevated Light/Dark Surface) */}
-        <section className="grid grid-cols-2 gap-3 sm:gap-4">
-          <button
-            type="button"
-            onClick={onOpenEntranceExam}
-            className="group min-h-[146px] sm:min-h-[156px] text-left rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between shadow-xs hover:border-amber-300 dark:hover:border-amber-700/80 transition-all active:scale-[0.985] cursor-pointer"
-          >
-            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200/70 dark:border-amber-800/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
-              <ClipboardCheck className="w-5 h-5" />
-            </div>
-
-            <div className="mt-3">
-              <h2
-                className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white leading-snug"
-                style={{ fontFamily: webFonts.display }}
-              >
-                {pickLang(lang, "एंट्रेंस एग्जाम", "Entrance Exam")}
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
-                {pickLang(lang, "कक्षा 1 से 8 · एडमिशन टेस्ट", "Class 1 to 8 · Admission Test")}
-              </p>
-            </div>
-
-            <div className="mt-3 flex items-center justify-between text-xs font-semibold text-amber-700 dark:text-amber-400">
-              <span>{pickLang(lang, "परीक्षा दें", "Start Test")}</span>
-              <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenBoardTest}
-            className="group min-h-[146px] sm:min-h-[156px] text-left rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 flex flex-col justify-between shadow-xs hover:border-emerald-300 dark:hover:border-emerald-700/80 transition-all active:scale-[0.985] cursor-pointer"
-          >
-            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/70 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
-              <BookOpenCheck className="w-5 h-5" />
-            </div>
-
-            <div className="mt-3">
-              <h2
-                className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white leading-snug"
-                style={{ fontFamily: webFonts.display }}
-              >
-                {pickLang(lang, "बोर्ड क्विज़", "Board Quiz")}
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
-                {pickLang(lang, "1वीं–12वीं · CBSE & BSEB", "1st–12th · CBSE & BSEB")}
-              </p>
-            </div>
-
-            <div className="mt-3 flex items-center justify-between text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-              <span>{pickLang(lang, "अभ्यास करें", "Practice Now")}</span>
-              <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
-            </div>
-          </button>
-        </section>
-
-        {/* 3. Bottom Row: Slim Horizontal NSTA Strip */}
-        <section>
-          <button
-            type="button"
-            onClick={handleOpenNsta}
-            className="group w-full min-h-[68px] text-left rounded-2xl bg-white dark:bg-[#0F172A] border border-slate-200/90 dark:border-slate-800 px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between gap-3.5 shadow-xs hover:border-violet-300 dark:hover:border-violet-700/80 transition-all active:scale-[0.99] cursor-pointer"
-          >
-            <div className="flex items-center gap-3.5 min-w-0">
-              {!nstaLogoFailed ? (
-                <div className="w-11 h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
-                  <img
-                    src="/branding/nsta-study-app-logo.png"
-                    alt="NSTA"
-                    onError={() => setNstaLogoFailed(true)}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
+                  <Phone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="truncate">{pickLang(lang, "कॉल करें", "Call Campus")}</span>
+                </a>
               ) : (
-                <div className="w-11 h-11 rounded-xl bg-violet-50 dark:bg-violet-950/60 border border-violet-200/70 dark:border-violet-800/60 text-violet-700 dark:text-violet-300 flex items-center justify-center shrink-0">
-                  <Sparkles className="w-5 h-5" />
-                </div>
+                <button
+                  type="button"
+                  onClick={onOpenSchoolWebsite}
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Building2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span className="truncate">{pickLang(lang, "संपर्क व पता", "Campus Info")}</span>
+                </button>
               )}
 
-              <div className="min-w-0">
-                <h2
-                  className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug truncate"
-                  style={{ fontFamily: webFonts.display }}
-                >
-                  NSTA
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  National Study &amp; Tracking App
-                </p>
-              </div>
+              <button
+                type="button"
+                onClick={onOpenVerification || onOpenSchoolWebsite}
+                className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <span className="truncate">
+                  {isCoaching
+                    ? pickLang(lang, "सर्टिफिकेट सत्यापन", "Verify Certificate")
+                    : pickLang(lang, "TC / प्रमाणपत्र जांच", "Verify TC / Cert")}
+                </span>
+              </button>
             </div>
-
-            <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-violet-700 dark:text-violet-400 whitespace-nowrap shrink-0">
-              <span>{pickLang(lang, "खोलें", "Launch")}</span>
-              <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
-            </span>
-          </button>
-        </section>
+          </footer>
+        </div>
       </main>
 
       {/* 100% Edge-to-Edge Full-Screen NSTA Overlay (Zero Buttons + Left-25% Swipe Back) */}
