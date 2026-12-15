@@ -109,6 +109,7 @@
     visibility: hidden !important;
   }
 
+  body.lmps-print-portal-mounted > *:not(#lmps-a4-print-portal),
   body:has(#lmps-a4-print-portal) > *:not(#lmps-a4-print-portal) {
     display: none !important;
     visibility: hidden !important;

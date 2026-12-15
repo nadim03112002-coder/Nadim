@@ -271,6 +271,9 @@ function clearPendingCleanupListeners() {
 export function unmountA4PrintPortal(prevTitle?: string) {
   clearPendingCleanupListeners();
   try {
+    if (typeof document !== "undefined" && document.body) {
+      document.body.classList.remove("lmps-print-portal-mounted");
+    }
     const portal = document.getElementById(PORTAL_ID);
     if (portal && portal.parentNode) portal.parentNode.removeChild(portal);
     const style = document.getElementById(STYLE_ID);
@@ -510,6 +513,7 @@ export function mountA4PrintPortal(
       #root,
       #pre-react-splash,
       body > *:not(#${PORTAL_ID}),
+      body.lmps-print-portal-mounted > *:not(#${PORTAL_ID}),
       [role="dialog"],
       [data-sonner-toaster],
       [data-sonner-toast],
@@ -520,6 +524,8 @@ export function mountA4PrintPortal(
       #${PORTAL_ID} {
         display: block !important;
         visibility: visible !important;
+        opacity: 1 !important;
+        overflow: visible !important;
         position: static !important;
         width: 100% !important;
         min-width: 0 !important;
@@ -570,6 +576,7 @@ export function mountA4PrintPortal(
 
   document.head.appendChild(styleEl);
   document.body.appendChild(portalEl);
+  document.body.classList.add("lmps-print-portal-mounted");
 
   if (documentTitle) {
     document.title = documentTitle;

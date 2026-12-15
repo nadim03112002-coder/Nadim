@@ -3,7 +3,15 @@ import { jsPDF } from "jspdf";
 import html2canvas from "html2canvas";
 import { renderHtmlToCanvasSafe } from "../../utils/safePdfCapture";
 import { isNativeAndroidApp, smartPrintHtmlDocument, type PdfExportOrientation } from "../../utils/universalPdfExport";
-import { printDomHtmlViaAndroidApk } from "../../utils/a4PrintHelper";
+import {
+  isRunningInsideIframe,
+  mountA4PrintPortal,
+  mountAndPrintA4Sync,
+  openA4PrintInChrome,
+  printDomHtmlViaAndroidApk,
+  scopeCssToContainer,
+  unmountA4PrintPortal,
+} from "../../utils/a4PrintHelper";
 import {
   X,
   Printer,
@@ -184,6 +192,27 @@ export function extractDocumentStylesHtml(): string {
  * and on Native Android APK routes through standalone Chrome `/api/print-document`
  * (or instant binary PDF fallback) so printing NEVER crops to mobile viewport width.
  */
+function extractHtmlCssAndBody(htmlDocument: string): { css: string; bodyHtml: string } {
+  try {
+    const parser = new DOMParser();
+    const parsed = parser.parseFromString(htmlDocument, "text/html");
+    const css = Array.from(parsed.querySelectorAll("style"))
+      .map((s) => s.textContent || "")
+      .filter(Boolean)
+      .join("\n");
+    const bodyStyle = parsed.body?.getAttribute("style") || "";
+    const bodyClass = parsed.body?.getAttribute("class") || "";
+    const rawBodyInner = parsed.body ? parsed.body.innerHTML : htmlDocument;
+    const bodyHtml =
+      bodyStyle || bodyClass
+        ? `<div class="${bodyClass.replace(/"/g, "")}" style="${bodyStyle.replace(/"/g, "&quot;")}">${rawBodyInner}</div>`
+        : rawBodyInner;
+    return { css, bodyHtml };
+  } catch {
+    return { css: "", bodyHtml: htmlDocument };
+  }
+}
+
 export function printHtmlInIframe(
   htmlDocument: string,
   title = "Print Document",
@@ -200,78 +229,23 @@ export function printHtmlInIframe(
     return;
   }
 
-  const existing = document.getElementById("nst-hidden-print-iframe");
-  if (existing && existing.parentNode) {
-    existing.parentNode.removeChild(existing);
-  }
+  const { css, bodyHtml } = extractHtmlCssAndBody(htmlDocument);
 
-  const iframe = document.createElement("iframe");
-  iframe.id = "nst-hidden-print-iframe";
-  iframe.title = title;
-  // Give real off-screen desktop/A4 dimensions so responsive Tailwind rules & grids never evaluate at 0px width
-  iframe.style.position = "fixed";
-  iframe.style.left = "-12000px";
-  iframe.style.top = "0";
-  iframe.style.width = orientation === "landscape" ? "1180px" : "860px";
-  iframe.style.height = orientation === "landscape" ? "840px" : "1160px";
-  iframe.style.border = "0";
-  iframe.style.opacity = "0";
-  iframe.style.pointerEvents = "none";
-  document.body.appendChild(iframe);
-
-  const doc = iframe.contentWindow?.document;
-  if (!doc) return;
-
-  doc.open();
-  doc.write(htmlDocument);
-  doc.close();
-
-  let printed = false;
-  const cleanup = () => {
-    try {
-      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-    } catch {}
-  };
-
-  const triggerPrint = () => {
-    if (printed) return;
-    printed = true;
-    try {
-      if (iframe.contentWindow) {
-        iframe.contentWindow.onafterprint = () => {
-          setTimeout(cleanup, 500);
-        };
-        iframe.contentWindow.focus();
-        iframe.contentWindow.print();
+  if (isRunningInsideIframe()) {
+    void openA4PrintInChrome([bodyHtml], css, title, orientation).then((res) => {
+      if (!res.opened) {
+        mountAndPrintA4Sync([bodyHtml], css, title, orientation, {
+          preferChromeTabInIframe: true,
+        });
       }
-    } catch (err) {
-      console.warn("Iframe print error:", err);
-    } finally {
-      setTimeout(cleanup, 60000);
-    }
-  };
-
-  // Trigger synchronously when images are ready so mobile/tablet Chrome preserves the user click gesture
-  const imgs = Array.from(doc.images || []);
-  const pendingImgs = imgs.filter((img) => !img.complete);
-
-  if (pendingImgs.length === 0) {
-    triggerPrint();
+    });
     return;
   }
 
-  const imgPromises = pendingImgs.map(
-    (img) =>
-      new Promise<void>((resolve) => {
-        img.addEventListener("load", () => resolve(), { once: true });
-        img.addEventListener("error", () => resolve(), { once: true });
-      })
-  );
-
-  void Promise.race([
-    Promise.all(imgPromises),
-    new Promise<void>((resolve) => setTimeout(resolve, 450)),
-  ]).then(triggerPrint);
+  // Mounts clean #lmps-a4-print-portal (hiding #root on print) AND prints in an isolated iframe
+  mountAndPrintA4Sync([bodyHtml], css, title, orientation, {
+    preferChromeTabInIframe: true,
+  });
 }
 
 /**
@@ -372,11 +346,17 @@ const ADMISSION_PRINT_CSS = `
     .a4-sheet {
       page-break-inside: avoid !important;
       break-inside: avoid !important;
+      page-break-after: always !important;
+      break-after: page !important;
       height: 282mm !important;
       min-height: 282mm !important;
       max-height: 284mm !important;
       overflow: hidden !important;
       margin: 0 auto !important;
+    }
+    .a4-sheet:last-child {
+      page-break-after: auto !important;
+      break-after: auto !important;
     }
     .page-break {
       page-break-after: always !important;
@@ -959,6 +939,10 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
   const [principalTitle, setPrincipalTitle] = useState<string>(() => `${school?.principalName || "Principal"} (Sign & Seal)`);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const previewViewportRef = useRef<HTMLDivElement | null>(null);
+  const scopedPreviewCss = useMemo(
+    () => scopeCssToContainer(ADMISSION_PRINT_CSS, ".lmps-adm-preview-scope"),
+    []
+  );
   const [fitScale, setFitScale] = useState<number>(() => {
     if (typeof window === "undefined") return 1;
     const availW = Math.max(280, window.innerWidth - 36);
@@ -2981,41 +2965,37 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
     return `<div class="a4-sheet">${buildSheetInnerHtmlPage(targetMode, 1)}</div>`;
   };
 
-  const handlePrintA4 = () => {
-    let bodyHtml = "";
-    if (mode === "combined") {
-      const p1 = buildSheetInnerHtmlPage("form_only", 1);
-      const p2 = buildSheetInnerHtmlPage("form_only", 2);
-      const p3 = buildSheetInnerHtmlPage("combined", 3);
-      bodyHtml = `
-        <div class="a4-sheet a4-page-1">${p1}</div>
-        <div class="page-break"></div>
-        <div class="a4-sheet a4-page-2">${p2}</div>
-        <div class="page-break"></div>
-        <div class="a4-sheet a4-page-3">${p3}</div>
-      `;
-    } else if (mode === "form_only" || mode === "classic_box_grid") {
-      const p1 = buildSheetInnerHtmlPage(mode, 1);
-      const p2 = buildSheetInnerHtmlPage(mode, 2);
-      bodyHtml = `
-        <div class="a4-sheet a4-page-1">${p1}</div>
-        <div class="page-break"></div>
-        <div class="a4-sheet a4-page-2">${p2}</div>
-      `;
-    } else {
-      bodyHtml = `<div class="a4-sheet">${buildSheetInnerHtmlPage(mode, 1)}</div>`;
+  const buildPrintPagesHtml = (targetMode: AdmissionPrintMode): string[] => {
+    if (targetMode === "combined") {
+      return [
+        `<div class="a4-sheet a4-page-1">${buildSheetInnerHtmlPage("form_only", 1)}</div>`,
+        `<div class="a4-sheet a4-page-2">${buildSheetInnerHtmlPage("form_only", 2)}</div>`,
+        `<div class="a4-sheet a4-page-3">${buildSheetInnerHtmlPage("combined", 3)}</div>`,
+      ];
     }
+    if (targetMode === "form_only" || targetMode === "classic_box_grid") {
+      return [
+        `<div class="a4-sheet a4-page-1">${buildSheetInnerHtmlPage(targetMode, 1)}</div>`,
+        `<div class="a4-sheet a4-page-2">${buildSheetInnerHtmlPage(targetMode, 2)}</div>`,
+      ];
+    }
+    return [`<div class="a4-sheet">${buildSheetInnerHtmlPage(targetMode, 1)}</div>`];
+  };
 
-    const fullDoc = `<!DOCTYPE html>
-      <html>
-        <head>
-          <meta charset="utf-8" />
-          <title>Admission_${escapeHtml(fullName)}_${escapeHtml(admNo)}</title>
-          <style>${ADMISSION_PRINT_CSS}</style>
-        </head>
-        <body>${bodyHtml}</body>
-      </html>`;
-    printHtmlInIframe(fullDoc, `Admission Print - ${fullName}`);
+  const handlePrintA4 = () => {
+    const pages = buildPrintPagesHtml(mode);
+    const docTitle = `Admission Print - ${fullName}`;
+    try {
+      const res = mountAndPrintA4Sync(pages, ADMISSION_PRINT_CSS, docTitle, "portrait", {
+        managedByOverlay: true,
+        preferChromeTabInIframe: true,
+      });
+      if (res.openedChromeTab) {
+        toast.success("Chrome में साफ Full A4 प्रिंट टैब खुल रहा है!");
+      }
+    } catch (err: any) {
+      toast.error("Print शुरू करने में त्रुटि: " + (err?.message || "पुनः प्रयास करें"));
+    }
   };
 
   const generateActiveSectionPdfBlob = async (): Promise<{ blob: Blob; filename: string }> => {
@@ -3275,10 +3255,43 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
   };
 
 
+  // Keep clean Full-A4 pages mounted in #lmps-a4-print-portal whenever this studio is open
+  // (yields automatically when POS Receipt or WhatsApp sub-modals open) so Ctrl+P / APK Print /
+  // Mobile Chrome Print NEVER captures the React app background, modal header, or scaled preview.
+  const activePrintPages = isOpen ? buildPrintPagesHtml(mode) : [];
+  const activePrintPagesKey = activePrintPages.join("\n<!--LMPS_PAGE_SPLIT-->\n");
+  const activePrintDocTitle = `Admission Print - ${fullName}`;
+
+  React.useEffect(() => {
+    if (
+      !isOpen ||
+      showOfficialPosModal ||
+      showAdmissionWhatsAppModal ||
+      activePrintPages.length === 0
+    ) {
+      return;
+    }
+    const { previousTitle } = mountA4PrintPortal(
+      activePrintPages,
+      ADMISSION_PRINT_CSS,
+      activePrintDocTitle,
+      "portrait",
+      { managedByOverlay: true }
+    );
+    return () => {
+      unmountA4PrintPortal(previousTitle);
+    };
+  }, [isOpen, showOfficialPosModal, showAdmissionWhatsAppModal, activePrintPagesKey, activePrintDocTitle]);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[9998] flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-sm animate-in fade-in duration-150">
+    <div
+      className="no-print fixed inset-0 z-[9998] flex items-center justify-center p-2 sm:p-4 bg-slate-950/75 backdrop-blur-sm animate-in fade-in duration-150"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Admission Print and Receipt Studio"
+    >
       <div className="bg-slate-100 dark:bg-slate-900 rounded-2xl w-full max-w-4xl max-h-[94vh] flex flex-col shadow-2xl border border-slate-300 dark:border-slate-700 overflow-hidden">
         {/* Top Clean Action Bar */}
         <div className="bg-slate-900 text-white px-3 sm:px-4 py-2 border-b border-slate-800">
@@ -3780,7 +3793,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                 : previewPage === "all" && (mode === "form_only" || mode === "classic_box_grid")
                 ? 2
                 : 1;
-            const totalHeightMm = pageCount === 3 ? 281 * 3 + 16 : pageCount === 2 ? 281 * 2 + 8 : 281;
+            const totalHeightMm = pageCount === 3 ? 283 * 3 + 16 : pageCount === 2 ? 283 * 2 + 8 : 283;
             return (
               <div
                 className="shadow-2xl rounded-lg overflow-hidden bg-white border border-slate-300 dark:border-slate-800 shrink-0 transition-all duration-150 my-1"
@@ -3792,6 +3805,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
               >
                 <div
                   ref={previewRef}
+                  className="lmps-adm-preview-scope"
                   style={{
                     width: "196mm",
                     minHeight: `${totalHeightMm}mm`,
@@ -3799,7 +3813,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                     transformOrigin: "top left",
                   }}
                 >
-                  <style>{ADMISSION_PRINT_CSS}</style>
+                  <style>{scopedPreviewCss}</style>
                   <div dangerouslySetInnerHTML={{ __html: buildSheetInnerHtml(mode) }} />
                 </div>
               </div>
