@@ -1643,12 +1643,12 @@ class MainActivity : AppCompatActivity() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     try {
                         @Suppress("DEPRECATION")
-                        forceDark = WebSettings.FORCE_DARK_OFF
+                        setForceDark(WebSettings.FORCE_DARK_OFF)
                     } catch (_: Exception) {}
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     try {
-                        isAlgorithmicDarkeningAllowed = false
+                        setAlgorithmicDarkeningAllowed(false)
                     } catch (_: Exception) {}
                 }
             }

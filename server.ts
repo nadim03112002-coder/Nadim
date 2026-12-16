@@ -2605,12 +2605,19 @@ async function startServer() {
     }
     const safeTokenJson = JSON.stringify(authCheck.dlToken || "");
     const safeDateTagJson = JSON.stringify(new Date().toISOString().slice(0, 10));
+    const safeModeJson = JSON.stringify(
+      req.query?.mode === "android"
+        ? "android"
+        : req.query?.mode === "lite"
+        ? "lite"
+        : "full"
+    );
     const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>SCHOOL+ Complete Project ZIP Downloader</title>
+  <title>SCHOOL+ ZIP Downloader</title>
   <style>
     :root { color-scheme: dark; }
     * { box-sizing: border-box; }
@@ -2629,52 +2636,53 @@ async function startServer() {
     .bar { height: 100%; width: 0%; background: linear-gradient(90deg, #10b981, #38bdf8); transition: width 0.2s ease; }
     .meta { display: flex; justify-content: space-between; font-size: 12px; color: #cbd5e1; margin-bottom: 18px; font-variant-numeric: tabular-nums; }
     .btn {
-      width: 100%; min-height: 46px; border: 0; border-radius: 12px; font-size: 14px; font-weight: 700;
-      cursor: pointer; display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
+      width: 100%; min-height: 44px; border: 0; border-radius: 12px; font-size: 13px; font-weight: 700;
+      cursor: pointer; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; padding: 0 12px;
     }
-    .btn-primary { background: #10b981; color: #022c22; }
-    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
-    .btn-sec { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; font-size: 12px; min-height: 40px; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+    .btn-primary { background: #10b981; color: #022c22; font-size: 14px; min-height: 46px; }
+    .btn-primary:disabled, .btn-sec:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-sec { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
     .err { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: rgba(244,63,94,0.12); border: 1px solid rgba(244,63,94,0.35); color: #fda4af; font-size: 12px; display: none; }
     .note { margin-top: 14px; font-size: 11px; color: #64748b; line-height: 1.4; }
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>Complete Project ZIP (Auto-Merge)</h1>
-    <p class="sub">Dono parts (App Source + MCQ + Android + Face Attendance ArcFace-512 &amp; ONNX WASM) browser me combine ho kar <strong>ek single ZIP file</strong> ban kar download honge.</p>
+    <h1>SCHOOL+ ZIP Downloader</h1>
+    <p class="sub">Mobile Chrome ke liye safe in-browser downloader — Android DownloadManager cookie error aur 32MB limit bypass karta hai.</p>
     <div id="statusText" class="status">Starting download...</div>
     <div class="bar-wrap"><div id="bar" class="bar"></div></div>
     <div class="meta"><span id="detailText">Preparing...</span><span id="pctText">0%</span></div>
-    <button id="actionBtn" class="btn btn-primary" type="button">Start / Save Complete ZIP</button>
-    <div id="errBox" class="err"></div>
+    <button id="actionBtn" class="btn btn-primary" type="button">Download Complete ZIP (~40 MB)</button>
     <div class="grid">
-      <a id="part1Link" class="btn btn-sec" href="#">Part 1: Source &amp; MCQ</a>
-      <a id="part2Link" class="btn btn-sec" href="#">Part 2: Face AI Models</a>
+      <button id="liteBtn" class="btn btn-sec" type="button">Lite Source (~20 MB)</button>
+      <button id="androidBtn" class="btn btn-sec" type="button">Android Fix Only (~1 MB)</button>
     </div>
-    <p class="note">Agar kisi mobile browser me auto-save block ho to upar wale green button par ek baar tap karein.</p>
+    <div id="errBox" class="err"></div>
+    <p class="note">Agar auto-save popup block ho, to green ya grey button par ek baar tap karein.</p>
   </div>
   <script src="/api/vendor/jszip.min.js"></script>
   <script>
     (function () {
       var token = ${safeTokenJson};
       var dateTag = ${safeDateTagJson};
+      var defaultMode = ${safeModeJson};
       var q = token ? ("dlToken=" + encodeURIComponent(token) + "&") : "";
       var part1Url = "/api/export-source-zip?" + q + "lite=1";
       var part2Url = "/api/export-source-zip?" + q + "onlyModels=1";
-      document.getElementById("part1Link").href = part1Url;
-      document.getElementById("part2Link").href = part2Url;
+      var androidUrl = "/api/export-source-zip?" + q + "onlyAndroid=1";
 
       var statusEl = document.getElementById("statusText");
       var detailEl = document.getElementById("detailText");
       var pctEl = document.getElementById("pctText");
       var barEl = document.getElementById("bar");
       var btnEl = document.getElementById("actionBtn");
+      var liteBtn = document.getElementById("liteBtn");
+      var androidBtn = document.getElementById("androidBtn");
       var errEl = document.getElementById("errBox");
 
-      var readyBlobUrl = null;
-      var readyFileName = "school-plus-complete-" + dateTag + ".zip";
+      var cachedBlobs = {};
       var running = false;
 
       function setProgress(pct, status, detail) {
@@ -2685,19 +2693,31 @@ async function startServer() {
         if (detail !== undefined) detailEl.textContent = detail;
       }
 
-      function triggerSave() {
-        if (!readyBlobUrl) return;
+      function setBusy(busy) {
+        btnEl.disabled = busy;
+        liteBtn.disabled = busy;
+        androidBtn.disabled = busy;
+      }
+
+      function triggerSave(blobUrl, fileName) {
         var a = document.createElement("a");
-        a.href = readyBlobUrl;
-        a.download = readyFileName;
+        a.href = blobUrl;
+        a.download = fileName;
+        a.rel = "noopener";
         document.body.appendChild(a);
         a.click();
-        document.body.removeChild(a);
+        setTimeout(function () {
+          if (a.parentNode) a.parentNode.removeChild(a);
+        }, 400);
       }
 
       async function fetchWithProgress(url, label, startPct, spanPct) {
         var resp = await fetch(url, { credentials: "same-origin" });
         if (!resp.ok) throw new Error(label + " failed (HTTP " + resp.status + ")");
+        var ct = (resp.headers.get("content-type") || "").toLowerCase();
+        if (ct.indexOf("text/html") !== -1) {
+          throw new Error("Session login required — isi Chrome me AI Studio khol kar dubara link open karein.");
+        }
         var total = Number(resp.headers.get("content-length") || 0);
         if (!resp.body || !resp.body.getReader) {
           var buf = await resp.arrayBuffer();
@@ -2726,17 +2746,36 @@ async function startServer() {
         return merged.buffer;
       }
 
-      async function buildAndDownload() {
-        if (readyBlobUrl) {
-          triggerSave();
+      async function runDownload(mode) {
+        var fname = mode === "android"
+          ? ("school-plus-android-fix-" + dateTag + ".zip")
+          : mode === "lite"
+          ? ("school-plus-source-" + dateTag + ".zip")
+          : ("school-plus-complete-" + dateTag + ".zip");
+
+        if (cachedBlobs[mode]) {
+          setProgress(100, "ZIP Ready! Saving...", fname);
+          triggerSave(cachedBlobs[mode], fname);
           return;
         }
         if (running) return;
         running = true;
         errEl.style.display = "none";
-        btnEl.disabled = true;
-        btnEl.textContent = "Downloading & Merging...";
+        setBusy(true);
         try {
+          if (mode === "android" || mode === "lite") {
+            var targetUrl = mode === "android" ? androidUrl : part1Url;
+            var label = mode === "android" ? "Android + Workflow Fix ZIP" : "Lite Source ZIP";
+            var buf = await fetchWithProgress(targetUrl, label, 0, 95);
+            var singleBlob = new Blob([buf], { type: "application/zip" });
+            var blobUrl = URL.createObjectURL(singleBlob);
+            cachedBlobs[mode] = blobUrl;
+            var mb = (singleBlob.size / 1048576).toFixed(2);
+            setProgress(100, label + " Ready! (" + mb + " MB)", fname);
+            triggerSave(blobUrl, fname);
+            return;
+          }
+
           if (typeof JSZip === "undefined") throw new Error("JSZip library failed to load");
           var buf1 = await fetchWithProgress(part1Url, "Part 1 (App Source & MCQ)", 0, 35);
           var buf2 = await fetchWithProgress(part2Url, "Part 2 (ArcFace-512 & ONNX WASM)", 35, 35);
@@ -2768,25 +2807,26 @@ async function startServer() {
             }
           );
 
-          readyBlobUrl = URL.createObjectURL(finalBlob);
+          var fullUrl = URL.createObjectURL(finalBlob);
+          cachedBlobs[mode] = fullUrl;
           var totalMb = (finalBlob.size / 1048576).toFixed(1);
-          setProgress(100, "Complete ZIP Ready! (" + totalMb + " MB)", readyFileName);
-          btnEl.disabled = false;
+          setProgress(100, "Complete ZIP Ready! (" + totalMb + " MB)", fname);
           btnEl.textContent = "Save Complete ZIP (" + totalMb + " MB)";
-          triggerSave();
+          triggerSave(fullUrl, fname);
         } catch (err) {
-          btnEl.disabled = false;
-          btnEl.textContent = "Retry Complete ZIP";
-          errEl.textContent = (err && err.message) ? err.message : "Download failed. Niche Part 1 & Part 2 alag-alag try karein.";
+          errEl.textContent = (err && err.message) ? err.message : "Download failed. Dubara tap karein ya Android Fix / Lite button try karein.";
           errEl.style.display = "block";
-          setProgress(0, "Error", "Please retry or use Part 1 & Part 2 below");
+          setProgress(0, "Error", "Retry ya niche Lite / Android Fix button try karein");
         } finally {
+          setBusy(false);
           running = false;
         }
       }
 
-      btnEl.addEventListener("click", buildAndDownload);
-      window.addEventListener("load", function () { setTimeout(buildAndDownload, 250); });
+      btnEl.addEventListener("click", function () { void runDownload("full"); });
+      liteBtn.addEventListener("click", function () { void runDownload("lite"); });
+      androidBtn.addEventListener("click", function () { void runDownload("android"); });
+      window.addEventListener("load", function () { setTimeout(function () { void runDownload(defaultMode); }, 200); });
     })();
   </script>
 </body>
@@ -2815,8 +2855,9 @@ async function startServer() {
       ok: true,
       expiresInMinutes: 15,
       mergedUrl: `${origin}/api/download-merged-zip?dlToken=${encodeURIComponent(dlToken)}`,
-      fullUrl: `${origin}/api/export-source-zip?dlToken=${encodeURIComponent(dlToken)}`,
-      liteUrl: `${origin}/api/export-source-zip?dlToken=${encodeURIComponent(dlToken)}&lite=1`,
+      fullUrl: `${origin}/api/download-merged-zip?dlToken=${encodeURIComponent(dlToken)}`,
+      liteUrl: `${origin}/api/download-merged-zip?dlToken=${encodeURIComponent(dlToken)}&mode=lite`,
+      androidUrl: `${origin}/api/download-merged-zip?dlToken=${encodeURIComponent(dlToken)}&mode=android`,
       workflowFileUrl: `${origin}/api/school-apk/workflow-file?dlToken=${encodeURIComponent(dlToken)}`,
     });
   });
@@ -2830,11 +2871,12 @@ async function startServer() {
       return res.status(403).json({ error: "Source export is restricted to SuperAdmin in dev" });
     }
     try {
-      const onlyModels = req.query?.onlyModels === "1";
-      const liteMode = !onlyModels && req.query?.lite === "1";
-      const includeModels = onlyModels || (!liteMode && req.query?.includeModels !== "0");
-      const includeWasm = onlyModels || (!liteMode && req.query?.includeWasm !== "0");
-      const includeAssets = !onlyModels && req.query?.includeAssets === "1";
+      const onlyAndroid = req.query?.onlyAndroid === "1";
+      const onlyModels = !onlyAndroid && req.query?.onlyModels === "1";
+      const liteMode = !onlyAndroid && !onlyModels && req.query?.lite === "1";
+      const includeModels = onlyModels || (!onlyAndroid && !liteMode && req.query?.includeModels !== "0");
+      const includeWasm = onlyModels || (!onlyAndroid && !liteMode && req.query?.includeWasm !== "0");
+      const includeAssets = !onlyAndroid && !onlyModels && req.query?.includeAssets === "1";
       const zip = new JSZip();
 
       const excludedDirs = new Set([
@@ -2877,7 +2919,16 @@ async function startServer() {
 
           if (entry.isDirectory()) {
             if (excludedDirs.has(entry.name) || excludedRelPaths.has(relPath)) continue;
-            if (onlyModels) {
+            if (onlyAndroid) {
+              const isAndroidBranch =
+                relPath === "android" ||
+                relPath.startsWith("android/") ||
+                relPath === ".github" ||
+                relPath.startsWith(".github/") ||
+                relPath === "github-workflow" ||
+                relPath.startsWith("github-workflow/");
+              if (!isAndroidBranch) continue;
+            } else if (onlyModels) {
               const isModelBranch =
                 relPath === "public" ||
                 relPath === "public/models" ||
@@ -2892,7 +2943,15 @@ async function startServer() {
             walkDir(fullPath, relPath);
           } else if (entry.isFile()) {
             if (isSensitiveOrArchive(entry.name)) continue;
-            if (onlyModels) {
+            if (onlyAndroid) {
+              if (
+                !relPath.startsWith("android/") &&
+                !relPath.startsWith(".github/workflows/") &&
+                !relPath.startsWith("github-workflow/")
+              ) {
+                continue;
+              }
+            } else if (onlyModels) {
               if (
                 !relPath.startsWith("public/models/") &&
                 !relPath.startsWith("public/onnx-wasm/")
@@ -2927,7 +2986,9 @@ async function startServer() {
       }
 
       const dateTag = new Date().toISOString().slice(0, 10);
-      const zipName = onlyModels
+      const zipName = onlyAndroid
+        ? `school-plus-android-fix-${dateTag}.zip`
+        : onlyModels
         ? `school-plus-models-${dateTag}.zip`
         : includeModels && includeWasm
         ? `school-plus-full-${dateTag}.zip`

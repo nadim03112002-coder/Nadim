@@ -519,12 +519,32 @@ jobs:
               AAB_OUT="${SLUG}-Official-App.aab"
             fi
           fi
+          rm -rf build app/build "$HOME/.gradle/caches/"*/transforms* "$HOME/.gradle/caches/transforms-"* "$HOME/.gradle/caches/build-cache-"* 2>/dev/null || true
+          set -o pipefail
+          BUILD_LOG="/tmp/gradle-build.log"
+          run_gradle() {
+            if ! gradle "$@" --no-daemon --no-build-cache --stacktrace 2>&1 | tee "$BUILD_LOG"; then
+              echo ""
+              echo "================ GRADLE FAILURE SUMMARY ================"
+              grep -E -A 6 "FAILURE: Build failed|\\* What went wrong:|Caused by:|^e: file://|^> .*failed" "$BUILD_LOG" | tail -n 60 || tail -n 60 "$BUILD_LOG"
+              echo "========================================================"
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                {
+                  echo "### Gradle Build Error Summary"
+                  echo '```'
+                  grep -E -A 6 "FAILURE: Build failed|\\* What went wrong:|Caused by:|^e: file://|^> .*failed" "$BUILD_LOG" | tail -n 60 || tail -n 60 "$BUILD_LOG"
+                  echo '```'
+                } >> "$GITHUB_STEP_SUMMARY"
+              fi
+              return 1
+            fi
+          }
           if [ -n "$KS_B64" ] && [ -f app/keystore.jks ]; then
-            gradle :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace
+            run_gradle :app:assembleRelease :app:bundleRelease
             cp app/build/outputs/apk/release/app-release.apk "$APK_OUT"
             cp app/build/outputs/bundle/release/app-release.aab "$AAB_OUT"
           else
-            gradle :app:assembleDebug --no-daemon --stacktrace
+            run_gradle :app:assembleDebug
             cp app/build/outputs/apk/debug/app-debug.apk "$APK_OUT"
           fi
           SAFE_ID=$(printf '%s' "${SCHOOL_ID:-schoolplus}" | sed -E 's/[^A-Za-z0-9_-]+//g' | cut -c1-24)
