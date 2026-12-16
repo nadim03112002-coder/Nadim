@@ -119,7 +119,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     var isExamSecureModeEnabled: Boolean = false
     @Volatile
-    var isScreenCaptureBlocked: Boolean = false
+    var isScreenCaptureBlockEnabled: Boolean = false
     private val examFocusHandler = Handler(Looper.getMainLooper())
     private var examFocusLossRunnable: Runnable? = null
     private var lastExamViolationDispatchedAt: Long = 0L
@@ -2666,12 +2666,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyWindowCaptureSecurityOnUiThread() {
-        val blockCapture = isExamSecureModeEnabled || isScreenCaptureBlocked
+        val blockCapture = isExamSecureModeEnabled || isScreenCaptureBlockEnabled
         if (blockCapture) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             if (::webView.isInitialized) {
                 webView.isLongClickable = false
-                webView.setOnLongClickListener { isExamSecureModeEnabled || isScreenCaptureBlocked }
+                webView.setOnLongClickListener { isExamSecureModeEnabled || isScreenCaptureBlockEnabled }
             }
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -2690,7 +2690,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun setScreenCaptureBlocked(enabled: Boolean) {
-        isScreenCaptureBlocked = enabled
+        isScreenCaptureBlockEnabled = enabled
         runOnUiThread {
             applyWindowCaptureSecurityOnUiThread()
         }
@@ -2762,7 +2762,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         isExamSecureModeEnabled = false
-        isScreenCaptureBlocked = false
+        isScreenCaptureBlockEnabled = false
         wasExamScreenPinned = false
         suppressFocusViolationUntilMs = 0L
         examFocusLossRunnable?.let { examFocusHandler.removeCallbacks(it) }

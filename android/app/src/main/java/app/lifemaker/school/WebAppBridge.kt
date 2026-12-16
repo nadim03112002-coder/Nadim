@@ -841,7 +841,7 @@ class WebAppBridge(private val activity: MainActivity) {
     @JavascriptInterface
     fun isScreenCaptureBlocked(): Boolean {
         if (!isTrustedHostActive) return false
-        return activity.isScreenCaptureBlocked || activity.isExamSecureModeEnabled
+        return activity.isScreenCaptureBlockEnabled || activity.isExamSecureModeEnabled
     }
 
     @JavascriptInterface
