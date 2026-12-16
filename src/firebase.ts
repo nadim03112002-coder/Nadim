@@ -1886,32 +1886,54 @@ export const getFreshUserData = async (userId: string) => {
     }
 };
 
-export const getUserByEmail = async (email: string) => {
+const getUserRecordFreshnessMs = (rec: any): number => {
+    const vals = [rec?.passwordUpdatedAt, rec?.otpResetVerifiedAt, rec?.updatedAt, rec?.recoveryUpdatedAt, rec?.createdAt];
+    let best = 0;
+    for (const v of vals) {
+        if (!v) continue;
+        const ms = Date.parse(String(v));
+        if (Number.isFinite(ms) && ms > best) best = ms;
+    }
+    return best;
+};
+
+export const getUserByEmail = async (email: string, options?: { includeRecovery?: boolean }) => {
     try {
         const cleanEmail = (email || '').trim().toLowerCase();
         if (!cleanEmail) return null;
+        const allowRecovery = Boolean(options?.includeRecovery);
+        const matchesPrimaryEmail = (u: any): boolean => {
+            if (!u || typeof u !== 'object') return false;
+            const em = String(u.email || '').trim().toLowerCase();
+            return !em || em === cleanEmail;
+        };
 
         // 0. Supabase Primary
-        const sbUser = await withQuickTimeout(sbFindUserByEmail<any>(cleanEmail), 3000).catch(() => null);
-        if (sbUser && (sbUser.id || sbUser.uid)) return sbUser;
+        const sbUser = await withQuickTimeout(sbFindUserByEmail<any>(cleanEmail, { includeRecovery: allowRecovery }), 3000).catch(() => null);
+        if (sbUser && (sbUser.id || sbUser.uid) && (allowRecovery || matchesPrimaryEmail(sbUser))) {
+            return sbUser;
+        }
 
         // 1. Try Firestore (parallel + timeout)
         try {
             const [querySnapshot, recSnap] = await withQuickTimeout(
                 Promise.all([
                     getDocs(query(collection(db, "users"), where("email", "==", cleanEmail))).catch(() => null),
-                    getDocs(query(collection(db, "users"), where("recoveryEmail", "==", cleanEmail))).catch(() => null),
+                    allowRecovery
+                        ? getDocs(query(collection(db, "users"), where("recoveryEmail", "==", cleanEmail))).catch(() => null)
+                        : Promise.resolve(null),
                 ]),
                 3000
             );
-            const matchedSnap =
+            const matchedDocs =
                 querySnapshot && !querySnapshot.empty
-                    ? querySnapshot
-                    : recSnap && !recSnap.empty
-                    ? recSnap
-                    : null;
-            if (matchedSnap) {
-                const coreData = matchedSnap.docs[0].data();
+                    ? querySnapshot.docs.map(d => d.data()).filter(matchesPrimaryEmail)
+                    : allowRecovery && recSnap && !recSnap.empty
+                    ? recSnap.docs.map(d => d.data())
+                    : [];
+            if (matchedDocs.length > 0) {
+                matchedDocs.sort((a, b) => getUserRecordFreshnessMs(b) - getUserRecordFreshnessMs(a));
+                const coreData = matchedDocs[0];
                 let merged = coreData;
                 if (coreData && (coreData.id || coreData.uid)) {
                     const bulkySnap = await withQuickTimeout(
@@ -1936,11 +1958,11 @@ export const getUserByEmail = async (email: string) => {
             const [rtdbPrimary, rtdbRecovery] = await withQuickTimeout(
                 Promise.all([
                     getUserFromRTDB('email', cleanEmail).catch(() => null),
-                    getUserFromRTDB('recoveryEmail', cleanEmail).catch(() => null),
+                    allowRecovery ? getUserFromRTDB('recoveryEmail', cleanEmail).catch(() => null) : Promise.resolve(null),
                 ]),
                 2500
             );
-            const rtdbUser = rtdbPrimary || rtdbRecovery;
+            const rtdbUser = (rtdbPrimary && matchesPrimaryEmail(rtdbPrimary) ? rtdbPrimary : null) || (allowRecovery ? rtdbRecovery : null);
             if (rtdbUser) {
                 sbSaveUser(rtdbUser, true).catch(() => {});
                 return rtdbUser;
@@ -2015,8 +2037,10 @@ const getUserFromRTDB = async (
         const q = rtdbQuery(ref(rtdb, 'users'), rtdbOrderByChild(field), rtdbEqualTo(value));
         const snap = await get(q);
         if (!snap.exists()) return null;
-        const entries = Object.values(snap.val() as Record<string, any>);
-        return entries.length > 0 ? entries[0] : null;
+        const entries = Object.values(snap.val() as Record<string, any>).filter(Boolean);
+        if (entries.length === 0) return null;
+        entries.sort((a, b) => getUserRecordFreshnessMs(b) - getUserRecordFreshnessMs(a));
+        return entries[0];
     } catch { return null; }
 };
 
@@ -2085,7 +2109,6 @@ export const getUserByMobileOrId = async (input: string) => {
                 query(collection(db, "users"), where("mobile", "==", rawInput)),
                 query(collection(db, "users"), where("recoveryMobile", "==", rawInput)),
                 query(collection(db, "users"), where("email", "==", lowerInput)),
-                query(collection(db, "users"), where("recoveryEmail", "==", lowerInput)),
                 query(collection(db, "users"), where("email", "==", rawInput)),
                 ...idQueries
             ];
@@ -2137,7 +2160,6 @@ export const getUserByMobileOrId = async (input: string) => {
                 getUserFromRTDB('mobile', rawInput).catch(() => null),
                 getUserFromRTDB('recoveryMobile', rawInput).catch(() => null),
                 getUserFromRTDB('email', lowerInput).catch(() => null),
-                getUserFromRTDB('recoveryEmail', lowerInput).catch(() => null),
                 getUserFromRTDB('email', rawInput).catch(() => null)
             );
 

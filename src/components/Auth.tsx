@@ -19,6 +19,7 @@ import {
   signInWithEmailAndPassword,
   signInWithCustomToken,
   sendEmailVerification,
+  signOut,
   setPersistence,
   browserLocalPersistence,
   updatePassword
@@ -1976,6 +1977,37 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
       purgeCorruptedDriverEntriesFromLocalCache(userToLogin.id || userToLogin.uid);
     }
 
+    try {
+      const prevRaw = localStorage.getItem('nst_current_user');
+      if (prevRaw) {
+        const prev = JSON.parse(prevRaw);
+        const prevEmail = String(prev?.email || '').trim().toLowerCase();
+        const nextEmail = String(userToLogin?.email || '').trim().toLowerCase();
+        const prevId = String(prev?.uid || prev?.id || '').trim();
+        const nextId = String(userToLogin?.uid || userToLogin?.id || '').trim();
+        if ((prevEmail && nextEmail && prevEmail !== nextEmail) || (prevId && nextId && prevId !== nextId)) {
+          [
+            'nsta_cached_user',
+            'nst_user_profile',
+            'nst_school_user_profile',
+            'nst_linked_school_info',
+            'nst_linked_students',
+            'nst_active_student',
+            'nst_cached_student',
+            'nst_active_teacher_id',
+            'nst_school_admin_active_tab',
+            'nst_active_school_id',
+          ].forEach((k) => localStorage.removeItem(k));
+          for (let i = localStorage.length - 1; i >= 0; i--) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith('nst_school_user_')) {
+              localStorage.removeItem(k);
+            }
+          }
+        }
+      }
+    } catch {}
+
     setLoading(false);
     localStorage.setItem('nst_current_user', JSON.stringify(userToLogin));
     localStorage.removeItem('nst_logged_out');
@@ -2297,77 +2329,123 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
 
     let matchedUser: any = null;
     let verifiedByFirebaseAuth = false;
+    let verifiedByServerAuth = false;
 
     if (cleanId.includes('@')) {
+      const cleanLoginEmail = cleanId.toLowerCase();
       try { sessionStorage.setItem('nst_auth_in_progress', '1'); } catch {}
       try {
+        if (auth.currentUser && !auth.currentUser.isAnonymous) {
+          const curFbEmail = String(auth.currentUser.email || '').trim().toLowerCase();
+          if (curFbEmail && curFbEmail !== cleanLoginEmail) {
+            await signOut(auth).catch(() => {});
+          }
+        }
+
         let fbAuthErrorCode = '';
         try {
           const userCredential = await Promise.race([
-            signInWithEmailAndPassword(auth, cleanId, cleanPassword),
+            signInWithEmailAndPassword(auth, cleanLoginEmail, cleanPassword),
             new Promise<never>((_, reject) => setTimeout(() => reject(new Error('auth_timeout')), 8000)),
           ]);
           if (userCredential?.user) {
             const fbUser = userCredential.user;
-            const isSuperAdm = isSuperAdminEmailClean(fbUser.email || cleanId);
+            const cleanFbEmail = String(fbUser.email || cleanLoginEmail).trim().toLowerCase();
+            const isSuperAdm = isSuperAdminEmailClean(cleanFbEmail);
             if (isSuperAdm && !fbUser.emailVerified) {
-              await sendEmailVerification(fbUser).catch(() => {});
-              return {
-                ok: false,
-                error:
-                  'SuperAdmin email (nadimanwar794@gmail.com) abhi Firebase me verify nahi hai. Humne verification link aapke Gmail par bhej diya hai — link par click karke dubara login karein (ya "Forgot Password?" se OTP verify karein).',
-              };
-            }
-            verifiedByFirebaseAuth = true;
-            let fresh = await getFreshUserData(fbUser.uid).catch(() => null);
-            if (!fresh) fresh = await getUserData(fbUser.uid).catch(() => null);
-            if (!fresh && fbUser.email) fresh = await getUserByEmail(fbUser.email).catch(() => null);
-
-            let schoolProfile: any = null;
-            if (!isSuperAdm && (!fresh?.role || fresh.role === 'STUDENT' || !fresh?.schoolId)) {
-              schoolProfile = await getSchoolUserProfile(fbUser.uid, fbUser.email || cleanId).catch(() => null);
-            }
-
-            const isFbAdmin =
-              !isSuperAdm &&
-              (fresh?.role === 'ADMIN' ||
-                fresh?.isAdmin === true ||
-                fresh?.userType === 'ADMIN') &&
-              !schoolProfile?.role;
-
-            const resolvedRole = isSuperAdm
-              ? 'SUPERADMIN'
-              : schoolProfile?.role || (isFbAdmin ? 'ADMIN' : fresh?.role || 'STUDENT');
-            const resolvedSchoolId = isSuperAdm
-              ? ''
-              : fresh?.schoolId || schoolProfile?.schoolId || '';
-
-            matchedUser = fresh
-              ? {
-                  ...fresh,
-                  uid: fbUser.uid,
-                  id: fresh.id || fbUser.uid,
-                  email: fbUser.email || fresh.email || cleanId,
-                  role: resolvedRole,
-                  schoolId: resolvedSchoolId,
-                  ...(resolvedRole === 'SCHOOL_ADMIN' ? { schoolRole: 'SCHOOL_ADMIN' } : {}),
-                  ...(isSuperAdm ? { isAdmin: true, isSuperAdmin: true } : {}),
+              // Check if SuperAdmin already verified via Gmail OTP password reset on server
+              let otpResetVerified = false;
+              try {
+                const saRes = await fetch('/api/auth/legacy-email-login', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ email: cleanFbEmail, password: cleanPassword }),
+                });
+                const saData = await saRes.json().catch(() => ({}));
+                if (saRes.ok && saData?.ok && saData?.userProfile) {
+                  otpResetVerified = true;
+                  verifiedByServerAuth = true;
+                  if (saData.appSessionToken) setAppSessionToken(String(saData.appSessionToken));
+                  if (saData.firebaseCustomToken) {
+                    await signInWithCustomToken(auth, saData.firebaseCustomToken).catch(() => null);
+                  }
+                  matchedUser = saData.userProfile;
                 }
-              : {
-                  id: fbUser.uid,
-                  uid: fbUser.uid,
-                  name: fbUser.displayName || schoolProfile?.name || (isSuperAdm ? 'Nadim Anwar (Super Admin)' : cleanId.split('@')[0]),
-                  email: fbUser.email || cleanId,
-                  role: resolvedRole,
-                  schoolId: resolvedSchoolId,
-                  ...(resolvedRole === 'SCHOOL_ADMIN' ? { schoolRole: 'SCHOOL_ADMIN' } : {}),
-                  classLevel: '10',
-                  credits: isSuperAdm || isFbAdmin ? 99999 : resolvedRole === 'SCHOOL_ADMIN' ? 10000 : 50,
-                  streak: 1,
-                  profileCompleted: true,
-                  provider: isSuperAdm ? 'superadmin_login' : isFbAdmin ? 'firebase_admin_login' : 'firebase_auth',
-                  ...(isSuperAdm ? { isAdmin: true, isSuperAdmin: true } : {}),
+              } catch {}
+              if (!otpResetVerified) {
+                await sendEmailVerification(fbUser).catch(() => {});
+                return {
+                  ok: false,
+                  error:
+                    'SuperAdmin email (nadimanwar794@gmail.com) abhi Firebase me verify nahi hai. Humne verification link aapke Gmail par bhej diya hai — link par click karke dubara login karein (ya "Forgot Password?" se OTP verify karein).',
                 };
+              }
+            }
+            if (!matchedUser) {
+              verifiedByFirebaseAuth = true;
+              const matchesEmailStrict = (rec: any): boolean => {
+                if (!rec || typeof rec !== 'object') return false;
+                const em = String(rec.email || '').trim().toLowerCase();
+                return !em || em === cleanFbEmail;
+              };
+              let fresh = await getFreshUserData(fbUser.uid).catch(() => null);
+              if (!matchesEmailStrict(fresh)) fresh = null;
+              if (!fresh) {
+                const u = await getUserData(fbUser.uid).catch(() => null);
+                if (matchesEmailStrict(u)) fresh = u;
+              }
+              if (!fresh && cleanFbEmail) {
+                const uByEmail = await getUserByEmail(cleanFbEmail).catch(() => null);
+                if (matchesEmailStrict(uByEmail)) fresh = uByEmail;
+              }
+
+              let schoolProfile: any = null;
+              const freshRoleUpper = String(fresh?.role || '').trim().toUpperCase();
+              if (!isSuperAdm && (!freshRoleUpper || ['STUDENT', 'SCHOOL_STUDENT', 'ADMIN', 'USER'].includes(freshRoleUpper) || !fresh?.schoolId)) {
+                schoolProfile = await getSchoolUserProfile(fbUser.uid, cleanFbEmail).catch(() => null);
+              }
+
+              const isFbAdmin =
+                !isSuperAdm &&
+                !schoolProfile?.role &&
+                (freshRoleUpper === 'ADMIN' ||
+                  fresh?.isAdmin === true ||
+                  fresh?.userType === 'ADMIN');
+
+              const resolvedRole = isSuperAdm
+                ? 'SUPERADMIN'
+                : schoolProfile?.role || (isFbAdmin ? 'ADMIN' : fresh?.role || 'STUDENT');
+              const resolvedSchoolId = isSuperAdm
+                ? ''
+                : schoolProfile?.schoolId || fresh?.schoolId || '';
+
+              matchedUser = fresh
+                ? {
+                    ...fresh,
+                    uid: fbUser.uid,
+                    id: fresh.id || fbUser.uid,
+                    email: cleanFbEmail,
+                    role: resolvedRole,
+                    schoolId: resolvedSchoolId,
+                    ...(resolvedRole === 'SCHOOL_ADMIN' ? { schoolRole: 'SCHOOL_ADMIN' } : {}),
+                    ...(isSuperAdm ? { isAdmin: true, isSuperAdmin: true } : {}),
+                  }
+                : {
+                    id: fbUser.uid,
+                    uid: fbUser.uid,
+                    name: fbUser.displayName || schoolProfile?.name || (isSuperAdm ? 'Nadim Anwar (Super Admin)' : cleanFbEmail.split('@')[0]),
+                    email: cleanFbEmail,
+                    role: resolvedRole,
+                    schoolId: resolvedSchoolId,
+                    ...(resolvedRole === 'SCHOOL_ADMIN' ? { schoolRole: 'SCHOOL_ADMIN' } : {}),
+                    classLevel: '10',
+                    credits: isSuperAdm || isFbAdmin ? 99999 : resolvedRole === 'SCHOOL_ADMIN' ? 10000 : 50,
+                    streak: 1,
+                    profileCompleted: true,
+                    provider: isSuperAdm ? 'superadmin_login' : isFbAdmin ? 'firebase_admin_login' : 'firebase_auth',
+                    ...(isSuperAdm ? { isAdmin: true, isSuperAdmin: true } : {}),
+                  };
+            }
           }
         } catch (err: any) {
           fbAuthErrorCode = String(err?.code || err?.message || '');
@@ -2381,47 +2459,55 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
             return { ok: false, error: 'Bahut zyada galat koshish ya account disabled hai. Kuch der baad try karein.' };
           }
 
-          // Try server-side verified legacy email/password check (preserves non-OTP DB accounts without weakening SuperAdmin)
-          if (!isSuperAdmin) {
-            try {
-              const legacyRes = await fetch('/api/auth/legacy-email-login', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email: cleanId.toLowerCase(), password: cleanPassword }),
-              });
-              const legacyData = await legacyRes.json().catch(() => ({}));
-              if (legacyRes.status === 401 || legacyRes.status === 429) {
-                return { ok: false, error: legacyData?.error || 'Email ya Password galat hai.' };
+          // Server-side verified credential login (handles OTP-reset accounts & SuperAdmin OTP-verified password & legacy DB accounts)
+          try {
+            const legacyRes = await fetch('/api/auth/legacy-email-login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email: cleanLoginEmail, password: cleanPassword }),
+            });
+            const legacyData = await legacyRes.json().catch(() => ({}));
+            if (legacyRes.status === 401 || legacyRes.status === 429) {
+              return { ok: false, error: legacyData?.error || 'Email ya Password galat hai.' };
+            }
+            if (legacyRes.status === 403 && isSuperAdmin) {
+              return { ok: false, error: legacyData?.error || 'SuperAdmin account ke liye Gmail OTP reset ya sahi Firebase password use karein.' };
+            }
+            if (legacyRes.ok && legacyData?.ok && legacyData?.userProfile) {
+              verifiedByServerAuth = true;
+              if (legacyData.appSessionToken) {
+                setAppSessionToken(String(legacyData.appSessionToken));
               }
-              if (legacyRes.ok && legacyData?.ok && legacyData?.userProfile) {
-                if (legacyData.appSessionToken) {
-                  setAppSessionToken(String(legacyData.appSessionToken));
-                }
-                if (legacyData.firebaseCustomToken) {
-                  await signInWithCustomToken(auth, legacyData.firebaseCustomToken).catch(() => null);
-                  verifiedByFirebaseAuth = true;
-                }
-                const lp = legacyData.userProfile;
-                let schoolProf: any = null;
-                if (!lp.role || lp.role === 'STUDENT' || !lp.schoolId) {
-                  schoolProf = await getSchoolUserProfile(lp.uid || lp.id, lp.email || cleanId).catch(() => null);
-                }
-                matchedUser = {
-                  ...lp,
-                  role: schoolProf?.role || lp.role || 'STUDENT',
-                  schoolId: lp.schoolId || schoolProf?.schoolId || '',
-                  ...(schoolProf?.role === 'SCHOOL_ADMIN' || lp.role === 'SCHOOL_ADMIN'
-                    ? { schoolRole: 'SCHOOL_ADMIN' }
-                    : {}),
-                };
+              if (legacyData.firebaseCustomToken) {
+                await signInWithCustomToken(auth, legacyData.firebaseCustomToken).catch(() => null);
+                verifiedByFirebaseAuth = true;
               }
-            } catch {}
-          }
+              const lp = legacyData.userProfile;
+              const lpRoleUpper = String(lp.role || '').trim().toUpperCase();
+              let schoolProf: any = null;
+              if (!isSuperAdminEmailClean(lp.email || cleanLoginEmail) && (!lpRoleUpper || ['STUDENT', 'SCHOOL_STUDENT', 'ADMIN', 'USER'].includes(lpRoleUpper) || !lp.schoolId)) {
+                schoolProf = await getSchoolUserProfile(lp.uid || lp.id, lp.email || cleanLoginEmail).catch(() => null);
+              }
+              const resolvedLpRole = isSuperAdminEmailClean(lp.email || cleanLoginEmail)
+                ? 'SUPERADMIN'
+                : schoolProf?.role || lp.role || 'STUDENT';
+              matchedUser = {
+                ...lp,
+                email: cleanLoginEmail,
+                role: resolvedLpRole,
+                schoolId: isSuperAdminEmailClean(cleanLoginEmail) ? '' : (schoolProf?.schoolId || lp.schoolId || ''),
+                ...(resolvedLpRole === 'SCHOOL_ADMIN' ? { schoolRole: 'SCHOOL_ADMIN' } : {}),
+              };
+            }
+          } catch {}
 
           if (!matchedUser && !isSuperAdmin) {
             await ensureFirebaseAuthSession().catch(() => null);
-            const dbFallbackUser = await getUserByEmail(cleanId).catch(() => null);
-            if (dbFallbackUser) {
+            const dbFallbackUser = await getUserByEmail(cleanLoginEmail).catch(() => null);
+            if (
+              dbFallbackUser &&
+              (!dbFallbackUser.email || String(dbFallbackUser.email).trim().toLowerCase() === cleanLoginEmail)
+            ) {
               const savedPass = String(dbFallbackUser.password || '').trim();
               const savedRecoveryPass = String(dbFallbackUser.recoveryPassword || '').trim();
               const hasStoredPassMatch =
@@ -2433,19 +2519,20 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
               }
 
               let schoolProf: any = null;
-              if (!dbFallbackUser.role || dbFallbackUser.role === 'STUDENT' || !dbFallbackUser.schoolId) {
+              const dbRoleUpper = String(dbFallbackUser.role || '').trim().toUpperCase();
+              if (!dbRoleUpper || ['STUDENT', 'SCHOOL_STUDENT', 'ADMIN', 'USER'].includes(dbRoleUpper) || !dbFallbackUser.schoolId) {
                 schoolProf = await getSchoolUserProfile(
                   dbFallbackUser.uid || dbFallbackUser.id,
-                  dbFallbackUser.email || cleanId
+                  cleanLoginEmail
                 ).catch(() => null);
               }
+              const resolvedDbRole = schoolProf?.role || dbFallbackUser.role || 'STUDENT';
               matchedUser = {
                 ...dbFallbackUser,
-                role: schoolProf?.role || dbFallbackUser.role || 'STUDENT',
-                schoolId: dbFallbackUser.schoolId || schoolProf?.schoolId || '',
-                ...(schoolProf?.role === 'SCHOOL_ADMIN' || dbFallbackUser.role === 'SCHOOL_ADMIN'
-                  ? { schoolRole: 'SCHOOL_ADMIN' }
-                  : {}),
+                email: cleanLoginEmail,
+                role: resolvedDbRole,
+                schoolId: schoolProf?.schoolId || dbFallbackUser.schoolId || '',
+                ...(resolvedDbRole === 'SCHOOL_ADMIN' ? { schoolRole: 'SCHOOL_ADMIN' } : {}),
               };
             } else if (
               fbAuthErrorCode === 'auth/wrong-password' ||
@@ -2610,7 +2697,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
 
     const savedPass = (matchedUser.password || '').trim();
     const savedRecoveryPass = (matchedUser.recoveryPassword || '').trim();
-    if (!verifiedByFirebaseAuth) {
+    if (!verifiedByFirebaseAuth && !verifiedByServerAuth) {
       if (savedPass || savedRecoveryPass) {
         if (savedPass !== cleanPassword && savedRecoveryPass !== cleanPassword) {
           return { ok: false, error: 'Password galat hai. Kripya sahi password daalein.' };
@@ -2623,11 +2710,27 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
       }
     }
 
-    if (verifiedByFirebaseAuth && isSuperAdmin && isSuperAdminEmailClean(matchedUser.email)) {
+    const matchedRoleUpper = String(matchedUser?.role || '').trim().toUpperCase();
+    const hasDedicatedPortalRole = [
+      'SCHOOL_ADMIN',
+      'SCHOOLADMIN',
+      'PRINCIPAL',
+      'SCHOOL_SUB_ADMIN',
+      'TEACHER',
+      'ACCOUNTANT',
+      'DRIVER',
+    ].includes(matchedRoleUpper);
+
+    if ((verifiedByFirebaseAuth || verifiedByServerAuth) && isSuperAdmin && isSuperAdminEmailClean(matchedUser.email)) {
       matchedUser.role = 'SUPERADMIN';
       matchedUser.isAdmin = true;
       matchedUser.isSuperAdmin = true;
-    } else if (matchedUser && (matchedUser.role === 'ADMIN' || matchedUser.isAdmin === true || matchedUser.userType === 'ADMIN')) {
+    } else if (
+      matchedUser &&
+      !hasDedicatedPortalRole &&
+      !matchedUser.schoolId &&
+      (matchedRoleUpper === 'ADMIN' || matchedUser.isAdmin === true || matchedUser.userType === 'ADMIN')
+    ) {
       matchedUser.role = 'ADMIN';
     }
 
@@ -3332,6 +3435,18 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         }
         if (resetData.firebaseCustomToken) {
           await signInWithCustomToken(auth, resetData.firebaseCustomToken).catch(() => null);
+        } else if (
+          auth.currentUser &&
+          !auth.currentUser.isAnonymous &&
+          String(auth.currentUser.email || '').trim().toLowerCase() !== cleanRecoveryEmail
+        ) {
+          await signOut(auth).catch(() => {});
+        }
+        if (
+          auth.currentUser &&
+          String(auth.currentUser.email || '').trim().toLowerCase() === cleanRecoveryEmail
+        ) {
+          await updatePassword(auth.currentUser, newPass).catch(() => {});
         }
         updatedUser = resetData.userProfile;
         if (!isSuperAdminEmailClean(updatedUser.email) && (!updatedUser.schoolId || updatedUser.role === 'STUDENT')) {
@@ -3340,10 +3455,22 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
             updatedUser = {
               ...updatedUser,
               role: schoolProf.role || updatedUser.role,
-              schoolId: updatedUser.schoolId || schoolProf.schoolId || '',
+              schoolId: schoolProf.schoolId || updatedUser.schoolId || '',
               ...(schoolProf.role === 'SCHOOL_ADMIN' ? { schoolRole: 'SCHOOL_ADMIN' } : {}),
             };
           }
+        }
+        if (!resetData.serverPersisted) {
+          await saveUserToLive(
+            {
+              ...updatedUser,
+              password: newPass,
+              recoveryPassword: newPass,
+              passwordUpdatedAt: updatedUser.passwordUpdatedAt || new Date().toISOString(),
+              emailVerified: true,
+            },
+            { immediate: true }
+          ).catch(() => {});
         }
       } else {
         updatedUser = {
@@ -3370,11 +3497,18 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         if (usersRaw) {
           const parsed = JSON.parse(usersRaw);
           if (Array.isArray(parsed)) {
-            const nextUsers = parsed.map((u: any) =>
-              u && (u.id === updatedUser.id || u.uid === updatedUser.uid || (updatedUser.email && u.email === updatedUser.email))
-                ? { ...u, password: newPass, recoveryPassword: newPass, passwordUpdatedAt: updatedUser.passwordUpdatedAt, emailVerified: true }
-                : u
-            );
+            const nextUsers = parsed.map((u: any) => {
+              if (
+                u &&
+                (u.id === updatedUser.id ||
+                  u.uid === updatedUser.uid ||
+                  (updatedUser.email && String(u.email || '').trim().toLowerCase() === String(updatedUser.email).trim().toLowerCase()))
+              ) {
+                const { password: _oldP, recoveryPassword: _oldRp, ...rest } = u;
+                return { ...rest, passwordUpdatedAt: updatedUser.passwordUpdatedAt, emailVerified: true };
+              }
+              return u;
+            });
             localStorage.setItem('nst_users', JSON.stringify(nextUsers));
           }
         }

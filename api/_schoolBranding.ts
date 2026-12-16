@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import {
   detectMimeType,
   extractTelegramParamsFromUrl,
@@ -1382,6 +1384,33 @@ export async function resolveSchoolAssetPayload(opts: {
       }
     } catch {
       // Fall through to HTTP fetch or local fallback
+    }
+  }
+
+  if (!isVideoAsset && candidateUrl && candidateUrl.startsWith("/") && !candidateUrl.startsWith("/api/")) {
+    try {
+      const cleanRel = candidateUrl.split("?")[0].split("#")[0].replace(/^\/+/, "");
+      if (cleanRel && !cleanRel.includes("..")) {
+        const publicRoot = path.resolve(process.cwd(), "public");
+        const targetFile = path.resolve(publicRoot, cleanRel);
+        if (
+          targetFile.startsWith(`${publicRoot}${path.sep}`) &&
+          fs.existsSync(targetFile) &&
+          fs.statSync(targetFile).isFile()
+        ) {
+          const localBuf = fs.readFileSync(targetFile);
+          const ct = detectMimeType({ fileName: targetFile, sampleBytes: localBuf });
+          if (ct.startsWith("image/") && !ct.includes("svg") && localBuf.length > 64) {
+            return { buffer: localBuf, contentType: ct };
+          }
+        }
+      }
+    } catch {
+      // Fall through to origin fetch if public/ is not bundled in serverless function
+    }
+    const cleanOrigin = String(opts.origin || "").trim().replace(/\/+$/, "");
+    if (cleanOrigin && isSafeRemoteAssetUrl(`${cleanOrigin}${candidateUrl}`)) {
+      candidateUrl = `${cleanOrigin}${candidateUrl}`;
     }
   }
 

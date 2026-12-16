@@ -1006,7 +1006,7 @@ export async function triggerSchoolApkBuild(input: {
   } else if (isSafeHttpsUrl(rawLogo)) {
     schoolLogoUrl = rawLogo;
   } else {
-    schoolLogoUrl = `${assetOrigin}/icons/icon-512.png?v=8`;
+    schoolLogoUrl = "";
   }
 
   // Resolve optional per-school loading screen videos to bundle inside APK (zero-internet first launch)
@@ -1359,92 +1359,123 @@ export async function syncSchoolApkBuildStatus(schoolId: string) {
     };
   }
 
-  // If we have a runId, check GitHub Actions run status
-  const runId = Number(profile.apkBuildRunId || 0);
+  // If we have a runId (or build is in progress without a saved runId), check GitHub Actions run status
+  let runId = Number(profile.apkBuildRunId || 0);
+  let runData: any = null;
   if (runId > 0) {
     const runRes = await githubFetch(cfg, `/repos/${cfg.repo}/actions/runs/${runId}`).catch(() => null);
     if (runRes?.ok) {
-      const runData = await runRes.json().catch(() => null);
-      const ghStatus = String(runData?.status || "").toLowerCase();
-      const conclusion = String(runData?.conclusion || "").toLowerCase();
-
-      if (ghStatus === "completed" && conclusion !== "success") {
-        const errMsg = `GitHub build ${conclusion || "failed"}`;
-        await persistSchoolApkBuildPatch(cleanId, {
-          apkBuildStatus: "failed",
-          apkBuildError: errMsg,
-          apkBuildUpdatedAt: new Date().toISOString(),
-        });
-        return {
-          status: 200,
-          body: {
-            ok: true,
-            status: "failed",
-            buildStatus: "failed",
-            error: errMsg,
-            runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
-          },
-        };
+      runData = await runRes.json().catch(() => null);
+    }
+  } else if (profile.apkBuildStatus === "building" || profile.apkBuildStatus === "queued") {
+    const listRes = await githubFetch(
+      cfg,
+      `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/runs?per_page=5`
+    ).catch(() => null);
+    if (listRes?.ok) {
+      const listJson = await listRes.json().catch(() => null);
+      const runs = Array.isArray(listJson?.workflow_runs) ? listJson.workflow_runs : [];
+      const updatedMs = Date.parse(String(profile.apkBuildUpdatedAt || "")) || 0;
+      const matchedRun =
+        runs.find((r: any) => updatedMs > 0 && Date.parse(String(r?.created_at || "")) >= updatedMs - 15000) ||
+        runs[0];
+      if (matchedRun?.id) {
+        runId = Number(matchedRun.id);
+        runData = matchedRun;
       }
+    }
+  }
 
-      if (ghStatus === "completed" && conclusion === "success") {
-        // Look up release matching this school if webhook hasn't updated yet
-        const releasesRes = await githubFetch(cfg, `/repos/${cfg.repo}/releases?per_page=15`).catch(
-          () => null
-        );
-        if (releasesRes?.ok) {
-          const releases = (await releasesRes.json().catch(() => [])) as any[];
-          const cleanTagPrefix = `apk-${cleanId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24)}-`;
-          const matchedRel = Array.isArray(releases)
-            ? releases.find(
-                (r) =>
-                  String(r?.tag_name || "").startsWith(cleanTagPrefix) ||
-                  String(r?.body || "").includes(cleanId)
-              )
-            : null;
-          const apkAsset = Array.isArray(matchedRel?.assets)
-            ? matchedRel.assets.find((a: any) => String(a?.name || "").toLowerCase().endsWith(".apk"))
-            : null;
-          if (apkAsset?.browser_download_url) {
-            const apkUrl = String(apkAsset.browser_download_url);
-            const fileName = String(apkAsset.name || "");
-            await persistSchoolApkBuildPatch(cleanId, {
-              apkBuildStatus: "ready",
-              apkBuildError: "",
-              erpAppUrl: apkUrl,
-              apkBuildTag: matchedRel.tag_name,
-              apkBuildUpdatedAt: new Date().toISOString(),
-              websiteConfigPatch: {
-                customApkUrl: apkUrl,
-                ...(fileName ? { customApkFileName: fileName } : {}),
-              },
-            });
-            return {
-              status: 200,
-              body: {
-                ok: true,
-                status: "ready",
-                buildStatus: "ready",
-                apkUrl,
-                fileName,
-                runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
-              },
-            };
-          }
+  if (runData) {
+    const ghStatus = String(runData?.status || "").toLowerCase();
+    const conclusion = String(runData?.conclusion || "").toLowerCase();
+
+    if (ghStatus === "completed" && conclusion !== "success") {
+      const errMsg = `GitHub build ${conclusion || "failed"}`;
+      await persistSchoolApkBuildPatch(cleanId, {
+        apkBuildStatus: "failed",
+        apkBuildError: errMsg,
+        ...(runId ? { apkBuildRunId: runId } : {}),
+        ...(runData?.html_url ? { apkBuildRunUrl: runData.html_url } : {}),
+        apkBuildUpdatedAt: new Date().toISOString(),
+      });
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          status: "failed",
+          buildStatus: "failed",
+          error: errMsg,
+          runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
+        },
+      };
+    }
+
+    if (ghStatus === "completed" && conclusion === "success") {
+      // Look up release matching this school if webhook hasn't updated yet
+      const releasesRes = await githubFetch(cfg, `/repos/${cfg.repo}/releases?per_page=15`).catch(
+        () => null
+      );
+      if (releasesRes?.ok) {
+        const releases = (await releasesRes.json().catch(() => [])) as any[];
+        const cleanTagPrefix = `apk-${cleanId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24)}-`;
+        const matchedRel = Array.isArray(releases)
+          ? releases.find(
+              (r) =>
+                String(r?.tag_name || "").startsWith(cleanTagPrefix) ||
+                String(r?.body || "").includes(cleanId)
+            )
+          : null;
+        const apkAsset = Array.isArray(matchedRel?.assets)
+          ? matchedRel.assets.find((a: any) => String(a?.name || "").toLowerCase().endsWith(".apk"))
+          : null;
+        if (apkAsset?.browser_download_url) {
+          const apkUrl = String(apkAsset.browser_download_url);
+          const fileName = String(apkAsset.name || "");
+          const tagMatch = String(matchedRel?.tag_name || "").match(/-v(\d+)$/i);
+          const tagVersionCode = tagMatch ? Number(tagMatch[1]) : 0;
+          const relNameMatch = String(matchedRel?.name || "").match(/\bv([0-9]+(?:\.[0-9]+)*)\b/i);
+          const tagVersionName = relNameMatch ? relNameMatch[1] : "";
+          await persistSchoolApkBuildPatch(cleanId, {
+            apkBuildStatus: "ready",
+            apkBuildError: "",
+            erpAppUrl: apkUrl,
+            apkBuildTag: matchedRel.tag_name,
+            ...(runId ? { apkBuildRunId: runId } : {}),
+            ...(runData?.html_url ? { apkBuildRunUrl: runData.html_url } : {}),
+            ...(tagVersionCode > 0 ? { latestApkVersionCode: tagVersionCode } : {}),
+            ...(tagVersionName ? { latestApkVersionName: tagVersionName } : {}),
+            apkBuildUpdatedAt: new Date().toISOString(),
+            websiteConfigPatch: {
+              customApkUrl: apkUrl,
+              ...(fileName ? { customApkFileName: fileName } : {}),
+            },
+          });
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              status: "ready",
+              buildStatus: "ready",
+              apkUrl,
+              fileName,
+              runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
+            },
+          };
         }
       }
+    }
 
-      if (ghStatus && ghStatus !== "completed") {
-        return {
-          status: 200,
-          body: {
-            ok: true,
-            status: "building",
-            buildStatus: "building",
-            runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
-          },
-        };
-      }
+    if (ghStatus && ghStatus !== "completed") {
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          status: "building",
+          buildStatus: "building",
+          runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
+        },
+      };
     }
   }
 

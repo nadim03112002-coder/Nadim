@@ -1449,7 +1449,47 @@ export function App() {
     } catch {}
   };
 
+  const clearCrossAccountLocalCaches = (nextSchoolId?: string) => {
+    try {
+      const keysToClear = [
+        'nsta_cached_user',
+        'nst_user_profile',
+        'nst_school_user_profile',
+        'nst_linked_school_info',
+        'nst_linked_students',
+        'nst_active_student',
+        'nst_cached_student',
+        'nst_active_teacher_id',
+        'nst_school_admin_active_tab',
+      ];
+      keysToClear.forEach((k) => localStorage.removeItem(k));
+      if (!nextSchoolId) {
+        localStorage.removeItem('nst_active_school_id');
+      }
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('nst_school_user_')) {
+          localStorage.removeItem(k);
+        }
+      }
+    } catch {}
+  };
+
   const handleLogin = (newUser: any, options?: { keepWebsiteOpen?: boolean }) => {
+    try {
+      const prevRaw = localStorage.getItem('nst_current_user');
+      if (prevRaw) {
+        const prev = JSON.parse(prevRaw);
+        const prevEmail = String(prev?.email || '').trim().toLowerCase();
+        const nextEmail = String(newUser?.email || '').trim().toLowerCase();
+        const prevUid = String(prev?.uid || prev?.id || '').trim();
+        const nextUid = String(newUser?.uid || newUser?.id || '').trim();
+        if ((prevEmail && nextEmail && prevEmail !== nextEmail) || (prevUid && nextUid && prevUid !== nextUid)) {
+          clearCrossAccountLocalCaches(newUser?.schoolId);
+        }
+      }
+    } catch {}
+
     if (!options?.keepWebsiteOpen) {
       setShowPublicWebsite(false);
       setShowBootSplash(false);
@@ -1557,8 +1597,9 @@ export function App() {
     }
     try {
       localStorage.removeItem('nst_current_user');
-      localStorage.removeItem('nsta_cached_user');
       localStorage.removeItem('nst_is_guest');
+      localStorage.removeItem('nst_app_view_mode');
+      clearCrossAccountLocalCaches();
       localStorage.setItem('nst_logged_out', 'true');
       document.documentElement.classList.remove(
         'student-theme-white', 'student-theme-black', 'student-theme-current',
@@ -1673,9 +1714,18 @@ export function App() {
           try { parsedCached = JSON.parse(cachedRaw); } catch {}
         }
 
+        const verifiedFbEmail = (firebaseUser.email || '').toLowerCase().trim();
+        const matchesFirebaseEmail = (rec: any): boolean => {
+          if (!rec || typeof rec !== 'object') return false;
+          if (!verifiedFbEmail) return true;
+          const recEmail = String(rec.email || '').trim().toLowerCase();
+          return !recEmail || recEmail === verifiedFbEmail;
+        };
+
         const cachedMatchesFirebase = Boolean(
           parsedCached &&
           !isLegacyBypassSession(parsedCached) &&
+          matchesFirebaseEmail(parsedCached) &&
           (parsedCached.uid === firebaseUser.uid ||
             parsedCached.id === firebaseUser.uid ||
             parsedCached.linkedGoogleUid === firebaseUser.uid)
@@ -1685,7 +1735,6 @@ export function App() {
           return;
         }
 
-        const verifiedFbEmail = (firebaseUser.email || '').toLowerCase().trim();
         if (isSuperAdminEmail(verifiedFbEmail) && !firebaseUser.emailVerified) {
           // Do not auto-downgrade SuperAdmin email to STUDENT before Gmail OTP verification
           return;
@@ -1699,7 +1748,7 @@ export function App() {
             getFreshUserData(firebaseUser.uid).catch(() => null),
             getSchoolUserProfile(firebaseUser.uid, verifiedFbEmail).catch(() => null),
           ]);
-          fresh = freshPrimary;
+          fresh = freshPrimary && matchesFirebaseEmail(freshPrimary) ? freshPrimary : null;
           schoolProf = schoolProfPrimary;
           if (!fresh) {
             const [u1, u2, u3] = await Promise.race([
@@ -1710,13 +1759,14 @@ export function App() {
               ]),
               new Promise<[null, null, null]>((resolve) => setTimeout(() => resolve([null, null, null]), 3500)),
             ]);
-            fresh = u1 || u2 || u3;
+            const candidates = [u1, u2, u3].filter((u) => u && matchesFirebaseEmail(u));
+            fresh = candidates[0] || null;
           }
         } catch (e) {
           console.warn('[App] Error getting fresh user data on auth change:', e);
         }
 
-        const cleanEmail = (firebaseUser.email || parsedCached?.email || fresh?.email || '').toLowerCase().trim();
+        const cleanEmail = (verifiedFbEmail || fresh?.email || parsedCached?.email || '').toLowerCase().trim();
         const isSuperAdm = Boolean(firebaseUser.emailVerified && isSuperAdminEmail(verifiedFbEmail));
         const isFbAdmin =
           !isSuperAdm &&
@@ -1734,7 +1784,7 @@ export function App() {
             linkedGoogleUid: fresh?.linkedGoogleUid || firebaseUser.uid,
             displayId: isSuperAdm ? 'SUPERADMIN' : 'ADMIN',
             name: fresh?.name || firebaseUser.displayName || (isSuperAdm ? 'Nadim Anwar (Super Admin)' : 'Admin User'),
-            email: fresh?.email || firebaseUser.email || cleanEmail,
+            email: firebaseUser.email || fresh?.email || cleanEmail,
             photoURL: fresh?.photoURL || firebaseUser.photoURL || '',
             role: isSuperAdm ? 'SUPERADMIN' : 'ADMIN',
             schoolId: '',
@@ -1757,6 +1807,7 @@ export function App() {
         if (
           parsedCached &&
           !isLegacyBypassSession(parsedCached) &&
+          matchesFirebaseEmail(parsedCached) &&
           (parsedCached.uid === firebaseUser.uid || parsedCached.id === firebaseUser.uid || parsedCached.linkedGoogleUid === firebaseUser.uid)
         ) {
           handleLogin(parsedCached, { keepWebsiteOpen: !shouldOpenPortal });
@@ -1765,7 +1816,7 @@ export function App() {
           const resolvedRole = schoolProf?.role || fresh?.role || 'STUDENT';
           const resolvedSchoolId = fresh?.schoolId === 'dps_gurgaon_sector45'
             ? DEFAULT_SCHOOL_ID
-            : (fresh?.schoolId || schoolProf?.schoolId || '');
+            : (schoolProf?.schoolId || fresh?.schoolId || '');
           const isSchoolAdm = resolvedRole === 'SCHOOL_ADMIN' || resolvedRole === 'PRINCIPAL' || resolvedRole === 'SCHOOL_SUB_ADMIN';
           const resolvedUser = {
             ...(fresh || {}),
@@ -1774,7 +1825,7 @@ export function App() {
             linkedGoogleUid: fresh?.linkedGoogleUid || firebaseUser.uid,
             displayId: isSuperAdm ? 'SUPERADMIN' : isSchoolAdm ? (fresh?.displayId || 'SCHOOL-ADMIN') : (fresh?.displayId || `NSTA-${resolvedId.slice(-6).toUpperCase()}`),
             name: fresh?.name || schoolProf?.name || firebaseUser.displayName || (isSuperAdm ? 'Super Admin' : 'Student'),
-            email: fresh?.email || firebaseUser.email || '',
+            email: firebaseUser.email || fresh?.email || '',
             photoURL: fresh?.photoURL || firebaseUser.photoURL || '',
             role: resolvedRole,
             ...(isSchoolAdm ? { schoolRole: 'SCHOOL_ADMIN' } : {}),
@@ -1791,7 +1842,7 @@ export function App() {
             subscriptionTier: isSuperAdm ? 'PRO' : isSchoolAdm ? 'PRO' : (fresh?.subscriptionTier || 'FREE'),
             studyMode: fresh?.studyMode || 'CREDIT'
           };
-          if (!fresh || !fresh.linkedGoogleUid) {
+          if (matchesFirebaseEmail(resolvedUser) && (!fresh || !fresh.linkedGoogleUid)) {
             saveUserToLive(resolvedUser, { immediate: true }).catch(() => {});
           }
           handleLogin(resolvedUser, { keepWebsiteOpen: !shouldOpenPortal });

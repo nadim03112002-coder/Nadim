@@ -83,9 +83,15 @@
 
 /* Print Styles for Official School Documents & DPS Fee Receipts */
 @media print {
-  html, body, #root {
+  :root:not(#__lmps_never__),
+  html:not(#__lmps_never__),
+  body:not(#__lmps_never__),
+  #root {
     background: #ffffff !important;
+    background-color: #ffffff !important;
+    background-image: none !important;
     color: #000000 !important;
+    color-scheme: light !important;
     padding: 0 !important;
     margin: 0 !important;
     max-width: none !important;

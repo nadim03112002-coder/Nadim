@@ -7330,34 +7330,63 @@ export const saveSchoolUserProfile = async (profile: SchoolUserProfile) => {
 export const getSchoolUserProfile = async (uid: string, userEmail?: string): Promise<SchoolUserProfile | null> => {
   const normEmail = (userEmail || "").trim().toLowerCase();
   const safeUid = cleanRtdbUid(uid);
+  const matchesNormEmail = (prof: any): boolean => {
+    if (!prof || !prof.schoolId) return false;
+    if (!normEmail) return true;
+    const pEmail = String(prof.email || "").trim().toLowerCase();
+    return !pEmail || pEmail === normEmail;
+  };
 
-  // 0. Check IndexedDB RAM cached profile first (instant)
+  // 0. If email is known, check School Admin allotment FIRST so an assigned admin always opens their allotted school
+  if (normEmail) {
+    try {
+      const schools = await getAllSchools();
+      const adminSchool = schools.find(s =>
+        (s.adminEmail && s.adminEmail.trim().toLowerCase() === normEmail) ||
+        (s.email && s.email.trim().toLowerCase() === normEmail)
+      );
+      if (adminSchool) {
+        const autoProfile: SchoolUserProfile = {
+          uid,
+          schoolId: adminSchool.id,
+          role: "SCHOOL_ADMIN",
+          name: adminSchool.name + " Admin",
+          email: normEmail,
+        };
+        setSchoolCacheSync(`nst_school_user_${uid}`, autoProfile);
+        saveSchoolUserProfile(autoProfile).catch(() => {});
+        return autoProfile;
+      }
+    } catch {}
+  }
+
+  // 1. Check IndexedDB RAM cached profile (only if email matches)
   const cached = getSchoolCacheSync<SchoolUserProfile | null>(`nst_school_user_${uid}`, null);
-  if (cached && cached.schoolId) {
+  if (cached && matchesNormEmail(cached)) {
     return cached;
   }
 
   await ensureFirebaseAuthSession().catch(() => null);
 
-  // 1. Check RTDB (fastest remote)
+  // 2. Check RTDB (fastest remote)
   if (rtdb) {
     try {
       const snap = await withTimeout(get(ref(rtdb, `school_users/${safeUid}`)), 1800);
       const val = snap?.val?.();
-      if (val && val.schoolId) {
+      if (val && matchesNormEmail(val)) {
         setSchoolCacheSync(`nst_school_user_${uid}`, val);
         return val as SchoolUserProfile;
       }
     } catch {}
   }
 
-  // 2. Check Firestore school_users document
+  // 3. Check Firestore school_users document
   if (db) {
     try {
       const snap = await withTimeout(getDoc(d(`school_users/${uid}`)), 2500);
       if (snap.exists()) {
         const data = snap.data() as SchoolUserProfile;
-        if (data && data.schoolId) {
+        if (data && matchesNormEmail(data)) {
           setSchoolCacheSync(`nst_school_user_${uid}`, data);
           return data;
         }
@@ -7365,36 +7394,14 @@ export const getSchoolUserProfile = async (uid: string, userEmail?: string): Pro
     } catch {}
   }
 
-  // 2.5 Check Supabase RTDB mirror
+  // 3.5 Check Supabase RTDB mirror
   try {
     const sbProfile = await withTimeout(sbRtdbGet<SchoolUserProfile>(`school_users/${safeUid}`), 2000);
-    if (sbProfile && sbProfile.schoolId) {
+    if (sbProfile && matchesNormEmail(sbProfile)) {
       setSchoolCacheSync(`nst_school_user_${uid}`, sbProfile);
       return sbProfile;
     }
   } catch {}
-
-  // 3. FIRST check if this email was allotted to a SPECIFIC school in SuperAdminPanel!
-  // This guarantees Multi-School Admin isolation (School 2's admin ALWAYS opens School 2!).
-  if (normEmail) {
-    const schools = await getAllSchools();
-    const adminSchool = schools.find(s =>
-      (s.adminEmail && s.adminEmail.trim().toLowerCase() === normEmail) ||
-      (s.email && s.email.trim().toLowerCase() === normEmail)
-    );
-
-    if (adminSchool) {
-      const autoProfile: SchoolUserProfile = {
-        uid,
-        schoolId: adminSchool.id,
-        role: "SCHOOL_ADMIN",
-        name: adminSchool.name + " Admin",
-        email: normEmail,
-      };
-      saveSchoolUserProfile(autoProfile).catch(() => {});
-      return autoProfile;
-    }
-  }
 
   return null;
 };

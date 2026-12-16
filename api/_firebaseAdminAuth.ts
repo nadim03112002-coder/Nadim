@@ -202,23 +202,75 @@ export async function rtdbAdminDelete(rtdbPath: string): Promise<boolean> {
   }
 }
 
-export async function rtdbAdminFindUserByEmail<T = any>(email: string): Promise<T | null> {
+function getRtdbRecordFreshnessMs(rec: any): number {
+  const candidates = [
+    rec?.passwordUpdatedAt,
+    rec?.otpResetVerifiedAt,
+    rec?.updatedAt,
+    rec?.recoveryUpdatedAt,
+    rec?.createdAt,
+  ];
+  let best = 0;
+  for (const val of candidates) {
+    if (!val) continue;
+    const ms = Date.parse(String(val));
+    if (Number.isFinite(ms) && ms > best) best = ms;
+  }
+  return best;
+}
+
+export async function rtdbAdminFindAllUsersByEmail<T = any>(email: string): Promise<Array<{ key: string; data: T }>> {
   const cleanEmail = String(email || "").trim().toLowerCase();
-  if (!cleanEmail) return null;
+  if (!cleanEmail) return [];
   const token = await getFirebaseAdminRtdbToken();
   const authPrefix = token ? `access_token=${encodeURIComponent(token)}&` : "";
-  for (const field of ["email", "recoveryEmail"]) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const q = `${authPrefix}orderBy=${encodeURIComponent(JSON.stringify("email"))}&equalTo=${encodeURIComponent(JSON.stringify(cleanEmail))}`;
+    const res = await fetch(`${RTDB_BASE_URL}/users.json?${q}`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return [];
+    const val = (await res.json().catch(() => null)) as Record<string, any> | null;
+    if (!val || typeof val !== "object") return [];
+    return Object.entries(val)
+      .filter(([, rec]) => {
+        if (!rec || typeof rec !== "object") return false;
+        const recEmail = String(rec.email || "").trim().toLowerCase();
+        return !recEmail || recEmail === cleanEmail;
+      })
+      .sort((a, b) => getRtdbRecordFreshnessMs(b[1]) - getRtdbRecordFreshnessMs(a[1]))
+      .map(([key, data]) => ({ key, data: data as T }));
+  } catch {
+    return [];
+  }
+}
+
+export async function rtdbAdminFindUserByEmail<T = any>(
+  email: string,
+  options?: { includeRecovery?: boolean }
+): Promise<T | null> {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail) return null;
+  const primaryMatches = await rtdbAdminFindAllUsersByEmail<T>(cleanEmail);
+  if (primaryMatches.length > 0) {
+    return primaryMatches[0].data;
+  }
+  if (options?.includeRecovery) {
+    const token = await getFirebaseAdminRtdbToken();
+    const authPrefix = token ? `access_token=${encodeURIComponent(token)}&` : "";
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4500);
-      const q = `${authPrefix}orderBy=${encodeURIComponent(JSON.stringify(field))}&equalTo=${encodeURIComponent(JSON.stringify(cleanEmail))}&limitToFirst=1`;
+      const q = `${authPrefix}orderBy=${encodeURIComponent(JSON.stringify("recoveryEmail"))}&equalTo=${encodeURIComponent(JSON.stringify(cleanEmail))}&limitToFirst=1`;
       const res = await fetch(`${RTDB_BASE_URL}/users.json?${q}`, { signal: controller.signal });
       clearTimeout(timer);
-      if (!res.ok) continue;
-      const val = (await res.json().catch(() => null)) as Record<string, any> | null;
-      if (val && typeof val === "object") {
-        const entries = Object.values(val);
-        if (entries.length > 0 && entries[0]) return entries[0] as T;
+      if (res.ok) {
+        const val = (await res.json().catch(() => null)) as Record<string, any> | null;
+        if (val && typeof val === "object") {
+          const entries = Object.values(val);
+          if (entries.length > 0 && entries[0]) return entries[0] as T;
+        }
       }
     } catch {}
   }
@@ -1499,13 +1551,30 @@ export async function portalSessionHandler(
         return { status: 403, body: { ok: false, error: "SuperAdmin must use Firebase auth" } };
       }
       if (!isPasskeyMode) {
+        const verifyScryptHash = (hashStr: string): boolean => {
+          try {
+            const parts = String(hashStr || "").split("$");
+            if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+            const [, salt, hex] = parts;
+            if (!salt || !hex) return false;
+            const expected = Buffer.from(hex, "hex");
+            const actual = crypto.scryptSync(password, salt, 64);
+            return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+          } catch {
+            return false;
+          }
+        };
+        const h1 = String(matchedRecord.otpPasswordHash || matchedRecord.passwordHash || "").trim();
         const p1 = String(matchedRecord.password || "").trim();
         const p2 = String(matchedRecord.recoveryPassword || "").trim();
-        if ((p1 || p2) && password !== p1 && password !== p2) {
+        const hasAnyCred = Boolean(h1 || p1 || p2);
+        const hashMatch = h1 ? verifyScryptHash(h1) : false;
+        const plainMatch = Boolean((p1 && password === p1) || (p2 && password === p2));
+        if (hasAnyCred && !hashMatch && !plainMatch) {
           recordPortalAuthFailure(clientIp);
           return { status: 401, body: { ok: false, error: "Password galat hai" } };
         }
-        if (!p1 && !p2 && isSchoolAdminRoleValue(mRole)) {
+        if (!hasAnyCred && isSchoolAdminRoleValue(mRole)) {
           recordPortalAuthFailure(clientIp);
           return { status: 401, body: { ok: false, error: "Admin password required" } };
         }

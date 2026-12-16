@@ -1577,6 +1577,9 @@ class MainActivity : AppCompatActivity() {
             }
             val jobName = customJobName?.trim()?.takeIf { it.isNotEmpty() }
                 ?: "${getString(R.string.app_name)} Document"
+            try {
+                webView.setBackgroundColor(android.graphics.Color.WHITE)
+            } catch (_: Exception) {}
             val adapter = webView.createPrintDocumentAdapter(jobName)
             val isLandscape = orientation?.equals("landscape", ignoreCase = true) == true
             val mediaSize = if (isLandscape) {
@@ -1627,6 +1630,7 @@ class MainActivity : AppCompatActivity() {
 
             val printWv = WebView(this)
             activePrintWebView = printWv
+            printWv.setBackgroundColor(android.graphics.Color.WHITE)
             printWv.settings.apply {
                 javaScriptEnabled = false
                 domStorageEnabled = true
@@ -1636,6 +1640,17 @@ class MainActivity : AppCompatActivity() {
                 allowFileAccess = false
                 allowContentAccess = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        forceDark = WebSettings.FORCE_DARK_OFF
+                    } catch (_: Exception) {}
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    try {
+                        isAlgorithmicDarkeningAllowed = false
+                    } catch (_: Exception) {}
+                }
             }
             printWv.measure(
                 View.MeasureSpec.makeMeasureSpec(desktopWidthPx, View.MeasureSpec.EXACTLY),

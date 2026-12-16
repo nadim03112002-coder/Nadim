@@ -2006,17 +2006,18 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         setApkBuildFeedback({ ok: false, msg: data?.error || data?.message || "Failed to sync build status." });
       } else {
         const nextStatus = data.status || data.buildStatus;
-        setSelectedSchool(prev => prev ? {
-          ...prev,
-          apkBuildStatus: nextStatus || prev.apkBuildStatus,
-          apkBuildRunId: data.runId || prev.apkBuildRunId,
-          apkBuildRunUrl: data.runUrl || prev.apkBuildRunUrl,
+        const patch = {
+          apkBuildStatus: nextStatus || schoolObj.apkBuildStatus,
+          apkBuildRunId: data.runId || schoolObj.apkBuildRunId,
+          apkBuildRunUrl: data.runUrl || schoolObj.apkBuildRunUrl,
           apkBuildError: data.error || "",
           ...(data.apkUrl ? {
             erpAppUrl: data.apkUrl,
-            websiteConfig: { ...(prev.websiteConfig || {}), customApkUrl: data.apkUrl },
+            websiteConfig: { ...(schoolObj.websiteConfig || {}), customApkUrl: data.apkUrl },
           } : {}),
-        } : null);
+        };
+        setSelectedSchool(prev => prev && prev.id === schoolObj.id ? { ...prev, ...patch } : prev);
+        setSchools(prev => prev.map(sc => sc.id === schoolObj.id ? { ...sc, ...patch } : sc));
         setApkBuildFeedback({
           ok: nextStatus !== "failed",
           msg: data.apkUrl
@@ -2030,6 +2031,70 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
       setApkSyncing(false);
     }
   };
+
+  useEffect(() => {
+    const schoolId = selectedSchool?.id;
+    const status = selectedSchool?.apkBuildStatus;
+    if (!schoolId || (status !== "building" && status !== "queued")) return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const res = await authFetch("/api/school-apk/sync-status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ schoolId }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!active || !res.ok || !data?.ok) return;
+        const nextStatus = data.status || data.buildStatus;
+        if (nextStatus === "ready" || nextStatus === "failed" || data.apkUrl || data.runUrl) {
+          setSelectedSchool(prev => {
+            if (!prev || prev.id !== schoolId) return prev;
+            return {
+              ...prev,
+              apkBuildStatus: nextStatus || prev.apkBuildStatus,
+              apkBuildRunId: data.runId || prev.apkBuildRunId,
+              apkBuildRunUrl: data.runUrl || prev.apkBuildRunUrl,
+              apkBuildError: data.error || "",
+              ...(data.apkUrl ? {
+                erpAppUrl: data.apkUrl,
+                websiteConfig: { ...(prev.websiteConfig || {}), customApkUrl: data.apkUrl },
+              } : {}),
+            };
+          });
+          setSchools(prev => prev.map(sc => sc.id !== schoolId ? sc : {
+            ...sc,
+            apkBuildStatus: nextStatus || sc.apkBuildStatus,
+            apkBuildRunId: data.runId || sc.apkBuildRunId,
+            apkBuildRunUrl: data.runUrl || sc.apkBuildRunUrl,
+            apkBuildError: data.error || "",
+            ...(data.apkUrl ? {
+              erpAppUrl: data.apkUrl,
+              websiteConfig: { ...(sc.websiteConfig || {}), customApkUrl: data.apkUrl },
+            } : {}),
+          }));
+          if (data.apkUrl) {
+            setApkBuildFeedback({
+              ok: true,
+              msg: `APK Ready! Download link automatically saved: ${data.apkUrl}`,
+            });
+          } else if (nextStatus === "failed") {
+            setApkBuildFeedback({
+              ok: false,
+              msg: data.error || "GitHub APK build failed.",
+            });
+          }
+        }
+      } catch {}
+    };
+    const timer = setInterval(() => {
+      void poll();
+    }, 12000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [selectedSchool?.id, selectedSchool?.apkBuildStatus]);
 
   const handleUploadSchoolLoadingVideo = async (
     schoolObj: School,

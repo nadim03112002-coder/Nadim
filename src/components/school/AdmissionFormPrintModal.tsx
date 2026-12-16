@@ -316,13 +316,13 @@ export function printElementInIframe(
 }
 
 const ADMISSION_PRINT_CSS = `
-  @page { size: A4 portrait; margin: 5mm 6mm; }
+  @page { size: A4 portrait; margin: 5mm; background: #ffffff; }
   * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-  body { margin: 0; padding: 0; background: #ffffff; font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; }
+  html, body { width: 100%; margin: 0; padding: 0; background: #ffffff; font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; }
   .a4-sheet {
     width: 196mm;
-    min-height: 279mm;
-    max-height: 285mm;
+    min-height: 282mm;
+    max-height: 286mm;
     overflow: hidden;
     margin: 0 auto;
     background: #ffffff;
@@ -348,9 +348,11 @@ const ADMISSION_PRINT_CSS = `
       break-inside: avoid !important;
       page-break-after: always !important;
       break-after: page !important;
-      height: 282mm !important;
-      min-height: 282mm !important;
-      max-height: 284mm !important;
+      width: 100% !important;
+      max-width: 198mm !important;
+      height: 285mm !important;
+      min-height: 285mm !important;
+      max-height: 286mm !important;
       overflow: hidden !important;
       margin: 0 auto !important;
     }
@@ -507,6 +509,15 @@ const ADMISSION_PRINT_CSS = `
     color: #1e3a8a;
     text-transform: uppercase;
     margin: 1.8mm 0 1.1mm 0;
+  }
+  .adm-p1-flow .bio-table td {
+    padding: 1.28mm 2mm !important;
+    line-height: 1.3 !important;
+  }
+  .adm-p1-flow .section-heading {
+    margin: 0 0 1.2mm 0 !important;
+    padding: 1.05mm 2.4mm !important;
+    font-size: 7.7pt !important;
   }
   .c-char-box {
     width: 5.1mm;
@@ -2380,38 +2391,41 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
 
       return `
         <div class="adm-box" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:3.5mm 4mm;border:2px solid #065f46;">
-          <div>
-            ${headerHtml}
-            <div class="doc-badge-bar" style="background:linear-gradient(90deg,#065f46,#047857);padding:1.6mm 3mm;font-size:8.4pt;margin-bottom:2mm;">
-              <span>${admissionType === "READMISSION" ? "🧾 OFFICIAL RE-ADMISSION &amp; FEE SLIP • आधिकारिक पुनः प्रवेश शुल्क रसीद" : "🧾 OFFICIAL ADMISSION FEE RECEIPT • आधिकारिक प्रवेश शुल्क रसीद"}</span>
-              <span>RECEIPT NO: ${escapeHtml(receiptNoLabel)}</span>
+          <div style="flex:1;display:flex;flex-direction:column;justify-content:space-between;gap:1.6mm;">
+            <div>
+              ${headerHtml}
+              <div class="doc-badge-bar" style="background:linear-gradient(90deg,#065f46,#047857);padding:1.6mm 3mm;font-size:8.4pt;margin-bottom:2mm;">
+                <span>${admissionType === "READMISSION" ? "🧾 OFFICIAL RE-ADMISSION &amp; FEE SLIP • आधिकारिक पुनः प्रवेश शुल्क रसीद" : "🧾 OFFICIAL ADMISSION FEE RECEIPT • आधिकारिक प्रवेश शुल्क रसीद"}</span>
+                <span>RECEIPT NO: ${escapeHtml(receiptNoLabel)}</span>
+              </div>
+
+              <!-- Receipt Meta Strip -->
+              <div class="meta-strip" style="grid-template-columns:repeat(4,1fr);padding:1.6mm 2.5mm;margin-bottom:0;background:#f0fdf4;border-color:#86efac;">
+                <div class="meta-item">
+                  <span class="meta-lbl">Receipt No. / रसीद संख्या</span>
+                  <span class="meta-val" style="color:#065f46;">${escapeHtml(receiptNoLabel)}</span>
+                </div>
+                <div class="meta-item">
+                  <span class="meta-lbl">Admission Date / तिथि</span>
+                  <span class="meta-val">${escapeHtml(rcptDate)}</span>
+                </div>
+                <div class="meta-item">
+                  <span class="meta-lbl">Admission Type / प्रकार</span>
+                  <span class="meta-val">${admissionType === "READMISSION" ? "RE-ADMISSION" : "NEW ADMISSION"}</span>
+                </div>
+                <div class="meta-item" style="align-items:flex-end;">
+                  <span class="meta-lbl">Live Payment Status / स्थिति</span>
+                  <div style="margin-top:0.5mm;">${statusBadgeHtml}</div>
+                </div>
+              </div>
             </div>
 
-            <!-- Receipt Meta Strip -->
-            <div class="meta-strip" style="grid-template-columns:repeat(4,1fr);padding:1.6mm 2.5mm;margin-bottom:2mm;background:#f0fdf4;border-color:#86efac;">
-              <div class="meta-item">
-                <span class="meta-lbl">Receipt No. / रसीद संख्या</span>
-                <span class="meta-val" style="color:#065f46;">${escapeHtml(receiptNoLabel)}</span>
+            <div>
+              <!-- Complete Student Profile Card with Photo -->
+              <div class="section-heading" style="background:#ecfdf5;border-left-color:#059669;color:#065f46;margin-top:0.4mm;">
+                1. Student &amp; Admission Identification Details (छात्र एवं प्रवेश विवरण)
               </div>
-              <div class="meta-item">
-                <span class="meta-lbl">Admission Date / तिथि</span>
-                <span class="meta-val">${escapeHtml(rcptDate)}</span>
-              </div>
-              <div class="meta-item">
-                <span class="meta-lbl">Admission Type / प्रकार</span>
-                <span class="meta-val">${admissionType === "READMISSION" ? "RE-ADMISSION" : "NEW ADMISSION"}</span>
-              </div>
-              <div class="meta-item" style="align-items:flex-end;">
-                <span class="meta-lbl">Live Payment Status / स्थिति</span>
-                <div style="margin-top:0.5mm;">${statusBadgeHtml}</div>
-              </div>
-            </div>
-
-            <!-- Complete Student Profile Card with Photo -->
-            <div class="section-heading" style="background:#ecfdf5;border-left-color:#059669;color:#065f46;margin-top:0.8mm;">
-              1. Student &amp; Admission Identification Details (छात्र एवं प्रवेश विवरण)
-            </div>
-            <div class="bio-layout" style="margin-bottom:2mm;">
+              <div class="bio-layout" style="margin-bottom:0;">
               <table class="bio-table" style="font-size:7.6pt;">
                 <tbody>
                   <tr>
@@ -2457,11 +2471,13 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                 }
               </div>
             </div>
-
-            <!-- Itemized Admission Fee Table (With Live Paid Date & Slip No.) -->
-            <div class="section-heading" style="background:#ecfdf5;border-left-color:#059669;color:#065f46;">
-              2. Itemized Admission &amp; Kit Fee Ledger (तिथि व मद अनुसार लाइव शुल्क विवरण)
             </div>
+
+            <div>
+              <!-- Itemized Admission Fee Table (With Live Paid Date & Slip No.) -->
+              <div class="section-heading" style="background:#ecfdf5;border-left-color:#059669;color:#065f46;margin-top:0.4mm;">
+                2. Itemized Admission &amp; Kit Fee Ledger (तिथि व मद अनुसार लाइव शुल्क विवरण)
+              </div>
             <table class="fee-table" style="font-size:7.4pt;">
               <thead>
                 <tr>
@@ -2500,10 +2516,13 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                 : ""
             }
 
-            <!-- Payment Summary, Split Info, Words & QR Code -->
-            <div class="section-heading" style="background:#ecfdf5;border-left-color:#059669;color:#065f46;margin-top:2mm;">
-              3. Payment Mode &amp; Final Settlement Summary (भुगतान एवं शेष बकाया विवरण)
             </div>
+
+            <div>
+              <!-- Payment Summary, Split Info, Words & QR Code -->
+              <div class="section-heading" style="background:#ecfdf5;border-left-color:#059669;color:#065f46;margin-top:0.4mm;">
+                3. Payment Mode &amp; Final Settlement Summary (भुगतान एवं शेष बकाया विवरण)
+              </div>
             <div class="receipt-footer-grid" style="align-items:stretch;gap:3mm;">
               <div class="totals-box" style="background:#f8fafc;border:1.2px solid #cbd5e1;padding:2mm 2.6mm;font-size:7.6pt;display:flex;flex-direction:column;justify-content:space-between;gap:1.2mm;">
                 <div style="display:flex;justify-content:space-between;border-bottom:1px dashed #cbd5e1;padding-bottom:1mm;">
@@ -2551,9 +2570,10 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                 <span style="font-size:6.2pt;font-weight:800;color:#065f46;margin-top:0.8mm;text-align:center;">SCAN TO VERIFY<br/>OFFICIAL RECEIPT</span>
               </div>
             </div>
+            </div>
 
             <!-- Important Instructions & Declaration -->
-            <div style="margin-top:2mm;border:1px solid #cbd5e1;border-radius:4px;padding:1.6mm 2.4mm;background:#f8fafc;font-size:6.8pt;color:#334155;line-height:1.38;">
+            <div style="border:1px solid #cbd5e1;border-radius:4px;padding:1.8mm 2.6mm;background:#f8fafc;font-size:7pt;color:#334155;line-height:1.42;">
               <strong style="color:#065f46;">नोट व नियम (Terms &amp; Note):</strong><br/>
               1. Admission, Registration &amp; Annual Charges once paid are non-refundable &amp; non-transferable.<br/>
               2. ${liveBalance > 0 ? `शेष प्रवेश/किट राशि ₹${liveBalance.toLocaleString("en-IN")} मासिक फीस में नहीं जोड़ी जाती है — अभिभावक Admission Kit काउंटर पर अपनी सुविधानुसार आइटम चुनकर अलग से जमा कर सकते हैं।` : "प्रवेश व किट शुल्क पूर्णतः जमा हो चुका है। प्रत्येक आइटम की भुगतान तिथि ऊपर रसीद में अंकित है।"}<br/>
@@ -2598,192 +2618,204 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
     // -------------------------------------------------------------
     if (pageNum === 1) {
       return `
-        <div class="adm-box" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:3mm 3.6mm;">
-          <div>
-            ${headerHtml}
-            ${admissionTypeBarHtml}
-            <div class="doc-badge-bar" style="padding:1.2mm 2.8mm;font-size:7.6pt;">
-              <span>OFFICIAL STUDENT ADMISSION &amp; REGISTRATION FORM • पृष्ठ 1/2 (छात्र, परिवार, पता एवं शैक्षणिक विवरण)</span>
-              <span>FORM NO: ${escapeHtml(admNo)}</span>
+        <div class="adm-box" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:3.4mm 4mm;">
+          <div class="adm-p1-flow" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;gap:1.8mm;">
+            <div>
+              ${headerHtml}
+              ${admissionTypeBarHtml}
+              <div class="doc-badge-bar" style="padding:1.3mm 2.8mm;font-size:7.7pt;">
+                <span>OFFICIAL STUDENT ADMISSION &amp; REGISTRATION FORM • पृष्ठ 1/2 (छात्र, परिवार, पता एवं शैक्षणिक विवरण)</span>
+                <span>FORM NO: ${escapeHtml(admNo)}</span>
+              </div>
+
+              <div class="meta-strip" style="padding:1.35mm 2.4mm;margin-bottom:0;">
+                <div class="meta-item">
+                  <span class="meta-lbl">Admission / Reg No.</span>
+                  <span class="meta-val">${escapeHtml(admNo)}</span>
+                </div>
+                <div class="meta-item">
+                  <span class="meta-lbl">Date of Admission</span>
+                  <span class="meta-val">${escapeHtml(admDateRaw)}</span>
+                </div>
+                <div class="meta-item">
+                  <span class="meta-lbl">Class Applied / Allotted</span>
+                  <span class="meta-val">${escapeHtml(clsLabel)}</span>
+                </div>
+                <div class="meta-item">
+                  <span class="meta-lbl">Assigned Roll Number</span>
+                  <span class="meta-val">${escapeHtml(rollNo)}</span>
+                </div>
+              </div>
             </div>
 
-            <div class="meta-strip" style="padding:1.2mm 2.2mm;margin-bottom:1.4mm;">
-              <div class="meta-item">
-                <span class="meta-lbl">Admission / Reg No.</span>
-                <span class="meta-val">${escapeHtml(admNo)}</span>
-              </div>
-              <div class="meta-item">
-                <span class="meta-lbl">Date of Admission</span>
-                <span class="meta-val">${escapeHtml(admDateRaw)}</span>
-              </div>
-              <div class="meta-item">
-                <span class="meta-lbl">Class Applied / Allotted</span>
-                <span class="meta-val">${escapeHtml(clsLabel)}</span>
-              </div>
-              <div class="meta-item">
-                <span class="meta-lbl">Assigned Roll Number</span>
-                <span class="meta-val">${escapeHtml(rollNo)}</span>
+            <div>
+              <div class="section-heading">1. Student Personal &amp; Identification Details (छात्र का व्यक्तिगत विवरण)</div>
+              <div class="bio-layout">
+                <table class="bio-table" style="font-size:7.35pt;">
+                  <tbody>
+                    <tr>
+                      <td class="lbl">Full Name of Student</td>
+                      <td class="val" colspan="3" style="font-size:8.8pt;text-transform:uppercase;color:#0f172a;font-weight:900;">${!isBlankForm ? escapeHtml(fullName) : "&nbsp;"}</td>
+                    </tr>
+                    <tr>
+                      <td class="lbl">Date of Birth</td>
+                      <td class="val">${!isBlankForm ? escapeHtml(dob) : "&nbsp;"}</td>
+                      <td class="lbl">Age as on 1st April</td>
+                      <td class="val" style="font-weight:700;color:#1e3a8a;">${!isBlankForm ? escapeHtml(ageDisplay) : "&nbsp;"}</td>
+                    </tr>
+                    <tr>
+                      <td class="lbl">Gender</td>
+                      <td class="val">${!isBlankForm ? escapeHtml(genderLabel) : "&nbsp;"}</td>
+                      <td class="lbl">Blood Grp &amp; Category</td>
+                      <td class="val">${!isBlankForm ? `${escapeHtml(bloodGroup)} | ${escapeHtml(category)}` : "&nbsp;"}</td>
+                    </tr>
+                    <tr>
+                      <td class="lbl">Religion &amp; Nationality</td>
+                      <td class="val">${!isBlankForm ? `${escapeHtml(religion)} • ${escapeHtml(nationality)}` : "&nbsp;"}</td>
+                      <td class="lbl">UDISE+ APAAR / PEN ID</td>
+                      <td class="val" style="font-family:monospace;font-weight:bold;color:#1e3a8a;">${!isBlankForm ? escapeHtml(apaarId) : "&nbsp;"}</td>
+                    </tr>
+                    <tr>
+                      <td class="lbl">${dispStudentAadhaar === "—" && studentBirthCertNo !== "—" ? "Birth Certificate No." : "Student Aadhaar (UIDAI)"}</td>
+                      <td class="val" style="font-family:monospace;">${!isBlankForm ? (dispStudentAadhaar !== "—" ? `${escapeHtml(dispStudentAadhaar)}${studentBirthCertNo !== "—" ? ` / BC: ${escapeHtml(studentBirthCertNo)}` : ""}` : escapeHtml(studentBirthCertNo)) : "&nbsp;"}</td>
+                      <td class="lbl">Primary Mobile (कॉलिंग)</td>
+                      <td class="val" style="font-weight:900;color:#1e3a8a;font-size:8.2pt;">${!isBlankForm && dispPhone !== "—" ? `📞 ${escapeHtml(dispPhone)}` : "&nbsp;"}</td>
+                    </tr>
+                    <tr>
+                      <td class="lbl">WhatsApp Contact (व्हाट्सएप)</td>
+                      <td class="val" style="font-weight:900;color:#047857;font-size:8.2pt;">${!isBlankForm && (dispWhatsappNo || dispPhone !== "—") ? `💬 ${escapeHtml(dispWhatsappNo || dispPhone)}` : "&nbsp;"}</td>
+                      <td class="lbl">Identification Mark</td>
+                      <td class="val">${!isBlankForm ? escapeHtml(identificationMark) : "&nbsp;"}</td>
+                    </tr>
+                    <tr>
+                      <td class="lbl">Emergency Contact Person</td>
+                      <td class="val">${!isBlankForm ? `${escapeHtml(emergencyPerson || "Parent")} (${escapeHtml(emergencyRelation || "Guardian")})` : "&nbsp;"}</td>
+                      <td class="lbl">Emergency Calling Phone</td>
+                      <td class="val" style="font-weight:900;color:#b91c1c;font-size:8.2pt;">${!isBlankForm && dispEmergencyPhone !== "—" ? `🚨 ${escapeHtml(dispEmergencyPhone)}` : "&nbsp;"}</td>
+                    </tr>
+                  </tbody>
+                </table>
+
+                <div class="photo-frame" style="width:25mm;height:32mm;">
+                  ${
+                    !isBlankForm && photoUrl
+                      ? `<img src="${escapeHtml(photoUrl)}" alt="${escapeHtml(fullName)}" crossorigin="anonymous" />`
+                      : `<div style="font-size:6.2pt;color:#64748b;padding:1.5mm;">AFFIX<br/>PASSPORT<br/>PHOTO<br/><strong style="font-size:12pt;color:#1e3a8a;">${!isBlankForm && fullName !== "—" ? escapeHtml(fullName.charAt(0).toUpperCase()) : ""}</strong></div>`
+                  }
+                </div>
               </div>
             </div>
 
-            <div class="section-heading">1. Student Personal &amp; Identification Details (छात्र का व्यक्तिगत विवरण)</div>
-            <div class="bio-layout">
-              <table class="bio-table" style="font-size:7.2pt;">
+            <div>
+              <div class="section-heading">2. Parents &amp; Guardian Information (माता-पिता / अभिभावक का विवरण)</div>
+              <table class="bio-table" style="font-size:7.35pt;">
                 <tbody>
                   <tr>
-                    <td class="lbl">Full Name of Student</td>
-                    <td class="val" colspan="3" style="font-size:8.6pt;text-transform:uppercase;color:#0f172a;font-weight:900;">${!isBlankForm ? escapeHtml(fullName) : "&nbsp;"}</td>
+                    <td class="lbl">Father's Name &amp; Phone</td>
+                    <td class="val" style="font-weight:bold;">${!isBlankForm ? `${escapeHtml(dispFatherName)}${dispFatherPhone ? ` • 📞 ${escapeHtml(dispFatherPhone)}` : ""}` : "&nbsp;"}</td>
+                    <td class="lbl">Father Edu. &amp; WhatsApp</td>
+                    <td class="val">${!isBlankForm ? `${escapeHtml(fatherQualification || "Matric / Graduate")}${dispFatherWhatsapp ? ` • 💬 ${escapeHtml(dispFatherWhatsapp)}` : ""}` : "&nbsp;"}</td>
                   </tr>
                   <tr>
-                    <td class="lbl">Date of Birth</td>
-                    <td class="val">${!isBlankForm ? escapeHtml(dob) : "&nbsp;"}</td>
-                    <td class="lbl">Age as on 1st April</td>
-                    <td class="val" style="font-weight:700;color:#1e3a8a;">${!isBlankForm ? escapeHtml(ageDisplay) : "&nbsp;"}</td>
+                    <td class="lbl">Father Occupation &amp; Income</td>
+                    <td class="val">${!isBlankForm ? `${escapeHtml(fatherOcc || "—")} ${annualIncome && annualIncome !== "—" ? `(₹${Number(annualIncome).toLocaleString("en-IN")}/yr)` : ""}` : "&nbsp;"}</td>
+                    <td class="lbl">${maskSensitiveData ? "Father's Aadhaar (Masked)" : "Father's Aadhaar (UIDAI)"}</td>
+                    <td class="val" style="font-family:monospace;">${!isBlankForm ? escapeHtml(dispFatherAadhaar) : "&nbsp;"}</td>
                   </tr>
                   <tr>
-                    <td class="lbl">Gender</td>
-                    <td class="val">${!isBlankForm ? escapeHtml(genderLabel) : "&nbsp;"}</td>
-                    <td class="lbl">Blood Grp &amp; Category</td>
-                    <td class="val">${!isBlankForm ? `${escapeHtml(bloodGroup)} | ${escapeHtml(category)}` : "&nbsp;"}</td>
+                    <td class="lbl">Mother's Name &amp; Phone</td>
+                    <td class="val" style="font-weight:bold;">${!isBlankForm ? `${escapeHtml(dispMotherName)}${dispMotherPhone ? ` • 📱 ${escapeHtml(dispMotherPhone)}` : ""}` : "&nbsp;"}</td>
+                    <td class="lbl">Mother Edu. &amp; WhatsApp</td>
+                    <td class="val">${!isBlankForm ? `${escapeHtml(motherQualification || "Matric / Intermediate")}${dispMotherWhatsapp ? ` • 💬 ${escapeHtml(dispMotherWhatsapp)}` : ""}` : "&nbsp;"}</td>
                   </tr>
                   <tr>
-                    <td class="lbl">Religion &amp; Nationality</td>
-                    <td class="val">${!isBlankForm ? `${escapeHtml(religion)} • ${escapeHtml(nationality)}` : "&nbsp;"}</td>
-                    <td class="lbl">UDISE+ APAAR / PEN ID</td>
-                    <td class="val" style="font-family:monospace;font-weight:bold;color:#1e3a8a;">${!isBlankForm ? escapeHtml(apaarId) : "&nbsp;"}</td>
+                    <td class="lbl">Mother Occupation &amp; Calling</td>
+                    <td class="val">${!isBlankForm ? `${escapeHtml(motherOcc || "—")} | Primary: 📞 ${escapeHtml(dispPhone)}` : "&nbsp;"}</td>
+                    <td class="lbl">${maskSensitiveData ? "Mother's Aadhaar (Masked)" : "Mother's Aadhaar (UIDAI)"}</td>
+                    <td class="val" style="font-family:monospace;">${!isBlankForm ? escapeHtml(dispMotherAadhaar) : "&nbsp;"}</td>
                   </tr>
                   <tr>
-                    <td class="lbl">${dispStudentAadhaar === "—" && studentBirthCertNo !== "—" ? "Birth Certificate No." : "Student Aadhaar (UIDAI)"}</td>
-                    <td class="val" style="font-family:monospace;">${!isBlankForm ? (dispStudentAadhaar !== "—" ? `${escapeHtml(dispStudentAadhaar)}${studentBirthCertNo !== "—" ? ` / BC: ${escapeHtml(studentBirthCertNo)}` : ""}` : escapeHtml(studentBirthCertNo)) : "&nbsp;"}</td>
-                    <td class="lbl">Primary Mobile (कॉलिंग)</td>
-                    <td class="val" style="font-weight:900;color:#1e3a8a;font-size:8.2pt;">${!isBlankForm && dispPhone !== "—" ? `📞 ${escapeHtml(dispPhone)}` : "&nbsp;"}</td>
-                  </tr>
-                  <tr>
-                    <td class="lbl">WhatsApp Contact (व्हाट्सएप)</td>
-                    <td class="val" style="font-weight:900;color:#047857;font-size:8.2pt;">${!isBlankForm && (dispWhatsappNo || dispPhone !== "—") ? `💬 ${escapeHtml(dispWhatsappNo || dispPhone)}` : "&nbsp;"}</td>
-                    <td class="lbl">Identification Mark</td>
-                    <td class="val">${!isBlankForm ? escapeHtml(identificationMark) : "&nbsp;"}</td>
-                  </tr>
-                  <tr>
-                    <td class="lbl">Emergency Contact Person</td>
-                    <td class="val">${!isBlankForm ? `${escapeHtml(emergencyPerson || "Parent")} (${escapeHtml(emergencyRelation || "Guardian")})` : "&nbsp;"}</td>
-                    <td class="lbl">Emergency Calling Phone</td>
-                    <td class="val" style="font-weight:900;color:#b91c1c;font-size:8.2pt;">${!isBlankForm && dispEmergencyPhone !== "—" ? `🚨 ${escapeHtml(dispEmergencyPhone)}` : "&nbsp;"}</td>
+                    <td class="lbl">Local Guardian Details</td>
+                    <td class="val" colspan="3">${!isBlankForm ? `${escapeHtml(dispGuardianName)} (Relation: ${escapeHtml(guardianRelation)}) | Emergency Mobile: 📞 ${escapeHtml(dispEmergencyPhone)}` : "&nbsp;"}</td>
                   </tr>
                 </tbody>
               </table>
+            </div>
 
-              <div class="photo-frame" style="width:24mm;height:30mm;">
-                ${
-                  !isBlankForm && photoUrl
-                    ? `<img src="${escapeHtml(photoUrl)}" alt="${escapeHtml(fullName)}" crossorigin="anonymous" />`
-                    : `<div style="font-size:6.2pt;color:#64748b;padding:1.5mm;">AFFIX<br/>PASSPORT<br/>PHOTO<br/><strong style="font-size:12pt;color:#1e3a8a;">${!isBlankForm && fullName !== "—" ? escapeHtml(fullName.charAt(0).toUpperCase()) : ""}</strong></div>`
-                }
+            <div>
+              <div class="section-heading">3. Family Status &amp; Sibling Profile (सहोदर विवरण - यदि इसी विद्यालय में पढ़ते हों)</div>
+              <div style="font-size:7.2pt;margin-bottom:1.1mm;font-weight:700;display:flex;justify-content:space-between;align-items:center;">
+                <span>Only Child of Parents (इकलौती संतान): <span style="color:#1e3a8a;">${isOnlyChild ? "YES (हाँ)" : "NO (नहीं)"}</span></span>
+                ${!isBlankForm && siblings.length > 0 ? `<span style="color:#047857;font-size:6.8pt;">✓ ${siblings.length} Sibling Account(s) Auto-Linked</span>` : ""}
               </div>
+              <table class="bio-table" style="font-size:7.2pt;">
+                <thead>
+                  <tr style="background:#f1f5f9;font-weight:800;color:#1e3a8a;">
+                    <td style="width:10mm;text-align:center;">Sl.</td>
+                    <td>Sibling Name (भाई/बहन का नाम)</td>
+                    <td style="width:28mm;">Relation (भाई / बहन)</td>
+                    <td style="width:28mm;">Class &amp; Section</td>
+                    <td style="width:20mm;">Roll Number</td>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${Array.from({ length: isBlankForm ? 3 : Math.max(3, Math.min(5, siblings.length)) }, (_, idx) => {
+                    const sib = !isBlankForm && siblings[idx] ? siblings[idx] : null;
+                    return `
+                      <tr>
+                        <td style="text-align:center;">${idx + 1}.</td>
+                        <td style="font-weight:700;">${sib ? escapeHtml(sib.name) : "&nbsp;"}</td>
+                        <td>${sib ? escapeHtml(sib.relation || "Brother / Sister") : "&nbsp;"}</td>
+                        <td>${sib ? escapeHtml(sib.className) : "&nbsp;"}</td>
+                        <td>${sib ? escapeHtml((sib as any).rollNo || "—") : "&nbsp;"}</td>
+                      </tr>
+                    `;
+                  }).join("")}
+                </tbody>
+              </table>
             </div>
 
-            <div class="section-heading">2. Parents &amp; Guardian Information (माता-पिता / अभिभावक का विवरण)</div>
-            <table class="bio-table" style="font-size:7.2pt;">
-              <tbody>
-                <tr>
-                  <td class="lbl">Father's Name &amp; Phone</td>
-                  <td class="val" style="font-weight:bold;">${!isBlankForm ? `${escapeHtml(dispFatherName)}${dispFatherPhone ? ` • 📞 ${escapeHtml(dispFatherPhone)}` : ""}` : "&nbsp;"}</td>
-                  <td class="lbl">Father Edu. &amp; WhatsApp</td>
-                  <td class="val">${!isBlankForm ? `${escapeHtml(fatherQualification || "Matric / Graduate")}${dispFatherWhatsapp ? ` • 💬 ${escapeHtml(dispFatherWhatsapp)}` : ""}` : "&nbsp;"}</td>
-                </tr>
-                <tr>
-                  <td class="lbl">Father Occupation &amp; Income</td>
-                  <td class="val">${!isBlankForm ? `${escapeHtml(fatherOcc || "—")} ${annualIncome && annualIncome !== "—" ? `(₹${Number(annualIncome).toLocaleString("en-IN")}/yr)` : ""}` : "&nbsp;"}</td>
-                  <td class="lbl">${maskSensitiveData ? "Father's Aadhaar (Masked)" : "Father's Aadhaar (UIDAI)"}</td>
-                  <td class="val" style="font-family:monospace;">${!isBlankForm ? escapeHtml(dispFatherAadhaar) : "&nbsp;"}</td>
-                </tr>
-                <tr>
-                  <td class="lbl">Mother's Name &amp; Phone</td>
-                  <td class="val" style="font-weight:bold;">${!isBlankForm ? `${escapeHtml(dispMotherName)}${dispMotherPhone ? ` • 📱 ${escapeHtml(dispMotherPhone)}` : ""}` : "&nbsp;"}</td>
-                  <td class="lbl">Mother Edu. &amp; WhatsApp</td>
-                  <td class="val">${!isBlankForm ? `${escapeHtml(motherQualification || "Matric / Intermediate")}${dispMotherWhatsapp ? ` • 💬 ${escapeHtml(dispMotherWhatsapp)}` : ""}` : "&nbsp;"}</td>
-                </tr>
-                <tr>
-                  <td class="lbl">Mother Occupation &amp; Calling</td>
-                  <td class="val">${!isBlankForm ? `${escapeHtml(motherOcc || "—")} | Primary: 📞 ${escapeHtml(dispPhone)}` : "&nbsp;"}</td>
-                  <td class="lbl">${maskSensitiveData ? "Mother's Aadhaar (Masked)" : "Mother's Aadhaar (UIDAI)"}</td>
-                  <td class="val" style="font-family:monospace;">${!isBlankForm ? escapeHtml(dispMotherAadhaar) : "&nbsp;"}</td>
-                </tr>
-                <tr>
-                  <td class="lbl">Local Guardian Details</td>
-                  <td class="val" colspan="3">${!isBlankForm ? `${escapeHtml(dispGuardianName)} (Relation: ${escapeHtml(guardianRelation)}) | Emergency Mobile: 📞 ${escapeHtml(dispEmergencyPhone)}` : "&nbsp;"}</td>
-                </tr>
-              </tbody>
-            </table>
-
-            <div class="section-heading">3. Family Status &amp; Sibling Profile (सहोदर विवरण - यदि इसी विद्यालय में पढ़ते हों)</div>
-            <div style="font-size:7.1pt;margin-bottom:1mm;font-weight:700;display:flex;justify-content:space-between;align-items:center;">
-              <span>Only Child of Parents (इकलौती संतान): <span style="color:#1e3a8a;">${isOnlyChild ? "YES (हाँ)" : "NO (नहीं)"}</span></span>
-              ${!isBlankForm && siblings.length > 0 ? `<span style="color:#047857;font-size:6.7pt;">✓ ${siblings.length} Sibling Account(s) Auto-Linked</span>` : ""}
+            <div>
+              <div class="section-heading">4. Residential Address &amp; Communication (स्थायी एवं वर्तमान पता)</div>
+              <table class="bio-table" style="font-size:7.35pt;">
+                <tbody>
+                  <tr>
+                    <td class="lbl" style="width:24%;">Present / Local Address</td>
+                    <td class="val" style="width:76%;">${!isBlankForm ? escapeHtml(fullAddress) : "&nbsp;"}</td>
+                  </tr>
+                  <tr>
+                    <td class="lbl">Permanent Native Address</td>
+                    <td class="val">${!isBlankForm ? escapeHtml(permanentAddress) : "&nbsp;"}</td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
-            <table class="bio-table" style="font-size:7.1pt;">
-              <thead>
-                <tr style="background:#f1f5f9;font-weight:800;color:#1e3a8a;">
-                  <td style="width:10mm;text-align:center;">Sl.</td>
-                  <td>Sibling Name (भाई/बहन का नाम)</td>
-                  <td style="width:28mm;">Relation (भाई / बहन)</td>
-                  <td style="width:28mm;">Class &amp; Section</td>
-                  <td style="width:20mm;">Roll Number</td>
-                </tr>
-              </thead>
-              <tbody>
-                ${Array.from({ length: isBlankForm ? 3 : Math.max(3, Math.min(5, siblings.length)) }, (_, idx) => {
-                  const sib = !isBlankForm && siblings[idx] ? siblings[idx] : null;
-                  return `
-                    <tr>
-                      <td style="text-align:center;">${idx + 1}.</td>
-                      <td style="font-weight:700;">${sib ? escapeHtml(sib.name) : "&nbsp;"}</td>
-                      <td>${sib ? escapeHtml(sib.relation || "Brother / Sister") : "&nbsp;"}</td>
-                      <td>${sib ? escapeHtml(sib.className) : "&nbsp;"}</td>
-                      <td>${sib ? escapeHtml((sib as any).rollNo || "—") : "&nbsp;"}</td>
-                    </tr>
-                  `;
-                }).join("")}
-              </tbody>
-            </table>
 
-            <div class="section-heading">4. Residential Address &amp; Communication (स्थायी एवं वर्तमान पता)</div>
-            <table class="bio-table" style="font-size:7.2pt;">
-              <tbody>
-                <tr>
-                  <td class="lbl" style="width:24%;">Present / Local Address</td>
-                  <td class="val" style="width:76%;">${!isBlankForm ? escapeHtml(fullAddress) : "&nbsp;"}</td>
-                </tr>
-                <tr>
-                  <td class="lbl">Permanent Native Address</td>
-                  <td class="val">${!isBlankForm ? escapeHtml(permanentAddress) : "&nbsp;"}</td>
-                </tr>
-              </tbody>
-            </table>
-
-            <div class="section-heading">5. Previous Academic Record &amp; Last School (पूर्व विद्यालय का विवरण)</div>
-            <table class="bio-table" style="font-size:7.2pt;">
-              <tbody>
-                <tr>
-                  <td class="lbl" style="width:24%;">Name of School Last Attended</td>
-                  <td class="val" colspan="3">${!isBlankForm ? escapeHtml(prevSchool !== "—" ? prevSchool : (admissionType === "READMISSION" ? (school?.name || "Same School (Internal Promotion / Re-Admission)") : "")) || "&nbsp;" : "&nbsp;"}</td>
-                </tr>
-                <tr>
-                  <td class="lbl">Board / Affiliation</td>
-                  <td class="val">${!isBlankForm ? escapeHtml((student as any)?.previousBoard || "CBSE / State Board") : "&nbsp;"}</td>
-                  <td class="lbl">Last Class &amp; Session / Marks</td>
-                  <td class="val">${!isBlankForm ? `${escapeHtml((student as any)?.previousClass || (student as any)?.previousClassName || "Previous Class")}${(student as any)?.previousSessionName ? ` (${escapeHtml((student as any)?.previousSessionName)})` : ""} • ${escapeHtml(prevMarks || "Promoted")}` : "&nbsp;"}</td>
-                </tr>
-                <tr>
-                  <td class="lbl">Transfer Certificate (TC No.)</td>
-                  <td class="val" colspan="3">${!isBlankForm ? escapeHtml((student as any)?.tcNumber || (admissionType === "READMISSION" ? "Internal Re-Admission (Not Required)" : "Submitted / Attached")) : "&nbsp;"}</td>
-                </tr>
-              </tbody>
-            </table>
+            <div>
+              <div class="section-heading">5. Previous Academic Record &amp; Last School (पूर्व विद्यालय का विवरण)</div>
+              <table class="bio-table" style="font-size:7.35pt;">
+                <tbody>
+                  <tr>
+                    <td class="lbl" style="width:24%;">Name of School Last Attended</td>
+                    <td class="val" colspan="3">${!isBlankForm ? escapeHtml(prevSchool !== "—" ? prevSchool : (admissionType === "READMISSION" ? (school?.name || "Same School (Internal Promotion / Re-Admission)") : "")) || "&nbsp;" : "&nbsp;"}</td>
+                  </tr>
+                  <tr>
+                    <td class="lbl">Board / Affiliation</td>
+                    <td class="val">${!isBlankForm ? escapeHtml((student as any)?.previousBoard || "CBSE / State Board") : "&nbsp;"}</td>
+                    <td class="lbl">Last Class &amp; Session / Marks</td>
+                    <td class="val">${!isBlankForm ? `${escapeHtml((student as any)?.previousClass || (student as any)?.previousClassName || "Previous Class")}${(student as any)?.previousSessionName ? ` (${escapeHtml((student as any)?.previousSessionName)})` : ""} • ${escapeHtml(prevMarks || "Promoted")}` : "&nbsp;"}</td>
+                  </tr>
+                  <tr>
+                    <td class="lbl">Transfer Certificate (TC No.)</td>
+                    <td class="val" colspan="3">${!isBlankForm ? escapeHtml((student as any)?.tcNumber || (admissionType === "READMISSION" ? "Internal Re-Admission (Not Required)" : "Submitted / Attached")) : "&nbsp;"}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <!-- Page 1 Footer -->
-          <div style="display:flex;justify-content:space-between;align-items:center;border-top:1.2px solid #cbd5e1;padding-top:1.2mm;margin-top:auto;font-size:6.6pt;color:#64748b;font-weight:700;">
+          <div style="display:flex;justify-content:space-between;align-items:center;border-top:1.2px solid #cbd5e1;padding-top:1.5mm;margin-top:2mm;font-size:6.8pt;color:#64748b;font-weight:700;">
             <span>📄 पृष्ठ 1 / 2 (Page 1 of 2)</span>
             <span style="color:#1e3a8a;">* परिवहन, स्वास्थ्य, दस्तावेज़ सूची, घोषणा, सत्यापन व हस्ताक्षर हेतु पृष्ठ 2 देखें</span>
             <span>${escapeHtml(school?.name || "School Campus")}</span>
@@ -2795,21 +2827,22 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
     // PAGE 2 OF STANDALONE ADMISSION FORM
     return `
       <div class="adm-box" style="flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:4mm 4.5mm;">
-        <div style="display:flex;flex-direction:column;gap:2.6mm;">
-          ${page2CompactHeaderHtml}
-
-          <div class="doc-badge-bar" style="padding:1.2mm 2.8mm;font-size:7.6pt;margin-bottom:0.4mm;">
-            <span>OFFICIAL STUDENT ADMISSION &amp; REGISTRATION FORM • पृष्ठ 2/2 (परिवहन, स्वास्थ्य, दस्तावेज़ एवं घोषणा)</span>
-            <span>FORM NO: ${escapeHtml(admNo)}</span>
+        <div style="flex:1;display:flex;flex-direction:column;justify-content:space-between;gap:2.6mm;">
+          <div>
+            ${page2CompactHeaderHtml}
+            <div class="doc-badge-bar" style="padding:1.3mm 2.8mm;font-size:7.7pt;margin-bottom:0;">
+              <span>OFFICIAL STUDENT ADMISSION &amp; REGISTRATION FORM • पृष्ठ 2/2 (परिवहन, स्वास्थ्य, दस्तावेज़ एवं घोषणा)</span>
+              <span>FORM NO: ${escapeHtml(admNo)}</span>
+            </div>
           </div>
 
           <div>
-            <div class="section-heading" style="margin-top:0.5mm;padding:1.2mm 2.4mm;font-size:7.8pt;">6. School Bus / Transport Facility (स्कूल बस / परिवहन सेवा)</div>
-            <table class="bio-table" style="font-size:7.9pt;">
+            <div class="section-heading" style="margin-top:0;padding:1.3mm 2.4mm;font-size:7.9pt;">6. School Bus / Transport Facility (स्कूल बस / परिवहन सेवा)</div>
+            <table class="bio-table" style="font-size:8pt;">
               <tbody>
                 <tr>
-                  <td class="lbl" style="width:26%;padding:1.35mm 2mm;">Transport Opted</td>
-                  <td class="val" style="padding:1.35mm 2mm;">
+                  <td class="lbl" style="width:26%;padding:1.7mm 2.2mm;">Transport Opted</td>
+                  <td class="val" style="padding:1.7mm 2.2mm;">
                     ${!isBlankForm ? (
                       usesBus
                         ? `<strong>YES (बस/वैन उपलब्ध)</strong> — Route: ${escapeHtml(busRoute || "Main Route")} | Pickup Stop: ${escapeHtml(student?.busStop || busRoute || "Assigned Stop")} | Distance: ${escapeHtml(transportDistanceKm || "—")} Km | Vehicle: ${escapeHtml(busNumber || "School Bus")} | Bus Fee: ₹${busFee}/mo ${driverName ? `| Driver: ${escapeHtml(driverName)} (📞 ${escapeHtml(driverPhone || "—")})` : ""}`
@@ -2822,36 +2855,36 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
           </div>
 
           <div>
-            <div class="section-heading" style="padding:1.2mm 2.4mm;font-size:7.8pt;">7. Health, Child Sensitivity &amp; Medical Emergency (स्वास्थ्य व विशेष देखभाल)</div>
-            <table class="bio-table" style="font-size:7.9pt;">
+            <div class="section-heading" style="margin-top:0;padding:1.3mm 2.4mm;font-size:7.9pt;">7. Health, Child Sensitivity &amp; Medical Emergency (स्वास्थ्य व विशेष देखभाल)</div>
+            <table class="bio-table" style="font-size:8pt;">
               <tbody>
                 <tr>
-                  <td class="lbl" style="width:26%;padding:1.35mm 2mm;">Child Sensitivity / Health</td>
-                  <td class="val" style="width:30%;padding:1.35mm 2mm;">${!isBlankForm ? escapeHtml(childSensitivityRemarks || medicalCondition || "Normal / Fit") : "&nbsp;"}</td>
-                  <td class="lbl" style="width:18%;padding:1.35mm 2mm;">Emergency Calling</td>
-                  <td class="val" style="width:26%;padding:1.35mm 2mm;font-weight:900;color:#b91c1c;">${!isBlankForm && dispEmergencyPhone !== "—" ? `🚨 ${escapeHtml(dispEmergencyPhone)} (${escapeHtml(emergencyPerson)})` : "&nbsp;"}</td>
+                  <td class="lbl" style="width:26%;padding:1.7mm 2.2mm;">Child Sensitivity / Health</td>
+                  <td class="val" style="width:30%;padding:1.7mm 2.2mm;">${!isBlankForm ? escapeHtml(childSensitivityRemarks || medicalCondition || "Normal / Fit") : "&nbsp;"}</td>
+                  <td class="lbl" style="width:18%;padding:1.7mm 2.2mm;">Emergency Calling</td>
+                  <td class="val" style="width:26%;padding:1.7mm 2.2mm;font-weight:900;color:#b91c1c;">${!isBlankForm && dispEmergencyPhone !== "—" ? `🚨 ${escapeHtml(dispEmergencyPhone)} (${escapeHtml(emergencyPerson)})` : "&nbsp;"}</td>
                 </tr>
                 <tr>
-                  <td class="lbl" style="padding:1.35mm 2mm;">Blood Group &amp; Allergies</td>
-                  <td class="val" style="padding:1.35mm 2mm;">${!isBlankForm ? escapeHtml(bloodGroup || "—") : "&nbsp;"}</td>
-                  <td class="lbl" style="padding:1.35mm 2mm;">Medical Note / Doctor</td>
-                  <td class="val" style="padding:1.35mm 2mm;">${!isBlankForm ? escapeHtml(medicalCondition || "No Known Chronic Condition") : "&nbsp;"}</td>
+                  <td class="lbl" style="padding:1.7mm 2.2mm;">Blood Group &amp; Allergies</td>
+                  <td class="val" style="padding:1.7mm 2.2mm;">${!isBlankForm ? escapeHtml(bloodGroup || "—") : "&nbsp;"}</td>
+                  <td class="lbl" style="padding:1.7mm 2.2mm;">Medical Note / Doctor</td>
+                  <td class="val" style="padding:1.7mm 2.2mm;">${!isBlankForm ? escapeHtml(medicalCondition || "No Known Chronic Condition") : "&nbsp;"}</td>
                 </tr>
               </tbody>
             </table>
           </div>
 
           <div>
-            <div class="section-heading" style="padding:1.2mm 2.4mm;font-size:7.8pt;">8. Submitted Documents Checklist (संलग्न दस्तावेजों की सूची)</div>
-            <div class="docs-grid" style="padding:2.2mm 2.8mm;gap:2mm 3.5mm;font-size:7.4pt;margin-top:0;">
-              <span style="font-weight:900;color:#1e3a8a;width:100%;font-size:7.3pt;margin-bottom:0.6mm;">
+            <div class="section-heading" style="margin-top:0;padding:1.3mm 2.4mm;font-size:7.9pt;">8. Submitted Documents Checklist (संलग्न दस्तावेजों की सूची)</div>
+            <div class="docs-grid" style="padding:2.8mm 3.4mm;gap:2.4mm 4mm;font-size:7.6pt;margin-top:0;">
+              <span style="font-weight:900;color:#1e3a8a;width:100%;font-size:7.4pt;margin-bottom:0.8mm;">
                 DOCUMENTS SUBMITTED / संलग्न दस्तावेज (कृपया सही का निशान लगाएं):
               </span>
               ${ADMISSION_DOCUMENT_OPTIONS.map((docLabel) => {
                 const checked = submittedDocs.includes(docLabel);
                 return `
                   <span class="doc-chip" style="min-width:44%;">
-                    <span class="chk-box ${checked ? "chk-on" : ""}" style="width:3.6mm;height:3.6mm;font-size:6.8pt;">${checked ? "✓" : ""}</span>
+                    <span class="chk-box ${checked ? "chk-on" : ""}" style="width:3.8mm;height:3.8mm;font-size:7pt;">${checked ? "✓" : ""}</span>
                     <span>${escapeHtml(docLabel)}</span>
                   </span>
                 `;
@@ -2860,9 +2893,9 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
           </div>
 
           <div>
-            <div class="section-heading" style="padding:1.2mm 2.4mm;font-size:7.8pt;">9. Legal Declaration by Parent / Guardian (अभिभावक द्वारा घोषणा एवं वचन पत्र)</div>
-            <div style="font-size:7.5pt;color:#334155;line-height:1.55;border:1px solid #cbd5e1;border-radius:4px;padding:2.6mm 3.2mm;background:#f8fafc;">
-              <p style="margin:0 0 1.4mm 0;">
+            <div class="section-heading" style="margin-top:0;padding:1.3mm 2.4mm;font-size:7.9pt;">9. Legal Declaration by Parent / Guardian (अभिभावक द्वारा घोषणा एवं वचन पत्र)</div>
+            <div style="font-size:7.7pt;color:#334155;line-height:1.62;border:1px solid #cbd5e1;border-radius:4px;padding:3.2mm 3.8mm;background:#f8fafc;">
+              <p style="margin:0 0 1.8mm 0;">
                 मैं प्रमाणित करता/करती हूँ कि ऊपर दिया गया छात्र/छात्रा का नाम, जन्मतिथि, पता एवं अन्य सभी विवरण पूर्णतः सत्य एवं सही हैं। यदि कोई विवरण असत्य पाया जाता है तो विद्यालय द्वारा प्रवेश निरस्त किया जा सकता है। मैं विद्यालय के अनुशासन, नियमित उपस्थिति, यूनिफॉर्म एवं शुल्क संबंधी सभी नियमों का पालन करने के लिए सहमत हूँ।
               </p>
               <p style="margin:0;color:#475569;">
@@ -2871,9 +2904,9 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
             </div>
           </div>
 
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:3mm;border:1.4px solid #1e3a8a;border-radius:5px;padding:2.4mm 3mm;background:#eff6ff;font-size:7.5pt;">
-            <div style="line-height:1.5;">
-              <div style="font-weight:900;color:#1e3a8a;font-size:7.8pt;margin-bottom:0.6mm;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:3.5mm;border:1.5px solid #1e3a8a;border-radius:5px;padding:3mm 3.6mm;background:#eff6ff;font-size:7.7pt;">
+            <div style="line-height:1.58;flex:1;">
+              <div style="font-weight:900;color:#1e3a8a;font-size:8pt;margin-bottom:0.8mm;">
                 10. FOR OFFICE USE ONLY (कार्यालय उपयोग एवं सत्यापन)
               </div>
               ${
@@ -2882,7 +2915,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                   <div>
                     Enrollment Status: <strong>[ ] Approved &nbsp; [ ] Pending</strong> • Class Allotted: <strong>__________</strong> • Roll No: <strong>________</strong>
                   </div>
-                  <div style="color:#334155;margin-top:0.5mm;">
+                  <div style="color:#334155;margin-top:0.8mm;">
                     Admission Receipt Ref: <strong>____________________</strong> • Remarks: <strong>________________________________________</strong>
                   </div>
                 `
@@ -2890,44 +2923,47 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                   <div>
                     Enrollment Status: <strong style="color:#166534;">CONFIRMED &amp; APPROVED BY AUTHORITY</strong> • Class: <strong>${escapeHtml(clsLabel)}</strong> • Roll No: <strong>${escapeHtml(rollNo)}</strong>
                   </div>
-                  <div style="color:#334155;margin-top:0.5mm;">
+                  <div style="color:#334155;margin-top:0.8mm;">
                     ${resolvedFee ? `Fee Receipt Ref: <strong>#${escapeHtml(resolvedFee.receiptNo)}</strong> • Paid: <strong style="color:#166534;">₹${liveReceiptData.livePaid.toLocaleString("en-IN")}</strong>${liveReceiptData.liveBalance > 0 ? ` • Balance: <strong style="color:#b45309;">₹${liveReceiptData.liveBalance.toLocaleString("en-IN")}</strong>` : " • Status: <strong style='color:#166534;'>Settled ✓</strong>"} <em>(Detailed breakdown on Official Fee Receipt)</em>` : "Fee Receipt: Issued separately on Official Fee Receipt (Page 3)"}
+                  </div>
+                  <div style="color:#475569;margin-top:0.8mm;font-size:7.1pt;">
+                    Verified Academic Session: <strong>${escapeHtml(sessLabel)}</strong> • Admission Date: <strong>${escapeHtml(admDateRaw)}</strong> • Digital Record ID: <strong style="font-family:monospace;">${escapeHtml(admNo)}</strong>
                   </div>
                 `
               }
             </div>
             <div style="text-align:center;flex-shrink:0;">
-              <img src="${qrImgUrl}" alt="QR" crossorigin="anonymous" style="width:24mm;height:24mm;object-fit:contain;image-rendering:pixelated;border:1px solid #cbd5e1;border-radius:4px;background:#fff;padding:0.8mm;" />
+              <img src="${qrImgUrl}" alt="QR" crossorigin="anonymous" style="width:25mm;height:25mm;object-fit:contain;image-rendering:pixelated;border:1px solid #cbd5e1;border-radius:4px;background:#fff;padding:0.8mm;" />
               <div style="font-size:6pt;font-weight:800;color:#1e3a8a;margin-top:0.5mm;">SCAN TO VERIFY</div>
             </div>
           </div>
         </div>
 
-        <div style="margin-top:auto;padding-top:4mm;">
-          <div class="sig-row" style="margin-top:4mm;padding-top:2mm;font-size:7.2pt;">
+        <div style="margin-top:3mm;padding-top:2.5mm;border-top:1px dashed #cbd5e1;">
+          <div class="sig-row" style="margin-top:1.5mm;padding-top:1.5mm;font-size:7.2pt;">
             <div class="sig-block" style="min-width:38mm;">
-              <div style="height:8mm;"></div>
+              <div style="height:10mm;"></div>
               <div style="font-size:6.4pt;color:#64748b;margin-bottom:1mm;">Date: ____/____/20__</div>
               <div class="sig-line">Signature of Student</div>
             </div>
             <div class="sig-block" style="min-width:40mm;">
-              <div style="height:8mm;"></div>
+              <div style="height:10mm;"></div>
               <div style="font-size:6.4pt;color:#64748b;margin-bottom:1mm;">Date: ____/____/20__</div>
               <div class="sig-line">Signature of Parent / Guardian</div>
             </div>
             <div class="sig-block" style="min-width:38mm;">
-              <div style="height:8mm;"></div>
+              <div style="height:10mm;"></div>
               <div style="font-size:6.4pt;color:#64748b;margin-bottom:1mm;">Date: ____/____/20__</div>
               <div class="sig-line">Admission Clerk / Accounts</div>
             </div>
             <div class="sig-block" style="min-width:42mm;">
-              ${school?.principalSignatureUrl ? `<img src="${escapeHtml(school.principalSignatureUrl)}" alt="Sign" crossorigin="anonymous" style="height:10mm;max-width:34mm;object-fit:contain;display:block;margin:0 auto 0.6mm;" />` : `<div style="height:10.6mm;"></div>`}
+              ${school?.principalSignatureUrl ? `<img src="${escapeHtml(school.principalSignatureUrl)}" alt="Sign" crossorigin="anonymous" style="height:11mm;max-width:34mm;object-fit:contain;display:block;margin:0 auto 0.6mm;" />` : `<div style="height:11.6mm;"></div>`}
               <div class="sig-line">${escapeHtml(school?.principalName || "Principal")} (Seal &amp; Sign)</div>
             </div>
           </div>
 
           <!-- Page 2 Footer -->
-          <div style="display:flex;justify-content:space-between;align-items:center;border-top:1.2px solid #cbd5e1;padding-top:1.8mm;margin-top:3.5mm;font-size:6.8pt;color:#64748b;font-weight:700;">
+          <div style="display:flex;justify-content:space-between;align-items:center;border-top:1.2px solid #cbd5e1;padding-top:1.8mm;margin-top:3mm;font-size:6.8pt;color:#64748b;font-weight:700;">
             <span>📄 पृष्ठ 2 / 2 (Page 2 of 2)</span>
             <span style="color:#15803d;font-weight:800;">✓ आधिकारिक विद्यालय दस्तावेज (Official School Record)</span>
             <span>${escapeHtml(school?.name || "School Campus")}</span>
@@ -3000,6 +3036,26 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
 
   const generateActiveSectionPdfBlob = async (): Promise<{ blob: Blob; filename: string }> => {
     const safeName = fullName.replace(/[^a-z0-9-_]+/gi, "_");
+    const pdfCaptureCss = `${ADMISSION_PRINT_CSS}
+      html, body { width: 794px !important; min-width: 794px !important; max-width: 794px !important; margin: 0 !important; padding: 0 !important; background: #ffffff !important; }
+      .a4-sheet { width: 794px !important; min-width: 794px !important; max-width: 794px !important; height: 1140px !important; min-height: 1140px !important; max-height: 1140px !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; }
+    `;
+
+    const addCenteredCanvasPage = (pdf: jsPDF, canvas: HTMLCanvasElement, isFirst: boolean) => {
+      if (!isFirst) pdf.addPage("a4", "portrait");
+      const pdfW = pdf.internal.pageSize.getWidth();
+      const pdfH = pdf.internal.pageSize.getHeight();
+      const marginX = 6;
+      const marginY = 6;
+      const maxW = pdfW - marginX * 2;
+      const maxH = pdfH - marginY * 2;
+      const ratio = Math.min(maxW / canvas.width, maxH / canvas.height);
+      const drawW = canvas.width * ratio;
+      const drawH = canvas.height * ratio;
+      const x = (pdfW - drawW) / 2;
+      const y = (pdfH - drawH) / 2;
+      pdf.addImage(canvas.toDataURL("image/jpeg", 0.96), "JPEG", x, y, drawW, drawH);
+    };
 
     if (mode === "combined" || mode === "form_only" || mode === "classic_box_grid") {
       const pageHtmls =
@@ -3014,21 +3070,16 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
               `<div class="a4-sheet">${buildSheetInnerHtmlPage(mode, 2)}</div>`,
             ];
 
-      const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-      const pdfW = pdf.internal.pageSize.getWidth();
-      const pdfH = pdf.internal.pageSize.getHeight();
-      const margin = 5;
-      const renderW = pdfW - margin * 2;
+      const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
 
       for (let i = 0; i < pageHtmls.length; i++) {
-        const canvas = await renderHtmlToCanvasSafe(pageHtmls[i], ADMISSION_PRINT_CSS, {
+        const canvas = await renderHtmlToCanvasSafe(pageHtmls[i], pdfCaptureCss, {
           widthPx: 794,
-          scale: 2,
+          heightPx: 1140,
+          scale: 2.1,
           backgroundColor: "#ffffff",
         });
-        if (i > 0) pdf.addPage("a4", "portrait");
-        const renderH = Math.min(pdfH - margin * 2, (canvas.height * renderW) / canvas.width);
-        pdf.addImage(canvas.toDataURL("image/jpeg", 0.95), "JPEG", margin, margin, renderW, renderH);
+        addCenteredCanvasPage(pdf, canvas, i === 0);
       }
 
       const prefix =
@@ -3046,19 +3097,14 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
     }
 
     const sheetHtml = `<div class="a4-sheet">${buildSheetInnerHtmlPage(mode, 1)}</div>`;
-    const canvas = await renderHtmlToCanvasSafe(sheetHtml, ADMISSION_PRINT_CSS, {
+    const canvas = await renderHtmlToCanvasSafe(sheetHtml, pdfCaptureCss, {
       widthPx: 794,
-      scale: 2,
+      heightPx: 1140,
+      scale: 2.1,
       backgroundColor: "#ffffff",
     });
-    const imgData = canvas.toDataURL("image/jpeg", 0.95);
-    const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-    const pdfW = pdf.internal.pageSize.getWidth();
-    const pdfH = pdf.internal.pageSize.getHeight();
-    const margin = 5;
-    const renderW = pdfW - margin * 2;
-    const renderH = Math.min(pdfH - margin * 2, (canvas.height * renderW) / canvas.width);
-    pdf.addImage(imgData, "JPEG", margin, margin, renderW, renderH);
+    const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
+    addCenteredCanvasPage(pdf, canvas, true);
     const filename = `Official_Admission_Fee_Receipt_${safeName}_${admNo}.pdf`;
     return { blob: pdf.output("blob"), filename };
   };
@@ -3793,7 +3839,7 @@ export const AdmissionFormPrintModal: React.FC<Props> = ({
                 : previewPage === "all" && (mode === "form_only" || mode === "classic_box_grid")
                 ? 2
                 : 1;
-            const totalHeightMm = pageCount === 3 ? 283 * 3 + 16 : pageCount === 2 ? 283 * 2 + 8 : 283;
+            const totalHeightMm = pageCount === 3 ? 286 * 3 + 16 : pageCount === 2 ? 286 * 2 + 8 : 286;
             return (
               <div
                 className="shadow-2xl rounded-lg overflow-hidden bg-white border border-slate-300 dark:border-slate-800 shrink-0 transition-all duration-150 my-1"

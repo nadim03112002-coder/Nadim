@@ -13,13 +13,18 @@ import {
   mintAppSessionToken,
   mintFirebaseCustomToken,
   rtdbAdminFetch,
+  rtdbAdminFindAllUsersByEmail,
   rtdbAdminFindUserByEmail,
   rtdbAdminPut,
   updateFirebaseAuthUser,
 } from "./_firebaseAdminAuth.js";
 import {
+  fetchAllSchoolsFromSupabase,
+  findAllSupabaseUsersByEmailServer,
   findSupabaseUserByEmailServer,
   getServerSecretDoc,
+  queryKvCollectionFromSupabase,
+  upsertKvDocInSupabase,
   upsertServerSecretDoc,
   upsertSupabaseUserServer,
 } from "./_supabaseServer.js";
@@ -736,9 +741,121 @@ export async function verifyEmailOtpHandler(rawBody: any): Promise<{ status: num
 
 const legacyLoginFailures = new Map<string, { count: number; blockedUntil: number }>();
 
+interface ResetCredentialRecord {
+  uid: string;
+  email: string;
+  passwordHash: string;
+  role: string;
+  schoolId: string;
+  schoolRole?: string;
+  displayName: string;
+  passwordUpdatedAt: string;
+  updatedAtMs: number;
+  otpVerified: boolean;
+  profile: Record<string, any>;
+}
+
+const memoryResetCredentials = new Map<string, ResetCredentialRecord>();
+
+function hashPasswordScrypt(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPasswordScrypt(password: string, storedHash?: string | null): boolean {
+  try {
+    const parts = String(storedHash || "").split("$");
+    if (parts.length !== 3 || parts[0] !== "scrypt") return false;
+    const [, salt, hex] = parts;
+    if (!salt || !hex) return false;
+    const expected = Buffer.from(hex, "hex");
+    const actual = crypto.scryptSync(password, salt, 64);
+    if (expected.length !== actual.length) return false;
+    return crypto.timingSafeEqual(expected, actual);
+  } catch {
+    return false;
+  }
+}
+
+function getRecordTimestampMs(rec: any): number {
+  const fields = [rec?.passwordUpdatedAt, rec?.otpResetVerifiedAt, rec?.updatedAt, rec?.recoveryUpdatedAt, rec?.createdAt];
+  let best = 0;
+  for (const val of fields) {
+    if (!val) continue;
+    const ms = Date.parse(String(val));
+    if (Number.isFinite(ms) && ms > best) best = ms;
+  }
+  return best;
+}
+
+function getResetCredVaultKey(cleanEmail: string): string {
+  const emailHash = crypto.createHash("sha256").update(cleanEmail).digest("hex");
+  return `password_reset_creds/${emailHash}`;
+}
+
+async function savePasswordResetCredentialServer(cleanEmail: string, rec: ResetCredentialRecord): Promise<boolean> {
+  memoryResetCredentials.set(cleanEmail, rec);
+  const vaultKey = getResetCredVaultKey(cleanEmail);
+  const [sbOk, rtdbOk] = await Promise.all([
+    upsertServerSecretDoc(vaultKey, rec).catch(() => false),
+    rtdbAdminPut(vaultKey, rec).catch(() => false),
+  ]);
+  return Boolean(sbOk || rtdbOk);
+}
+
+async function loadPasswordResetCredentialServer(cleanEmail: string): Promise<ResetCredentialRecord | null> {
+  const vaultKey = getResetCredVaultKey(cleanEmail);
+  const mem = memoryResetCredentials.get(cleanEmail) || null;
+  const [sbRec, rtdbRec] = await Promise.all([
+    getServerSecretDoc<ResetCredentialRecord>(vaultKey).catch(() => null),
+    rtdbAdminFetch<ResetCredentialRecord>(vaultKey).catch(() => null),
+  ]);
+  const candidates = [mem, sbRec, rtdbRec].filter(
+    (c): c is ResetCredentialRecord => Boolean(c && c.email === cleanEmail && c.passwordHash)
+  );
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => Number(b.updatedAtMs || 0) - Number(a.updatedAtMs || 0));
+  return candidates[0];
+}
+
+function sanitizeUserProfileForClient(profile: Record<string, any>): Record<string, any> {
+  const copy = { ...(profile || {}) };
+  delete copy.password;
+  delete copy.recoveryPassword;
+  delete copy.passwordHash;
+  delete copy.otpPasswordHash;
+  return copy;
+}
+
 async function findSchoolAdminAssignmentByEmail(
   cleanEmail: string
 ): Promise<{ schoolId: string; schoolName: string } | null> {
+  try {
+    const sbSchools = await fetchAllSchoolsFromSupabase().catch(() => null);
+    if (Array.isArray(sbSchools)) {
+      for (const sch of sbSchools) {
+        if (!sch || typeof sch !== "object") continue;
+        const em = String(sch.adminEmail || sch.email || "").trim().toLowerCase();
+        if (em === cleanEmail && sch.id) {
+          return { schoolId: String(sch.id), schoolName: String(sch.name || "School") };
+        }
+      }
+    }
+  } catch {}
+  try {
+    const kvSchools = await queryKvCollectionFromSupabase<Record<string, any>>("schools", { limit: 500 }).catch(() => null);
+    if (Array.isArray(kvSchools)) {
+      for (const row of kvSchools) {
+        const sch = row?.data;
+        if (!sch || typeof sch !== "object") continue;
+        const em = String(sch.adminEmail || sch.email || "").trim().toLowerCase();
+        if (em === cleanEmail) {
+          return { schoolId: String(sch.id || row.id), schoolName: String(sch.name || "School") };
+        }
+      }
+    }
+  } catch {}
   try {
     const profiles = await rtdbAdminFetch<Record<string, any>>("schools_profiles");
     if (profiles && typeof profiles === "object") {
@@ -761,15 +878,21 @@ async function resolveUserRecordByEmailServer(cleanEmail: string): Promise<{
   fbAuthUser: Awaited<ReturnType<typeof lookupFirebaseAuthUserByEmail>>;
   dbUser: Record<string, any> | null;
   schoolAssignment: { schoolId: string; schoolName: string } | null;
+  resetCred: ResetCredentialRecord | null;
 }> {
-  const [fbAuthUser, sbUser, rtdbUser, schoolAssignment] = await Promise.all([
+  const [fbAuthUser, sbUser, rtdbUser, schoolAssignment, resetCred] = await Promise.all([
     lookupFirebaseAuthUserByEmail(cleanEmail).catch(() => null),
     findSupabaseUserByEmailServer<Record<string, any>>(cleanEmail).catch(() => null),
     rtdbAdminFindUserByEmail<Record<string, any>>(cleanEmail).catch(() => null),
     findSchoolAdminAssignmentByEmail(cleanEmail).catch(() => null),
+    loadPasswordResetCredentialServer(cleanEmail).catch(() => null),
   ]);
-  const dbUser = sbUser || rtdbUser || null;
-  return { fbAuthUser, dbUser, schoolAssignment };
+  const dbCandidates = [sbUser, rtdbUser].filter(
+    (u): u is Record<string, any> => Boolean(u && (!u.email || String(u.email).trim().toLowerCase() === cleanEmail))
+  );
+  dbCandidates.sort((a, b) => getRecordTimestampMs(b) - getRecordTimestampMs(a));
+  const dbUser = dbCandidates[0] || (resetCred?.profile ? { ...resetCred.profile } : null);
+  return { fbAuthUser, dbUser, schoolAssignment, resetCred };
 }
 
 export async function checkRecoveryAccountHandler(rawBody: any): Promise<{ status: number; body: any }> {
@@ -786,8 +909,8 @@ export async function checkRecoveryAccountHandler(rawBody: any): Promise<{ statu
     };
   }
 
-  const { fbAuthUser, dbUser, schoolAssignment } = await resolveUserRecordByEmailServer(email);
-  const exists = Boolean(fbAuthUser || dbUser || schoolAssignment);
+  const { fbAuthUser, dbUser, schoolAssignment, resetCred } = await resolveUserRecordByEmailServer(email);
+  const exists = Boolean(fbAuthUser || dbUser || schoolAssignment || resetCred);
   return {
     status: 200,
     body: {
@@ -835,9 +958,9 @@ export async function completePasswordResetHandler(rawBody: any): Promise<{ stat
     };
   }
 
-  const { fbAuthUser, dbUser, schoolAssignment } = await resolveUserRecordByEmailServer(email);
+  const { fbAuthUser, dbUser, schoolAssignment, resetCred } = await resolveUserRecordByEmailServer(email);
   const isSuperAdm = email === SUPERADMIN_EMAIL;
-  if (!isSuperAdm && !fbAuthUser && !dbUser && !schoolAssignment) {
+  if (!isSuperAdm && !fbAuthUser && !dbUser && !schoolAssignment && !resetCred) {
     return {
       status: 404,
       body: { ok: false, error: "Yeh Email kisi bhi account se registered nahi hai." },
@@ -857,56 +980,63 @@ export async function completePasswordResetHandler(rawBody: any): Promise<{ stat
   memoryChallenges.set(tokenPayload.cid, consumedProof);
   await rtdbPutJson(`system_email_otps/${tokenPayload.cid}`, consumedProof);
 
-  let targetUid = fbAuthUser?.localId || String(dbUser?.uid || dbUser?.id || "").trim();
+  let targetUid = fbAuthUser?.localId || String(dbUser?.uid || dbUser?.id || resetCred?.uid || "").trim();
   const displayName =
     String(
       dbUser?.name ||
+        resetCred?.displayName ||
         fbAuthUser?.displayName ||
         (isSuperAdm ? "Nadim Anwar (Super Admin)" : schoolAssignment ? `${schoolAssignment.schoolName} Admin` : email.split("@")[0])
     ).trim();
 
+  let firebaseAuthUpdated = false;
   if (fbAuthUser?.localId) {
-    await updateFirebaseAuthUser(fbAuthUser.localId, {
+    firebaseAuthUpdated = await updateFirebaseAuthUser(fbAuthUser.localId, {
       password: newPassword,
       emailVerified: true,
       ...(displayName && !fbAuthUser.displayName ? { displayName } : {}),
-    });
+    }).catch(() => false);
     targetUid = fbAuthUser.localId;
   } else {
-    const createdAuth = await createFirebaseAuthUser(email, newPassword, displayName);
+    const createdAuth = await createFirebaseAuthUser(email, newPassword, displayName).catch(() => null);
     if (createdAuth?.localId) {
       targetUid = createdAuth.localId;
+      firebaseAuthUpdated = true;
     } else if (!targetUid) {
       targetUid = `user_${crypto.createHash("sha256").update(email).digest("hex").slice(0, 16)}`;
     }
   }
 
-  const rawRole = String(dbUser?.role || "").trim().toUpperCase();
+  const rawRole = String(dbUser?.role || resetCred?.role || "").trim().toUpperCase();
   const isDbSchoolAdmin = isSchoolAdminRoleValue(rawRole);
   const resolvedRole = isSuperAdm
     ? "SUPERADMIN"
-    : isDbSchoolAdmin
-    ? "SCHOOL_ADMIN"
     : schoolAssignment
     ? "SCHOOL_ADMIN"
+    : isDbSchoolAdmin && rawRole !== "ADMIN"
+    ? rawRole
     : rawRole && rawRole !== "SUPERADMIN"
     ? rawRole
     : "STUDENT";
 
   const resolvedSchoolId = isSuperAdm
     ? ""
-    : String(dbUser?.schoolId || schoolAssignment?.schoolId || "").trim();
+    : String(schoolAssignment?.schoolId || dbUser?.schoolId || resetCred?.schoolId || "").trim();
 
-  const nowIso = new Date().toISOString();
-  const updatedProfile: Record<string, any> = {
-    ...(dbUser || {}),
+  const passwordHash = hashPasswordScrypt(newPassword);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const baseProfile: Record<string, any> = {
+    ...(dbUser || resetCred?.profile || {}),
     id: targetUid,
     uid: targetUid,
-    linkedGoogleUid: dbUser?.linkedGoogleUid || targetUid,
+    linkedGoogleUid: targetUid,
     email,
     name: displayName,
-    password: newPassword,
-    recoveryPassword: newPassword,
+    passwordHash,
+    otpPasswordHash: passwordHash,
+    otpResetVerifiedAt: nowIso,
     passwordUpdatedAt: nowIso,
     emailVerified: true,
     role: resolvedRole,
@@ -916,11 +1046,68 @@ export async function completePasswordResetHandler(rawBody: any): Promise<{ stat
     provider: dbUser?.provider || (isSuperAdm ? "superadmin_login" : "firebase_auth"),
     profileCompleted: true,
   };
+  // Strip stale plaintext password fields from DB record so old plaintext never overrides passwordHash
+  delete baseProfile.password;
+  delete baseProfile.recoveryPassword;
 
-  await Promise.allSettled([
-    rtdbAdminPut(`users/${targetUid}`, updatedProfile),
-    upsertSupabaseUserServer(updatedProfile),
+  const resetRecord: ResetCredentialRecord = {
+    uid: targetUid,
+    email,
+    passwordHash,
+    role: resolvedRole,
+    schoolId: resolvedSchoolId,
+    ...(resolvedRole === "SCHOOL_ADMIN" ? { schoolRole: "SCHOOL_ADMIN" } : {}),
+    displayName,
+    passwordUpdatedAt: nowIso,
+    updatedAtMs: nowMs,
+    otpVerified: true,
+    profile: sanitizeUserProfileForClient(baseProfile),
+  };
+
+  // Update ALL matching user records for this email across Supabase & RTDB so stale rows never shadow the new password
+  const [allSbRows, allRtdbRows] = await Promise.all([
+    findAllSupabaseUsersByEmailServer<Record<string, any>>(email).catch(() => []),
+    rtdbAdminFindAllUsersByEmail<Record<string, any>>(email).catch(() => []),
   ]);
+
+  const dbWriteTasks: Promise<boolean>[] = [
+    savePasswordResetCredentialServer(email, resetRecord),
+    rtdbAdminPut(`users/${targetUid}`, baseProfile),
+    upsertSupabaseUserServer(baseProfile),
+  ];
+
+  for (const row of allSbRows) {
+    const rowId = String(row?.id || row?.uid || "").trim();
+    if (!rowId || rowId === targetUid) continue;
+    const syncedRow = { ...row, ...baseProfile, id: rowId, uid: String(row?.uid || rowId) };
+    delete syncedRow.password;
+    delete syncedRow.recoveryPassword;
+    dbWriteTasks.push(upsertSupabaseUserServer(syncedRow));
+  }
+  for (const item of allRtdbRows) {
+    if (!item.key || item.key === targetUid) continue;
+    const syncedRow = { ...item.data, ...baseProfile, id: item.data?.id || item.key, uid: item.data?.uid || item.key };
+    delete syncedRow.password;
+    delete syncedRow.recoveryPassword;
+    dbWriteTasks.push(rtdbAdminPut(`users/${item.key}`, syncedRow));
+  }
+
+  if (resolvedSchoolId && !isSuperAdm) {
+    const schoolUserPayload = {
+      uid: targetUid,
+      schoolId: resolvedSchoolId,
+      role: resolvedRole,
+      name: displayName,
+      email,
+    };
+    dbWriteTasks.push(
+      rtdbAdminPut(`school_users/${targetUid}`, schoolUserPayload),
+      upsertKvDocInSupabase(`school_users/${targetUid}`, schoolUserPayload, resolvedSchoolId)
+    );
+  }
+
+  const writeResults = await Promise.allSettled(dbWriteTasks);
+  const dbPersisted = writeResults.some((r) => r.status === "fulfilled" && r.value === true);
 
   const firebaseCustomToken = mintFirebaseCustomToken(targetUid, {
     email,
@@ -945,7 +1132,9 @@ export async function completePasswordResetHandler(rawBody: any): Promise<{ stat
       ok: true,
       uid: targetUid,
       email,
-      userProfile: updatedProfile,
+      firebaseAuthUpdated,
+      serverPersisted: Boolean(firebaseAuthUpdated || dbPersisted),
+      userProfile: sanitizeUserProfileForClient(baseProfile),
       ...(firebaseCustomToken ? { firebaseCustomToken } : {}),
       ...(appSessionToken ? { appSessionToken } : {}),
     },
@@ -963,17 +1152,6 @@ export async function legacyEmailLoginHandler(
     return { status: 400, body: { ok: false, error: "Email aur Password dono zaroori hain." } };
   }
 
-  // SuperAdmin must authenticate via Firebase Auth / Google / Gmail OTP recovery — never legacy DB password
-  if (email === SUPERADMIN_EMAIL) {
-    return {
-      status: 403,
-      body: {
-        ok: false,
-        error: "SuperAdmin account ke liye Firebase password ya Forgot Password (Gmail OTP) se login karein.",
-      },
-    };
-  }
-
   const rateKey = `${email}:${clientIp}`;
   const now = Date.now();
   const failState = legacyLoginFailures.get(rateKey);
@@ -985,14 +1163,109 @@ export async function legacyEmailLoginHandler(
     };
   }
 
-  const { fbAuthUser, dbUser, schoolAssignment } = await resolveUserRecordByEmailServer(email);
-  if (!dbUser) {
+  const { fbAuthUser, dbUser, schoolAssignment, resetCred } = await resolveUserRecordByEmailServer(email);
+  const isSuperAdm = email === SUPERADMIN_EMAIL;
+
+  // SuperAdmin never uses legacy unhashed DB plaintext passwords — ONLY Gmail-OTP-verified scrypt hash
+  if (isSuperAdm) {
+    const otpHash = String(resetCred?.passwordHash || dbUser?.otpPasswordHash || "").trim();
+    if (!otpHash) {
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          error: "SuperAdmin account ke liye Firebase password ya Forgot Password (Gmail OTP) se login karein.",
+        },
+      };
+    }
+    const otpMatches = verifyPasswordScrypt(password, otpHash);
+    if (!otpMatches) {
+      const nextCount = (failState?.count || 0) + 1;
+      legacyLoginFailures.set(rateKey, {
+        count: nextCount,
+        blockedUntil: nextCount >= 5 ? now + 15 * 60 * 1000 : 0,
+      });
+      return { status: 401, body: { ok: false, error: "Email ya Password galat hai." } };
+    }
+
+    legacyLoginFailures.delete(rateKey);
+    const targetUid = fbAuthUser?.localId || resetCred?.uid || String(dbUser?.uid || dbUser?.id || "").trim() || `user_${crypto.createHash("sha256").update(email).digest("hex").slice(0, 16)}`;
+    if (!fbAuthUser) {
+      await createFirebaseAuthUser(email, password, "Nadim Anwar (Super Admin)").catch(() => null);
+    } else {
+      await updateFirebaseAuthUser(fbAuthUser.localId, { password, emailVerified: true }).catch(() => false);
+    }
+
+    const superProfile: Record<string, any> = sanitizeUserProfileForClient({
+      ...(dbUser || resetCred?.profile || {}),
+      id: targetUid,
+      uid: targetUid,
+      email,
+      name: dbUser?.name || resetCred?.displayName || "Nadim Anwar (Super Admin)",
+      role: "SUPERADMIN",
+      schoolId: "",
+      isAdmin: true,
+      isSuperAdmin: true,
+      emailVerified: true,
+      displayId: "SUPERADMIN",
+      credits: 99999,
+      diamonds: 99999,
+      provider: "superadmin_login",
+    });
+
+    const firebaseCustomToken = mintFirebaseCustomToken(targetUid, {
+      email,
+      email_verified: true,
+      role: "SUPERADMIN",
+    });
+    const appSessionToken = mintAppSessionToken({
+      uid: targetUid,
+      email,
+      emailVerified: true,
+      role: "SUPERADMIN",
+      schoolId: "",
+      isAnonymous: false,
+      provider: "superadmin_otp_password",
+      scope: "portal",
+    });
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        userProfile: superProfile,
+        ...(firebaseCustomToken ? { firebaseCustomToken } : {}),
+        ...(appSessionToken ? { appSessionToken } : {}),
+      },
+    };
+  }
+
+  if (!dbUser && !resetCred) {
     return { status: 404, body: { ok: false, error: "Account database me nahi mila." } };
   }
 
-  const savedPass = String(dbUser.password || "").trim();
-  const savedRecPass = String(dbUser.recoveryPassword || "").trim();
-  const matches = Boolean((savedPass && savedPass === password) || (savedRecPass && savedRecPass === password));
+  // Pick freshest credential: resetCred (from OTP verification) vs dbUser
+  const resetMs = Number(resetCred?.updatedAtMs || 0);
+  const dbMs = getRecordTimestampMs(dbUser);
+  const useResetFirst = Boolean(resetCred?.passwordHash && resetMs >= dbMs);
+
+  let matches = false;
+  if (useResetFirst) {
+    matches = verifyPasswordScrypt(password, resetCred!.passwordHash);
+  } else {
+    const dbHash = String(dbUser?.otpPasswordHash || dbUser?.passwordHash || "").trim();
+    if (dbHash) {
+      matches = verifyPasswordScrypt(password, dbHash);
+    }
+    if (!matches) {
+      const savedPass = String(dbUser?.password || "").trim();
+      const savedRecPass = String(dbUser?.recoveryPassword || "").trim();
+      matches = Boolean((savedPass && savedPass === password) || (savedRecPass && savedRecPass === password));
+    }
+    if (!matches && resetCred?.passwordHash) {
+      matches = verifyPasswordScrypt(password, resetCred.passwordHash);
+    }
+  }
 
   if (!matches) {
     const nextCount = (failState?.count || 0) + 1;
@@ -1005,34 +1278,36 @@ export async function legacyEmailLoginHandler(
 
   legacyLoginFailures.delete(rateKey);
 
-  let targetUid = fbAuthUser?.localId || String(dbUser.uid || dbUser.id || "").trim();
+  const sourceUser = dbUser || resetCred?.profile || {};
+  let targetUid = fbAuthUser?.localId || String(sourceUser.uid || sourceUser.id || resetCred?.uid || "").trim();
   if (!fbAuthUser) {
-    const createdAuth = await createFirebaseAuthUser(email, password, dbUser.name || undefined);
+    const createdAuth = await createFirebaseAuthUser(email, password, sourceUser.name || resetCred?.displayName || undefined).catch(() => null);
     if (createdAuth?.localId) {
       targetUid = createdAuth.localId;
     }
-  } else if (dbUser.passwordUpdatedAt) {
+  } else if (sourceUser.passwordUpdatedAt || resetCred?.passwordUpdatedAt) {
     await updateFirebaseAuthUser(fbAuthUser.localId, { password, emailVerified: true }).catch(() => false);
   }
 
-  const rawRole = String(dbUser.role || "").trim().toUpperCase();
-  const resolvedRole =
-    rawRole && rawRole !== "STUDENT" && rawRole !== "SUPERADMIN"
-      ? rawRole
-      : schoolAssignment
-      ? "SCHOOL_ADMIN"
-      : rawRole || "STUDENT";
-  const resolvedSchoolId = String(dbUser.schoolId || schoolAssignment?.schoolId || "").trim();
+  const rawRole = String(sourceUser.role || resetCred?.role || "").trim().toUpperCase();
+  const resolvedRole = schoolAssignment
+    ? "SCHOOL_ADMIN"
+    : rawRole && rawRole !== "STUDENT" && rawRole !== "SUPERADMIN"
+    ? rawRole
+    : rawRole || "STUDENT";
+  const resolvedSchoolId = String(schoolAssignment?.schoolId || sourceUser.schoolId || resetCred?.schoolId || "").trim();
 
-  const mergedProfile: Record<string, any> = {
-    ...dbUser,
-    id: targetUid || dbUser.id,
-    uid: targetUid || dbUser.uid || dbUser.id,
+  const mergedProfile: Record<string, any> = sanitizeUserProfileForClient({
+    ...sourceUser,
+    id: targetUid || sourceUser.id,
+    uid: targetUid || sourceUser.uid || sourceUser.id,
     email,
+    name: sourceUser.name || resetCred?.displayName || (schoolAssignment ? `${schoolAssignment.schoolName} Admin` : email.split("@")[0]),
     role: resolvedRole,
     ...(resolvedSchoolId ? { schoolId: resolvedSchoolId } : {}),
     ...(resolvedRole === "SCHOOL_ADMIN" ? { schoolRole: "SCHOOL_ADMIN" } : {}),
-  };
+    emailVerified: true,
+  });
 
   const firebaseCustomToken = targetUid
     ? mintFirebaseCustomToken(targetUid, {
@@ -1049,7 +1324,7 @@ export async function legacyEmailLoginHandler(
         emailVerified: true,
         role: resolvedRole,
         schoolId: resolvedSchoolId,
-        studentId: String(dbUser.studentId || "").trim(),
+        studentId: String(sourceUser.studentId || "").trim(),
         isAnonymous: false,
         provider: "legacy_email",
         scope: "portal",

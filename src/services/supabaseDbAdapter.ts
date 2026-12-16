@@ -514,26 +514,53 @@ export async function sbDeleteUser(userId: string): Promise<boolean> {
   }
 }
 
-export async function sbFindUserByEmail<T = Record<string, any>>(email: string): Promise<T | null> {
+export async function sbFindUserByEmail<T = Record<string, any>>(
+  email: string,
+  options?: { includeRecovery?: boolean }
+): Promise<T | null> {
   if (!supabase || !email || !(await isSupabaseSchemaReady())) return null;
   const cleanEmail = String(email).trim().toLowerCase();
   if (!cleanEmail) return null;
   try {
     const { data: primary } = await supabase
       .from('users')
-      .select('data')
+      .select('id,email,data,updated_at')
       .eq('email', cleanEmail)
-      .limit(1);
-    if (Array.isArray(primary) && primary.length > 0 && primary[0]?.data) {
-      return primary[0].data as T;
+      .order('updated_at', { ascending: false })
+      .limit(10);
+    if (Array.isArray(primary) && primary.length > 0) {
+      const validRows = primary.filter((r: any) => {
+        if (!r?.data) return false;
+        const dEmail = String(r.data?.email || r.email || '').trim().toLowerCase();
+        return !dEmail || dEmail === cleanEmail;
+      });
+      if (validRows.length > 0) {
+        validRows.sort((a: any, b: any) => {
+          const getMs = (row: any) => {
+            const vals = [
+              row?.data?.passwordUpdatedAt,
+              row?.data?.otpResetVerifiedAt,
+              row?.data?.updatedAt,
+              row?.updated_at,
+              row?.data?.createdAt,
+            ];
+            return Math.max(0, ...vals.map((v) => (v ? Date.parse(String(v)) || 0 : 0)));
+          };
+          return getMs(b) - getMs(a);
+        });
+        const picked = validRows[0];
+        return { ...(picked.data || {}), id: picked.data?.id || picked.id } as T;
+      }
     }
-    const { data: recovery } = await supabase
-      .from('users')
-      .select('data')
-      .filter('data->>recoveryEmail', 'eq', cleanEmail)
-      .limit(1);
-    if (Array.isArray(recovery) && recovery.length > 0 && recovery[0]?.data) {
-      return recovery[0].data as T;
+    if (options?.includeRecovery) {
+      const { data: recovery } = await supabase
+        .from('users')
+        .select('data')
+        .filter('data->>recoveryEmail', 'eq', cleanEmail)
+        .limit(1);
+      if (Array.isArray(recovery) && recovery.length > 0 && recovery[0]?.data) {
+        return recovery[0].data as T;
+      }
     }
     return null;
   } catch {

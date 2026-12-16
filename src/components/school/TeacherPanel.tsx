@@ -77,6 +77,7 @@ const NstaMessengerSuite = lazyWithRetry(loadNstaMessengerSuite, "NSTA Messenger
 const AbsenteeActionPage = lazyWithRetry(() => import("./AbsenteeActionPage").then(m => ({ default: m.AbsenteeActionPage })), "Absentee Desk");
 const OnlineAdmissionManager = lazyWithRetry(loadOnlineAdmissionManager, "Online Admission Manager");
 const DirectAdmissionModal = lazyWithRetry(() => import("./DirectAdmissionModal").then(m => ({ default: m.DirectAdmissionModal })), "Direct Admission");
+const QuickAddStudentModal = lazyWithRetry(() => import("./QuickAddStudentModal").then(m => ({ default: m.QuickAddStudentModal })), "Quick Add Student");
 const AdmissionFormPrintModal = lazyWithRetry(() => import("./AdmissionFormPrintModal").then(m => ({ default: m.AdmissionFormPrintModal })), "Admission Form Print");
 const StudentIdCardModal = lazyWithRetry(() => import("./StudentIdCardModal").then(m => ({ default: m.StudentIdCardModal })), "Student ID Card");
 import { getSavedSchoolLogo } from "./feeReceiptUtils";
@@ -350,6 +351,7 @@ export const TeacherPanel: React.FC<Props> = ({
   const [selectedClassFilter, setSelectedClassFilter] = useState<string>("ALL");
   const [showFaceStudio, setShowFaceStudio] = useState(false);
   const [showDirectAdmissionModal, setShowDirectAdmissionModal] = useState(false);
+  const [showQuickAddStudentModal, setShowQuickAddStudentModal] = useState(false);
   const [admissionPrintPayload, setAdmissionPrintPayload] = useState<{
     student: SchoolStudent;
     fee: MonthlyFee | null;
@@ -417,6 +419,7 @@ export const TeacherPanel: React.FC<Props> = ({
   useBackHandler(showMySignatureModal, () => setShowMySignatureModal(false), 22);
   useBackHandler(showMyAppointmentLetter, () => setShowMyAppointmentLetter(false), 20);
   useBackHandler(showDirectAdmissionModal, () => setShowDirectAdmissionModal(false), 20);
+  useBackHandler(showQuickAddStudentModal, () => setShowQuickAddStudentModal(false), 20);
   useBackHandler(showAddBooksModal, () => setShowAddBooksModal(false), 20);
   useBackHandler(showRotatePrompt, () => setShowRotatePrompt(false), 20);
   useBackHandler(isSidebarOpen, () => setIsSidebarOpen(false), 18);
@@ -3214,12 +3217,12 @@ export const TeacherPanel: React.FC<Props> = ({
               {teacherPerms.canAddAdmission && (
                 <button
                   type="button"
-                  onClick={() => setShowDirectAdmissionModal(true)}
+                  onClick={() => (isCoaching ? setShowQuickAddStudentModal(true) : setShowDirectAdmissionModal(true))}
                   className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white font-black text-xs shadow-sm flex items-center gap-1.5 transition cursor-pointer"
-                  title="छात्र को सीधे जोड़ें (3-Term Payment Option के साथ)"
+                  title={isCoaching ? "बिना एडमिशन फॉर्म के सीधे बैच में छात्र जोड़ें" : "छात्र को सीधे जोड़ें (3-Term Payment Option के साथ)"}
                 >
                   <UserPlus className="w-3.5 h-3.5" />
-                  <span>+ Direct Admission</span>
+                  <span>{isCoaching ? "+ Direct Student Add" : "+ Direct Admission"}</span>
                 </button>
               )}
               <button
@@ -4168,11 +4171,11 @@ export const TeacherPanel: React.FC<Props> = ({
               </button>
             )}
 
-            {/* Direct Student Admission (Instant Add with 3-Term Payment Plan) */}
+            {/* Direct Student Admission / Coaching Direct Add */}
             {teacherPerms.canAddAdmission && (
               <button
                 type="button"
-                onClick={() => setShowDirectAdmissionModal(true)}
+                onClick={() => (isCoaching ? setShowQuickAddStudentModal(true) : setShowDirectAdmissionModal(true))}
                 className="bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-xs border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-3 hover:border-emerald-500 transition text-left cursor-pointer"
               >
                 <div className="flex items-center justify-between w-full">
@@ -4184,8 +4187,12 @@ export const TeacherPanel: React.FC<Props> = ({
                   </span>
                 </div>
                 <div>
-                  <p className="font-bold text-slate-900 dark:text-white text-sm">Direct Admission</p>
-                  <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">सीधा दाखिला · 3-Term Payment</p>
+                  <p className="font-bold text-slate-900 dark:text-white text-sm">
+                    {isCoaching ? "Direct Student Add" : "Direct Admission"}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                    {isCoaching ? "बिना फॉर्म सीधे बैच में जोड़ें" : "सीधा दाखिला · 3-Term Payment"}
+                  </p>
                 </div>
               </button>
             )}
@@ -4486,6 +4493,22 @@ export const TeacherPanel: React.FC<Props> = ({
           classes={classes}
           activeSession={activeSession}
           onOpenTeacherSignaturePad={() => setShowMySignatureModal(true)}
+        />
+      )}
+      {school && teacherPerms.canAddAdmission && showQuickAddStudentModal && (
+        <QuickAddStudentModal
+          isOpen={showQuickAddStudentModal}
+          onClose={() => setShowQuickAddStudentModal(false)}
+          school={school}
+          schoolId={schoolId}
+          classes={scopedClasses.length > 0 ? scopedClasses : classes}
+          defaultClassId={selectedClass?.id || scopedClasses[0]?.id || classes[0]?.id}
+          activeSession={activeSession}
+          existingStudents={allStudents}
+          onStudentAdded={(newStudent) => {
+            setAllStudents((prev) => [newStudent, ...prev.filter((s) => s.id !== newStudent.id)]);
+            toast.success(`✅ ${newStudent.name} (Roll #${newStudent.rollNo}) सीधे बैच में जुड़ गया!`);
+          }}
         />
       )}
       {school && teacherPerms.canAddAdmission && showDirectAdmissionModal && (

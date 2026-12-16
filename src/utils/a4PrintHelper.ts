@@ -481,8 +481,8 @@ export function mountA4PrintPortal(
   const isLandscape = orientation === "landscape";
 
   const topLevelPageRule = isLandscape
-    ? `@page { size: A4 landscape; margin: 4mm; }`
-    : `@page { size: A4 portrait; margin: 5mm; }`;
+    ? `@page { size: A4 landscape; margin: 4mm; background: #ffffff; }`
+    : `@page { size: A4 portrait; margin: 5mm; background: #ffffff; }`;
 
   const orientationSpecificRules = getOrientationPrintRules(orientation, `#${PORTAL_ID}`);
 
@@ -494,7 +494,9 @@ export function mountA4PrintPortal(
       display: none !important;
     }
     @media print {
-      html, body {
+      :root:not(#__lmps_never__),
+      html:not(#__lmps_never__),
+      body:not(#__lmps_never__) {
         display: block !important;
         overflow: visible !important;
         width: 100% !important;
@@ -505,6 +507,8 @@ export function mountA4PrintPortal(
         margin: 0 !important;
         padding: 0 !important;
         background: #ffffff !important;
+        background-color: #ffffff !important;
+        background-image: none !important;
         color: #0f172a !important;
         color-scheme: light !important;
         -webkit-print-color-adjust: exact !important;
@@ -596,8 +600,8 @@ function buildIsolatedIframeHtml(
     .replace(/[<>&"]/g, " ")
     .trim();
   const pageRule = isLandscape
-    ? `@page { size: A4 landscape; margin: 4mm; }`
-    : `@page { size: A4 portrait; margin: 5mm; }`;
+    ? `@page { size: A4 landscape; margin: 4mm; background: #ffffff; }`
+    : `@page { size: A4 portrait; margin: 5mm; background: #ffffff; }`;
   const orientationRules = getOrientationPrintRules(orientation, "");
 
   const safeCss = String(rawCss || "").replace(/<\/style/gi, "/* style-end */");
@@ -607,6 +611,7 @@ function buildIsolatedIframeHtml(
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="color-scheme" content="light" />
     <meta name="viewport" content="width=${isLandscape ? "1160" : "860"}, initial-scale=1.0" />
     <title>${safeTitle}</title>
     <style>
@@ -617,7 +622,9 @@ function buildIsolatedIframeHtml(
         print-color-adjust: exact !important;
       }
       ${safeCss}
-      html, body {
+      :root:not(#__lmps_never__),
+      html:not(#__lmps_never__),
+      body:not(#__lmps_never__) {
         margin: 0 !important;
         padding: 0 !important;
         width: 100% !important;
@@ -625,14 +632,20 @@ function buildIsolatedIframeHtml(
         max-width: 100% !important;
         height: auto !important;
         background: #ffffff !important;
+        background-color: #ffffff !important;
+        background-image: none !important;
         color: #0f172a !important;
         color-scheme: light !important;
         font-family: Arial, Helvetica, "Noto Sans Devanagari", sans-serif;
       }
       .no-print, .print\\:hidden { display: none !important; }
       @media print {
-        html, body {
+        :root:not(#__lmps_never__),
+        html:not(#__lmps_never__),
+        body:not(#__lmps_never__) {
           overflow: visible !important;
+          background: #ffffff !important;
+          background-color: #ffffff !important;
         }
         ${orientationRules}
       }
@@ -747,8 +760,9 @@ function ensureStandaloneHtmlViewportAndPrintCss(
   orientation: "portrait" | "landscape"
 ): string {
   const isLandscape = orientation === "landscape";
-  const injectHead = `<meta name="viewport" content="width=${isLandscape ? "1160" : "860"}, initial-scale=1.0" />
-<style>@page { size: A4 ${orientation}; } html, body { background: #ffffff !important; color: #0f172a !important; color-scheme: light !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }</style>`;
+  const injectHead = `<meta name="color-scheme" content="light" />
+<meta name="viewport" content="width=${isLandscape ? "1160" : "860"}, initial-scale=1.0" />
+<style>@page { size: A4 ${orientation}; background: #ffffff; } :root:not(#__lmps_never__), html:not(#__lmps_never__), body:not(#__lmps_never__) { background: #ffffff !important; background-color: #ffffff !important; color: #0f172a !important; color-scheme: light !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }</style>`;
 
   if (/<head[^>]*>/i.test(htmlDocument)) {
     return htmlDocument.replace(/<head([^>]*)>/i, `<head$1>\n${injectHead}`);

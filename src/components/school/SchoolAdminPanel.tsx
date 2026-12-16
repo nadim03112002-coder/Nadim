@@ -172,6 +172,7 @@ import type { StudentQuickActionTab } from "./StudentQuickActionModal";
 const StudentQuickActionModal = lazyWithRetry(() => import("./StudentQuickActionModal").then(m => ({ default: m.StudentQuickActionModal })), "Quick Actions");
 const ClassFeeStructureSection = lazyWithRetry(() => import("./ClassFeeStructureSection").then(m => ({ default: m.ClassFeeStructureSection })), "Fee Structure");
 const DirectAdmissionModal = lazyWithRetry(() => import("./DirectAdmissionModal").then(m => ({ default: m.DirectAdmissionModal })), "Direct Admission");
+const QuickAddStudentModal = lazyWithRetry(() => import("./QuickAddStudentModal").then(m => ({ default: m.QuickAddStudentModal })), "Quick Add Student");
 const AdmissionFormPrintModal = lazyWithRetry(() => import("./AdmissionFormPrintModal").then(m => ({ default: m.AdmissionFormPrintModal })), "Admission Form Print");
 const BusTransportModal = lazyWithRetry(() => import("./BusTransportModal").then(m => ({ default: m.BusTransportModal })), "Bus Transport");
 const ClassCurriculumNotesManager = lazyWithRetry(() => import("./ClassCurriculumNotesManager").then(m => ({ default: m.ClassCurriculumNotesManager })), "Curriculum Notes");
@@ -1376,6 +1377,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     bankAccountName: "", bankName: "", bankAccountNumber: "", bankIfsc: "",
   });
   const [showDirectAdmissionModal, setShowDirectAdmissionModal] = useState(false);
+  const [showQuickAddStudentModal, setShowQuickAddStudentModal] = useState(false);
   const [admissionPrintPayload, setAdmissionPrintPayload] = useState<{
     student: SchoolStudent;
     fee?: MonthlyFee | null;
@@ -1427,6 +1429,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   useBackHandler(showSessionModal, () => setShowSessionModal(false), 20);
   useBackHandler(showHowToUseModal, () => setShowHowToUseModal(false), 20);
   useBackHandler(showDirectAdmissionModal, () => setShowDirectAdmissionModal(false), 20);
+  useBackHandler(showQuickAddStudentModal, () => setShowQuickAddStudentModal(false), 20);
   useBackHandler(showSchoolLocationModal, () => setShowSchoolLocationModal(false), 20);
   useBackHandler(showDeviceAdminModal, () => setShowDeviceAdminModal(false), 20);
   useBackHandler(isSidebarOpen, () => setIsSidebarOpen(false), 18);
@@ -6968,21 +6971,27 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </button>
 
-            {/* Action 2: Direct Admission */}
+            {/* Action 2: Direct Student Add (Coaching = Bina Form, School = Direct Admission) */}
             <button
               type="button"
-              onClick={() => setShowDirectAdmissionModal(true)}
+              onClick={() => (isCoaching ? setShowQuickAddStudentModal(true) : setShowDirectAdmissionModal(true))}
               className="p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-sky-50/80 dark:bg-slate-950/60 dark:hover:bg-sky-950/35 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[104px] active:scale-[0.98]"
             >
               <div className="flex items-center justify-between w-full">
                 <span className="w-9 h-9 rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
                   <UserPlus className="w-4 h-4" />
                 </span>
-                <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300">प्रवेश</span>
+                <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                  {isCoaching ? "DIRECT ADD" : "प्रवेश"}
+                </span>
               </div>
               <div>
-                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight">नया एडमिशन</p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">सीधा दाखिला · 3-Term</p>
+                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight">
+                  {isCoaching ? "Student Add Karein" : "नया एडमिशन"}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  {isCoaching ? "बिना फॉर्म सीधे बैच में" : "सीधा दाखिला · 3-Term"}
+                </p>
               </div>
             </button>
 
@@ -9484,6 +9493,22 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             openMoveSessionModal(st);
           }}
         />
+        {school && showQuickAddStudentModal && (
+          <QuickAddStudentModal
+            isOpen={showQuickAddStudentModal}
+            onClose={() => setShowQuickAddStudentModal(false)}
+            school={school}
+            schoolId={schoolId}
+            classes={displayedClasses}
+            defaultClassId={selectedClass?.id || displayedClasses[0]?.id}
+            activeSession={activeSession}
+            existingStudents={displayedStudents}
+            onStudentAdded={(newStudent) => {
+              setStudents(prev => [newStudent, ...prev.filter(s => s.id !== newStudent.id)]);
+              toast.success(`✅ ${newStudent.name} (Roll #${newStudent.rollNo}) सीधे ${instituteTerms.classLabel} में जुड़ गया!`);
+            }}
+          />
+        )}
         {school && showDirectAdmissionModal && (
           <DirectAdmissionModal
             isOpen={showDirectAdmissionModal}
@@ -14795,6 +14820,10 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                                 type="button"
                                 onClick={() => {
                                   setSelectedClass(cls);
+                                  if (isCoaching) {
+                                    setShowQuickAddStudentModal(true);
+                                    return;
+                                  }
                                   setShowForm("student");
                                   setEditingStudentId(null);
                                   setStudentForm({
@@ -16736,10 +16765,12 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Class & Section Filter Bar */}
+          {/* Class / Batch & Section Filter Bar */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-white dark:bg-slate-800 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700">
             <div>
-              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Class चुनें (कक्षा)</label>
+              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                {isCoaching ? "Batch चुनें (बैच)" : "Class चुनें (कक्षा)"}
+              </label>
               <select
                 value={selectedClass?.id || ""}
                 onChange={(e) => {
@@ -16750,16 +16781,18 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 }}
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-white"
               >
-                <option value="">सभी कक्षाएं (All Classes)</option>
+                <option value="">{isCoaching ? "सभी बैच (All Batches)" : "सभी कक्षाएं (All Classes)"}</option>
                 {displayedClasses.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} {c.section ? `(${c.section})` : ""}
+                    {c.name} {c.section ? `(${c.section})` : ""}{isCoaching && c.batchTiming ? ` · ${c.batchTiming}` : ""}
                   </option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">Section चुनें (वर्ग)</label>
+              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
+                {isCoaching ? "Group / Shift (यदि हो)" : "Section चुनें (वर्ग)"}
+              </label>
               <select
                 value={selectedSectionFilter}
                 onChange={(e) => {
@@ -16768,7 +16801,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 }}
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-white"
               >
-                <option value="ALL">सभी सेक्शन (All Sections)</option>
+                <option value="ALL">{isCoaching ? "All Batches / Shifts" : "सभी सेक्शन (All Sections)"}</option>
                 {(availableSections.length > 0 ? availableSections : ["A", "B", "C"]).map((sec) => (
                   <option key={sec} value={sec}>
                     Section {sec}
@@ -16802,18 +16835,46 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setEditingStudentId(null);
-                setShowDirectAdmissionModal(true);
-              }}
-              className="sm:col-span-2 py-3 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl font-bold flex items-center justify-center gap-2 shadow-sm transition cursor-pointer text-sm"
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>+ New Student Admission (Quick / Full Form + Receipt)</span>
-            </button>
+          <div className={`grid grid-cols-1 gap-2 ${isCoaching ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
+            {isCoaching ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingStudentId(null);
+                    setShowQuickAddStudentModal(true);
+                  }}
+                  className="sm:col-span-2 py-3 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white rounded-xl font-bold flex items-center justify-center gap-2 shadow-sm transition cursor-pointer text-sm"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>+ Direct Student Add (Bina Form)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingStudentId(null);
+                    setShowDirectAdmissionModal(true);
+                  }}
+                  className="py-3 px-3 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl font-bold flex items-center justify-center gap-1.5 shadow-2xs transition cursor-pointer text-xs"
+                  title="फीस रसीद व किस्त प्लान के साथ पूरा एनरोलमेंट"
+                >
+                  <Receipt className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <span>Fee + Enrol</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingStudentId(null);
+                  setShowDirectAdmissionModal(true);
+                }}
+                className="sm:col-span-2 py-3 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl font-bold flex items-center justify-center gap-2 shadow-sm transition cursor-pointer text-sm"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>+ New Student Admission (Quick / Full Form + Receipt)</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowFaceStudioModal(true)}

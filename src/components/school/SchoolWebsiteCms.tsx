@@ -604,6 +604,52 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
     }
   };
 
+  useEffect(() => {
+    if (apkBuildStatus !== "building" && apkBuildStatus !== "queued") return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const res = await authFetch("/api/school-apk/sync-status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ schoolId: school.id }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!active || !res.ok || !data?.ok) return;
+        const nextStatus = data.status || data.buildStatus;
+        if (nextStatus && nextStatus !== apkBuildStatus) {
+          setApkBuildStatus(nextStatus);
+        }
+        if (data.runUrl) setApkBuildRunUrl(data.runUrl);
+        if (data.error) setApkBuildError(data.error);
+        if (nextStatus === "ready" && data.apkUrl) {
+          const fileName = customApkFileName || buildSchoolApkFileName(schoolName || school.name);
+          setCustomApkUrl(data.apkUrl);
+          setCustomApkFileName(fileName);
+          onSchoolUpdated?.({
+            ...school,
+            erpAppUrl: data.apkUrl,
+            apkBuildStatus: "ready",
+            apkBuildRunUrl: data.runUrl || apkBuildRunUrl,
+            websiteConfig: {
+              ...(school.websiteConfig || {}),
+              customApkUrl: data.apkUrl,
+              customApkFileName: fileName,
+            },
+          });
+          toast.success("Naya Native APK ready hai aur website link update ho gaya!");
+        }
+      } catch {}
+    };
+    const timer = setInterval(() => {
+      void poll();
+    }, 12000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [apkBuildStatus, school.id]);
+
   // Gallery & Memories
   const [galleryItems, setGalleryItems] = useState<SchoolGalleryItem[]>([]);
   const [newMemTitle, setNewMemTitle] = useState("");

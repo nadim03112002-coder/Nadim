@@ -220,6 +220,10 @@ export const AccountRecoveryCard: React.FC<AccountRecoveryCardProps> = ({
         }
       } catch {}
 
+      const primaryAccountEmail = String(
+        existingUser?.email || currentSessionUser?.email || initialEmail || cleanEmail || ""
+      ).trim().toLowerCase();
+
       const mergedUser = {
         ...(currentSessionUser || {}),
         ...(existingUser || {}),
@@ -230,12 +234,12 @@ export const AccountRecoveryCard: React.FC<AccountRecoveryCardProps> = ({
         role: existingUser?.role || currentSessionUser?.role || role,
         schoolId: schoolId || existingUser?.schoolId || currentSessionUser?.schoolId || "",
         schoolName: schoolName || existingUser?.schoolName || currentSessionUser?.schoolName || "",
-        mobile: cleanMobile || existingUser?.mobile || currentSessionUser?.mobile || "",
+        mobile: existingUser?.mobile || currentSessionUser?.mobile || cleanMobile || "",
         recoveryMobile: cleanMobile,
-        email: cleanEmail || existingUser?.email || currentSessionUser?.email || "",
+        email: primaryAccountEmail,
         recoveryEmail: cleanEmail,
         recoveryPassword: cleanPassword || existingUser?.recoveryPassword || "",
-        password: cleanPassword || existingUser?.password || currentSessionUser?.password || "",
+        password: existingUser?.password || currentSessionUser?.password || cleanPassword || "",
         securityQuestion: cleanQuestion,
         securityAnswer: cleanAnswer,
         recoveryUpdatedAt: new Date().toISOString(),
@@ -252,15 +256,15 @@ export const AccountRecoveryCard: React.FC<AccountRecoveryCardProps> = ({
 
       // 2. Sync into school_users profile
       try {
-        const existingSchoolProfile = await getSchoolUserProfile(targetUid, cleanEmail || undefined).catch(() => null);
+        const existingSchoolProfile = await getSchoolUserProfile(targetUid, primaryAccountEmail || undefined).catch(() => null);
         await saveSchoolUserProfile({
           ...(existingSchoolProfile || {}),
           uid: targetUid,
           schoolId: schoolId || existingSchoolProfile?.schoolId || "default_school",
           role: (existingSchoolProfile?.role as any) || role,
           name: name || existingSchoolProfile?.name || "User",
-          email: cleanEmail || existingSchoolProfile?.email || "",
-          phone: cleanMobile || (existingSchoolProfile as any)?.phone || "",
+          email: existingSchoolProfile?.email || primaryAccountEmail || cleanEmail || "",
+          phone: (existingSchoolProfile as any)?.phone || cleanMobile || "",
           recoveryMobile: cleanMobile,
           recoveryEmail: cleanEmail,
           recoveryPassword: cleanPassword || (existingSchoolProfile as any)?.recoveryPassword || "",

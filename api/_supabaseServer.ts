@@ -133,32 +133,70 @@ export async function supabaseServerKeepalive(): Promise<{ ok: boolean; status: 
   return { ok: Boolean(res?.ok), status: res?.status || 500, usingServiceRole: isServiceRole };
 }
 
-export async function findSupabaseUserByEmailServer<T = Record<string, any>>(
+function getRecordFreshnessMs(rec: any, rowUpdatedAt?: string): number {
+  const candidates = [
+    rec?.passwordUpdatedAt,
+    rec?.otpResetVerifiedAt,
+    rec?.updatedAt,
+    rec?.recoveryUpdatedAt,
+    rowUpdatedAt,
+    rec?.createdAt,
+  ];
+  let best = 0;
+  for (const val of candidates) {
+    if (!val) continue;
+    const ms = Date.parse(String(val));
+    if (Number.isFinite(ms) && ms > best) best = ms;
+  }
+  return best;
+}
+
+export async function findAllSupabaseUsersByEmailServer<T = Record<string, any>>(
   email: string,
   timeoutMs = 4500
+): Promise<T[]> {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail) return [];
+  const res = await sbRestFetch(
+    `users?email=eq.${encodeURIComponent(cleanEmail)}&select=id,email,school_id,role,data,updated_at&order=updated_at.desc&limit=20`,
+    { method: "GET" },
+    timeoutMs
+  );
+  if (!res?.ok) return [];
+  const rows = (await res.json().catch(() => null)) as any[];
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .filter((row) => {
+      if (!row?.data) return false;
+      const docEmail = String(row.data?.email || row.email || "").trim().toLowerCase();
+      return !docEmail || docEmail === cleanEmail;
+    })
+    .sort((a, b) => getRecordFreshnessMs(b.data, b.updated_at) - getRecordFreshnessMs(a.data, a.updated_at))
+    .map((row) => ({ ...(row.data || {}), id: row.data?.id || row.id } as T));
+}
+
+export async function findSupabaseUserByEmailServer<T = Record<string, any>>(
+  email: string,
+  timeoutMs = 4500,
+  options?: { includeRecovery?: boolean }
 ): Promise<T | null> {
   const cleanEmail = String(email || "").trim().toLowerCase();
   if (!cleanEmail) return null;
-  const res = await sbRestFetch(
-    `users?email=eq.${encodeURIComponent(cleanEmail)}&select=id,email,school_id,role,data&limit=1`,
-    { method: "GET" },
-    timeoutMs
-  );
-  if (res?.ok) {
-    const rows = (await res.json().catch(() => null)) as any[];
-    if (Array.isArray(rows) && rows[0]?.data) {
-      return rows[0].data as T;
-    }
+  const primaryMatches = await findAllSupabaseUsersByEmailServer<T>(cleanEmail, timeoutMs);
+  if (primaryMatches.length > 0) {
+    return primaryMatches[0];
   }
-  const recRes = await sbRestFetch(
-    `users?data->>recoveryEmail=eq.${encodeURIComponent(cleanEmail)}&select=id,email,school_id,role,data&limit=1`,
-    { method: "GET" },
-    timeoutMs
-  );
-  if (recRes?.ok) {
-    const rows = (await recRes.json().catch(() => null)) as any[];
-    if (Array.isArray(rows) && rows[0]?.data) {
-      return rows[0].data as T;
+  if (options?.includeRecovery) {
+    const recRes = await sbRestFetch(
+      `users?data->>recoveryEmail=eq.${encodeURIComponent(cleanEmail)}&select=id,email,school_id,role,data,updated_at&order=updated_at.desc&limit=5`,
+      { method: "GET" },
+      timeoutMs
+    );
+    if (recRes?.ok) {
+      const rows = (await recRes.json().catch(() => null)) as any[];
+      if (Array.isArray(rows) && rows[0]?.data) {
+        return rows[0].data as T;
+      }
     }
   }
   return null;
