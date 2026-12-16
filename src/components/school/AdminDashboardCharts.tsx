@@ -39,6 +39,7 @@ interface AdminDashboardChartsProps {
   appTheme: "white" | "black" | "current";
   onOpenAttendance: () => void;
   onOpenFees: () => void;
+  compact?: boolean;
 }
 
 export const AdminDashboardCharts: React.FC<AdminDashboardChartsProps> = ({
@@ -53,6 +54,7 @@ export const AdminDashboardCharts: React.FC<AdminDashboardChartsProps> = ({
   appTheme,
   onOpenAttendance,
   onOpenFees,
+  compact = false,
 }) => {
   const isWhite = appTheme === "white";
   const gridStroke = isWhite ? "#e2e8f0" : "rgba(148, 163, 184, 0.14)";
@@ -69,12 +71,12 @@ export const AdminDashboardCharts: React.FC<AdminDashboardChartsProps> = ({
   }));
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+    <div className={compact ? "grid grid-cols-2 gap-2.5" : "grid grid-cols-1 lg:grid-cols-2 gap-3.5"}>
       {/* 7-Day Attendance Chart */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between">
-        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+      <div className={`bg-white dark:bg-slate-900 rounded-2xl ${compact ? "p-3" : "p-4"} border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between`}>
+        <div className={`flex items-center justify-between gap-2 ${compact ? "pb-2" : "pb-2.5"} border-b border-slate-100 dark:border-slate-800`}>
           <div className="flex items-center gap-2">
-            <span className="w-8 h-8 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-300 border border-teal-200/70 dark:border-teal-800/60 flex items-center justify-center">
+            <span className={`${compact ? "w-7 h-7 rounded-lg" : "w-8 h-8 rounded-xl"} bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-300 border border-teal-200/70 dark:border-teal-800/60 flex items-center justify-center`}>
               <BarChart3 className="w-4 h-4" />
             </span>
             <div>
@@ -91,7 +93,7 @@ export const AdminDashboardCharts: React.FC<AdminDashboardChartsProps> = ({
           </span>
         </div>
 
-        <div className="mt-3 h-40 w-full min-w-0">
+        <div className={`${compact ? "mt-2 h-32" : "mt-3 h-40"} w-full min-w-0`}>
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={attChartData} margin={{ top: 6, right: 6, left: -24, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
@@ -157,10 +159,10 @@ export const AdminDashboardCharts: React.FC<AdminDashboardChartsProps> = ({
       </div>
 
       {/* 7-Day Fee Collection Chart */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between">
-        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+      <div className={`bg-white dark:bg-slate-900 rounded-2xl ${compact ? "p-3" : "p-4"} border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between`}>
+        <div className={`flex items-center justify-between gap-2 ${compact ? "pb-2" : "pb-2.5"} border-b border-slate-100 dark:border-slate-800`}>
           <div className="flex items-center gap-2">
-            <span className="w-8 h-8 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60 flex items-center justify-center">
+            <span className={`${compact ? "w-7 h-7 rounded-lg" : "w-8 h-8 rounded-xl"} bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60 flex items-center justify-center`}>
               <IndianRupee className="w-4 h-4" />
             </span>
             <div>
@@ -177,7 +179,7 @@ export const AdminDashboardCharts: React.FC<AdminDashboardChartsProps> = ({
           </span>
         </div>
 
-        <div className="mt-3 h-40 w-full min-w-0">
+        <div className={`${compact ? "mt-2 h-32" : "mt-3 h-40"} w-full min-w-0`}>
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={feeChartData} margin={{ top: 6, right: 6, left: -12, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />

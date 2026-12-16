@@ -36,6 +36,8 @@ import {
   canonicalSubjectKey,
 } from "../../utils/schoolSyllabusLogEngine";
 import { normalizeSchoolClassNumber } from "../../data/schoolDefaultCurriculum";
+import { hasCustomizedClassSubjects } from "../../school-firebase";
+import { isCoachingInstitute } from "../../utils/instituteMode";
 import { DEFAULT_SUBJECTS_BY_CLASS } from "./ClassCurriculumNotesManager";
 import { PeriodTeachingLogModal } from "./PeriodTeachingLogModal";
 import { printElementInIframe } from "./AdmissionFormPrintModal";
@@ -152,17 +154,21 @@ export const SyllabusPacingTracker: React.FC<Props> = ({
       addForPair(l.classId, l.className, l.subjectId, l.subjectName);
     });
 
-    // 3. Default NCERT/SCERT subjects for each school class (so Pacing Tracker is never empty!)
-    (classes || []).forEach((cls) => {
-      const norm = normalizeSchoolClassNumber(cls.name);
-      const defaults = DEFAULT_SUBJECTS_BY_CLASS[norm] || [];
-      defaults.forEach((d) => {
-        addForPair(cls.id, cls.name, undefined, d.name);
+    // 3. Default NCERT/SCERT subjects only for uncustomized School classes (never for Coaching or classes that already added/deleted subjects)
+    if (!isCoachingInstitute(school)) {
+      (classes || []).forEach((cls) => {
+        const hasConfigured = (subjects || []).some((s) => s.classId === cls.id);
+        if (hasConfigured || hasCustomizedClassSubjects(schoolIdSafe, cls.id, cls.name)) return;
+        const norm = normalizeSchoolClassNumber(cls.name);
+        const defaults = DEFAULT_SUBJECTS_BY_CLASS[norm] || [];
+        defaults.forEach((d) => {
+          addForPair(cls.id, cls.name, undefined, d.name);
+        });
       });
-    });
+    }
 
     return out;
-  }, [school?.id, classes, subjects, lessons]);
+  }, [school, classes, subjects, lessons]);
 
   const { lessonStats, subjectSummaries } = useMemo(
     () => computeLessonPacingStats(unifiedLessons, logs),

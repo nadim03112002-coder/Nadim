@@ -22,6 +22,7 @@ import { toast } from "sonner";
 import type { SchoolClass, SchoolSubject } from "../../school-types";
 import { compressImageFileToDataUrl } from "../../utils/imageCompression";
 import { uploadToTelegramStorage, dataUrlToBlob } from "../../services/telegramStorageService";
+import { hasCustomizedClassSubjects } from "../../school-firebase";
 import { DEFAULT_SUBJECTS_BY_CLASS } from "./ClassCurriculumNotesManager";
 import {
   type SubjectLessonPlan,
@@ -242,11 +243,10 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
   // Available subjects for selected class (includes Nursery/LKG/UKG + 1-12 defaults)
   const availableSubjects = useMemo(() => {
     const set = new Set<string>();
-    subjects
-      .filter((s) => !classId || s.classId === classId)
-      .forEach((s) => {
-        if (s.name) set.add(s.name);
-      });
+    const classSubjects = subjects.filter((s) => !classId || s.classId === classId);
+    classSubjects.forEach((s) => {
+      if (s.name) set.add(s.name);
+    });
     allLessons
       .filter(
         (l) =>
@@ -258,24 +258,27 @@ export const PeriodTeachingLogModal: React.FC<Props> = ({
       .forEach((l) => {
         if (l.subjectName) set.add(l.subjectName);
       });
-    // Include curriculum default subjects for the selected class (Nursery, LKG, UKG, 1-12)
-    const rawClass = String(currentClass?.name || prefill?.className || "").trim();
-    const clsKey = /nursery/i.test(rawClass)
-      ? "Nursery"
-      : /l\.?k\.?g|kg[\s-]?1/i.test(rawClass)
-      ? "LKG"
-      : /u\.?k\.?g|kg[\s-]?2/i.test(rawClass)
-      ? "UKG"
-      : (rawClass.match(/\d+/)?.[0] || "");
-    if (clsKey && DEFAULT_SUBJECTS_BY_CLASS[clsKey]) {
-      DEFAULT_SUBJECTS_BY_CLASS[clsKey].forEach((s) => {
-        if (s.name) set.add(s.name);
-      });
+    const isCustomized = hasCustomizedClassSubjects(schoolId, currentClass?.id || classId, currentClass?.name || prefill?.className);
+    if (classSubjects.length === 0 && !isCustomized) {
+      // Include curriculum default subjects for uncustomized school classes (Nursery, LKG, UKG, 1-12)
+      const rawClass = String(currentClass?.name || prefill?.className || "").trim();
+      const clsKey = /nursery/i.test(rawClass)
+        ? "Nursery"
+        : /l\.?k\.?g|kg[\s-]?1/i.test(rawClass)
+        ? "LKG"
+        : /u\.?k\.?g|kg[\s-]?2/i.test(rawClass)
+        ? "UKG"
+        : (rawClass.match(/\d+/)?.[0] || "");
+      if (clsKey && DEFAULT_SUBJECTS_BY_CLASS[clsKey]) {
+        DEFAULT_SUBJECTS_BY_CLASS[clsKey].forEach((s) => {
+          if (s.name) set.add(s.name);
+        });
+      }
     }
     if (prefill?.subjectName) set.add(prefill.subjectName);
     if (subjectName) set.add(subjectName);
     return Array.from(set);
-  }, [subjects, allLessons, classId, currentClass, prefill?.subjectName, prefill?.className, subjectName]);
+  }, [subjects, allLessons, classId, currentClass, prefill?.subjectName, prefill?.className, subjectName, schoolId]);
 
   const firstAvailableSubject = availableSubjects[0] || "";
   // Auto-pick first subject if empty

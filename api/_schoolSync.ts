@@ -19,6 +19,7 @@ import {
   upsertKvDocInSupabase,
   upsertSchoolInSupabase,
 } from "./_supabaseServer.js";
+import { isEncryptedEnvelope } from "./_schoolCrypto.js";
 
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9_.:-]{1,160}$/;
 
@@ -374,7 +375,7 @@ export async function handleSchoolKvSync(
   }
 
   const rawData = rawBody?.data && typeof rawBody.data === "object" ? { ...rawBody.data } : {};
-  const isMerge = op === "merge" || op === "update";
+  const isMerge = (op === "merge" || op === "update") && !isEncryptedEnvelope(rawData);
   const payload = isMerge
     ? rawData
     : {

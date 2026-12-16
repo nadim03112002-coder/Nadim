@@ -107,7 +107,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
           schoolId: '',
           name: '',
           tagline: '',
-          logoUrl: '/branding/schoolplus-splash-logo.png?v=7',
+          logoUrl: '/branding/schoolplus-splash-logo.png?v=9',
           hasCustomLogo: false,
           developerName: (developerName || '').trim(),
           loadingVideoUrl: '',
@@ -134,7 +134,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         schoolId: finalId,
         name: finalName,
         tagline: finalTagline,
-        logoUrl: hasCustom ? savedLogo : '/branding/schoolplus-splash-logo.png?v=7',
+        logoUrl: hasCustom ? savedLogo : '/branding/schoolplus-splash-logo.png?v=9',
         hasCustomLogo: hasCustom,
         developerName: (developerName || matched.apkDeveloperName || '').trim(),
         loadingVideoUrl: matchedVideo,
@@ -144,7 +144,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
         schoolId: '',
         name: (schoolName || '').trim(),
         tagline: (schoolTagline || '').trim(),
-        logoUrl: schoolLogoUrl || '/branding/schoolplus-splash-logo.png?v=7',
+        logoUrl: schoolLogoUrl || '/branding/schoolplus-splash-logo.png?v=9',
         hasCustomLogo: Boolean(schoolLogoUrl && !isAppLogo(schoolLogoUrl)),
         developerName: (developerName || '').trim(),
         loadingVideoUrl: '',
@@ -726,7 +726,7 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
       return (
         <div className="relative flex items-center justify-center rounded-[22%] overflow-hidden">
           <img
-            src="/branding/schoolplus-splash-logo.png?v=7"
+            src="/branding/schoolplus-splash-logo.png?v=9"
             alt="SCHOOL+"
             width={512}
             height={512}

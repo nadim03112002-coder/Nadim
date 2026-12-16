@@ -50,6 +50,7 @@ interface TodayCommandDigestCardProps {
   onOpenUpiApprovals?: () => void;
   onSendPendingFeeReminders?: () => void;
   onDownloadBackup?: () => void;
+  compact?: boolean;
 }
 
 export const TodayCommandDigestCard: React.FC<TodayCommandDigestCardProps> = ({
@@ -83,6 +84,7 @@ export const TodayCommandDigestCard: React.FC<TodayCommandDigestCardProps> = ({
   onOpenUpiApprovals,
   onSendPendingFeeReminders,
   onDownloadBackup,
+  compact = false,
 }) => {
   const [lang] = useAppLang();
   const t = (hi: string, en: string) => pickLang(lang, hi, en);
@@ -284,8 +286,8 @@ export const TodayCommandDigestCard: React.FC<TodayCommandDigestCardProps> = ({
       className="rounded-2xl bg-slate-900 dark:bg-slate-950 text-white border border-slate-800/90 shadow-sm overflow-hidden"
     >
       {/* Top Executive Header */}
-      <div className="px-4 py-4 sm:px-6 sm:py-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 space-y-1">
+      <div className={compact ? "px-3.5 py-2.5 flex items-center justify-between gap-2.5" : "px-4 py-4 sm:px-6 sm:py-5 flex flex-wrap items-center justify-between gap-3"}>
+        <div className={compact ? "min-w-0 flex items-center gap-2.5 flex-wrap" : "min-w-0 space-y-1"}>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-medium text-slate-400">
             <span className="text-slate-200 font-semibold truncate max-w-[180px] sm:max-w-xs">
               {schoolName}
@@ -294,16 +296,16 @@ export const TodayCommandDigestCard: React.FC<TodayCommandDigestCardProps> = ({
             <span>{todayLabel}</span>
           </div>
 
-          <h2 className="text-base sm:text-lg font-bold tracking-tight text-white">
+          <h2 className={compact ? "text-sm font-bold tracking-tight text-white" : "text-base sm:text-lg font-bold tracking-tight text-white"}>
             {t("दैनिक स्कूल कमांड सारांश", "Daily School Command Brief")}
           </h2>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
           <button
             type="button"
             onClick={() => setShowClosingCard((p) => !p)}
-            className={`min-h-[44px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0 ${
+            className={`${compact ? "min-h-[34px] px-3 py-1.5 rounded-lg" : "min-h-[44px] px-4 py-2 rounded-xl"} border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shrink-0 ${
               showClosingCard
                 ? "bg-emerald-500 text-slate-950 border-emerald-400"
                 : "bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-700"
@@ -321,7 +323,7 @@ export const TodayCommandDigestCard: React.FC<TodayCommandDigestCardProps> = ({
           <button
             type="button"
             onClick={handleSpeakDigest}
-            className="nst-voice-report-btn min-h-[44px] px-4 sm:px-5 py-2 rounded-xl bg-white text-slate-950 hover:bg-slate-100 border border-slate-300 text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition active:scale-[0.98] whitespace-nowrap shrink-0 shadow-xs"
+            className={`nst-voice-report-btn ${compact ? "min-h-[34px] px-3.5 py-1.5 rounded-lg" : "min-h-[44px] px-4 sm:px-5 py-2 rounded-xl"} bg-white text-slate-950 hover:bg-slate-100 border border-slate-300 text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer transition active:scale-[0.98] whitespace-nowrap shrink-0 shadow-xs`}
           >
             <Volume2 className="w-4 h-4 shrink-0" />
             <span>{t("रिपोर्ट सुनें", "Voice Report")}</span>
@@ -330,20 +332,20 @@ export const TodayCommandDigestCard: React.FC<TodayCommandDigestCardProps> = ({
       </div>
 
       {/* 4-Column Hairline KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 border-t border-slate-800 divide-y lg:divide-y-0 divide-x divide-slate-800 bg-slate-900/50">
+      <div className={`grid ${compact ? "grid-cols-4 divide-y-0" : "grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0"} border-t border-slate-800 divide-x divide-slate-800 bg-slate-900/50`}>
         <button
           type="button"
           onClick={onOpenFees}
-          className="text-left px-4 py-4 sm:px-5 sm:py-5 min-h-[98px] hover:bg-white/[0.05] transition cursor-pointer group"
+          className={`text-left ${compact ? "px-3 py-2 min-h-0" : "px-4 py-4 sm:px-5 sm:py-5 min-h-[98px]"} hover:bg-white/[0.05] transition cursor-pointer group`}
         >
           <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-400">
-            <span>{t("आज का शुल्क संकलन", "Today's Collection")}</span>
-            <ArrowUpRight className="w-4 h-4 text-slate-500 group-hover:text-emerald-400 transition shrink-0" />
+            <span className="truncate">{t("आज का शुल्क संकलन", "Today's Collection")}</span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-emerald-400 transition shrink-0" />
           </div>
-          <p className="text-xl sm:text-2xl font-extrabold tabular-nums text-white mt-1.5">
+          <p className={`${compact ? "text-lg sm:text-xl mt-0.5" : "text-xl sm:text-2xl mt-1.5"} font-extrabold tabular-nums text-white`}>
             ₹{todayCollected.toLocaleString("en-IN")}
           </p>
-          <p className="text-[11px] text-slate-400 tabular-nums mt-0.5">
+          <p className="text-[11px] text-slate-400 tabular-nums mt-0.5 truncate">
             {todayReceiptsCount} {t("रसीदें आज", "receipts today")}
           </p>
         </button>
@@ -351,19 +353,19 @@ export const TodayCommandDigestCard: React.FC<TodayCommandDigestCardProps> = ({
         <button
           type="button"
           onClick={onOpenTagada}
-          className="text-left px-4 py-4 sm:px-5 sm:py-5 min-h-[98px] hover:bg-white/[0.05] transition cursor-pointer group"
+          className={`text-left ${compact ? "px-3 py-2 min-h-0" : "px-4 py-4 sm:px-5 sm:py-5 min-h-[98px]"} hover:bg-white/[0.05] transition cursor-pointer group`}
         >
           <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-400">
-            <span>{t("फीस तकादा कॉल्स", "Fee Tagada")}</span>
-            <ArrowUpRight className="w-4 h-4 text-slate-500 group-hover:text-indigo-400 transition shrink-0" />
+            <span className="truncate">{t("फीस तकादा कॉल्स", "Fee Tagada")}</span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-indigo-400 transition shrink-0" />
           </div>
-          <p className="text-xl sm:text-2xl font-extrabold tabular-nums text-white mt-1.5">
+          <p className={`${compact ? "text-lg sm:text-xl mt-0.5" : "text-xl sm:text-2xl mt-1.5"} font-extrabold tabular-nums text-white`}>
             {todayCallsCount}{" "}
             <span className="text-xs font-medium text-slate-400">
               {t(`कॉल्स · ${todaySolvedCount} हल`, `Calls · ${todaySolvedCount} Solved`)}
             </span>
           </p>
-          <p className="text-[11px] text-slate-400 tabular-nums mt-0.5">
+          <p className="text-[11px] text-slate-400 tabular-nums mt-0.5 truncate">
             {tomorrowPromiseCount > 0
               ? t(
                   `कल वादा: ${tomorrowPromiseCount} (₹${tomorrowPromiseAmount.toLocaleString("en-IN")})`,
@@ -381,16 +383,16 @@ export const TodayCommandDigestCard: React.FC<TodayCommandDigestCardProps> = ({
         <button
           type="button"
           onClick={onOpenAbsentees}
-          className="text-left px-4 py-4 sm:px-5 sm:py-5 min-h-[98px] hover:bg-white/[0.05] transition cursor-pointer group"
+          className={`text-left ${compact ? "px-3 py-2 min-h-0" : "px-4 py-4 sm:px-5 sm:py-5 min-h-[98px]"} hover:bg-white/[0.05] transition cursor-pointer group`}
         >
           <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-400">
-            <span>{t("अनुपस्थित छात्र", "Absentees")}</span>
-            <ArrowUpRight className="w-4 h-4 text-slate-500 group-hover:text-rose-400 transition shrink-0" />
+            <span className="truncate">{t("अनुपस्थित छात्र", "Absentees")}</span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-rose-400 transition shrink-0" />
           </div>
-          <p className="text-xl sm:text-2xl font-extrabold tabular-nums text-rose-400 mt-1.5">
+          <p className={`${compact ? "text-lg sm:text-xl mt-0.5" : "text-xl sm:text-2xl mt-1.5"} font-extrabold tabular-nums text-rose-400`}>
             {todayAbsentCount}
           </p>
-          <p className="text-[11px] text-slate-400 tabular-nums mt-0.5">
+          <p className="text-[11px] text-slate-400 tabular-nums mt-0.5 truncate">
             {todayPresentCount} {t("आज उपस्थित", "present today")}
           </p>
         </button>
@@ -398,19 +400,19 @@ export const TodayCommandDigestCard: React.FC<TodayCommandDigestCardProps> = ({
         <button
           type="button"
           onClick={onOpenEnquiries}
-          className="text-left px-4 py-4 sm:px-5 sm:py-5 min-h-[98px] hover:bg-white/[0.05] transition cursor-pointer group"
+          className={`text-left ${compact ? "px-3 py-2 min-h-0" : "px-4 py-4 sm:px-5 sm:py-5 min-h-[98px]"} hover:bg-white/[0.05] transition cursor-pointer group`}
         >
           <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-400">
-            <span>{t("पूछताछ व स्टाफ", "Enquiries & Staff")}</span>
-            <ArrowUpRight className="w-4 h-4 text-slate-500 group-hover:text-sky-400 transition shrink-0" />
+            <span className="truncate">{t("पूछताछ व स्टाफ", "Enquiries & Staff")}</span>
+            <ArrowUpRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-sky-400 transition shrink-0" />
           </div>
-          <p className="text-xl sm:text-2xl font-extrabold tabular-nums text-sky-400 mt-1.5">
+          <p className={`${compact ? "text-lg sm:text-xl mt-0.5" : "text-xl sm:text-2xl mt-1.5"} font-extrabold tabular-nums text-sky-400`}>
             {openInquiriesCount}{" "}
             <span className="text-xs font-medium text-slate-400">
               · {t("स्टाफ", "Staff")} {staffPresentCount}/{totalStaffCount}
             </span>
           </p>
-          <p className="text-[11px] text-slate-400 tabular-nums mt-0.5">
+          <p className="text-[11px] text-slate-400 tabular-nums mt-0.5 truncate">
             {todayInquiriesCount > 0
               ? `+${todayInquiriesCount} ${t("नई आज", "new today")}`
               : t("कॉलर आईडी सिंक", "Caller ID synced")}
@@ -420,7 +422,7 @@ export const TodayCommandDigestCard: React.FC<TodayCommandDigestCardProps> = ({
 
       {/* Expandable Principal Daily Closing Summary Card */}
       {showClosingCard && (
-        <div className="border-t border-slate-800 bg-slate-950/90 px-4 py-4 sm:px-6 sm:py-5 space-y-4">
+        <div className={`border-t border-slate-800 bg-slate-950/90 ${compact ? "px-3.5 py-3 space-y-2.5" : "px-4 py-4 sm:px-6 sm:py-5 space-y-4"}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-bold text-white">

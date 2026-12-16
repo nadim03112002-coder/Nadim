@@ -130,6 +130,7 @@ import {
   type ServerPushDispatcher,
 } from "./_schoolAutomation.js";
 import { handleSchoolKvSync, handleSchoolKvQuery } from "./_schoolSync.js";
+import { handleGetSchoolCryptoKey } from "./_schoolCrypto.js";
 
 function sanitizePushUrl(raw?: unknown): string {
   const s = String(raw || "/").trim();
@@ -2547,6 +2548,13 @@ export default async function handler(req: any, res: any) {
       const body = await readJsonObjectFromRequest(req).catch(() => ({}));
       const result = await handleSchoolKvQuery(body, caller);
       return res.status(result.status).json(result.body);
+    }
+
+    if ((method === "GET" || method === "POST") && rawPath === "school-crypto/key") {
+      if (method === "POST" && (!req.body || typeof req.body !== "object")) {
+        req.body = await readJsonObjectFromRequest(req).catch(() => ({}));
+      }
+      return await handleGetSchoolCryptoKey(req, res);
     }
 
     const buildAutomationDispatcher = (): ServerPushDispatcher => {

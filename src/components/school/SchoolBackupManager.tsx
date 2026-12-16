@@ -51,6 +51,11 @@ import {
   getSchoolExpenseVouchers
 } from "../../school-firebase";
 import { speakNotification } from "../../utils/voiceNotifyEngine";
+import {
+  decryptBackupStringWithPassword,
+  encryptBackupStringWithPassword,
+  isSensitiveStorageKey,
+} from "../../utils/schoolEncryption";
 
 interface Props {
   school: School | null;
@@ -184,12 +189,10 @@ export const SchoolBackupManager: React.FC<Props> = ({
       const jsonPayloadString = JSON.stringify({ manifest, database: dumpData }, null, 2);
 
       if (backupPassword.trim()) {
+        setExportProgress("AES-256-GCM पासवर्ड एन्क्रिप्शन लागू किया जा रहा है...");
         const pass = backupPassword.trim();
-        let enc = "";
-        for (let i = 0; i < jsonPayloadString.length; i++) {
-          enc += String.fromCharCode(jsonPayloadString.charCodeAt(i) ^ pass.charCodeAt(i % pass.length));
-        }
-        zip.file("encrypted_payload.bin", btoa(encodeURIComponent(enc)));
+        const encryptedPayload = await encryptBackupStringWithPassword(jsonPayloadString, pass);
+        zip.file("encrypted_payload.bin", encryptedPayload);
         zip.file("school_manifest.json", JSON.stringify(manifest, null, 2));
       } else {
         zip.file("school_manifest.json", JSON.stringify(manifest, null, 2));
@@ -214,7 +217,7 @@ export const SchoolBackupManager: React.FC<Props> = ({
         `School: ${school?.name || "School"} (ID: ${schoolId})\n` +
         `Session: ${activeSession?.name || defaultSession}\n` +
         `Created on: ${new Date().toLocaleString("en-IN")}\n` +
-        `Protection: ${backupPassword.trim() ? "Password Protected" : "Standard JSON Archive"}\n\n` +
+        `Protection: ${backupPassword.trim() ? "AES-256-GCM + PBKDF2 Password Protected" : "Standard JSON Archive"}\n\n` +
         `HOW TO RESTORE:\n` +
         `1. Open NSTA School ERP.\n` +
         `2. Go to Admin Panel -> Backup & Disaster Recovery.\n` +
@@ -413,17 +416,12 @@ export const SchoolBackupManager: React.FC<Props> = ({
 
       let rawDatabase: Record<string, any> = importParsedData || {};
 
-      // Decrypt if encrypted
+      // Decrypt if encrypted (supports both AES-256-GCM v2 and legacy XOR format)
       if (importPreview.isEncrypted) {
         const binFile = findZipFile(zip, "encrypted_payload.bin");
         if (!binFile) throw new Error("Encrypted payload file missing!");
-        const binBase64 = await binFile.async("text");
-        const xorString = decodeURIComponent(atob(binBase64));
-        const pass = importPassword.trim();
-        let decrypted = "";
-        for (let i = 0; i < xorString.length; i++) {
-          decrypted += String.fromCharCode(xorString.charCodeAt(i) ^ pass.charCodeAt(i % pass.length));
-        }
+        const rawEncPayload = await binFile.async("text");
+        const decrypted = await decryptBackupStringWithPassword(rawEncPayload, importPassword.trim());
         const parsed = JSON.parse(decrypted);
         rawDatabase = parsed.database || parsed || {};
       }
@@ -536,10 +534,12 @@ export const SchoolBackupManager: React.FC<Props> = ({
         }
       }
 
-      // Also persist raw keys in localStorage and IndexedDB
+      // Also persist restored keys in encrypted IndexedDB cache (avoid leaking sensitive keys to plaintext localStorage)
       for (const [key, value] of Object.entries(rawDatabase)) {
         try {
-          localStorage.setItem(key, JSON.stringify(value));
+          if (!isSensitiveStorageKey(key)) {
+            localStorage.setItem(key, JSON.stringify(value));
+          }
           setSchoolCacheSync(key, value);
         } catch {}
       }

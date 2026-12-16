@@ -12,6 +12,7 @@ import {
   getSchoolFromSupabase,
   queryKvCollectionFromSupabase,
 } from "./_supabaseServer.js";
+import { decryptSchoolRecordServer } from "./_schoolCrypto.js";
 
 const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32).toString("hex");
 
@@ -309,15 +310,30 @@ export async function verifyStudentIdServer(body: any): Promise<{
 
     const mergedStudents = new Map<string, any>();
     if (Array.isArray(sbStudentsRows)) {
-      for (const row of sbStudentsRows) {
-        const sid = cleanPart(row?.data?.id || row?.id);
-        if (sid && row?.data && typeof row.data === "object") {
-          mergedStudents.set(sid, { ...row.data, id: sid });
+      const decSbRows = await Promise.all(
+        sbStudentsRows.map((row) =>
+          row?.data && typeof row.data === "object" ? decryptSchoolRecordServer(schoolId, row.data) : null
+        )
+      );
+      for (let i = 0; i < sbStudentsRows.length; i++) {
+        const row = sbStudentsRows[i];
+        const decData = decSbRows[i];
+        const sid = cleanPart(decData?.id || row?.data?.id || row?.id);
+        if (sid && decData && typeof decData === "object") {
+          mergedStudents.set(sid, { ...decData, id: sid });
         }
       }
     }
     if (allRtdbStudents && typeof allRtdbStudents === "object") {
-      for (const [k, rec] of Object.entries(allRtdbStudents)) {
+      const rtdbEntries = Object.entries(allRtdbStudents);
+      const decRtdbVals = await Promise.all(
+        rtdbEntries.map(([, rec]) =>
+          rec && typeof rec === "object" ? decryptSchoolRecordServer(schoolId, rec) : null
+        )
+      );
+      for (let i = 0; i < rtdbEntries.length; i++) {
+        const [k] = rtdbEntries[i];
+        const rec = decRtdbVals[i];
         if (!rec || typeof rec !== "object") continue;
         const sid = cleanPart(rec.id || k);
         if (!sid) continue;
@@ -407,7 +423,7 @@ export async function verifyStudentIdServer(body: any): Promise<{
     }
   }
 
-  const [qrRegistry, rtdbStudentRec, sbStudentRec, rtdbSchoolRec, sbSchoolRec] = await Promise.all([
+  const [qrRegistry, rtdbStudentRaw, sbStudentRaw, rtdbSchoolRec, sbSchoolRec] = await Promise.all([
     schoolId && studentId ? rtdbFetchJson<any>(`schools/${schoolId}/qr_verifications/${studentId}`) : null,
     schoolId && studentId ? rtdbFetchJson<any>(`schools/${schoolId}/students/${studentId}`) : null,
     schoolId && studentId
@@ -415,6 +431,11 @@ export async function verifyStudentIdServer(body: any): Promise<{
       : null,
     schoolId ? rtdbFetchJson<any>(`schools/${schoolId}/info`) : null,
     schoolId ? getSchoolFromSupabase(schoolId).catch(() => null) : null,
+  ]);
+
+  const [rtdbStudentRec, sbStudentRec] = await Promise.all([
+    rtdbStudentRaw && schoolId ? decryptSchoolRecordServer(schoolId, rtdbStudentRaw) : rtdbStudentRaw,
+    sbStudentRaw && schoolId ? decryptSchoolRecordServer(schoolId, sbStudentRaw) : sbStudentRaw,
   ]);
 
   const studentRec =
@@ -694,9 +715,13 @@ export async function verifyStudentSecondFactorServer(
     };
   }
 
-  const [rtdbSt, sbSt] = await Promise.all([
+  const [rtdbStRaw, sbStRaw] = await Promise.all([
     rtdbFetchJson<any>(`schools/${schoolId}/students/${studentId}`),
     getKvDocFromSupabase<any>(`schools/${schoolId}/students/${studentId}`).catch(() => null),
+  ]);
+  const [rtdbSt, sbSt] = await Promise.all([
+    rtdbStRaw ? decryptSchoolRecordServer(schoolId, rtdbStRaw) : null,
+    sbStRaw ? decryptSchoolRecordServer(schoolId, sbStRaw) : null,
   ]);
   const studentRec = rtdbSt && sbSt ? { ...sbSt, ...rtdbSt } : rtdbSt || sbSt;
   if (!studentRec) {

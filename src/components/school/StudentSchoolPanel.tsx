@@ -211,6 +211,7 @@ const StudentHealthAndSafetyView = lazyWithRetry(() => import("./StudentHealthAn
 import { playBusArrivalAlarmChime, checkAndTriggerBusProximity } from "../../utils/busProximityAlarm";
 import { auth, rtdb } from "../../firebase";
 import { ref as dbRef, onValue } from "firebase/database";
+import { decryptSchoolDoc } from "../../utils/schoolEncryption";
 import { authFetch, hasValidAppSessionToken, setAppSessionToken } from "../../utils/authFetch";
 import { getDynamicAcademicSessionLabel } from "../../utils/safeBrowserActions";
 import { CoachingStudentTestsView } from "./CoachingTestSeriesManager";
@@ -536,16 +537,18 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       unsubPin = onValue(
         dbRef(rtdb, `schools/${schoolId}/student_home_pins/${studentId}`),
         (snap) => {
-          if (snap.exists()) {
-            const val = snap.val();
-            if (Number.isFinite(Number(val?.homeLat)) && Number.isFinite(Number(val?.homeLng))) {
-              homePin = {
-                lat: Number(val.homeLat),
-                lng: Number(val.homeLng),
-                label: val.homeAddress || "आपके घर/स्टॉप",
-              };
-            }
-          }
+          if (!snap.exists()) return;
+          void decryptSchoolDoc(schoolId, snap.val())
+            .then((val) => {
+              if (Number.isFinite(Number(val?.homeLat)) && Number.isFinite(Number(val?.homeLng))) {
+                homePin = {
+                  lat: Number(val.homeLat),
+                  lng: Number(val.homeLng),
+                  label: val.homeAddress || "आपके घर/स्टॉप",
+                };
+              }
+            })
+            .catch(() => {});
         }
       );
 

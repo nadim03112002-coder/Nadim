@@ -1,4 +1,13 @@
 import localforage from "localforage";
+import {
+  decryptSchoolDoc,
+  encryptSchoolDoc,
+  extractSchoolEncryptionTarget,
+  isEncryptedEnvelope,
+  isEncryptedSchoolCollection,
+  onSchoolEncryptionKeyReady,
+  registerEncryptionLogoutCleanup,
+} from "../utils/schoolEncryption";
 
 export type OfflineSyncCategory =
   | "Student"
@@ -95,6 +104,7 @@ const META_STORAGE_KEY = "nst_offline_sync_meta_v1";
 const MAX_RETRY_ATTEMPTS = 6;
 
 let memQueue: OfflineSyncItem[] = [];
+const pendingEncryptedQueueItems = new Map<string, any>();
 let hydrated = false;
 let hydrationPromise: Promise<void> | null = null;
 let isSyncingNow = false;
@@ -106,6 +116,110 @@ let autoSyncIntervalId: ReturnType<typeof setInterval> | null = null;
 let lastFlushAttemptAt = 0;
 
 const subscribers = new Set<(snap: OfflineSyncSnapshot) => void>();
+
+function resolveSyncItemSchoolId(item: any): string {
+  if (!item || typeof item !== "object") return "";
+  if (item.schoolId) return String(item.schoolId).trim();
+  const candidatePaths = [
+    item.firestoreOp?.path,
+    item.rtdbOp?.path,
+    item.customAction?.payload?.path,
+    item.customAction?.payload?.docPath,
+    item.customAction?.payload?.rtdbPath,
+  ];
+  for (const p of candidatePaths) {
+    if (typeof p === "string" && p) {
+      const target = extractSchoolEncryptionTarget(p);
+      if (target.schoolId) return target.schoolId;
+    }
+  }
+  return "";
+}
+
+function isSensitiveSyncItem(item: OfflineSyncItem): boolean {
+  if (item.entityCollection && isEncryptedSchoolCollection(item.entityCollection)) {
+    return true;
+  }
+  const paths = [
+    item.firestoreOp?.path,
+    item.rtdbOp?.path,
+    item.customAction?.payload?.path,
+    item.customAction?.payload?.docPath,
+    item.customAction?.payload?.rtdbPath,
+  ];
+  for (const p of paths) {
+    if (typeof p === "string" && extractSchoolEncryptionTarget(p).encrypted) {
+      return true;
+    }
+  }
+  if (
+    item.customAction?.type === "MARK_STUDENT_QR_ATTENDANCE" ||
+    item.customAction?.type === "MARK_STAFF_ATOMIC_ATTENDANCE" ||
+    item.customAction?.type === "SAVE_CLASS_ATTENDANCE"
+  ) {
+    return true;
+  }
+  if (item.customAction?.type === "BRIDGE_BATCH" && Array.isArray(item.customAction.payload?.ops)) {
+    return item.customAction.payload.ops.some(
+      (op: any) => typeof op?.path === "string" && extractSchoolEncryptionTarget(op.path).encrypted
+    );
+  }
+  return false;
+}
+
+registerEncryptionLogoutCleanup(() => {
+  memQueue = [];
+  pendingEncryptedQueueItems.clear();
+  syncProgressState = null;
+  lastSyncedAtState = null;
+  lastSyncedCountState = 0;
+  void syncDb.clear().catch(() => {});
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(QUEUE_STORAGE_KEY);
+      localStorage.removeItem(META_STORAGE_KEY);
+    }
+  } catch {}
+  emitSnapshot();
+});
+
+onSchoolEncryptionKeyReady((schoolId) => {
+  if (!schoolId || pendingEncryptedQueueItems.size === 0) return;
+  const matched: Array<[string, any]> = [];
+  pendingEncryptedQueueItems.forEach((rawEnv, key) => {
+    const sid = resolveSyncItemSchoolId(rawEnv);
+    if (sid === schoolId) matched.push([key, rawEnv]);
+  });
+  if (matched.length === 0) return;
+
+  void Promise.all(
+    matched.map(async ([key, rawEnv]) => {
+      const dec = await decryptSchoolDoc(schoolId, rawEnv);
+      if (!isEncryptedEnvelope(dec) && dec?.id) {
+        pendingEncryptedQueueItems.delete(key);
+        return dec as OfflineSyncItem;
+      }
+      return null;
+    })
+  ).then((decodedList) => {
+    const valid = decodedList.filter(Boolean) as OfflineSyncItem[];
+    if (valid.length === 0) return;
+    const map = new Map<string, OfflineSyncItem>();
+    valid.forEach((it) => map.set(it.coalesceKey || it.id, it));
+    memQueue.forEach((it) => {
+      if (!(it as any).__metaOnly) {
+        map.set(it.coalesceKey || it.id, it);
+      }
+    });
+    memQueue = Array.from(map.values()).sort((a, b) =>
+      (a.createdAt || "").localeCompare(b.createdAt || "")
+    );
+    emitSnapshot();
+    if (getIsOnline() && memQueue.some((i) => i.status === "pending")) {
+      void flushOfflineSyncQueue();
+    }
+  });
+});
 
 // Synchronously seed memQueue from localStorage mirror on boot for 0ms readiness
 function primeFromLocalStorageMirror() {
@@ -131,35 +245,67 @@ function primeFromLocalStorageMirror() {
 
 primeFromLocalStorageMirror();
 
+function stripSensitiveDataForMirror(it: OfflineSyncItem): any {
+  const isSens = isSensitiveSyncItem(it);
+  if (!isSens) {
+    const jsonLen = (() => {
+      try {
+        return JSON.stringify(it).length;
+      } catch {
+        return 999999;
+      }
+    })();
+    if (jsonLen < 120000) return it;
+  }
+  return {
+    id: it.id,
+    coalesceKey: it.coalesceKey,
+    kind: it.kind,
+    category: it.category,
+    label: it.label,
+    schoolId: it.schoolId,
+    entityCollection: it.entityCollection,
+    entityId: it.entityId,
+    createdAt: it.createdAt,
+    updatedAt: it.updatedAt,
+    retryCount: it.retryCount,
+    lastError: it.lastError,
+    status: it.status,
+    __metaOnly: true,
+    firestoreOp: it.firestoreOp
+      ? { type: it.firestoreOp.type, path: it.firestoreOp.path, merge: it.firestoreOp.merge }
+      : undefined,
+    rtdbOp: it.rtdbOp ? { type: it.rtdbOp.type, path: it.rtdbOp.path } : undefined,
+  };
+}
+
 function persistQueue() {
-  try {
-    void syncDb.setItem(QUEUE_STORAGE_KEY, memQueue).catch(() => {});
-  } catch {}
+  const snapshot = [...memQueue];
+  void (async () => {
+    try {
+      const encoded = await Promise.all(
+        snapshot.map(async (it) => {
+          if ((it as any).__metaOnly) return it;
+          if (!isSensitiveSyncItem(it)) return it;
+          const sid = resolveSyncItemSchoolId(it);
+          if (!sid) return it;
+          return encryptSchoolDoc(sid, it);
+        })
+      );
+      await syncDb.setItem(QUEUE_STORAGE_KEY, encoded);
+    } catch {}
+  })();
+
   try {
     if (typeof localStorage !== "undefined") {
-      // Keep localStorage mirror compact if payloads have large base64 strings
-      const mirrorSafe = memQueue.map((it) => {
-        const jsonLen = (() => {
-          try {
-            return JSON.stringify(it).length;
-          } catch {
-            return 999999;
-          }
-        })();
-        if (jsonLen < 120000) return it;
-        // Metadata-only mirror for huge items; full data remains safely in IndexedDB
-        return {
-          ...it,
-          firestoreOp: it.firestoreOp ? { type: it.firestoreOp.type, path: it.firestoreOp.path, merge: it.firestoreOp.merge } : undefined,
-          rtdbOp: it.rtdbOp ? { type: it.rtdbOp.type, path: it.rtdbOp.path } : undefined,
-        };
-      });
+      // Never write sensitive plaintext payloads to localStorage; full encrypted items live in syncDb IndexedDB
+      const mirrorSafe = snapshot.map(stripSensitiveDataForMirror);
       if (JSON.stringify(mirrorSafe).length < 1500000) {
         localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(mirrorSafe));
       }
       localStorage.setItem(
         META_STORAGE_KEY,
-        JSON.stringify({ lastSyncedAt: lastSyncedAtState, pendingCount: memQueue.length })
+        JSON.stringify({ lastSyncedAt: lastSyncedAtState, pendingCount: snapshot.length })
       );
     }
   } catch {}
@@ -386,10 +532,26 @@ export async function hydrateOfflineSyncQueue(): Promise<void> {
 
   hydrationPromise = (async () => {
     try {
-      const stored = await syncDb.getItem<OfflineSyncItem[]>(QUEUE_STORAGE_KEY);
-      if (Array.isArray(stored) && stored.length > 0) {
+      const storedRaw = await syncDb.getItem<any[]>(QUEUE_STORAGE_KEY);
+      if (Array.isArray(storedRaw) && storedRaw.length > 0) {
+        const decodedItems = await Promise.all(
+          storedRaw.map(async (entry) => {
+            if (!entry || typeof entry !== "object") return null;
+            if (isEncryptedEnvelope(entry)) {
+              const sid = resolveSyncItemSchoolId(entry);
+              const dec = sid ? await decryptSchoolDoc(sid, entry) : entry;
+              if (isEncryptedEnvelope(dec)) {
+                pendingEncryptedQueueItems.set(String(entry.id || Math.random()), entry);
+                return null;
+              }
+              return dec as OfflineSyncItem;
+            }
+            return entry as OfflineSyncItem;
+          })
+        );
+
         const mergedMap = new Map<string, OfflineSyncItem>();
-        stored.forEach((it) => {
+        decodedItems.forEach((it) => {
           if (it?.id) {
             mergedMap.set(it.coalesceKey || it.id, {
               ...it,
@@ -397,13 +559,18 @@ export async function hydrateOfflineSyncQueue(): Promise<void> {
             });
           }
         });
-        // Keep newer mutations written synchronously during current boot
+        // Keep newer non-stripped mutations written synchronously during current boot
         memQueue.forEach((it) => {
-          if (it?.id) mergedMap.set(it.coalesceKey || it.id, it);
+          if (it?.id && !(it as any).__metaOnly) {
+            mergedMap.set(it.coalesceKey || it.id, it);
+          }
         });
         memQueue = Array.from(mergedMap.values()).sort((a, b) =>
           (a.createdAt || "").localeCompare(b.createdAt || "")
         );
+      } else {
+        // Strip metadata-only placeholders if IndexedDB queue was empty
+        memQueue = memQueue.filter((it) => !(it as any).__metaOnly);
       }
       absorbLegacyAttendanceQueues();
       // One-time recovery for previously-failed school kv-sync items (e.g. sim_call_logs / newly allowed subcollections)
@@ -930,7 +1097,12 @@ async function executeSingleSyncItem(item: OfflineSyncItem): Promise<void> {
           for (const [k, v] of Object.entries(cleanData || {})) {
             if (v !== undefined) safeObj[String(k).replace(/[.#$\[\]/]/g, "_")] = v;
           }
-          await withShortTimeout(rtdbMod.set(rtdbMod.ref(rtdb, cleanPathStr), safeObj), 5000);
+          const encTarget = extractSchoolEncryptionTarget(cleanPathStr);
+          const wireObj =
+            encTarget.encrypted && encTarget.schoolId
+              ? await encryptSchoolDoc(encTarget.schoolId, safeObj)
+              : safeObj;
+          await withShortTimeout(rtdbMod.set(rtdbMod.ref(rtdb, cleanPathStr), wireObj), 5000);
           return;
         }
         throw bridgeErr;
@@ -963,14 +1135,28 @@ async function executeSingleSyncItem(item: OfflineSyncItem): Promise<void> {
     if (type === "BRIDGE_RTDB_WRITE") {
       const { path, op, data } = payload || {};
       if (!path) return;
+      const encTarget = extractSchoolEncryptionTarget(path);
+      let wireData = data;
+      if (
+        op !== "remove" &&
+        encTarget.encrypted &&
+        encTarget.schoolId &&
+        data &&
+        typeof data === "object" &&
+        !Array.isArray(data) &&
+        !isEncryptedEnvelope(data)
+      ) {
+        wireData = await encryptSchoolDoc(encTarget.schoolId, data);
+      }
       let anyRtOk = false;
       let lastErr: any = null;
       if (rtdb) {
         try {
           const r = rtdbMod.ref(rtdb, path);
           if (op === "remove") await withShortTimeout(rtdbMod.remove(r), 4500);
-          else if (op === "update") await withShortTimeout(rtdbMod.update(r, data || {}), 4500);
-          else await withShortTimeout(rtdbMod.set(r, data ?? null), 4500);
+          else if (op === "update" && !isEncryptedEnvelope(wireData))
+            await withShortTimeout(rtdbMod.update(r, wireData || {}), 4500);
+          else await withShortTimeout(rtdbMod.set(r, wireData ?? null), 4500);
           anyRtOk = true;
         } catch (err) {
           lastErr = err;
@@ -978,7 +1164,7 @@ async function executeSingleSyncItem(item: OfflineSyncItem): Promise<void> {
       }
       try {
         const { sbRtdbSet } = await import("./supabaseDbAdapter");
-        const ok = await withShortTimeout(sbRtdbSet(path, op === "remove" ? null : data), 4500);
+        const ok = await withShortTimeout(sbRtdbSet(path, op === "remove" ? null : wireData), 4500);
         if (ok) anyRtOk = true;
       } catch (err) {
         if (!lastErr) lastErr = err;
@@ -1025,7 +1211,12 @@ async function executeSingleSyncItem(item: OfflineSyncItem): Promise<void> {
         const bridge = await import("./supabaseSchoolBridge");
         await bridge.sbBridgeSetDocDirect(payload.docPath, payload.record, { merge: true });
         if (rtdb) {
-          void rtdbMod.set(rtdbMod.ref(rtdb, payload.docPath), payload.record).catch(() => {});
+          const encTarget = extractSchoolEncryptionTarget(payload.docPath);
+          const wireRec =
+            encTarget.encrypted && encTarget.schoolId
+              ? await encryptSchoolDoc(encTarget.schoolId, payload.record)
+              : payload.record;
+          void rtdbMod.set(rtdbMod.ref(rtdb, payload.docPath), wireRec).catch(() => {});
         }
       } else {
         await schoolFb.replayOfflineStudentAttendancePunch(payload);
@@ -1039,7 +1230,12 @@ async function executeSingleSyncItem(item: OfflineSyncItem): Promise<void> {
         const bridge = await import("./supabaseSchoolBridge");
         await bridge.sbBridgeSetDocDirect(payload.docPath, payload.dayObj, { merge: true });
         if (rtdb && payload.rtdbPath) {
-          void rtdbMod.set(rtdbMod.ref(rtdb, payload.rtdbPath), payload.dayObj).catch(() => {});
+          const encTarget = extractSchoolEncryptionTarget(payload.rtdbPath);
+          const wireDay =
+            encTarget.encrypted && encTarget.schoolId
+              ? await encryptSchoolDoc(encTarget.schoolId, payload.dayObj)
+              : payload.dayObj;
+          void rtdbMod.set(rtdbMod.ref(rtdb, payload.rtdbPath), wireDay).catch(() => {});
         }
       } else {
         await schoolFb.replayOfflineStaffAttendancePunch(payload);
@@ -1080,11 +1276,36 @@ async function executeSingleSyncItem(item: OfflineSyncItem): Promise<void> {
     const docRef = fsMod.doc(db, op.path);
     if (op.type === "delete") {
       await withShortTimeout(fsMod.deleteDoc(docRef), 5000);
-    } else if (op.type === "update") {
-      await withShortTimeout(fsMod.setDoc(docRef, op.data || {}, { merge: true }), 5000);
+      return;
+    }
+    const encTarget = extractSchoolEncryptionTarget(op.path);
+    let wireData = op.data || {};
+    let forceFullSet = false;
+    if (encTarget.encrypted && encTarget.schoolId && !isEncryptedEnvelope(wireData)) {
+      let existingPlain: any = null;
+      if (op.type === "update" || op.merge) {
+        try {
+          const cur = await withShortTimeout(fsMod.getDoc(docRef), 2000);
+          if (cur.exists()) {
+            const rawCur = cur.data();
+            existingPlain = isEncryptedEnvelope(rawCur)
+              ? await decryptSchoolDoc(encTarget.schoolId, rawCur)
+              : rawCur;
+          }
+        } catch {}
+      }
+      const merged = existingPlain && typeof existingPlain === "object" ? { ...existingPlain, ...wireData } : wireData;
+      const enc = await encryptSchoolDoc(encTarget.schoolId, merged);
+      if (isEncryptedEnvelope(enc)) {
+        wireData = enc;
+        forceFullSet = true;
+      }
+    }
+    if (op.type === "update" && !forceFullSet) {
+      await withShortTimeout(fsMod.setDoc(docRef, wireData, { merge: true }), 5000);
     } else {
       await withShortTimeout(
-        op.merge ? fsMod.setDoc(docRef, op.data || {}, { merge: true }) : fsMod.setDoc(docRef, op.data || {}),
+        op.merge && !forceFullSet ? fsMod.setDoc(docRef, wireData, { merge: true }) : fsMod.setDoc(docRef, wireData),
         5000
       );
     }
@@ -1095,10 +1316,35 @@ async function executeSingleSyncItem(item: OfflineSyncItem): Promise<void> {
     const r = rtdbMod.ref(rtdb, op.path);
     if (op.type === "remove") {
       await withShortTimeout(rtdbMod.remove(r), 4500);
-    } else if (op.type === "update") {
-      await withShortTimeout(rtdbMod.update(r, op.data || {}), 4500);
+      return;
+    }
+    const encTarget = extractSchoolEncryptionTarget(op.path);
+    let wireData = op.data;
+    let forceSet = false;
+    if (encTarget.encrypted && encTarget.schoolId && wireData && typeof wireData === "object" && !isEncryptedEnvelope(wireData)) {
+      let existingPlain: any = null;
+      if (op.type === "update") {
+        try {
+          const cur = await withShortTimeout(rtdbMod.get(r), 2000);
+          if (cur.exists()) {
+            const rawCur = cur.val();
+            existingPlain = isEncryptedEnvelope(rawCur)
+              ? await decryptSchoolDoc(encTarget.schoolId, rawCur)
+              : rawCur;
+          }
+        } catch {}
+      }
+      const merged = existingPlain && typeof existingPlain === "object" ? { ...existingPlain, ...wireData } : wireData;
+      const enc = await encryptSchoolDoc(encTarget.schoolId, merged);
+      if (isEncryptedEnvelope(enc)) {
+        wireData = enc;
+        forceSet = true;
+      }
+    }
+    if (op.type === "update" && !forceSet) {
+      await withShortTimeout(rtdbMod.update(r, wireData || {}), 4500);
     } else {
-      await withShortTimeout(rtdbMod.set(r, op.data ?? null), 4500);
+      await withShortTimeout(rtdbMod.set(r, wireData ?? null), 4500);
     }
   };
 

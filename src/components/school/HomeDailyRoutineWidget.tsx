@@ -45,6 +45,7 @@ interface Props {
   currentTeacherName?: string;
   onOpenFullTimetable?: () => void;
   onOpenSyllabusTracker?: () => void;
+  compact?: boolean;
 }
 
 export const HomeDailyRoutineWidget: React.FC<Props> = ({
@@ -57,6 +58,7 @@ export const HomeDailyRoutineWidget: React.FC<Props> = ({
   currentTeacherName,
   onOpenFullTimetable,
   onOpenSyllabusTracker,
+  compact = false,
 }) => {
   const [selectedDay, setSelectedDay] = useState<string>(() => getDayNameFromIso());
   const [selectedDate] = useState<string>(() => getTodayIsoDate());
@@ -212,7 +214,7 @@ export const HomeDailyRoutineWidget: React.FC<Props> = ({
   return (
     <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-sm overflow-hidden">
       {/* Header Bar */}
-      <div className="px-4 py-3.5 bg-slate-50/80 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className={`${compact ? "px-3.5 py-2 flex items-center justify-between gap-2" : "px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"} bg-slate-50/80 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800`}>
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 text-[10px] font-bold uppercase tracking-wider">
@@ -222,19 +224,28 @@ export const HomeDailyRoutineWidget: React.FC<Props> = ({
             <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               {selectedDay} · {todayLogsCount} Notes Logged Today
             </span>
+            {compact && (
+              <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                · {role === "TEACHER"
+                  ? `Aaj Ka Timetable (${currentTeacherName || "Teacher"})`
+                  : "Aaj Ka Live Period-Wise School Routine"}
+              </span>
+            )}
           </div>
-          <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-1">
-            {role === "TEACHER"
-              ? `Aaj Ka Mera Timetable & Teaching Diary (${currentTeacherName || "Teacher"})`
-              : "Aaj Ka Live Period-Wise School Routine"}
-          </h3>
+          {!compact && (
+            <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-1">
+              {role === "TEACHER"
+                ? `Aaj Ka Mera Timetable & Teaching Diary (${currentTeacherName || "Teacher"})`
+                : "Aaj Ka Live Period-Wise School Routine"}
+            </h3>
+          )}
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap shrink-0">
+        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
           <button
             type="button"
             onClick={() => openModalForSlot(null, "lesson_teaching")}
-            className="min-h-[36px] px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+            className={`${compact ? "min-h-[30px] px-2.5 py-1 rounded-lg" : "min-h-[36px] px-3 py-1.5 rounded-xl"} bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer`}
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Teach / Notes</span>
@@ -242,7 +253,7 @@ export const HomeDailyRoutineWidget: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => openModalForSlot(null, "exercise")}
-            className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+            className={`${compact ? "min-h-[30px] px-2.5 py-1 rounded-lg" : "min-h-[36px] px-3 py-1.5 rounded-xl"} bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer`}
           >
             <PenTool className="w-3.5 h-3.5" />
             <span>Exercise</span>
@@ -251,7 +262,7 @@ export const HomeDailyRoutineWidget: React.FC<Props> = ({
             <button
               type="button"
               onClick={onOpenFullTimetable}
-              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1 transition cursor-pointer"
+              className={`${compact ? "min-h-[30px] px-2.5 py-1 rounded-lg" : "min-h-[36px] px-3 py-1.5 rounded-xl"} bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1 transition cursor-pointer`}
             >
               <span>Edit Routine</span>
               <ChevronRight className="w-3.5 h-3.5" />
@@ -261,7 +272,7 @@ export const HomeDailyRoutineWidget: React.FC<Props> = ({
       </div>
 
       {/* Day Switcher + Admin Filters */}
-      <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-2">
+      <div className={`${compact ? "px-3.5 py-1.5 flex items-center justify-between gap-2" : "px-4 py-2.5 flex flex-col md:flex-row md:items-center justify-between gap-2"} bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800`}>
         <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
           {DAYS_OF_WEEK_LIST.map((day) => {
             const active = selectedDay === day;
@@ -327,34 +338,59 @@ export const HomeDailyRoutineWidget: React.FC<Props> = ({
       </div>
 
       {/* Period Cards Grid */}
-      <div className="p-3.5 sm:p-4">
+      <div className={compact ? "p-2.5" : "p-3.5 sm:p-4"}>
         {loading ? (
-          <p className="text-xs text-slate-400 text-center py-6">
+          <p className={`text-xs text-slate-400 text-center ${compact ? "py-3" : "py-6"}`}>
             Loading period-wise routine...
           </p>
         ) : filteredRoutine.length === 0 ? (
-          <div className="text-center py-6 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 space-y-2">
-            <Calendar className="w-7 h-7 text-indigo-400 mx-auto" />
-            <p className="text-xs sm:text-sm font-black text-slate-700 dark:text-slate-200">
-              {role === "TEACHER"
-                ? `${selectedDay} ke liye aapka koi period assign nahi dikh raha hai`
-                : `${selectedDay} ke liye abhi Timetable set nahi kiya gaya hai`}
-            </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              Top bar ke <strong>Routine</strong> button se period set karein, ya upar <strong>+ Teach / Notes</strong> / <strong>+ Exercise</strong> se seedha daily notes &amp; pics upload karein.
-            </p>
-            {onOpenFullTimetable && (
-              <button
-                type="button"
-                onClick={onOpenFullTimetable}
-                className="mt-1 px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black cursor-pointer"
-              >
-                Open Routine &amp; Timetable
-              </button>
-            )}
-          </div>
+          compact ? (
+            <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Calendar className="w-4 h-4 text-indigo-500 shrink-0" />
+                <p className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">
+                  {role === "TEACHER"
+                    ? `${selectedDay} ke liye aapka koi period assign nahi hai`
+                    : `${selectedDay} ke liye abhi Timetable set nahi hai`}
+                  <span className="font-normal text-slate-500 dark:text-slate-400 ml-1.5">
+                    — Routine se period set karein ya upar se Notes/Exercise upload karein.
+                  </span>
+                </p>
+              </div>
+              {onOpenFullTimetable && (
+                <button
+                  type="button"
+                  onClick={onOpenFullTimetable}
+                  className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  Open Routine &amp; Timetable
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="text-center py-6 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 space-y-2">
+              <Calendar className="w-7 h-7 text-indigo-400 mx-auto" />
+              <p className="text-xs sm:text-sm font-black text-slate-700 dark:text-slate-200">
+                {role === "TEACHER"
+                  ? `${selectedDay} ke liye aapka koi period assign nahi dikh raha hai`
+                  : `${selectedDay} ke liye abhi Timetable set nahi kiya gaya hai`}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                Top bar ke <strong>Routine</strong> button se period set karein, ya upar <strong>+ Teach / Notes</strong> / <strong>+ Exercise</strong> se seedha daily notes &amp; pics upload karein.
+              </p>
+              {onOpenFullTimetable && (
+                <button
+                  type="button"
+                  onClick={onOpenFullTimetable}
+                  className="mt-1 px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black cursor-pointer"
+                >
+                  Open Routine &amp; Timetable
+                </button>
+              )}
+            </div>
+          )
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+          <div className={compact ? "grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2" : "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"}>
             {filteredRoutine.map((slot) => {
               const pacing = getRunningLessonInfo(
                 slot.classId,

@@ -24,6 +24,15 @@ import {
   isNetworkOfflineImmediate,
 } from './offlineSyncService';
 import {
+  decryptSchoolDoc,
+  decryptSchoolDocsBatch,
+  encryptSchoolDoc,
+  extractSchoolEncryptionTarget,
+  isEncryptedEnvelope,
+  onSchoolEncryptionKeyReady,
+  registerEncryptionLogoutCleanup,
+} from '../utils/schoolEncryption';
+import {
   isSupabaseSchemaReady,
   sbBatchDeleteDocuments,
   sbBatchSetDocuments,
@@ -117,6 +126,26 @@ const bridgeDocMem = new Map<string, any>();
 const bridgeColMem = new Map<string, Array<{ id: string; data: any }>>();
 const localBridgeListeners = new Map<string, Set<() => void>>();
 
+const encryptBridgeRowForIdb = async (rawPath: string, row: any) => {
+  const target = extractSchoolEncryptionTarget(rawPath);
+  if (!target.encrypted || !target.schoolId || !row || typeof row !== 'object') return row;
+  return encryptSchoolDoc(target.schoolId, row);
+};
+
+const encryptBridgeListForIdb = async (
+  rawColPath: string,
+  rows: Array<{ id: string; data: any }>
+): Promise<Array<{ id: string; data: any }>> => {
+  const target = extractSchoolEncryptionTarget(rawColPath);
+  if (!target.encrypted || !target.schoolId || !Array.isArray(rows) || rows.length === 0) return rows;
+  return Promise.all(
+    rows.map(async (r) => ({
+      id: r.id,
+      data: r.data && typeof r.data === 'object' ? await encryptSchoolDoc(target.schoolId, r.data) : r.data,
+    }))
+  );
+};
+
 const notifyLocalBridgeListeners = (rawPath: string) => {
   const clean = cleanPath(rawPath);
   if (!clean) return;
@@ -133,6 +162,28 @@ const notifyLocalBridgeListeners = (rawPath: string) => {
   }
 };
 
+registerEncryptionLogoutCleanup(() => {
+  bridgeDocMem.clear();
+  bridgeColMem.clear();
+  void bridgeOfflineDb.clear().catch(() => {});
+});
+
+onSchoolEncryptionKeyReady((schoolId) => {
+  // Re-notify active listeners for this school so cached/remote encrypted docs decrypt immediately
+  for (const [watchKey, set] of localBridgeListeners.entries()) {
+    if (
+      watchKey.startsWith(`schools/${schoolId}/`) ||
+      watchKey === `schools/${schoolId}` ||
+      watchKey.startsWith(`school_staff_attendance/${schoolId}`) ||
+      watchKey.startsWith(`school_admin_attendance/${schoolId}`)
+    ) {
+      set.forEach((cb) => {
+        try { cb(); } catch {}
+      });
+    }
+  }
+});
+
 const saveBridgeDocLocal = (rawPath: string, data: Record<string, any>, merge = true) => {
   const clean = cleanPath(rawPath);
   if (!clean || !data || typeof data !== 'object') return;
@@ -143,7 +194,9 @@ const saveBridgeDocLocal = (rawPath: string, data: Record<string, any>, merge = 
   const prev = bridgeDocMem.get(clean);
   const next = merge && prev && typeof prev === 'object' ? { ...prev, ...data } : { ...data };
   bridgeDocMem.set(clean, next);
-  void bridgeOfflineDb.setItem(`doc:${clean}`, next).catch(() => {});
+  void encryptBridgeRowForIdb(clean, next)
+    .then((stored) => bridgeOfflineDb.setItem(`doc:${clean}`, stored))
+    .catch(() => {});
 
   if (parentCol && docId) {
     const existingList = bridgeColMem.get(parentCol);
@@ -154,19 +207,27 @@ const saveBridgeDocLocal = (rawPath: string, data: Record<string, any>, merge = 
           ? existingList.map((r, i) => (i === idx ? { id: docId, data: merge ? { ...r.data, ...data } : next } : r))
           : [{ id: docId, data: next }, ...existingList];
       bridgeColMem.set(parentCol, nextList);
-      void bridgeOfflineDb.setItem(`col:${parentCol}`, nextList).catch(() => {});
+      void encryptBridgeListForIdb(parentCol, nextList)
+        .then((encList) => bridgeOfflineDb.setItem(`col:${parentCol}`, encList))
+        .catch(() => {});
     } else {
       void bridgeOfflineDb
         .getItem<Array<{ id: string; data: any }>>(`col:${parentCol}`)
-        .then((stored) => {
-          const list = Array.isArray(stored) ? stored : [];
+        .then(async (stored) => {
+          const target = extractSchoolEncryptionTarget(parentCol);
+          const rawList = Array.isArray(stored) ? stored : [];
+          const list =
+            target.encrypted && target.schoolId
+              ? await decryptSchoolDocsBatch(target.schoolId, rawList)
+              : rawList;
           const idx = list.findIndex((r) => r.id === docId);
           const nextList =
             idx >= 0
               ? list.map((r, i) => (i === idx ? { id: docId, data: merge ? { ...r.data, ...data } : next } : r))
               : [{ id: docId, data: next }, ...list];
           bridgeColMem.set(parentCol, nextList);
-          void bridgeOfflineDb.setItem(`col:${parentCol}`, nextList).catch(() => {});
+          const encList = await encryptBridgeListForIdb(parentCol, nextList);
+          await bridgeOfflineDb.setItem(`col:${parentCol}`, encList);
         })
         .catch(() => {});
     }
@@ -188,15 +249,16 @@ const deleteBridgeDocLocal = (rawPath: string) => {
     if (Array.isArray(existingList)) {
       const nextList = existingList.filter((r) => r.id !== docId);
       bridgeColMem.set(parentCol, nextList);
-      void bridgeOfflineDb.setItem(`col:${parentCol}`, nextList).catch(() => {});
+      void encryptBridgeListForIdb(parentCol, nextList)
+        .then((encList) => bridgeOfflineDb.setItem(`col:${parentCol}`, encList))
+        .catch(() => {});
     } else {
       void bridgeOfflineDb
         .getItem<Array<{ id: string; data: any }>>(`col:${parentCol}`)
-        .then((stored) => {
+        .then(async (stored) => {
           if (!Array.isArray(stored)) return;
           const nextList = stored.filter((r) => r.id !== docId);
-          bridgeColMem.set(parentCol, nextList);
-          void bridgeOfflineDb.setItem(`col:${parentCol}`, nextList).catch(() => {});
+          await bridgeOfflineDb.setItem(`col:${parentCol}`, nextList);
         })
         .catch(() => {});
     }
@@ -212,18 +274,31 @@ const saveBridgeColLocal = (rawColPath: string, rows: Array<{ id: string; data: 
       bridgeDocMem.set(`${clean}/${r.id}`, r.data);
     }
   }
-  void bridgeOfflineDb.setItem(`col:${clean}`, rows).catch(() => {});
+  void encryptBridgeListForIdb(clean, rows)
+    .then((encRows) => bridgeOfflineDb.setItem(`col:${clean}`, encRows))
+    .catch(() => {});
 };
 
 const loadBridgeDocLocal = async (rawPath: string): Promise<any | null> => {
   const clean = cleanPath(rawPath);
   if (!clean) return null;
-  if (bridgeDocMem.has(clean)) return bridgeDocMem.get(clean);
+  if (bridgeDocMem.has(clean)) {
+    const memVal = bridgeDocMem.get(clean);
+    if (!isEncryptedEnvelope(memVal)) return memVal;
+  }
+  const target = extractSchoolEncryptionTarget(clean);
   try {
     const stored = await bridgeOfflineDb.getItem<any>(`doc:${clean}`);
     if (stored && typeof stored === 'object') {
-      bridgeDocMem.set(clean, stored);
-      return stored;
+      const resolved =
+        target.encrypted && target.schoolId && isEncryptedEnvelope(stored)
+          ? await decryptSchoolDoc(target.schoolId, stored)
+          : stored;
+      if (!isEncryptedEnvelope(resolved)) {
+        bridgeDocMem.set(clean, resolved);
+        return resolved;
+      }
+      return resolved;
     }
   } catch {}
   // Fallback: check parent collection cache
@@ -234,7 +309,9 @@ const loadBridgeDocLocal = async (rawPath: string): Promise<any | null> => {
     const colRows = await loadBridgeColLocal(parentCol);
     const match = colRows.find((r) => r.id === docId);
     if (match?.data) {
-      bridgeDocMem.set(clean, match.data);
+      if (!isEncryptedEnvelope(match.data)) {
+        bridgeDocMem.set(clean, match.data);
+      }
       return match.data;
     }
   }
@@ -244,12 +321,22 @@ const loadBridgeDocLocal = async (rawPath: string): Promise<any | null> => {
 const loadBridgeColLocal = async (rawColPath: string): Promise<Array<{ id: string; data: any }>> => {
   const clean = cleanPath(rawColPath);
   if (!clean) return [];
-  if (bridgeColMem.has(clean)) return bridgeColMem.get(clean) || [];
+  if (bridgeColMem.has(clean)) {
+    const memRows = bridgeColMem.get(clean) || [];
+    if (!memRows.some((r) => isEncryptedEnvelope(r?.data))) return memRows;
+  }
+  const target = extractSchoolEncryptionTarget(clean);
   try {
     const stored = await bridgeOfflineDb.getItem<Array<{ id: string; data: any }>>(`col:${clean}`);
     if (Array.isArray(stored)) {
-      bridgeColMem.set(clean, stored);
-      return stored;
+      const resolved =
+        target.encrypted && target.schoolId && stored.some((r) => isEncryptedEnvelope(r?.data))
+          ? await decryptSchoolDocsBatch(target.schoolId, stored)
+          : stored;
+      if (!resolved.some((r) => isEncryptedEnvelope(r?.data))) {
+        bridgeColMem.set(clean, resolved);
+      }
+      return resolved;
     }
   } catch {}
   return [];
@@ -586,13 +673,21 @@ export async function sbBridgeGetDoc(docRef: SbDocRef): Promise<SbDocSnap> {
     return base;
   };
 
+  const encTarget = extractSchoolEncryptionTarget(p);
+
   // Instant offline read from local mirror + Firestore persistent cache + pending offline writes
   if (isNetworkOfflineImmediate()) {
     let localVal = await loadBridgeDocLocal(p);
     if (!localVal && db) {
       try {
         const snap = await withBridgeTimeout(fsGetDoc(fsDoc(db, p)), 600);
-        if (snap.exists()) localVal = snap.data() as Record<string, any>;
+        if (snap.exists()) {
+          const raw = snap.data() as Record<string, any>;
+          localVal =
+            encTarget.encrypted && encTarget.schoolId && isEncryptedEnvelope(raw)
+              ? await decryptSchoolDoc(encTarget.schoolId, raw)
+              : raw;
+        }
       } catch {}
     }
     const finalLocal = applyDocOverlay(localVal);
@@ -614,7 +709,12 @@ export async function sbBridgeGetDoc(docRef: SbDocRef): Promise<SbDocSnap> {
     if (!db) return null;
     try {
       const snap = await withBridgeTimeout(fsGetDoc(fsDoc(db, p)), 2500);
-      return snap.exists() ? (snap.data() as Record<string, any>) : null;
+      if (!snap.exists()) return null;
+      const raw = snap.data() as Record<string, any>;
+      if (encTarget.encrypted && encTarget.schoolId && isEncryptedEnvelope(raw)) {
+        return await decryptSchoolDoc(encTarget.schoolId, raw);
+      }
+      return raw;
     } catch {
       return null;
     }
@@ -628,19 +728,37 @@ export async function sbBridgeGetDoc(docRef: SbDocRef): Promise<SbDocSnap> {
 
     if (!merged) {
       const srv = await serverSchoolKvQuery({ kind: 'doc', path: p, schoolId: parts[1] });
-      if (srv?.data) merged = srv.data;
+      if (srv?.data) {
+        merged =
+          encTarget.encrypted && encTarget.schoolId && isEncryptedEnvelope(srv.data)
+            ? await decryptSchoolDoc(encTarget.schoolId, srv.data)
+            : srv.data;
+      }
     }
 
     if (merged) {
-      saveBridgeDocLocal(p, merged, false);
+      if (!isEncryptedEnvelope(merged)) {
+        saveBridgeDocLocal(p, merged, false);
+      }
       if (ready && fsVal && (!sbVal || getRowTimestampMs(fsVal) > getRowTimestampMs(sbVal))) {
         if (parts.length === 2 && parts[0] === 'schools') {
           void sbSaveSchool(parts[1], fsVal, true).then((ok) => {
             if (!ok) void serverSchoolKvSync({ op: 'merge', path: p, schoolId: parts[1], data: fsVal });
           });
         } else {
-          void sbSetDocument(p, fsVal, true).then((ok) => {
-            if (!ok) void serverSchoolKvSync({ op: 'merge', path: p, schoolId: parts[1], data: fsVal });
+          void sbSetDocument(p, fsVal, true).then(async (ok) => {
+            if (!ok) {
+              const healData =
+                encTarget.encrypted && encTarget.schoolId && !isEncryptedEnvelope(fsVal)
+                  ? await encryptSchoolDoc(encTarget.schoolId, fsVal)
+                  : fsVal;
+              void serverSchoolKvSync({
+                op: isEncryptedEnvelope(healData) ? 'set' : 'merge',
+                path: p,
+                schoolId: parts[1],
+                data: healData,
+              });
+            }
           });
         }
       }
@@ -688,16 +806,22 @@ export async function sbBridgeGetDoc(docRef: SbDocRef): Promise<SbDocSnap> {
 }
 
 export async function sbBridgeGetDocs(colRef: SbColRef): Promise<SbQuerySnap> {
+  const encTarget = extractSchoolEncryptionTarget(colRef.path);
+
   // Instant offline read from local mirror + Firestore offline cache + pending offline writes
   if (isNetworkOfflineImmediate()) {
     let localRows = await loadBridgeColLocal(colRef.path);
     if (localRows.length === 0 && db) {
       try {
         const snap = await withBridgeTimeout(fsGetDocs(fsCollection(db, colRef.path)), 700);
-        localRows = snap.docs.map((docItem) => ({
+        const rawRows = snap.docs.map((docItem) => ({
           id: docItem.id,
           data: docItem.data() as Record<string, any>,
         }));
+        localRows =
+          encTarget.encrypted && encTarget.schoolId
+            ? await decryptSchoolDocsBatch(encTarget.schoolId, rawRows)
+            : rawRows;
       } catch {}
     }
     const filteredLocal = localRows.filter((r) => !isRecentlyDeletedPath(`${colRef.path}/${r.id}`));
@@ -707,7 +831,7 @@ export async function sbBridgeGetDocs(colRef: SbColRef): Promise<SbQuerySnap> {
 
   const ready = await isSupabaseSchemaReady();
   const isSchoolCol = isSchoolCollectionPath(colRef.path);
-  const schoolId = isSchoolCol ? colRef.path.split('/')[1] : '';
+  const schoolId = isSchoolCol ? colRef.path.split('/')[1] : encTarget.schoolId || '';
 
   const readSupabaseRows = async (): Promise<Array<{ id: string; data: any }> | null> => {
     if (!ready) return null;
@@ -731,18 +855,24 @@ export async function sbBridgeGetDocs(colRef: SbColRef): Promise<SbQuerySnap> {
     try {
       const target = hasConstraints ? toFsColOrQuery(colRef) : fsCollection(db, colRef.path);
       const snap = await withBridgeTimeout(fsGetDocs(target), 3000);
-      return snap.docs.map((docItem) => ({
+      const rows = snap.docs.map((docItem) => ({
         id: docItem.id,
         data: docItem.data() as Record<string, any>,
       }));
+      return encTarget.encrypted && encTarget.schoolId
+        ? await decryptSchoolDocsBatch(encTarget.schoolId, rows)
+        : rows;
     } catch {
       if (!hasConstraints) return null;
       try {
         const snap = await withBridgeTimeout(fsGetDocs(fsCollection(db, colRef.path)), 2800);
-        return snap.docs.map((docItem) => ({
+        const rows = snap.docs.map((docItem) => ({
           id: docItem.id,
           data: docItem.data() as Record<string, any>,
         }));
+        return encTarget.encrypted && encTarget.schoolId
+          ? await decryptSchoolDocsBatch(encTarget.schoolId, rows)
+          : rows;
       } catch {
         return null;
       }
@@ -774,7 +904,11 @@ export async function sbBridgeGetDocs(colRef: SbColRef): Promise<SbQuerySnap> {
       limit: colRef.limitCount || 2000,
     });
     if (Array.isArray(srv?.rows)) {
-      mergeRowList(srv.rows);
+      const decSrvRows =
+        encTarget.encrypted && encTarget.schoolId
+          ? await decryptSchoolDocsBatch(encTarget.schoolId, srv.rows)
+          : srv.rows;
+      mergeRowList(decSrvRows);
     }
   }
 
@@ -803,10 +937,19 @@ export async function sbBridgeGetDocs(colRef: SbColRef): Promise<SbQuerySnap> {
               toSync.map((r) => ({ path: `${colRef.path}/${r.id}`, data: r.data }))
             );
             if (!syncedOk && isSchoolCol) {
+              const encItems = await Promise.all(
+                toSync.map(async (r) => ({
+                  path: `${colRef.path}/${r.id}`,
+                  data:
+                    encTarget.encrypted && encTarget.schoolId && !isEncryptedEnvelope(r.data)
+                      ? await encryptSchoolDoc(encTarget.schoolId, r.data)
+                      : r.data,
+                }))
+              );
               syncedOk = await serverSchoolKvSync({
                 op: 'batch_set',
                 schoolId,
-                items: toSync.map((r) => ({ path: `${colRef.path}/${r.id}`, data: r.data })),
+                items: encItems,
               });
             }
           }
@@ -828,7 +971,9 @@ export async function sbBridgeGetDocs(colRef: SbColRef): Promise<SbQuerySnap> {
 
   if (mergedMap.size > 0) {
     const mergedRows = Array.from(mergedMap.entries()).map(([id, data]) => ({ id, data }));
-    saveBridgeColLocal(colRef.path, mergedRows);
+    if (!mergedRows.some((r) => isEncryptedEnvelope(r?.data))) {
+      saveBridgeColLocal(colRef.path, mergedRows);
+    }
     const overlaid = applyPendingBridgeCollectionOverlay(colRef.path, mergedRows);
     return makeQuerySnap(matchesConstraints(overlaid, colRef));
   }
@@ -865,35 +1010,75 @@ export async function sbBridgeSetDocDirect(
       ? { ...data, updatedAt: new Date().toISOString() }
       : data;
 
-  // Use merged local mirror when available so Supabase upsert can skip a redundant GET round-trip
-  const localMerged = merge ? bridgeDocMem.get(p) : null;
-  const sbPayload =
-    localMerged && typeof localMerged === 'object' ? { ...localMerged, ...payload } : payload;
-  const skipPreRead = Boolean(localMerged && typeof localMerged === 'object');
+  const encTarget = extractSchoolEncryptionTarget(p);
+  let basePlain: Record<string, any> | null = merge ? bridgeDocMem.get(p) || null : null;
+  if (merge && !basePlain && !isEncryptedEnvelope(payload)) {
+    basePlain = await loadBridgeDocLocal(p);
+    if (!basePlain && encTarget.encrypted && encTarget.schoolId) {
+      // Resolve existing doc from cloud once before replacing envelope cleanly
+      try {
+        const sbExisting = await sbGetDocument<Record<string, any>>(p);
+        if (sbExisting && typeof sbExisting === 'object') basePlain = sbExisting;
+      } catch {}
+      if (!basePlain && db) {
+        try {
+          const fsSnap = await withBridgeTimeout(fsGetDoc(fsDoc(db, p)), 1500);
+          if (fsSnap.exists()) {
+            const raw = fsSnap.data() as Record<string, any>;
+            basePlain = isEncryptedEnvelope(raw)
+              ? await decryptSchoolDoc(encTarget.schoolId, raw)
+              : raw;
+          }
+        } catch {}
+      }
+    }
+  }
+
+  const fullPlain =
+    basePlain && typeof basePlain === 'object' && !isEncryptedEnvelope(payload)
+      ? { ...basePlain, ...payload }
+      : payload;
+
+  let wirePayload: Record<string, any> = fullPlain;
+  let wireMerge = merge;
+  if (encTarget.encrypted && encTarget.schoolId) {
+    if (isEncryptedEnvelope(fullPlain)) {
+      wirePayload = fullPlain;
+      wireMerge = false;
+    } else {
+      const maybeEnc = await encryptSchoolDoc(encTarget.schoolId, fullPlain);
+      if (isEncryptedEnvelope(maybeEnc)) {
+        wirePayload = maybeEnc;
+        wireMerge = false;
+      }
+    }
+  }
+
+  const skipPreRead = Boolean(basePlain && typeof basePlain === 'object') || !wireMerge;
 
   const sbTask = (async (): Promise<boolean> => {
     if (!(await isSupabaseSchemaReady())) return false;
     if (parts.length === 2 && parts[0] === 'schools') {
-      return sbSaveSchool(parts[1], payload, merge);
+      return sbSaveSchool(parts[1], wirePayload, wireMerge);
     }
     if (parts.length === 2 && parts[0] === 'users') {
-      return sbSaveUser({ ...payload, id: parts[1] }, merge);
+      return sbSaveUser({ ...wirePayload, id: parts[1] }, wireMerge);
     }
-    return sbSetDocument(p, sbPayload, merge, skipPreRead);
+    return sbSetDocument(p, wirePayload, wireMerge, skipPreRead);
   })().catch(() => false);
 
   const serverTask = isSchoolSyncEligiblePath(p)
     ? serverSchoolKvSync({
-        op: merge ? 'merge' : 'set',
+        op: wireMerge ? 'merge' : 'set',
         path: p,
         schoolId: parts[1],
-        data: payload,
+        data: wirePayload,
       }).catch(() => false)
     : Promise.resolve(false);
 
   let fsErr: any = null;
   const fsTask = db
-    ? withBridgeTimeout(fsSetDoc(fsDoc(db, p), payload, opts ? opts : {}), 7500)
+    ? withBridgeTimeout(fsSetDoc(fsDoc(db, p), wirePayload, { merge: wireMerge }), 7500)
         .then(() => true)
         .catch((err) => {
           fsErr = err;
@@ -906,9 +1091,9 @@ export async function sbBridgeSetDocDirect(
   const canUseRtdbDirect = Boolean(rtdb && isRtdbSafePath(p) && parts.length === 4);
   const rtdbTask = canUseRtdbDirect
     ? withBridgeTimeout(
-        merge
-          ? rtdbUpdate(rtdbRef(rtdb!, p), sanitizeForRtdbWrite(payload))
-          : rtdbSet(rtdbRef(rtdb!, p), sanitizeForRtdbWrite(payload)),
+        wireMerge
+          ? rtdbUpdate(rtdbRef(rtdb!, p), sanitizeForRtdbWrite(wirePayload))
+          : rtdbSet(rtdbRef(rtdb!, p), sanitizeForRtdbWrite(wirePayload)),
         5500
       )
         .then(() => true)
@@ -1071,8 +1256,32 @@ export async function sbBridgeCommitBatchDirect(
   rawOps: Array<{ type: 'set' | 'delete'; path: string; data?: any; merge?: boolean; opts?: any }>
 ): Promise<void> {
   if (!Array.isArray(rawOps) || rawOps.length === 0) return;
-  const sets = rawOps.filter((o) => o.type === 'set').map((o) => ({ path: cleanPath(o.path), data: o.data || {} }));
-  const deletes = rawOps.filter((o) => o.type === 'delete').map((o) => cleanPath(o.path));
+
+  const preparedOps = await Promise.all(
+    rawOps.map(async (o) => {
+      if (o.type !== 'set') return o;
+      const p = cleanPath(o.path);
+      const rawData = o.data || {};
+      const encTarget = extractSchoolEncryptionTarget(p);
+      if (!encTarget.encrypted || !encTarget.schoolId || isEncryptedEnvelope(rawData)) {
+        return { ...o, path: p, data: rawData };
+      }
+      const existing = o.merge !== false ? await loadBridgeDocLocal(p) : null;
+      const merged =
+        existing && typeof existing === 'object' ? { ...existing, ...rawData } : rawData;
+      const encrypted = await encryptSchoolDoc(encTarget.schoolId, merged);
+      return {
+        ...o,
+        path: p,
+        data: encrypted,
+        merge: isEncryptedEnvelope(encrypted) ? false : o.merge,
+        opts: isEncryptedEnvelope(encrypted) ? { merge: false } : o.opts,
+      };
+    })
+  );
+
+  const sets = preparedOps.filter((o) => o.type === 'set').map((o) => ({ path: cleanPath(o.path), data: o.data || {} }));
+  const deletes = preparedOps.filter((o) => o.type === 'delete').map((o) => cleanPath(o.path));
 
   let sbAllOk = false;
   if (await isSupabaseSchemaReady()) {
@@ -1105,7 +1314,7 @@ export async function sbBridgeCommitBatchDirect(
   if (db) {
     try {
       const fbBatch = fsWriteBatch(db);
-      for (const op of rawOps) {
+      for (const op of preparedOps) {
         if (op.type === 'set') {
           fbBatch.set(fsDoc(db, cleanPath(op.path)), op.data || {}, op.opts || { merge: op.merge !== false });
         } else {
@@ -1234,10 +1443,13 @@ export function sbBridgeOnSnapshot(
   if (typeof window !== 'undefined') {
     window.addEventListener('nst-offline-sync-completed', onSyncRefresh);
     window.addEventListener('online', onSyncRefresh);
+    window.addEventListener('nst-encryption-key-ready', onSyncRefresh);
   }
 
   // Always emit immediately (serves offline local mirror in 0ms when offline!)
   void emitOnce();
+
+  const encTarget = extractSchoolEncryptionTarget(target.path);
 
   void isSupabaseSchemaReady().then((ready) => {
     if (disposed) return;
@@ -1258,7 +1470,36 @@ export function sbBridgeOnSnapshot(
       try {
         const fbTarget =
           target.__sbType === 'doc' ? fsDoc(db, target.path) : toFsColOrQuery(target);
-        unsubFs = fsOnSnapshot(fbTarget as any, onNext, onError);
+        const wrappedFsNext = async (snap: any) => {
+          if (disposed) return;
+          if (!encTarget.encrypted || !encTarget.schoolId) {
+            onNext(snap);
+            return;
+          }
+          try {
+            if (target.__sbType === 'doc') {
+              if (!snap.exists()) {
+                onNext(snap);
+                return;
+              }
+              const raw = snap.data();
+              const dec = isEncryptedEnvelope(raw)
+                ? await decryptSchoolDoc(encTarget.schoolId, raw)
+                : raw;
+              if (!disposed) onNext(makeDocSnap(snap.id, dec));
+            } else {
+              const rows = snap.docs.map((docItem: any) => ({
+                id: docItem.id,
+                data: docItem.data(),
+              }));
+              const decRows = await decryptSchoolDocsBatch(encTarget.schoolId, rows);
+              if (!disposed) onNext(makeQuerySnap(decRows));
+            }
+          } catch {
+            if (!disposed) onNext(snap);
+          }
+        };
+        unsubFs = fsOnSnapshot(fbTarget as any, wrappedFsNext, onError);
       } catch (err) {
         onError?.(err);
       }
@@ -1277,6 +1518,7 @@ export function sbBridgeOnSnapshot(
     if (typeof window !== 'undefined') {
       window.removeEventListener('nst-offline-sync-completed', onSyncRefresh);
       window.removeEventListener('online', onSyncRefresh);
+      window.removeEventListener('nst-encryption-key-ready', onSyncRefresh);
     }
     try { unsubRt(); } catch {}
     try { unsubFs(); } catch {}

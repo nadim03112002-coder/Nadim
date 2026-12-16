@@ -13,6 +13,7 @@ import { speakNotification } from "../../utils/voiceNotifyEngine";
 import { rtdb, auth, ensureFirebaseAuthSession } from "../../firebase";
 import { ref as dbRef, set, onValue } from "firebase/database";
 import { sbRtdbSubscribe } from "../../services/supabaseDbAdapter";
+import { decryptSchoolCollectionMapClient } from "../../utils/schoolEncryption";
 import { setErrorLoggerContext, setErrorLoggerModule } from "../../utils/errorLogger";
 import { toast } from "sonner";
 import {
@@ -425,7 +426,10 @@ export const DriverTripConsole: React.FC<Props> = ({
     if (rtdb) {
       try {
         unsub = onValue(dbRef(rtdb, `schools/${sid}/student_home_pins`), (snap) => {
-          if (snap.exists()) applyPinsVal(snap.val());
+          if (!snap.exists()) return;
+          void decryptSchoolCollectionMapClient(sid, snap.val())
+            .then((dec) => applyPinsVal(dec))
+            .catch(() => applyPinsVal(snap.val()));
         });
       } catch {}
     }

@@ -1151,10 +1151,12 @@ export interface SchoolSubject {
   schoolId: string;
   sessionId: string;
   classId: string;
+  className?: string;
   name: string; // e.g. "Physics", "Accountancy"
   stream?: SeniorStream | string; // Stream for Senior Secondary subjects
   teacherId?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface LessonMCQ {

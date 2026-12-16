@@ -221,7 +221,7 @@ export function resolveActiveSchoolBrand(overrides?: {
     schoolId: resolvedId,
     name: resolvedName,
     tagline: resolvedTagline,
-    logoUrl: hasCustomLogo ? candidateLogo : "/branding/schoolplus-splash-logo.png?v=7",
+    logoUrl: hasCustomLogo ? candidateLogo : "/branding/schoolplus-splash-logo.png?v=9",
     hasCustomLogo,
     developerName: resolvedDevName,
     loadingVideoUrl: resolvedVideoUrl,

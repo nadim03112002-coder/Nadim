@@ -487,13 +487,13 @@ export async function resolveSchoolBranding(opts: {
 
   const icon192Url = hasCustomLogo
     ? `/api/school-asset?type=icon${assetQueryBase}&size=192`
-    : `/icons/icon-192.png?v=8`;
+    : `/icons/icon-192.png?v=9`;
   const icon512Url = hasCustomLogo
     ? `/api/school-asset?type=icon${assetQueryBase}&size=512`
-    : `/icons/icon-512.png?v=8`;
+    : `/icons/icon-512.png?v=9`;
   const appleTouchIconUrl = hasCustomLogo
     ? `/api/school-asset?type=icon${assetQueryBase}&size=180`
-    : `/icons/apple-touch-icon.png?v=8`;
+    : `/icons/apple-touch-icon.png?v=9`;
 
   const isRootDefaultApp = !matchedByQuery && !matchedByDomain;
 
@@ -502,7 +502,7 @@ export async function resolveSchoolBranding(opts: {
       ? needsServerProxy(resolved.logoUrl!)
         ? `/api/school-asset?type=icon${assetQueryBase}&size=512`
         : resolved.logoUrl!
-      : `/branding/schoolplus-splash-logo.png?v=8`;
+      : `/branding/schoolplus-splash-logo.png?v=9`;
   const splashSubtitle = truncateText(
     resolved.tagline || resolved.address || "Official School Portal & Digital Campus",
     72
@@ -1490,6 +1490,6 @@ export async function resolveSchoolAssetPayload(opts: {
   }
 
   return {
-    redirectUrl: assetType === "og" ? "/opengraph.jpg" : "/icons/icon-512.png?v=8",
+    redirectUrl: assetType === "og" ? "/opengraph.jpg" : "/icons/icon-512.png?v=9",
   };
 }

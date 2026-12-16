@@ -406,7 +406,7 @@ export const PremiumLoadingState: React.FC<PremiumLoadingStateProps> = ({
             </div>
           ) : (
             <img
-              src="/branding/schoolplus-splash-logo.png?v=7"
+              src="/branding/schoolplus-splash-logo.png?v=9"
               alt="SCHOOL+"
               width={512}
               height={512}

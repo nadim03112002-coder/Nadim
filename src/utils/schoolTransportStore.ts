@@ -15,6 +15,7 @@ import { shouldUseDemoForSchool, isDemoSchoolId } from "../school-firebase";
 import { rtdb } from "../firebase";
 import { ref as rtdbRef, set as rtdbSet, remove as rtdbRemove } from "firebase/database";
 import { sbRtdbSet, sbRtdbRemove } from "../services/supabaseDbAdapter";
+import { encryptSchoolDoc } from "./schoolEncryption";
 import {
   loadSchoolSubcollection,
   syncSchoolSubcollection,
@@ -517,9 +518,10 @@ export async function saveStudentStopLocationPin(
   try {
     void sbRtdbSet(`schools/${schoolId}/student_home_pins/${normalizedPin.studentId}`, normalizedPin).catch(() => {});
     if (rtdb) {
+      const encPin = await encryptSchoolDoc(schoolId, normalizedPin);
       await rtdbSet(
         rtdbRef(rtdb, `schools/${schoolId}/student_home_pins/${normalizedPin.studentId}`),
-        normalizedPin
+        encPin
       ).catch(() => {});
     }
   } catch {}

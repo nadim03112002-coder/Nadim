@@ -21,13 +21,21 @@ import { ADMIN_WHATSAPP_NUMBER } from "../../constants";
 import {
   addCustomSubjectForClass,
   getCustomSubjectsForClass,
+  removeCustomSubjectForClass,
   getDefaultCurriculumStubsForClass,
   loadDefaultCurriculumNotesForClass,
   buildDefaultSubjectLessonPlansForSubject,
   normalizeSchoolClassNumber,
   SCHOOL_CUSTOM_SUBJECTS_EVENT,
 } from "../../data/schoolDefaultCurriculum";
-import { getClasses, getSubjects, saveSubject } from "../../school-firebase";
+import {
+  getClasses,
+  getSubjects,
+  saveSubject,
+  deleteSubject,
+  hasCustomizedClassSubjects,
+  markClassSubjectsCustomized,
+} from "../../school-firebase";
 import type { SchoolClass, SchoolSubject } from "../../school-types";
 import {
   type SubjectLessonPlan,
@@ -93,6 +101,7 @@ interface Props {
   schoolName?: string;
   isSuperAdmin?: boolean;
   isElite?: boolean;
+  isCoaching?: boolean;
   onBack?: () => void;
   // If passed from Super Admin dashboard:
   localSettings?: any;
@@ -347,6 +356,7 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
   schoolName,
   isSuperAdmin = false,
   isElite = true,
+  isCoaching = false,
   onBack,
   localSettings,
   onUpdateSettings,
@@ -410,26 +420,69 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
     const onSyllabusUpdate = () => {
       void loadMasterTree();
     };
+    const onSubjectsUpdate = (e: any) => {
+      const targetSchool = e?.detail?.schoolId;
+      if (!targetSchool || targetSchool === schoolId) {
+        void loadMasterTree();
+      }
+    };
     window.addEventListener(SYLLABUS_LOG_EVENT, onSyllabusUpdate);
-    return () => window.removeEventListener(SYLLABUS_LOG_EVENT, onSyllabusUpdate);
+    window.addEventListener("subjects-updated", onSubjectsUpdate as EventListener);
+    return () => {
+      window.removeEventListener(SYLLABUS_LOG_EVENT, onSyllabusUpdate);
+      window.removeEventListener("subjects-updated", onSubjectsUpdate as EventListener);
+    };
   }, [schoolId, isSchoolMode]);
+
+  const classSelectOptions = useMemo(() => {
+    if (isCoaching) {
+      if (schoolClasses.length > 0) {
+        return schoolClasses.map((c) => ({ id: c.id, label: c.name }));
+      }
+      return [{ id: "6", label: "General Batch" }];
+    }
+    const merged: { id: string; label: string }[] = [...CLASS_OPTIONS];
+    const seenNorm = new Set(CLASS_OPTIONS.map((c) => normalizeSchoolClassNumber(c.id).toLowerCase()));
+    schoolClasses.forEach((c) => {
+      const norm = normalizeSchoolClassNumber(c.name).toLowerCase();
+      if (!seenNorm.has(norm) && !merged.some((m) => m.id === c.id || m.label.toLowerCase() === c.name.toLowerCase())) {
+        seenNorm.add(norm);
+        merged.push({ id: c.id, label: c.name });
+      }
+    });
+    return merged;
+  }, [isCoaching, schoolClasses]);
+
+  useEffect(() => {
+    if (isCoaching && schoolClasses.length > 0) {
+      const valid = schoolClasses.some(
+        (c) =>
+          c.id === selectedClass ||
+          normalizeKeyText(c.name) === normalizeKeyText(selectedClass)
+      );
+      if (!valid) {
+        setSelectedClass(schoolClasses[0].id);
+      }
+    }
+  }, [isCoaching, schoolClasses, selectedClass]);
 
   const matchedSchoolClass = useMemo(() => {
     const normSel = normalizeSchoolClassNumber(selectedClass).toLowerCase();
     return (
       schoolClasses.find(
         (c) =>
-          normalizeSchoolClassNumber(c.name).toLowerCase() === normSel ||
-          normalizeKeyText(c.name) === normalizeKeyText(selectedClass)
+          c.id === selectedClass ||
+          normalizeKeyText(c.name) === normalizeKeyText(selectedClass) ||
+          normalizeSchoolClassNumber(c.name).toLowerCase() === normSel
       ) || null
     );
   }, [schoolClasses, selectedClass]);
 
   const subjectOptions = useMemo(() => {
-    const base = DEFAULT_SUBJECTS_BY_CLASS[selectedClass] || DEFAULT_SUBJECTS_BY_CLASS["6"];
+    const base = !isCoaching ? (DEFAULT_SUBJECTS_BY_CLASS[selectedClass] || DEFAULT_SUBJECTS_BY_CLASS["6"] || []) : [];
     const seenIds = new Set<string>();
     const seenNames = new Set<string>();
-    const out: { id: string; name: string; isCustom?: boolean; fromMaster?: boolean }[] = [];
+    const out: { id: string; name: string; isCustom?: boolean; fromMaster?: boolean; masterSubjectId?: string }[] = [];
 
     const cleanBaseWord = (s: string) =>
       String(s || "")
@@ -437,9 +490,9 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
         .trim()
         .toLowerCase();
 
-    // 1. Prioritize subjects added in Subjects & Lessons for this class
+    // 1. Prioritize subjects added in Subjects & Lessons for this class/batch
     const classMasterSubjects = schoolSubjects.filter((s) => {
-      if (matchedSchoolClass && s.classId === matchedSchoolClass.id) return true;
+      if (matchedSchoolClass) return s.classId === matchedSchoolClass.id;
       return (
         normalizeSchoolClassNumber(s.className).toLowerCase() ===
         normalizeSchoolClassNumber(selectedClass).toLowerCase()
@@ -451,24 +504,32 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
       if (!nm) continue;
       const key = nm.toLowerCase();
       if (!seenIds.has(key) && !seenNames.has(cleanBaseWord(nm))) {
-        // Match against canonical base id if one exists (e.g. "Physics" -> "physics")
-        const baseMatch = base.find(
-          (b) => b.id.toLowerCase() === key || cleanBaseWord(b.name) === cleanBaseWord(nm)
-        );
+        const baseMatch = !isCoaching
+          ? base.find((b) => b.id.toLowerCase() === key || cleanBaseWord(b.name) === cleanBaseWord(nm))
+          : undefined;
         const id = baseMatch ? baseMatch.id : nm;
         seenIds.add(id.toLowerCase());
         seenNames.add(cleanBaseWord(nm));
-        out.push({ id, name: baseMatch ? baseMatch.name : nm, fromMaster: true });
+        out.push({ id, name: nm, fromMaster: true, masterSubjectId: ms.id });
       }
     }
 
-    // 2. Class standard defaults (Phy/Chem/Bio & Hist/Geo/Civics/Econ separate)
-    for (const b of base) {
-      const bw = cleanBaseWord(b.name);
-      if (!seenIds.has(b.id.toLowerCase()) && !seenNames.has(bw)) {
-        seenIds.add(b.id.toLowerCase());
-        seenNames.add(bw);
-        out.push(b);
+    // 2. Class standard defaults ONLY for uncustomized School classes (never for Coaching or classes that already added/deleted subjects)
+    const classHasCustomSubjects = Boolean(
+      (matchedSchoolClass && hasCustomizedClassSubjects(schoolId, matchedSchoolClass.id, matchedSchoolClass.name)) ||
+      hasCustomizedClassSubjects(schoolId, selectedClass, matchedSchoolClass?.name)
+    );
+    const shouldInjectSchoolDefaults =
+      !isCoaching && (!isSchoolMode || (classMasterSubjects.length === 0 && !classHasCustomSubjects));
+
+    if (shouldInjectSchoolDefaults) {
+      for (const b of base) {
+        const bw = cleanBaseWord(b.name);
+        if (!seenIds.has(b.id.toLowerCase()) && !seenNames.has(bw)) {
+          seenIds.add(b.id.toLowerCase());
+          seenNames.add(bw);
+          out.push(b);
+        }
       }
     }
 
@@ -480,13 +541,18 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
       if (!seenIds.has(clean.toLowerCase()) && !seenNames.has(bw)) {
         seenIds.add(clean.toLowerCase());
         seenNames.add(bw);
-        out.push({ id: clean, name: `${clean} (Custom)`, isCustom: true });
+        out.push({ id: clean, name: isCoaching ? clean : `${clean} (Custom)`, isCustom: true });
       }
     }
 
     // 4. Historical subjects already saved on notesList
     for (const note of notesList) {
-      if (String(note.classLevel || "") !== String(selectedClass)) continue;
+      if (
+        String(note.classLevel || "") !== String(selectedClass) &&
+        (!matchedSchoolClass || String(note.classLevel || "") !== String(matchedSchoolClass.name))
+      ) {
+        continue;
+      }
       const subj = String(note.subject || "").trim();
       if (!subj) continue;
       const bw = cleanBaseWord(subj);
@@ -498,7 +564,7 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
     }
 
     return out;
-  }, [selectedClass, customSubjects, notesList, schoolSubjects, matchedSchoolClass]);
+  }, [selectedClass, customSubjects, notesList, schoolSubjects, matchedSchoolClass, isCoaching, isSchoolMode, schoolId]);
 
   const [selectedSubject, setSelectedSubject] = useState<string>(subjectOptions[0]?.id || "physics");
   const [board, setBoard] = useState<string>(""); // Only for Super Admin
@@ -536,8 +602,10 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
     const valid = subjectOptions;
     if (valid.length > 0 && !valid.some((s) => s.id === selectedSubject)) {
       setSelectedSubject(valid[0].id);
+    } else if (valid.length === 0 && selectedSubject !== "") {
+      setSelectedSubject("");
     }
-  }, [selectedClass, subjectOptions]);
+  }, [selectedClass, subjectOptions, selectedSubject]);
 
   // Matching Master Lessons (Live merged: NCERT/SCERT defaults + School Custom from Classes & Sections / Notes Manager)
   const matchingMasterLessons = useMemo(() => {
@@ -912,37 +980,65 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
   const handleAddCustomSubject = async () => {
     const clean = newSubjectName.trim();
     if (!clean) {
-      toast.error("Naya Subject name likhein (e.g. Computer, Moral Science, GK).");
+      toast.error(isCoaching ? "Naya Subject / Paper name likhein (e.g. Organic Chemistry, Polity)." : "Naya Subject name likhein (e.g. Computer, Moral Science, GK).");
       return;
     }
-    const updated = addCustomSubjectForClass(schoolId, selectedClass, clean);
+    const targetCls =
+      matchedSchoolClass ||
+      schoolClasses.find(
+        (c) => c.id === selectedClass || normalizeKeyText(c.name) === normalizeKeyText(selectedClass)
+      ) ||
+      (isCoaching ? schoolClasses[0] : null);
+    const updated = addCustomSubjectForClass(schoolId, targetCls?.name || selectedClass, clean);
     setCustomSubjects(updated);
+    if (schoolId) {
+      markClassSubjectsCustomized(schoolId, targetCls?.id || selectedClass, targetCls?.name || selectedClass);
+    }
     // Also persist to School Master Subjects so Classes & Sections, Routine & Homework see it immediately!
-    if (isSchoolMode && schoolId && matchedSchoolClass) {
+    if (isSchoolMode && schoolId && targetCls) {
       const alreadyInMaster = schoolSubjects.some(
         (s) =>
-          s.classId === matchedSchoolClass.id &&
+          s.classId === targetCls.id &&
           normalizeKeyText(s.name) === normalizeKeyText(clean)
       );
       if (!alreadyInMaster) {
         const newSubRec: SchoolSubject = {
           id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           schoolId,
-          classId: matchedSchoolClass.id,
-          className: matchedSchoolClass.name,
+          classId: targetCls.id,
+          className: targetCls.name,
           name: clean,
           createdAt: new Date().toISOString(),
         };
         try {
           await saveSubject(newSubRec);
-          setSchoolSubjects((prev) => [...prev, newSubRec]);
+          setSchoolSubjects((prev) => [newSubRec, ...prev.filter((p) => p.id !== newSubRec.id)]);
         } catch {}
       }
     }
     setSelectedSubject(clean);
     setNewSubjectName("");
     setShowAddSubjectBox(false);
-    toast.success(`Subject "${clean}" Class ${selectedClass} me live add ho gaya (Classes & Sections me bhi synced)!`);
+    toast.success(`Subject "${clean}" ${targetCls?.name || `Class ${selectedClass}`} me live add ho gaya!`);
+  };
+
+  const handleDeleteSelectedSubject = async () => {
+    const activeOpt = subjectOptions.find((o) => o.id === selectedSubject);
+    if (!activeOpt) return;
+    const rawName = String(activeOpt.name || selectedSubject).replace(/\s*\(Custom\)$/i, "").trim();
+    const targetCls = matchedSchoolClass || schoolClasses[0] || null;
+    if (schoolId) {
+      markClassSubjectsCustomized(schoolId, targetCls?.id || selectedClass, targetCls?.name || selectedClass);
+    }
+    if (activeOpt.masterSubjectId && schoolId) {
+      try {
+        await deleteSubject(schoolId, activeOpt.masterSubjectId);
+        setSchoolSubjects((prev) => prev.filter((s) => s.id !== activeOpt.masterSubjectId));
+      } catch {}
+    }
+    const updated = removeCustomSubjectForClass(schoolId, targetCls?.name || selectedClass, rawName);
+    setCustomSubjects(updated);
+    toast.success(`Subject "${rawName}" delete ho gaya!`);
   };
 
   // Default Class 1-10 Catalog stubs for quick browse
@@ -1101,7 +1197,10 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
 
     setIsSaving(true);
     const titleTrimmed = effectiveLessonTitle;
-    const classLabel = CLASS_OPTIONS.find(t => t.id === selectedClass)?.label || (/^(Nursery|LKG|UKG)/i.test(selectedClass) ? selectedClass : `Class ${selectedClass}`);
+    const classLabel =
+      matchedSchoolClass?.name ||
+      classSelectOptions.find((t) => t.id === selectedClass)?.label ||
+      (/^(Nursery|LKG|UKG)/i.test(selectedClass) ? selectedClass : `Class ${selectedClass}`);
     const subjLabel = subjectOptions.find(o => o.id === selectedSubject)?.name || selectedSubject;
     const derivedSubtopics = validPages
       .map((p: any, idx: number) => p.subtopic || p.topicName || p.title || `Subtopic ${idx + 1}`)
@@ -1350,19 +1449,24 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
       <div className="space-y-4 min-w-0 w-full">
         {/* Banner */}
         <div className="bg-green-50 border border-green-200 rounded-xl p-3 text-xs text-green-800 leading-relaxed break-words">
-          <strong>Class Notes Mode:</strong> Class 1 se 12 tak subject-wise, chapter-wise notes yahan add karein. Students ko direct Samsung Notes style clean reader aur calm voiceover milega.
+          <strong>{isCoaching ? "Coaching Module Notes Mode:" : "Class Notes Mode:"}</strong>{" "}
+          {isCoaching
+            ? "Apne coaching batches aur custom subjects ke chapter-wise notes, PDFs aur MCQs yahan add karein."
+            : "Class 1 se 12 tak subject-wise, chapter-wise notes yahan add karein. Students ko direct Samsung Notes style clean reader aur calm voiceover milega."}
         </div>
 
-        {/* Class + Subject Row + Custom Subject Add */}
+        {/* Class/Batch + Subject Row + Custom Subject Add */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
           <div className="min-w-0">
-            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">🎓 Class</label>
+            <label className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+              {isCoaching ? "🎯 Batch / Course" : "🎓 Class"}
+            </label>
             <select
               value={selectedClass}
               onChange={(e) => setSelectedClass(e.target.value)}
               className="w-full min-w-0 max-w-full p-2 border border-green-300 rounded-lg text-sm outline-none focus:border-green-500 bg-white font-bold"
             >
-              {CLASS_OPTIONS.map((t) => (
+              {classSelectOptions.map((t) => (
                 <option key={t.id} value={t.id}>{t.label}</option>
               ))}
             </select>
@@ -1370,22 +1474,38 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
           <div className="min-w-0">
             <div className="flex items-center justify-between gap-2 mb-1">
               <label className="text-[10px] font-bold text-slate-500 uppercase">📗 Subject</label>
-              <button
-                type="button"
-                onClick={() => setShowAddSubjectBox((v) => !v)}
-                className="text-[10px] font-black text-emerald-700 hover:text-emerald-900 flex items-center gap-0.5 cursor-pointer shrink-0"
-              >
-                <Plus size={11} /> {showAddSubjectBox ? "Band Karein" : "Naya Subject"}
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {subjectOptions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteSelectedSubject}
+                    title="Delete selected subject"
+                    className="text-[10px] font-black text-rose-600 hover:text-rose-800 flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <Trash2 size={11} /> Delete
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowAddSubjectBox((v) => !v)}
+                  className="text-[10px] font-black text-emerald-700 hover:text-emerald-900 flex items-center gap-0.5 cursor-pointer"
+                >
+                  <Plus size={11} /> {showAddSubjectBox ? "Band Karein" : "Naya Subject"}
+                </button>
+              </div>
             </div>
             <select
               value={selectedSubject}
               onChange={(e) => setSelectedSubject(e.target.value)}
               className="w-full min-w-0 max-w-full p-2 border border-slate-200 rounded-lg text-sm outline-none focus:border-green-500 bg-white"
             >
-              {subjectOptions.map((opt) => (
-                <option key={opt.id} value={opt.id}>{opt.name}</option>
-              ))}
+              {subjectOptions.length === 0 ? (
+                <option value="">Koi subject nahi — "Naya Subject" se add karein</option>
+              ) : (
+                subjectOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>{opt.name}</option>
+                ))
+              )}
             </select>
             {showAddSubjectBox && (
               <div className="mt-2 flex items-center gap-1.5 min-w-0">
@@ -1399,7 +1519,7 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
                       handleAddCustomSubject();
                     }
                   }}
-                  placeholder="e.g. Computer, GK, Moral Science..."
+                  placeholder={isCoaching ? "e.g. Organic Chemistry, Polity, Reasoning..." : "e.g. Computer, GK, Moral Science..."}
                   className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-emerald-300 rounded-lg outline-none focus:border-emerald-500 bg-white"
                 />
                 <button
@@ -1414,8 +1534,8 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Default Class 1-10 NCERT / SCERT Catalog Browser */}
-        {Number(selectedClass) >= 1 && Number(selectedClass) <= 10 && (
+        {/* Default Class 1-10 NCERT / SCERT Catalog Browser (School Mode only) */}
+        {!isCoaching && Number(selectedClass) >= 1 && Number(selectedClass) <= 10 && (
           <div className="border border-indigo-200 rounded-2xl bg-indigo-50/50 overflow-hidden min-w-0 w-full">
             <button
               type="button"
@@ -2237,7 +2357,9 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
           {/* Filters Row */}
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 mb-3 items-end min-w-0">
             <div className="min-w-0 sm:flex-1 sm:min-w-[100px]">
-              <label className="text-[9px] font-bold text-slate-500 uppercase block mb-1">Class</label>
+              <label className="text-[9px] font-bold text-slate-500 uppercase block mb-1">
+                {isCoaching ? "Batch / Course" : "Class"}
+              </label>
               <select
                 value={filterClass}
                 onChange={(e) => {
@@ -2246,8 +2368,8 @@ export const ClassCurriculumNotesManager: React.FC<Props> = ({
                 }}
                 className="w-full min-w-0 max-w-full p-1.5 border border-green-200 rounded-lg text-xs outline-none focus:border-green-500 bg-white font-bold"
               >
-                <option value="ALL">All Classes</option>
-                {CLASS_OPTIONS.map((c) => (
+                <option value="ALL">{isCoaching ? "All Batches" : "All Classes"}</option>
+                {classSelectOptions.map((c) => (
                   <option key={c.id} value={c.id}>{c.label}</option>
                 ))}
               </select>

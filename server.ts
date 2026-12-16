@@ -120,6 +120,7 @@ import {
   revokeDeviceSessionHandler,
 } from "./api/_deviceSession.js";
 import { handleSchoolKvSync, handleSchoolKvQuery } from "./api/_schoolSync.js";
+import { handleGetSchoolCryptoKey } from "./api/_schoolCrypto.js";
 import { handleGetObjectiveBook, handleExpandObjectiveBook } from "./api/_boardObjectiveBook.js";
 
 function sanitizePushUrl(raw?: unknown): string {
@@ -3487,6 +3488,22 @@ async function startServer() {
       return res.status(result.status).json(result.body);
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "School query failed" });
+    }
+  });
+
+  app.get("/api/school-crypto/key", async (req, res) => {
+    try {
+      return await handleGetSchoolCryptoKey(req, res);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Key derivation failed" });
+    }
+  });
+
+  app.post("/api/school-crypto/key", async (req, res) => {
+    try {
+      return await handleGetSchoolCryptoKey(req, res);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Key derivation failed" });
     }
   });
 

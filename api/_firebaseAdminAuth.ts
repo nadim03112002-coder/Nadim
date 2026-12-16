@@ -7,6 +7,7 @@ import {
   queryKvCollectionFromSupabase,
   upsertKvDocInSupabase,
 } from "./_supabaseServer.js";
+import { decryptSchoolRecordServer } from "./_schoolCrypto.js";
 
 const FIREBASE_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || "nst2512-6a2e4").trim();
 const RTDB_BASE_URL = (
@@ -967,11 +968,12 @@ export async function isAuthorizedSchoolStaff(
         queryKvCollectionFromSupabase<any>(colPath, { schoolId: cleanSchoolId, limit: 500 }).catch(() => null),
         rtdbAdminFetch<any>(colPath).catch(() => null),
       ]);
-      const entries: any[] = [];
-      if (Array.isArray(sbRows)) sbRows.forEach((r) => r?.data && entries.push(r.data));
+      const rawEntries: any[] = [];
+      if (Array.isArray(sbRows)) sbRows.forEach((r) => r?.data && rawEntries.push(r.data));
       if (rtdbVal && typeof rtdbVal === "object") {
-        (Array.isArray(rtdbVal) ? rtdbVal : Object.values(rtdbVal)).forEach((v) => v && entries.push(v));
+        (Array.isArray(rtdbVal) ? rtdbVal : Object.values(rtdbVal)).forEach((v) => v && rawEntries.push(v));
       }
+      const entries = await Promise.all(rawEntries.map((item) => decryptSchoolRecordServer(cleanSchoolId, item)));
       const matched = entries.some((t: any) => {
         if (!t || typeof t !== "object" || t.active === false || t.isDeleted === true) return false;
         const tUid = String(t.uid || t.userId || t.id || "").trim();
@@ -1034,7 +1036,7 @@ export async function isAuthorizedSchoolMember(
     ).slice(0, 10);
 
     for (const sid of candidateStudentIds) {
-      const [stDoc, linkSlot] = await Promise.all([
+      const [stDocRaw, linkSlot] = await Promise.all([
         getKvDocFromSupabase<any>(`schools/${cleanSchoolId}/students/${sid}`)
           .then((v) => v || rtdbAdminFetch<any>(`schools/${cleanSchoolId}/students/${sid}`))
           .catch(() => null),
@@ -1042,6 +1044,7 @@ export async function isAuthorizedSchoolMember(
           .then((v) => v || getKvDocFromSupabase<any>(`schools/${cleanSchoolId}/id_card_links/${sid}`))
           .catch(() => null),
       ]);
+      const stDoc = stDocRaw ? await decryptSchoolRecordServer(cleanSchoolId, stDocRaw) : null;
       if (stDoc && stDoc.active !== false && stDoc.isDeleted !== true) {
         return true;
       }
@@ -1167,7 +1170,7 @@ export async function resolveVerifiedStudentIdsForCaller(
       for (const sidRaw of requestedIds.slice(0, 12)) {
         const sid = String(sidRaw || "").trim();
         if (!sid || verifiedSet.has(sid)) continue;
-        const [linkSlot, stDoc] = await Promise.all([
+        const [linkSlot, stDocRaw] = await Promise.all([
           rtdbAdminFetch<any>(`schools/${cleanSchoolId}/id_card_links/${sid}`)
             .then((v) => v || getKvDocFromSupabase<any>(`schools/${cleanSchoolId}/id_card_links/${sid}`))
             .catch(() => null),
@@ -1175,6 +1178,7 @@ export async function resolveVerifiedStudentIdsForCaller(
             .then((v) => v || rtdbAdminFetch<any>(`schools/${cleanSchoolId}/students/${sid}`))
             .catch(() => null),
         ]);
+        const stDoc = stDocRaw ? await decryptSchoolRecordServer(cleanSchoolId, stDocRaw) : null;
         const holders: any[] = Array.isArray(linkSlot?.holders)
           ? linkSlot.holders
           : linkSlot?.holders && typeof linkSlot.holders === "object"
@@ -1210,21 +1214,34 @@ async function loadSchoolRosterEntries(schoolId: string, colName: string): Promi
     queryKvCollectionFromSupabase<any>(colPath, { schoolId, limit: 1200 }).catch(() => null),
     rtdbAdminFetch<any>(colPath).catch(() => null),
   ]);
+  const shouldDecrypt =
+    colName === "students" || colName === "teachers" || colName === "staff" || colName === "accountants";
   const byId = new Map<string, any>();
   if (Array.isArray(sbRows)) {
-    for (const r of sbRows) {
-      if (r?.data && typeof r.data === "object") {
-        const id = String(r.id || r.data.id || "").trim();
-        if (id) byId.set(id, { ...r.data, id });
+    const decSb = shouldDecrypt
+      ? await Promise.all(sbRows.map((r) => (r?.data ? decryptSchoolRecordServer(schoolId, r.data) : null)))
+      : sbRows.map((r) => r?.data || null);
+    for (let i = 0; i < sbRows.length; i++) {
+      const dec = decSb[i];
+      const r = sbRows[i];
+      if (dec && typeof dec === "object") {
+        const id = String(r?.id || dec.id || "").trim();
+        if (id) byId.set(id, { ...dec, id });
       }
     }
   }
   if (rtdbVal && typeof rtdbVal === "object") {
-    const items = Array.isArray(rtdbVal) ? rtdbVal : Object.entries(rtdbVal).map(([k, v]: [string, any]) => ({ ...(v || {}), id: v?.id || k }));
-    for (const v of items) {
-      if (v && typeof v === "object") {
-        const id = String(v.id || "").trim();
-        if (id) byId.set(id, { ...(byId.get(id) || {}), ...v, id });
+    const rawItems = Array.isArray(rtdbVal)
+      ? rtdbVal.map((v: any) => [String(v?.id || ""), v] as const)
+      : Object.entries(rtdbVal).map(([k, v]: [string, any]) => [String(v?.id || k), v] as const);
+    const decRtdb = shouldDecrypt
+      ? await Promise.all(rawItems.map(([, v]) => (v && typeof v === "object" ? decryptSchoolRecordServer(schoolId, v) : null)))
+      : rawItems.map(([, v]) => (v && typeof v === "object" ? v : null));
+    for (let i = 0; i < rawItems.length; i++) {
+      const dec = decRtdb[i];
+      const id = rawItems[i][0].trim();
+      if (dec && typeof dec === "object" && id) {
+        byId.set(id, { ...(byId.get(id) || {}), ...dec, id });
       }
     }
   }
@@ -1382,9 +1399,13 @@ export async function portalSessionHandler(
       };
     }
 
+    const [sbStRaw, rtdbStRaw] = await Promise.all([
+      getKvDocFromSupabase<any>(`schools/${schoolId}/students/${studentId}`).catch(() => null),
+      rtdbAdminFetch<any>(`schools/${schoolId}/students/${studentId}`).catch(() => null),
+    ]);
     const stDoc =
-      (await getKvDocFromSupabase<any>(`schools/${schoolId}/students/${studentId}`)) ||
-      (await rtdbAdminFetch<any>(`schools/${schoolId}/students/${studentId}`));
+      (sbStRaw ? await decryptSchoolRecordServer(schoolId, sbStRaw) : null) ||
+      (rtdbStRaw ? await decryptSchoolRecordServer(schoolId, rtdbStRaw) : null);
     if (!stDoc || stDoc.active === false || stDoc.isDeleted === true || stDoc.status === "DELETED") {
       recordPortalAuthFailure(clientIp);
       return { status: 404, body: { ok: false, error: "Student record inactive or not found" } };

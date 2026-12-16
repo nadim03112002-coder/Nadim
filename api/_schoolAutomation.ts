@@ -6,6 +6,7 @@ import {
   rtdbAdminFetch,
   rtdbAdminPut,
 } from "./_firebaseAdminAuth.js";
+import { decryptSchoolCollectionMapServer, encryptSchoolRecordServer } from "./_schoolCrypto.js";
 
 export type SchoolNotificationRuleKey =
   | "admitExamReminder"
@@ -141,7 +142,8 @@ async function saveServerNstaMessage(params: {
     createdAt: new Date().toISOString(),
     status: "delivered",
   };
-  await rtdbAdminPut(`schools/${cleanSid}/nsta_messages/${msgId}`, payload).catch(() => false);
+  const encryptedPayload = await encryptSchoolRecordServer(cleanSid, payload);
+  await rtdbAdminPut(`schools/${cleanSid}/nsta_messages/${msgId}`, encryptedPayload).catch(() => false);
 }
 
 function formatSittingLabel(paper: any): { headline: string; speakText: string; detail: string } {
@@ -244,7 +246,10 @@ export async function executeRuleForSchool(params: {
   }
 
   const schoolName = String(schoolDoc?.name || "School").trim();
-  const studentsObj = (await rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/students`)) || {};
+  const studentsObj = await decryptSchoolCollectionMapServer(
+    cleanSchoolId,
+    (await rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/students`)) || {}
+  );
   const students = Object.values(studentsObj).filter((s: any) => s && s.id && s.active !== false && !s.deletedAt);
 
   let sentCount = 0;
@@ -253,7 +258,10 @@ export async function executeRuleForSchool(params: {
   if (ruleKey === "admitExamReminder") {
     const schedulesObj =
       (await rtdbAdminFetch<Record<string, any>>(`school_admit_schedules/${cleanSchoolId}`)) ||
-      (await rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/admitSchedules`)) ||
+      (await decryptSchoolCollectionMapServer(
+        cleanSchoolId,
+        (await rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/admitSchedules`)) || {}
+      )) ||
       {};
     const schedules = Object.values(schedulesObj).filter((s: any) => s && Array.isArray(s.timetable));
     for (const sched of schedules) {
@@ -300,7 +308,10 @@ export async function executeRuleForSchool(params: {
     }
     summary = sentCount > 0 ? `${sentCount} exam sitting reminder(s) sent` : "No exam scheduled tomorrow";
   } else if (ruleKey === "absent3Day") {
-    const attObj = (await rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/attendance`)) || {};
+    const attObj = await decryptSchoolCollectionMapServer(
+      cleanSchoolId,
+      (await rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/attendance`)) || {}
+    );
     const allAtt = Object.values(attObj).filter((r: any) => r && r.date && r.classId && r.students);
     const byClass = new Map<string, any[]>();
     for (const r of allAtt) {
@@ -397,10 +408,11 @@ export async function executeRuleForSchool(params: {
         matchingSlab.discountType === "percent"
           ? `${matchingSlab.discountValue}% छूट`
           : `₹${matchingSlab.discountValue} छूट`;
-      const [duesObjRaw, feesObjRaw] = await Promise.all([
+      const [duesObjRaw, feesObjRawEnc] = await Promise.all([
         rtdbAdminFetch<Record<string, any>>("school_webpush_dues"),
         rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/fees`),
       ]);
+      const feesObjRaw = await decryptSchoolCollectionMapServer(cleanSchoolId, feesObjRawEnc || {});
       const duesObj = duesObjRaw || {};
       const feesList = Object.values(feesObjRaw || {});
       const paidThisMonthSet = new Set<string>();
@@ -474,12 +486,15 @@ export async function executeRuleForSchool(params: {
       summary = "Today does not match any fee discount slab due date";
     }
   } else if (ruleKey === "promisedFeeReminder") {
-    const [followUpsObjRaw, duesObjRaw, feesObjRaw] = await Promise.all([
+    const [followUpsObjEnc, duesObjRaw, feesObjEnc] = await Promise.all([
       rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/fee_call_followups`),
       rtdbAdminFetch<Record<string, any>>("school_webpush_dues"),
       rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/fees`),
     ]);
-    const followUpsObj = followUpsObjRaw || {};
+    const [followUpsObj, feesObjRaw] = await Promise.all([
+      decryptSchoolCollectionMapServer(cleanSchoolId, followUpsObjEnc || {}),
+      decryptSchoolCollectionMapServer(cleanSchoolId, feesObjEnc || {}),
+    ]);
     const duesObj = duesObjRaw || {};
     const paidTodaySet = new Set<string>();
     for (const f of Object.values(feesObjRaw || {})) {
@@ -520,7 +535,10 @@ export async function executeRuleForSchool(params: {
     }
     summary = sentCount > 0 ? `${sentCount} promised-date parent(s) reminded` : "No unpaid promises due today";
   } else if (ruleKey === "homeworkEveningSummary") {
-    const hwObj = (await rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/homework`)) || {};
+    const hwObj = await decryptSchoolCollectionMapServer(
+      cleanSchoolId,
+      (await rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/homework`)) || {}
+    );
     const todaysHw = Object.values(hwObj).filter((h: any) => h && String(h.date || "").slice(0, 10) === ist.todayYmd);
     if (todaysHw.length > 0) {
       const byClass = new Map<string, any[]>();
@@ -563,10 +581,15 @@ export async function executeRuleForSchool(params: {
     }
     summary = sentCount > 0 ? `Evening homework summary sent to ${sentCount} student(s)` : "No homework posted today";
   } else if (ruleKey === "principalNightSummary") {
-    const [attObj, feesObj, upiObj] = await Promise.all([
+    const [attObjEnc, feesObjEnc, upiObjEnc] = await Promise.all([
       rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/attendance`),
       rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/fees`),
       rtdbAdminFetch<Record<string, any>>(`schools/${cleanSchoolId}/upi_proofs`),
+    ]);
+    const [attObj, feesObj, upiObj] = await Promise.all([
+      decryptSchoolCollectionMapServer(cleanSchoolId, attObjEnc || {}),
+      decryptSchoolCollectionMapServer(cleanSchoolId, feesObjEnc || {}),
+      decryptSchoolCollectionMapServer(cleanSchoolId, upiObjEnc || {}),
     ]);
 
     let presentToday = 0;

@@ -49,9 +49,23 @@ export function hasValidAppSessionToken(): boolean {
   return isTokenUsable(inMemoryAppSessionToken);
 }
 
+const authLogoutCleanups = new Set<() => void>();
+
+export function registerAuthLogoutCleanup(cb: () => void): () => void {
+  authLogoutCleanups.add(cb);
+  return () => {
+    authLogoutCleanups.delete(cb);
+  };
+}
+
 export function clearAuthSessionTokens(): void {
   inMemoryAppSessionToken = null;
   inMemoryUploadToken = null;
+  authLogoutCleanups.forEach((cb) => {
+    try {
+      cb();
+    } catch {}
+  });
 }
 
 export async function fetchAnonymousUploadSessionToken(forceRefresh = false): Promise<string | null> {

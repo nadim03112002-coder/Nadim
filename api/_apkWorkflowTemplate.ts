@@ -152,12 +152,21 @@ jobs:
                   bg_rgb = (255, 255, 255)
               bg_hex = f"#{bg_rgb[0]:02X}{bg_rgb[1]:02X}{bg_rgb[2]:02X}"
 
-              # 0. Replace cyan gradient ic_launcher_background with matching solid color
+              # 0. Replace ic_launcher_background & splash_school_logo_card_bg with matching solid color
               with open("android/app/src/main/res/drawable/ic_launcher_background.xml", "w", encoding="utf-8") as f:
                   f.write(
                       '<?xml version="1.0" encoding="utf-8"?>\\n'
                       '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\\n'
                       f'    <solid android:color="{bg_hex}" />\\n'
+                      '</shape>\\n'
+                  )
+              with open("android/app/src/main/res/drawable/splash_school_logo_card_bg.xml", "w", encoding="utf-8") as f:
+                  f.write(
+                      '<?xml version="1.0" encoding="utf-8"?>\\n'
+                      '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\\n'
+                      f'    <solid android:color="{bg_hex}" />\\n'
+                      '    <corners android:radius="28dp" />\\n'
+                      '    <stroke android:width="1.5dp" android:color="#66F59E0B" />\\n'
                       '</shape>\\n'
                   )
 

@@ -25,6 +25,7 @@ interface Props {
   students: SchoolStudent[];
   classes: SchoolClass[];
   onOpenMessenger?: () => void;
+  compact?: boolean;
 }
 
 const MONTH_NAMES = [
@@ -40,7 +41,8 @@ export const SchoolBirthdayCalendar: React.FC<Props> = ({
   schoolName = "School",
   students = [],
   classes = [],
-  onOpenMessenger
+  onOpenMessenger,
+  compact = false
 }) => {
   const today = useMemo(() => new Date(), []);
   const todayDay = today.getDate();
@@ -321,7 +323,7 @@ export const SchoolBirthdayCalendar: React.FC<Props> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className={compact ? "space-y-2.5" : "space-y-4"}>
       {/* ── TOAST ALERT ── */}
       {toastMessage && (
         <div className="p-3.5 rounded-2xl bg-gradient-to-r from-indigo-50 via-purple-50 to-blue-50 dark:from-indigo-900 dark:via-purple-900 dark:to-slate-900 text-slate-900 dark:text-white text-xs sm:text-sm font-bold shadow-md border-2 border-indigo-700 dark:border-indigo-500/40 flex items-center justify-between gap-3 animate-in slide-in-from-top-2">
@@ -336,9 +338,9 @@ export const SchoolBirthdayCalendar: React.FC<Props> = ({
       )}
 
       {/* ── CARD 1: DEDICATED CALENDAR CARD (ALAG BORDER) ── */}
-      <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200/80 dark:border-slate-700 shadow-xs p-3 flex flex-col">
+      <div className={`bg-white dark:bg-slate-800 rounded-2xl border border-slate-200/80 dark:border-slate-700 shadow-xs ${compact ? "p-2.5" : "p-3"} flex flex-col`}>
         {/* Month Navigation Strip */}
-        <div className="flex items-center justify-between gap-2 mb-2">
+        <div className={`flex items-center justify-between gap-2 ${compact ? "mb-1.5" : "mb-2"}`}>
           <button
             type="button"
             onClick={handlePrevMonth}
@@ -390,7 +392,7 @@ export const SchoolBirthdayCalendar: React.FC<Props> = ({
         <div className="grid grid-cols-7 gap-1">
           {/* Prefix empty cells */}
           {Array.from({ length: firstDayOfWeek }).map((_, i) => (
-            <div key={`blank-${i}`} className="h-8 rounded-lg opacity-20 pointer-events-none" />
+            <div key={`blank-${i}`} className={`${compact ? "h-7" : "h-8"} rounded-lg opacity-20 pointer-events-none`} />
           ))}
 
           {/* Days of Month */}
@@ -408,7 +410,7 @@ export const SchoolBirthdayCalendar: React.FC<Props> = ({
                 key={`day-${dayNum}`}
                 type="button"
                 onClick={() => setSelectedDay(dayNum)}
-                className={`h-8 sm:h-8.5 rounded-xl flex flex-col items-center justify-center relative transition-all cursor-pointer font-bold text-xs ${
+                className={`${compact ? "h-7 rounded-lg" : "h-8 sm:h-8.5 rounded-xl"} flex flex-col items-center justify-center relative transition-all cursor-pointer font-bold text-xs ${
                   isSelected
                     ? "bg-indigo-600 text-white shadow-xs font-black scale-105 z-10"
                     : isTodayCell
@@ -466,9 +468,9 @@ export const SchoolBirthdayCalendar: React.FC<Props> = ({
       </div>
 
       {/* ── CARD 2: SEPARATE EVENTS & BIRTHDAYS CARD (ALAG BORDER • OPEN IN SAME LINE) ── */}
-      <div className="bg-white dark:bg-slate-800 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/50 shadow-xs p-3 space-y-2.5">
+      <div className={`bg-white dark:bg-slate-800 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/50 shadow-xs ${compact ? "p-2.5 space-y-2" : "p-3 space-y-2.5"}`}>
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-700 pb-2">
+        <div className={`flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-700 ${compact ? "pb-1.5" : "pb-2"}`}>
           <div className="flex items-center gap-2 min-w-0">
             <span className="p-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 shrink-0">
               <Briefcase className="w-3.5 h-3.5" />
@@ -505,7 +507,7 @@ export const SchoolBirthdayCalendar: React.FC<Props> = ({
         </div>
 
         {/* Section 1: School Events & Tasks */}
-        <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+        <div className={`space-y-1.5 ${compact ? "max-h-40" : "max-h-48"} overflow-y-auto pr-2`}>
           {selectedDayEvents.length > 0 ? (
             selectedDayEvents.map((evt) => {
               const meta = getEventTypeMeta(evt.type);
@@ -599,7 +601,7 @@ export const SchoolBirthdayCalendar: React.FC<Props> = ({
           </div>
 
           {selectedDayBirthdays.length > 0 ? (
-            <div className="space-y-1.5 max-h-36 overflow-y-auto pr-0.5">
+            <div className={`space-y-1.5 ${compact ? "max-h-28" : "max-h-36"} overflow-y-auto pr-2`}>
               {selectedDayBirthdays.map((st) => {
                 const cName = classes.find((c) => c.id === st.classId)?.name || "Class Student";
                 const isSent = Boolean(wishedMap[st.id]);

@@ -1100,7 +1100,8 @@ export const TeacherPanel: React.FC<Props> = ({
     setSavingBooks(true);
     setBooksFeedback(null);
     try {
-      const existingNames = new Set(subjects.map((s) => (s.name || "").trim().toLowerCase()));
+      const classSubs = subjects.filter((s) => s.classId === selectedClass.id);
+      const existingNames = new Set(classSubs.map((s) => (s.name || "").trim().toLowerCase()));
       const toAdd = selectedBooksQueue.filter((name) => !existingNames.has(name.trim().toLowerCase()));
 
       if (toAdd.length === 0) {

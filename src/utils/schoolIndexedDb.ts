@@ -1,9 +1,19 @@
 import localforage from "localforage";
+import {
+  decryptIdbValueIfNeeded,
+  encryptIdbValueIfNeeded,
+  extractSchoolIdFromStorageKey,
+  isEncryptedEnvelope,
+  isSensitiveStorageKey,
+  onSchoolEncryptionKeyReady,
+  registerEncryptionLogoutCleanup,
+} from "./schoolEncryption";
 
 /**
  * Multi-School ERP High-Capacity IndexedDB Engine + 0ms RAM Cache
  * - Eliminates the 5 MB browser localStorage ceiling for multi-school data
  * - Keeps synchronous 0ms reads via in-memory Map so all existing components work seamlessly
+ * - Encrypts sensitive school records & NSTA messages at rest with AES-256-GCM
  * - Automatically migrates & purges legacy heavy `nst_school_*` keys from localStorage
  */
 
@@ -14,8 +24,59 @@ const schoolIdb = localforage.createInstance({
 });
 
 const memCache = new Map<string, any>();
+const pendingEncryptedIdbEntries = new Map<string, any>();
 let hydrated = false;
 let hydrationPromise: Promise<void> | null = null;
+
+registerEncryptionLogoutCleanup(() => {
+  memCache.clear();
+  pendingEncryptedIdbEntries.clear();
+  void schoolIdb.clear().catch(() => {});
+});
+
+onSchoolEncryptionKeyReady((schoolId) => {
+  if (!schoolId) return;
+  const matched: Array<[string, any]> = [];
+  pendingEncryptedIdbEntries.forEach((rawVal, key) => {
+    const keySid = String(rawVal?.schoolId || extractSchoolIdFromStorageKey(key) || "").trim();
+    if (keySid === schoolId) {
+      matched.push([key, rawVal]);
+    }
+  });
+
+  if (matched.length > 0) {
+    void Promise.all(
+      matched.map(async ([key, rawVal]) => {
+        const res = await decryptIdbValueIfNeeded(key, rawVal);
+        if (res.decrypted) {
+          pendingEncryptedIdbEntries.delete(key);
+          if (!memCache.has(key)) {
+            memCache.set(key, res.value);
+          }
+        }
+      })
+    ).then(() => {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("school-idb-hydrated"));
+        window.dispatchEvent(new CustomEvent("nsta-messages-updated", { detail: { schoolId } }));
+        window.dispatchEvent(new CustomEvent("nsta-statuses-updated", { detail: { schoolId } }));
+      }
+    });
+  }
+
+  // Also silently upgrade any plaintext sensitive entries already in memCache once the key arrives
+  memCache.forEach((val, key) => {
+    if (extractSchoolIdFromStorageKey(key) === schoolId && val !== undefined && val !== null) {
+      void encryptIdbValueIfNeeded(key, val)
+        .then((enc) => {
+          if (isEncryptedEnvelope(enc)) {
+            return schoolIdb.setItem(key, enc);
+          }
+        })
+        .catch(() => {});
+    }
+  });
+});
 
 const LEGACY_LOCALSTORAGE_PREFIXES = [
   "nst_schools_local_cache",
@@ -125,14 +186,17 @@ export function hydrateSchoolIndexedDb(): Promise<void> {
 
   hydrationPromise = (async () => {
     try {
-      // 1. Persist any legacy entries primed from localStorage into IndexedDB, then free localStorage
+      // 1. Persist any legacy entries primed from localStorage into IndexedDB (encrypted if sensitive), then free localStorage
       if (initialMigratedEntries.length > 0) {
         await Promise.all(
-          initialMigratedEntries.map(([k, v]) =>
-            schoolIdb.setItem(k, v).catch((err) => {
+          initialMigratedEntries.map(async ([k, v]) => {
+            try {
+              const stored = await encryptIdbValueIfNeeded(k, v);
+              await schoolIdb.setItem(k, stored);
+            } catch (err) {
               console.warn(`[schoolIndexedDb] Migration write warning (${k}):`, err);
-            })
-          )
+            }
+          })
         );
         if (typeof localStorage !== "undefined") {
           for (const [k] of initialMigratedEntries) {
@@ -151,17 +215,37 @@ export function hydrateSchoolIndexedDb(): Promise<void> {
         }
       }
 
-      // 2. Hydrate all persisted records from IndexedDB into memCache
+      // 2. Hydrate all persisted records from IndexedDB into memCache (decrypting encrypted envelopes)
       // Do not overwrite keys that were written to memCache more recently during boot
       const keysWrittenDuringBoot = new Set(memCache.keys());
-      let loadedAnyFromIdb = false;
+      const rawEntries: Array<[string, any]> = [];
 
       await schoolIdb.iterate<any, void>((value, key) => {
         if (!keysWrittenDuringBoot.has(key) && value !== undefined) {
-          memCache.set(key, value);
-          loadedAnyFromIdb = true;
+          rawEntries.push([key, value]);
         }
       });
+
+      let loadedAnyFromIdb = false;
+      await Promise.all(
+        rawEntries.map(async ([key, rawVal]) => {
+          const res = await decryptIdbValueIfNeeded(key, rawVal);
+          if (res.decrypted) {
+            memCache.set(key, res.value);
+            loadedAnyFromIdb = true;
+            if (!isEncryptedEnvelope(rawVal) && isSensitiveStorageKey(key)) {
+              void encryptIdbValueIfNeeded(key, res.value)
+                .then((enc) => {
+                  if (isEncryptedEnvelope(enc)) return schoolIdb.setItem(key, enc);
+                })
+                .catch(() => {});
+            }
+          } else {
+            // Hold until encryption key is ready after auth
+            pendingEncryptedIdbEntries.set(key, rawVal);
+          }
+        })
+      );
 
       hydrated = true;
 
@@ -203,13 +287,17 @@ export function getSchoolCacheSync<T>(key: string, fallback: T): T {
 
 export function setSchoolCacheSync<T>(key: string, value: T): void {
   memCache.set(key, value);
-  void schoolIdb.setItem(key, value).catch((err) => {
-    console.warn(`[schoolIndexedDb] Failed writing key "${key}":`, err);
-  });
+  pendingEncryptedIdbEntries.delete(key);
+  void encryptIdbValueIfNeeded(key, value)
+    .then((stored) => schoolIdb.setItem(key, stored))
+    .catch((err) => {
+      console.warn(`[schoolIndexedDb] Failed writing key "${key}":`, err);
+    });
 }
 
 export function removeSchoolCacheSync(key: string): void {
   memCache.delete(key);
+  pendingEncryptedIdbEntries.delete(key);
   memCache.delete(`__sync_meta:${key}`);
   void schoolIdb.removeItem(key).catch(() => {});
   void schoolIdb.removeItem(`__sync_meta:${key}`).catch(() => {});

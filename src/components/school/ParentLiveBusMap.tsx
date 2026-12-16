@@ -20,6 +20,7 @@ import { safeOpenExternalUrl } from "../../utils/safeBrowserActions";
 import { rtdb } from "../../firebase";
 import { ref as dbRef, onValue, set as rtdbSet } from "firebase/database";
 import { sbRtdbSet, sbRtdbSubscribe } from "../../services/supabaseDbAdapter";
+import { decryptSchoolDoc, encryptSchoolDoc } from "../../utils/schoolEncryption";
 import { toast } from "sonner";
 import {
   buildMergedFleetList,
@@ -374,15 +375,18 @@ export const ParentLiveBusMap: React.FC<ParentLiveBusMapProps> = ({
       try {
         const rawUnsubPin = onValue(dbRef(rtdb, `schools/${sid}/student_home_pins/${stId}`), (snap) => {
           if (!snap.exists()) return;
-          const p = snap.val();
-          if (p && Number.isFinite(Number(p.homeLat)) && Number.isFinite(Number(p.homeLng))) {
-            setMyHomePin({
-              ...p,
-              studentId: stId,
-              homeLat: Number(p.homeLat),
-              homeLng: Number(p.homeLng),
-            });
-          }
+          void decryptSchoolDoc(sid, snap.val())
+            .then((p) => {
+              if (p && Number.isFinite(Number(p.homeLat)) && Number.isFinite(Number(p.homeLng))) {
+                setMyHomePin({
+                  ...p,
+                  studentId: stId,
+                  homeLat: Number(p.homeLat),
+                  homeLng: Number(p.homeLng),
+                });
+              }
+            })
+            .catch(() => {});
         });
         unsubMyPin = () => {
           unsubSbMyPin();
@@ -535,7 +539,8 @@ export const ParentLiveBusMap: React.FC<ParentLiveBusMapProps> = ({
       localStorage.setItem(k, JSON.stringify(existing));
       await sbRtdbSet(`schools/${sid}/student_home_pins/${stId}`, pinRecord).catch(() => {});
       if (rtdb) {
-        await rtdbSet(dbRef(rtdb, `schools/${sid}/student_home_pins/${stId}`), pinRecord);
+        const encPin = await encryptSchoolDoc(sid, pinRecord);
+        await rtdbSet(dbRef(rtdb, `schools/${sid}/student_home_pins/${stId}`), encPin);
       }
       await updateStudent(sid, stId, { homeLat: lat, homeLng: lng });
       setShowPinEditor(false);

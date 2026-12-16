@@ -14,7 +14,8 @@ import { DirectUploadButton } from "../DirectUploadButton";
 import { sendSchoolPushNotification } from "../../utils/schoolPushClient";
 import { getDemoSchoolDataset } from "./demoDataStore";
 import { loadSchoolSubcollection, syncSchoolSubcollection } from "../../utils/schoolCloudSync";
-import { shouldUseDemoForSchool } from "../../school-firebase";
+import { shouldUseDemoForSchool, hasCustomizedClassSubjects } from "../../school-firebase";
+import { isCoachingInstitute } from "../../utils/instituteMode";
 import { PeriodTeachingLogModal, type PeriodTeachingLogPrefill } from "./PeriodTeachingLogModal";
 import { StudentDatewiseNotesView } from "./StudentDatewiseNotesView";
 import { DEFAULT_SUBJECTS_BY_CLASS } from "./ClassCurriculumNotesManager";
@@ -259,26 +260,28 @@ export const HomeworkManager: React.FC<Props> = ({
 
   const formAvailableSubjects = useMemo(() => {
     const set = new Set<string>();
-    safeSubjects
-      .filter((s) => !formClassId || s.classId === formClassId)
-      .forEach((s) => {
-        if (s?.name) set.add(s.name);
-      });
-    const rawClass = String(formSelectedClass?.name || "").trim();
-    const clsKey = /nursery/i.test(rawClass)
-      ? "Nursery"
-      : /l\.?k\.?g|kg[\s-]?1/i.test(rawClass)
-      ? "LKG"
-      : /u\.?k\.?g|kg[\s-]?2/i.test(rawClass)
-      ? "UKG"
-      : (rawClass.match(/\d+/)?.[0] || "");
-    if (clsKey && DEFAULT_SUBJECTS_BY_CLASS[clsKey]) {
-      DEFAULT_SUBJECTS_BY_CLASS[clsKey].forEach((s) => {
-        if (s?.name) set.add(s.name);
-      });
+    const classSubjects = safeSubjects.filter((s) => !formClassId || s.classId === formClassId);
+    classSubjects.forEach((s) => {
+      if (s?.name) set.add(s.name);
+    });
+    const isCustomized = hasCustomizedClassSubjects(school?.id, formSelectedClass?.id || formClassId, formSelectedClass?.name);
+    if (!isCoachingInstitute(school) && classSubjects.length === 0 && !isCustomized) {
+      const rawClass = String(formSelectedClass?.name || "").trim();
+      const clsKey = /nursery/i.test(rawClass)
+        ? "Nursery"
+        : /l\.?k\.?g|kg[\s-]?1/i.test(rawClass)
+        ? "LKG"
+        : /u\.?k\.?g|kg[\s-]?2/i.test(rawClass)
+        ? "UKG"
+        : (rawClass.match(/\d+/)?.[0] || "");
+      if (clsKey && DEFAULT_SUBJECTS_BY_CLASS[clsKey]) {
+        DEFAULT_SUBJECTS_BY_CLASS[clsKey].forEach((s) => {
+          if (s?.name) set.add(s.name);
+        });
+      }
     }
     return Array.from(set);
-  }, [safeSubjects, formClassId, formSelectedClass]);
+  }, [safeSubjects, formClassId, formSelectedClass, school]);
 
   const formMergedLessons = useMemo(() => {
     if (!school?.id || !formSelectedClass || !formSubjectName.trim()) return [];

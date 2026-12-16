@@ -39,8 +39,8 @@ android {
         applicationId = customAppId
         minSdk = 24
         targetSdk = 34
-        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()) ?: 2
-        versionName = System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.1.0"
+        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()) ?: 3
+        versionName = System.getenv("ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.2.0"
 
         manifestPlaceholders["appHost"] = customHost
         buildConfigField("boolean", "HAS_GOOGLE_SERVICES", hasGoogleServices.toString())

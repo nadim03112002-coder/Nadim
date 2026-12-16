@@ -40,7 +40,7 @@ import { useState, useEffect } from 'react';
 const DESKTOP_MODE_KEY = 'nst_desktop_mode_v1';
 
 const MOBILE_VIEWPORT = 'width=device-width, initial-scale=1, viewport-fit=cover';
-const DESKTOP_VIEWPORT = 'width=1024, initial-scale=1';
+const DESKTOP_VIEWPORT = 'width=1360';
 
 const getViewportTag = (): HTMLMetaElement | null => {
   let tag = document.querySelector('meta[name="viewport"]') as HTMLMetaElement | null;

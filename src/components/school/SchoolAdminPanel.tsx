@@ -2231,10 +2231,10 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   }, [activeSession?.id, classes, demoGenerating, schoolId, adminUid, schoolDemoActive]);
 
   useEffect(() => {
-    if (!selectedClass) return;
-    const unsubSubjects = subscribeToSubjects(schoolId, selectedClass.id, setSubjects);
+    if (!schoolId) return;
+    const unsubSubjects = subscribeToSubjects(schoolId, "", setSubjects);
     return unsubSubjects;
-  }, [selectedClass]);
+  }, [schoolId]);
 
   const addSession = async () => {
     if (!sessionForm.name.trim()) return;
@@ -2319,6 +2319,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             schoolId,
             sessionId: targetSession.id,
             classId: id,
+            className: classForm.name,
             name: subName,
             stream: streamVal,
             createdAt: new Date().toISOString()
@@ -2349,43 +2350,81 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   };
 
   const addSubject = async () => {
-    if (!subjectForm.name.trim() || !selectedClass || !activeSession) return;
+    const cleanName = subjectForm.name.trim();
+    if (!cleanName) {
+      toast.error("Kripya subject ka naam likhein.");
+      return;
+    }
+    const targetClass = selectedClass || displayedClasses[0] || classes[0] || null;
+    if (!targetClass) {
+      toast.error(`Pehle kam se kam ek ${instituteTerms.classLabel} banayein.`);
+      return;
+    }
+    const targetSession = activeSession || sessions.find(s => s.active) || sessions[0];
+    const duplicate = subjects.some(
+      s => s.classId === targetClass.id && String(s.name || "").trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (duplicate) {
+      toast.info(`"${cleanName}" pehle se ${targetClass.name} me add hai.`);
+      return;
+    }
     setSaving(true);
-    const id = generateId();
-    await saveSubject({
-      id, schoolId, sessionId: activeSession.id, classId: selectedClass.id,
-      name: subjectForm.name, createdAt: new Date().toISOString()
-    });
-    setSubjectForm({ name: "" });
-    setShowForm(null);
-    setSaving(false);
+    try {
+      const id = generateId();
+      const newSub: SchoolSubject = {
+        id,
+        schoolId,
+        sessionId: targetSession?.id || "default",
+        classId: targetClass.id,
+        className: targetClass.name,
+        name: cleanName,
+        createdAt: new Date().toISOString()
+      };
+      await saveSubject(newSub);
+      setSubjects(prev => [newSub, ...prev.filter(s => s.id !== id)]);
+      setSubjectForm({ name: "" });
+      setShowForm(null);
+      toast.success(`✅ "${cleanName}" ${targetClass.name} me add ho gaya!`);
+    } catch (err: any) {
+      toast.error("Subject add karne me samasya aayi: " + (err?.message || "Please try again"));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleSaveBulkBooks = async () => {
-    if (!selectedClass || !activeSession || multiBookQueue.length === 0) return;
+    if (multiBookQueue.length === 0) return;
+    const targetClass = selectedClass || displayedClasses[0] || classes[0] || null;
+    if (!targetClass) {
+      toast.error(`Pehle kam se kam ek ${instituteTerms.classLabel} banayein.`);
+      return;
+    }
+    const targetSession = activeSession || sessions.find(s => s.active) || sessions[0];
     setSavingMultiBooks(true);
     try {
-      const existingNames = new Set(subjects.map(s => (s.name || "").trim().toLowerCase()));
+      const classSubs = subjects.filter(s => s.classId === targetClass.id);
+      const existingNames = new Set(classSubs.map(s => (s.name || "").trim().toLowerCase()));
       const toAdd = multiBookQueue.filter(name => !existingNames.has(name.trim().toLowerCase()));
       if (toAdd.length === 0) {
-        toast.info("Ye sabhi books pehle se is class me add hain!");
+        toast.info(`Ye sabhi books pehle se is ${instituteTerms.classLabel.toLowerCase()} me add hain!`);
         setSavingMultiBooks(false);
         return;
       }
       const newSubs: SchoolSubject[] = toAdd.map(name => ({
         id: generateId(),
         schoolId,
-        sessionId: activeSession.id,
-        classId: selectedClass.id,
-        className: selectedClass.name,
+        sessionId: targetSession?.id || "default",
+        classId: targetClass.id,
+        className: targetClass.name,
         name: name.trim(),
         createdAt: new Date().toISOString()
       }));
       await saveMultipleSubjects(newSubs);
-      setSubjects(prev => [...prev, ...newSubs]);
+      setSubjects(prev => [...newSubs, ...prev.filter(s => !newSubs.some(n => n.id === s.id))]);
       setMultiBookQueue([]);
       setCustomMultiBooksText("");
       setShowForm(null);
+      toast.success(`✅ ${newSubs.length} subjects ${targetClass.name} me add ho gaye!`);
     } catch (err: any) {
       toast.error("Error adding books: " + (err?.message || "Please try again"));
     } finally {
@@ -3752,7 +3791,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     },
     {
       id: "students",
-      title: "छात्र प्रबंधन (Students)",
+      title: isCoaching ? "छात्र व बैच प्रवेश (Aspirants)" : "छात्र प्रबंधन (Students)",
       theme: {
         pillBg: "bg-blue-950/60 border border-blue-500/30",
         titleColor: "text-blue-300",
@@ -3765,8 +3804,12 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         { id: "admission_crm" as AdminView, label: isCoaching ? "Demo Class & Enquiry CRM" : "Admission Enquiry CRM", icon: PhoneCall, desc: isCoaching ? "फ्री डेमो क्लास बुकिंग, फॉलो-अप व बैच सीट मैट्रिक्स" : "वेबसाइट/वॉक-इन लीड फनल व सीट मैट्रिक्स" },
         { id: "online_admissions" as AdminView, label: isCoaching ? "Online Enrolments" : "Online Admissions", icon: UserPlus, desc: isCoaching ? "नवीन ऑनलाइन बैच प्रवेश व अप्रूवल" : "नवीन ऑनलाइन प्रवेश आवेदन व अप्रूवल" },
         { id: "id_cards" as AdminView, label: "QR ID Cards", icon: CreditCard, desc: "स्मार्ट क्यूआर छात्र पहचान पत्र जनरेटर" },
-        { id: "sibling_profiles" as AdminView, label: "Sibling Profiles (भाई-बहन प्रोफाइल)", icon: Users, desc: "ऑटो भाई-बहन फैमिली ग्रुप, रियायत व 100% फ्री शिक्षा" },
-        { id: "leaves_desk" as AdminView, label: "Student Leaves Desk", icon: Calendar, desc: "अभिभावक छुट्टी आवेदन व 1-टैप अप्रूवल" },
+        ...(!isCoaching
+          ? [
+              { id: "sibling_profiles" as AdminView, label: "Sibling Profiles (भाई-बहन प्रोफाइल)", icon: Users, desc: "ऑटो भाई-बहन फैमिली ग्रुप, रियायत व 100% फ्री शिक्षा" },
+              { id: "leaves_desk" as AdminView, label: "Student Leaves Desk", icon: Calendar, desc: "अभिभावक छुट्टी आवेदन व 1-टैप अप्रूवल" },
+            ]
+          : []),
         { id: "readmission" as AdminView, label: isCoaching ? "Batch Renewal / Re-Enrol" : "Re-Admission (पुनः प्रवेश)", icon: UserPlus, desc: "पुराने बकाया के साथ नए सत्र में छात्रों का पुनः प्रवेश" },
       ]
     },
@@ -3834,12 +3877,16 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       items: [
         { id: "classes" as AdminView, label: isCoaching ? "Batches & Timings (बैच प्रबंधन)" : "Classes & Sections", icon: BookOpen, desc: isCoaching ? "बैच टाइमिंग, टारगेट एग्जाम, ड्यूरेशन व विषय प्रबंधन" : "कक्षाएं, वर्ग, विषय, पाठ व टॉपिक्स प्रबंधन" },
         { id: "homework" as AdminView, label: isCoaching ? "Daily DPP & Homework" : "Daily Homework", icon: BookOpen, desc: isCoaching ? "दैनिक DPP, अभ्यास प्रश्न व छात्र डायरी" : "दैनिक गृहकार्य, नोट्स पिक्स व छात्र डायरी" },
-        { id: "student_growth_safety" as AdminView, label: "Growth Diary, Skills & SOS", icon: Sparkles, desc: "डेली डायरी, 6-स्किल्स, पोर्टफोलियो, हेल्थ व आपात अलर्ट" },
+        ...(!isCoaching
+          ? [{ id: "student_growth_safety" as AdminView, label: "Growth Diary, Skills & SOS", icon: Sparkles, desc: "डेली डायरी, 6-स्किल्स, पोर्टफोलियो, हेल्थ व आपात अलर्ट" }]
+          : []),
         { id: "class_notes_manager" as AdminView, label: instituteTerms.notesManagerLabel, icon: Sparkles, desc: "पाठ्यक्रम नोट्स, MCQ, Video व PDF" },
         { id: "video_lectures" as AdminView, label: isCoaching ? "Recorded Lectures Archive" : "Class Video Archive", icon: Youtube, desc: "यूट्यूब वीडियो लेक्चर्स व डिजिटल क्लास" },
         { id: "library" as AdminView, label: "Library Management", icon: Book, desc: "पुस्तकालय व पुस्तक वितरण" },
         { id: "syllabus_pacing" as AdminView, label: "Syllabus Pacing Tracker", icon: TrendingUp, desc: "बैच व विषय-वार पाठ्यक्रम प्रगति व रिपोर्ट" },
-        { id: "annual_activity_plan" as AdminView, label: "Annual Activity Plan (वार्षिक कैलेंडर)", icon: CalendarDays, desc: "टेस्ट कैलेंडर, ओरिएंटेशन, PTM व PDF प्रिंट" },
+        ...(!isCoaching
+          ? [{ id: "annual_activity_plan" as AdminView, label: "Annual Activity Plan (वार्षिक कैलेंडर)", icon: CalendarDays, desc: "टेस्ट कैलेंडर, ओरिएंटेशन, PTM व PDF प्रिंट" }]
+          : []),
       ]
     },
     {
@@ -3889,7 +3936,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         { id: "admit_cards" as AdminView, label: "Exam Admit Cards", icon: FileText, desc: "परीक्षा प्रवेश पत्र (हॉल टिकट)" },
         { id: "marks" as AdminView, label: "Marks Entry (परीक्षा अंक प्रविष्टि)", icon: Edit3, desc: "बैच/कक्षा व विषय अनुसार परीक्षा अंक प्रविष्टि" },
         { id: "results" as AdminView, label: "Exam Results (मेरिट लिस्ट व परिणाम)", icon: Award, desc: "मेरिट लिस्ट, रैंक, टॉपर्स व उत्तीर्ण परिणाम" },
-        { id: "marksheet_hub" as AdminView, label: "Marksheet & Results Hub", icon: FileSpreadsheet, desc: "ऑफिशियल अंकपत्र व रिपोर्ट कार्ड" },
+        ...(!isCoaching
+          ? [{ id: "marksheet_hub" as AdminView, label: "Marksheet & Results Hub", icon: FileSpreadsheet, desc: "ऑफिशियल अंकपत्र व रिपोर्ट कार्ड" }]
+          : []),
         { id: "certificates" as AdminView, label: isCoaching ? "Completion & Merit Certificates" : "Certificates (TC & Merit)", icon: Award, desc: isCoaching ? "कोर्स पूर्णता व मेरिट प्रमाण पत्र" : "स्थानांतरण व चरित्र प्रमाण पत्र" },
         { id: "document_templates" as AdminView, label: "Document Templates (60 Layouts)", icon: Palette, desc: "ID Card, Admit Card, Marksheet, Fee Slip व Certificate लेआउट्स" },
         { id: "reports_hub" as AdminView, label: "Register Reports & Print", icon: FileSpreadsheet, desc: "40+ मास्टर रजिस्टर्स" },
@@ -3897,7 +3946,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     },
     {
       id: "facilities",
-      title: "सुविधाएं व सुरक्षा (Facilities)",
+      title: isCoaching ? "स्टडी मॉड्यूल व स्टोर (Store)" : "सुविधाएं व सुरक्षा (Facilities)",
       theme: {
         pillBg: "bg-orange-950/60 border border-orange-500/30",
         titleColor: "text-orange-300",
@@ -3915,7 +3964,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             ]
           : []),
         { id: "inventory_store" as AdminView, label: isCoaching ? "Study Module & Book Store" : "School Store & Uniform", icon: Package, desc: isCoaching ? "मॉड्यूल, बुक्स, टेस्ट शीट व स्टोर पीओएस बिल" : "ड्रेस, किताबें व स्टोर पीओएस बिल" },
-        { id: "visitor_security" as AdminView, label: "Visitor & Main Gate Security", icon: Shield, desc: "गेट-पास पर्ची, गार्ड चेक-इन व सुरक्षा पास" },
+        ...(!isCoaching
+          ? [{ id: "visitor_security" as AdminView, label: "Visitor & Main Gate Security", icon: Shield, desc: "गेट-पास पर्ची, गार्ड चेक-इन व सुरक्षा पास" }]
+          : []),
       ]
     },
     {
@@ -3930,7 +3981,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       },
       items: [
         { id: "nsta_broadcast" as AdminView, label: "NSTA Messenger Suite", icon: MessageSquare, desc: "ग्रुप्स व 1-क्लिक अलर्ट्स" },
-        { id: "ptm_scheduler" as AdminView, label: "PTM Slot Scheduler", icon: Users, desc: "पैरेंट्स-मेंटर मीटिंग स्लॉट बुकिंग" },
+        ...(!isCoaching
+          ? [{ id: "ptm_scheduler" as AdminView, label: "PTM Slot Scheduler", icon: Users, desc: "पैरेंट्स-मेंटर मीटिंग स्लॉट बुकिंग" }]
+          : []),
         { id: "notices" as AdminView, label: "Notice Board Circulars", icon: Megaphone, desc: "आधिकारिक परिपत्र व सूचना" },
         { id: "memories" as AdminView, label: "Memories & Events", icon: Camera, desc: "संस्थान की फोटो व वीडियो यादें" },
         { id: "community" as AdminView, label: "Community Feed", icon: Megaphone, desc: "लाइव कैंपस पोस्ट्स व अपडेट्स" },
@@ -4667,7 +4720,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     const isBlack = appTheme === "black";
     return (
       <>
-        <header className={`nst-portal-header sticky top-0 z-20 print:hidden px-2 sm:px-6 py-2 sm:py-2.5 flex items-center justify-between gap-1 sm:gap-2.5 flex-wrap shadow-xs border-b ${
+        <header className={`nst-portal-header sticky top-0 z-20 print:hidden shadow-xs border-b ${
+          isEffectiveLandscape
+            ? "px-3 py-1.5 flex items-center justify-between gap-2 flex-nowrap overflow-x-auto no-scrollbar"
+            : "px-2 sm:px-6 py-2 sm:py-2.5 flex items-center justify-between gap-1 sm:gap-2.5 flex-wrap"
+        } ${
           isWhite
             ? "bg-white border-slate-200 text-slate-900"
             : isBlack
@@ -4675,7 +4732,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             : "bg-[#0b1b3a] border-[#1c3566] text-white"
         }`}>
           {/* Left: Mobile Menu Trigger, Back Home & Academic Session (Overflow-Safe) */}
-          <div className="flex items-center gap-1 sm:gap-2 min-w-0 shrink-0 sm:flex-1">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             {!isEffectiveLandscape && (
               <button
                 type="button"
@@ -4776,7 +4833,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <AlertTriangle className="w-4 h-4 shrink-0" />
             </button>
 
-            <h1 className={`text-xs sm:text-sm font-bold capitalize truncate hidden lg:inline-block min-w-0 ${isWhite ? "text-slate-900" : "text-white"}`}>
+            <h1 className={`text-xs sm:text-sm font-bold capitalize truncate hidden xl:inline-block max-w-[155px] ${isWhite ? "text-slate-900" : "text-white"}`}>
               {view === "dashboard"
                 ? "Home Dashboard"
                 : view === "account_hub"
@@ -4812,7 +4869,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           </div>
 
           {/* Right: Active Admin Chip + Search + Alerts + Walkie + Settings */}
-          <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap justify-end max-w-full">
+          <div className={`flex items-center gap-1 sm:gap-1.5 justify-end ${isEffectiveLandscape ? "flex-nowrap shrink-0" : "flex-wrap max-w-full"}`}>
             {/* Active Admin Identity & Quick Switcher Icon Button */}
             <button
               type="button"
@@ -4873,7 +4930,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               title="Timetable & Routine (समय सारणी व दैनिक घंटी खोलें)"
             >
               <Clock className="w-4 h-4" />
-              <span className="hidden md:inline">Routine</span>
+              <span className="hidden lg:inline">Routine</span>
             </button>
 
             {/* Compact Universal Search Button */}
@@ -4891,7 +4948,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               aria-label="Universal Search"
             >
               <Search className="w-4 h-4" />
-              <span className="hidden md:inline">Search</span>
+              <span className="hidden lg:inline">Search</span>
             </button>
 
             {/* Desktop/Tablet Rotate Toggle (Also inside Settings Menu on mobile) */}
@@ -4935,7 +4992,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 title="Leave School / स्कूल छोड़ें"
               >
                 <Building2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-                <span className="hidden sm:inline">Leave</span>
+                <span className="hidden lg:inline">Leave</span>
               </button>
             )}
 
@@ -4962,7 +5019,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               aria-label="Open School Walkie-Talkie"
             >
               <Radio className="w-4 h-4 shrink-0" />
-              <span className="hidden md:inline">Walkie</span>
+              <span className="hidden lg:inline">Walkie</span>
               {!hasEliteWalkieAccess(school) && <Lock className="w-3 h-3 shrink-0" />}
             </button>
 
@@ -6310,7 +6367,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     };
 
     return (
-      <div className="space-y-3.5 animate-in fade-in duration-200">
+      <div className={`${isEffectiveLandscape ? "space-y-2.5" : "space-y-3.5"} animate-in fade-in duration-200`}>
         {/* Toasts */}
         {sentPushAlertsToast && (
           <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold flex items-center justify-between gap-2">
@@ -6546,22 +6603,23 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               onOpenUpiApprovals={() => setView("fees")}
               onSendPendingFeeReminders={handleSendSmartFeeReminders}
               onDownloadBackup={handleDownloadSchoolBackup}
+              compact={isEffectiveLandscape}
             />
           );
         })()}
 
         {/* ── SECTION 1: CORE OPERATIONS DECK (CLEAN SINGLE-ELEVATION CARDS, HAIRLINE DIVIDERS) ── */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className={`grid ${isEffectiveLandscape ? "grid-cols-4 gap-2.5" : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5"}`}>
           {/* Card 1: Student Attendance Today */}
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between gap-3.5 transition hover:border-slate-300 dark:hover:border-slate-700">
-            <div className="space-y-2.5">
+          <div className={`bg-white dark:bg-slate-900 ${isEffectiveLandscape ? "p-3 gap-2" : "p-4 gap-3.5"} rounded-2xl border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between transition hover:border-slate-300 dark:hover:border-slate-700`}>
+            <div className={isEffectiveLandscape ? "space-y-1.5" : "space-y-2.5"}>
               <div className="flex items-start justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                     {pickLang(lang, "छात्र हाजिरी · आज", "Student Attendance · Today")}
                   </span>
                   <div className="flex items-baseline gap-1.5 mt-0.5">
-                    <p className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                    <p className={`${isEffectiveLandscape ? "text-xl" : "text-2xl"} font-bold text-slate-900 dark:text-white tabular-nums`}>
                       {sevenDayAttendanceData[6]?.presentPct ?? 0}%
                     </p>
                     <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
@@ -6569,7 +6627,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                     </span>
                   </div>
                 </div>
-                <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                <div className={`${isEffectiveLandscape ? "w-8 h-8 rounded-lg" : "w-9 h-9 rounded-xl"} bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0`}>
                   <Clock className="w-4 h-4" />
                 </div>
               </div>
@@ -6584,7 +6642,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 py-2 border-y border-slate-100 dark:border-slate-800 text-center divide-x divide-slate-100 dark:divide-slate-800 text-[11px]">
+            <div className={`grid grid-cols-3 ${isEffectiveLandscape ? "py-1.5" : "py-2"} border-y border-slate-100 dark:border-slate-800 text-center divide-x divide-slate-100 dark:divide-slate-800 text-[11px]`}>
               <div>
                 <span className="text-[10px] text-slate-500 dark:text-slate-400 block">{pickLang(lang, "उपस्थित", "Present")}</span>
                 <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
@@ -6605,20 +6663,20 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="space-y-2 pt-0.5">
+            <div className={`${isEffectiveLandscape ? "space-y-1.5" : "space-y-2"} pt-0.5`}>
               <button
                 type="button"
                 onClick={() => setView("attendance")}
-                className="w-full min-h-[48px] py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm transition cursor-pointer text-center flex items-center justify-center gap-2 whitespace-nowrap shadow-xs active:scale-[0.99]"
+                className={`w-full ${isEffectiveLandscape ? "min-h-[34px] py-1.5 px-3 rounded-lg text-xs" : "min-h-[48px] py-2.5 px-4 rounded-xl text-sm"} bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition cursor-pointer text-center flex items-center justify-center gap-2 whitespace-nowrap shadow-xs active:scale-[0.99]`}
               >
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>{pickLang(lang, "हाजिरी रजिस्टर खोलें", "Open Attendance")}</span>
               </button>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
                   onClick={() => setShowPunchDeskExpanded((p) => !p)}
-                  className={`col-span-2 min-h-[42px] py-2 px-3 rounded-xl font-bold text-xs transition cursor-pointer whitespace-nowrap flex items-center justify-center ${
+                  className={`col-span-2 ${isEffectiveLandscape ? "min-h-[32px] py-1.5 px-2 rounded-lg" : "min-h-[42px] py-2 px-3 rounded-xl"} font-bold text-xs transition cursor-pointer whitespace-nowrap flex items-center justify-center ${
                     showPunchDeskExpanded
                       ? "bg-indigo-600 text-white"
                       : "bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
@@ -6632,11 +6690,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setShowSchoolLocationModal(true)}
-                  className="min-h-[42px] py-2 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1"
+                  className={`${isEffectiveLandscape ? "min-h-[32px] py-1.5 px-2 rounded-lg" : "min-h-[42px] py-2 px-2.5 rounded-xl"} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1`}
                   title="स्कूल GPS लोकेशन सेटिंग्स"
                   aria-label="School GPS Location Settings"
                 >
-                  <MapPin className="w-4 h-4 shrink-0" />
+                  <MapPin className="w-3.5 h-3.5 shrink-0" />
                   <span>GPS</span>
                 </button>
               </div>
@@ -6644,9 +6702,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           </div>
 
           {/* Card 2: Today's Fee Collection */}
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between gap-3.5 transition hover:border-slate-300 dark:hover:border-slate-700">
+          <div className={`bg-white dark:bg-slate-900 ${isEffectiveLandscape ? "p-3 gap-2" : "p-4 gap-3.5"} rounded-2xl border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between transition hover:border-slate-300 dark:hover:border-slate-700`}>
             <div className="flex items-start justify-between gap-2">
-              <div>
+              <div className="min-w-0">
                 <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                   {pickLang(
                     lang,
@@ -6654,16 +6712,16 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                     `Fee & Store Collection · ${todayReceiptsCount} receipts`
                   )}
                 </span>
-                <p className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                <p className={`${isEffectiveLandscape ? "text-xl" : "text-2xl"} font-bold text-slate-900 dark:text-white tabular-nums mt-0.5`}>
                   ₹{todayTotalFeeCollected.toLocaleString("en-IN")}
                 </p>
               </div>
-              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <div className={`${isEffectiveLandscape ? "w-8 h-8 rounded-lg" : "w-9 h-9 rounded-xl"} bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0`}>
                 <IndianRupee className="w-4 h-4" />
               </div>
             </div>
 
-            <div className="grid grid-cols-3 py-2 border-y border-slate-100 dark:border-slate-800 text-center divide-x divide-slate-100 dark:divide-slate-800 text-[10px]">
+            <div className={`grid grid-cols-3 ${isEffectiveLandscape ? "py-1.5" : "py-2"} border-y border-slate-100 dark:border-slate-800 text-center divide-x divide-slate-100 dark:divide-slate-800 text-[10px]`}>
               <div>
                 <span className="text-[10px] text-slate-500 dark:text-slate-400 block">Online QR</span>
                 <span className="font-bold text-cyan-600 dark:text-cyan-400 tabular-nums">
@@ -6684,20 +6742,20 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="space-y-2 pt-0.5">
+            <div className={`${isEffectiveLandscape ? "space-y-1.5" : "space-y-2"} pt-0.5`}>
               <button
                 type="button"
                 onClick={() => setView("fees")}
-                className="w-full min-h-[48px] py-2.5 px-4 rounded-xl bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 text-white dark:text-slate-950 font-extrabold text-sm transition cursor-pointer text-center flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs active:scale-[0.99]"
+                className={`w-full ${isEffectiveLandscape ? "min-h-[34px] py-1.5 px-3 rounded-lg text-xs" : "min-h-[48px] py-2.5 px-4 rounded-xl text-sm"} bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 text-white dark:text-slate-950 font-extrabold transition cursor-pointer text-center flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs active:scale-[0.99]`}
               >
                 <Plus className="w-4 h-4 stroke-[2.5] shrink-0" />
                 <span>फीस जमा करें</span>
               </button>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   onClick={() => setView("fee_tagada")}
-                  className="min-h-[42px] py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  className={`${isEffectiveLandscape ? "min-h-[32px] py-1.5 px-2 rounded-lg" : "min-h-[42px] py-2 px-3 rounded-xl"} bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap`}
                   title="Fee Tagada • Offline Caller"
                 >
                   <PhoneCall className="w-3.5 h-3.5 shrink-0" />
@@ -6707,7 +6765,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setView("expenses")}
-                  className="min-h-[42px] py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition cursor-pointer flex items-center justify-center whitespace-nowrap"
+                  className={`${isEffectiveLandscape ? "min-h-[32px] py-1.5 px-2 rounded-lg" : "min-h-[42px] py-2 px-3 rounded-xl"} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition cursor-pointer flex items-center justify-center whitespace-nowrap`}
                 >
                   कैशबुक / खर्च
                 </button>
@@ -6716,15 +6774,15 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           </div>
 
           {/* Card 3: Staff & Faculty Attendance */}
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between gap-3.5 transition hover:border-slate-300 dark:hover:border-slate-700">
-            <div className="space-y-2.5">
+          <div className={`bg-white dark:bg-slate-900 ${isEffectiveLandscape ? "p-3 gap-2" : "p-4 gap-3.5"} rounded-2xl border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between transition hover:border-slate-300 dark:hover:border-slate-700`}>
+            <div className={isEffectiveLandscape ? "space-y-1.5" : "space-y-2.5"}>
               <div className="flex items-start justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    शिक्षक व स्टाफ ड्यूटी
+                    {isCoaching ? "फैकल्टी व स्टाफ ड्यूटी" : "शिक्षक व स्टाफ ड्यूटी"}
                   </span>
                   <div className="flex items-baseline gap-1.5 mt-0.5">
-                    <p className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                    <p className={`${isEffectiveLandscape ? "text-xl" : "text-2xl"} font-bold text-slate-900 dark:text-white tabular-nums`}>
                       {staffPresentCount}{" "}
                       <span className="text-sm font-semibold text-slate-400">/ {totalStaffCount}</span>
                     </p>
@@ -6733,7 +6791,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                     </span>
                   </div>
                 </div>
-                <div className="w-9 h-9 rounded-xl bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 flex items-center justify-center shrink-0">
+                <div className={`${isEffectiveLandscape ? "w-8 h-8 rounded-lg" : "w-9 h-9 rounded-xl"} bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 flex items-center justify-center shrink-0`}>
                   <GraduationCap className="w-4 h-4" />
                 </div>
               </div>
@@ -6748,7 +6806,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 py-2 border-y border-slate-100 dark:border-slate-800 text-center divide-x divide-slate-100 dark:divide-slate-800 text-[11px]">
+            <div className={`grid grid-cols-2 ${isEffectiveLandscape ? "py-1.5" : "py-2"} border-y border-slate-100 dark:border-slate-800 text-center divide-x divide-slate-100 dark:divide-slate-800 text-[11px]`}>
               <div>
                 <span className="text-[10px] text-slate-500 dark:text-slate-400 block">उपस्थित</span>
                 <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
@@ -6763,17 +6821,17 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 pt-0.5">
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
               <button
                 type="button"
                 onClick={() => {
                   setTeachersHubTab("directory");
                   setView("teachers");
                 }}
-                className="min-h-[46px] py-2.5 px-3 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs sm:text-sm transition cursor-pointer text-center flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs"
+                className={`${isEffectiveLandscape ? "min-h-[34px] py-1.5 px-2.5 rounded-lg text-xs" : "min-h-[46px] py-2.5 px-3 rounded-xl text-xs sm:text-sm"} bg-violet-600 hover:bg-violet-500 text-white font-bold transition cursor-pointer text-center flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs`}
               >
                 <Users className="w-4 h-4 shrink-0" />
-                <span>शिक्षक सूची</span>
+                <span>{isCoaching ? "फैकल्टी सूची" : "शिक्षक सूची"}</span>
               </button>
               <button
                 type="button"
@@ -6781,92 +6839,143 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   setTeachersHubTab("payroll");
                   setView("teachers");
                 }}
-                className="min-h-[46px] py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm transition cursor-pointer flex items-center justify-center whitespace-nowrap"
+                className={`${isEffectiveLandscape ? "min-h-[34px] py-1.5 px-2.5 rounded-lg text-xs" : "min-h-[46px] py-2.5 px-3 rounded-xl text-xs sm:text-sm"} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold transition cursor-pointer flex items-center justify-center whitespace-nowrap`}
               >
                 वेतन पर्ची
               </button>
             </div>
           </div>
 
-          {/* Card 4: Live School Bus & Transport Fleet */}
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between gap-3.5 transition hover:border-slate-300 dark:hover:border-slate-700">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                  स्कूल बस रडार · {activeBusCount > 0 ? "Active" : "Standby"}
-                </span>
-                <p className="text-xl font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
-                  {activeBusCount > 0
-                    ? `${activeBusCount} बसें ऑन-रोड`
-                    : liveBuses.length > 0
-                    ? `${liveBuses.length} बसें स्टैंडबाय`
-                    : "कोई बस दर्ज नहीं"}
-                </p>
-              </div>
-              <div className="w-9 h-9 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0">
-                <Bus className="w-4 h-4" />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 py-2 border-y border-slate-100 dark:border-slate-800 text-center divide-x divide-slate-100 dark:divide-slate-800 text-[11px]">
-              <div>
-                <span className="text-[10px] text-slate-500 dark:text-slate-400 block">बस छात्र</span>
-                <span className="font-bold text-slate-800 dark:text-white tabular-nums">
-                  {busStudentsCount} छात्र
-                </span>
-              </div>
-              <div>
-                <span className="text-[10px] text-slate-500 dark:text-slate-400 block">कुल वाहन</span>
-                <span className="font-bold text-sky-600 dark:text-sky-400 tabular-nums">
-                  {liveBuses.length} बसें
-                </span>
-              </div>
-            </div>
-
-            {liveBuses.length > 0 && (
-              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar text-[10px] text-slate-500 dark:text-slate-400">
-                {liveBuses.slice(0, 3).map((b, idx) => (
-                  <span
-                    key={b.id}
-                    className={`shrink-0 font-medium ${
-                      b.status === "started"
-                        ? "text-emerald-600 dark:text-emerald-400 font-semibold"
-                        : ""
-                    }`}
-                  >
-                    {idx > 0 ? "· " : ""}
-                    {b.busNumber.split(" ").slice(0, 2).join(" ")}{" "}
-                    {b.status === "started" ? `(${b.speed}km/h)` : ""}
+          {/* Card 4: Live School Bus Fleet (or Coaching Batches & Test Series when Transport disabled) */}
+          {isCoaching && !showTransportAndHostel ? (
+            <div className={`bg-white dark:bg-slate-900 ${isEffectiveLandscape ? "p-3 gap-2" : "p-4 gap-3.5"} rounded-2xl border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between transition hover:border-slate-300 dark:hover:border-slate-700`}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    कोचिंग बैच व टेस्ट रैंक
                   </span>
-                ))}
+                  <p className={`${isEffectiveLandscape ? "text-lg" : "text-xl"} font-bold text-slate-900 dark:text-white tabular-nums mt-0.5`}>
+                    {displayedClasses.length} सक्रिय बैच
+                  </p>
+                </div>
+                <div className={`${isEffectiveLandscape ? "w-8 h-8 rounded-lg" : "w-9 h-9 rounded-xl"} bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 flex items-center justify-center shrink-0`}>
+                  <BarChart3 className="w-4 h-4" />
+                </div>
               </div>
-            )}
 
-            <div className="grid grid-cols-2 gap-2 pt-0.5">
-              <button
-                type="button"
-                onClick={() => setView("live_bus_map")}
-                className="min-h-[46px] py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs sm:text-sm transition cursor-pointer text-center flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs"
-              >
-                <MapPin className="w-4 h-4 shrink-0" />
-                <span>Live Bus Map</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setView("bus_logbook")}
-                className="min-h-[46px] py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm transition cursor-pointer flex items-center justify-center whitespace-nowrap"
-              >
-                डीजल लॉग
-              </button>
+              <div className={`grid grid-cols-2 ${isEffectiveLandscape ? "py-1.5" : "py-2"} border-y border-slate-100 dark:border-slate-800 text-center divide-x divide-slate-100 dark:divide-slate-800 text-[11px]`}>
+                <div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">कुल विषय</span>
+                  <span className="font-bold text-slate-800 dark:text-white tabular-nums">
+                    {subjects.length} Subjects
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">स्कोर इंजन</span>
+                  <span className="font-bold text-violet-600 dark:text-violet-400 tabular-nums">
+                    +4 / -1 Rank
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setView("coaching_test_series")}
+                  className={`${isEffectiveLandscape ? "min-h-[34px] py-1.5 px-2.5 rounded-lg text-xs" : "min-h-[46px] py-2.5 px-3 rounded-xl text-xs sm:text-sm"} bg-violet-600 hover:bg-violet-500 text-white font-bold transition cursor-pointer text-center flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs`}
+                >
+                  <BarChart3 className="w-4 h-4 shrink-0" />
+                  <span>Test Series</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView("classes")}
+                  className={`${isEffectiveLandscape ? "min-h-[34px] py-1.5 px-2.5 rounded-lg text-xs" : "min-h-[46px] py-2.5 px-3 rounded-xl text-xs sm:text-sm"} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold transition cursor-pointer flex items-center justify-center whitespace-nowrap`}
+                >
+                  बैच व विषय
+                </button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className={`bg-white dark:bg-slate-900 ${isEffectiveLandscape ? "p-3 gap-2" : "p-4 gap-3.5"} rounded-2xl border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between transition hover:border-slate-300 dark:hover:border-slate-700`}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    स्कूल बस रडार · {activeBusCount > 0 ? "Active" : "Standby"}
+                  </span>
+                  <p className={`${isEffectiveLandscape ? "text-lg" : "text-xl"} font-bold text-slate-900 dark:text-white tabular-nums mt-0.5 truncate`}>
+                    {activeBusCount > 0
+                      ? `${activeBusCount} बसें ऑन-रोड`
+                      : liveBuses.length > 0
+                      ? `${liveBuses.length} बसें स्टैंडबाय`
+                      : "कोई बस दर्ज नहीं"}
+                  </p>
+                </div>
+                <div className={`${isEffectiveLandscape ? "w-8 h-8 rounded-lg" : "w-9 h-9 rounded-xl"} bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0`}>
+                  <Bus className="w-4 h-4" />
+                </div>
+              </div>
+
+              <div className={`grid grid-cols-2 ${isEffectiveLandscape ? "py-1.5" : "py-2"} border-y border-slate-100 dark:border-slate-800 text-center divide-x divide-slate-100 dark:divide-slate-800 text-[11px]`}>
+                <div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">बस छात्र</span>
+                  <span className="font-bold text-slate-800 dark:text-white tabular-nums">
+                    {busStudentsCount} छात्र
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">कुल वाहन</span>
+                  <span className="font-bold text-sky-600 dark:text-sky-400 tabular-nums">
+                    {liveBuses.length} बसें
+                  </span>
+                </div>
+              </div>
+
+              {liveBuses.length > 0 && (
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar text-[10px] text-slate-500 dark:text-slate-400">
+                  {liveBuses.slice(0, 3).map((b, idx) => (
+                    <span
+                      key={b.id}
+                      className={`shrink-0 font-medium ${
+                        b.status === "started"
+                          ? "text-emerald-600 dark:text-emerald-400 font-semibold"
+                          : ""
+                      }`}
+                    >
+                      {idx > 0 ? "· " : ""}
+                      {b.busNumber.split(" ").slice(0, 2).join(" ")}{" "}
+                      {b.status === "started" ? `(${b.speed}km/h)` : ""}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setView("live_bus_map")}
+                  className={`${isEffectiveLandscape ? "min-h-[34px] py-1.5 px-2.5 rounded-lg text-xs" : "min-h-[46px] py-2.5 px-3 rounded-xl text-xs sm:text-sm"} bg-sky-600 hover:bg-sky-500 text-white font-bold transition cursor-pointer text-center flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs`}
+                >
+                  <MapPin className="w-4 h-4 shrink-0" />
+                  <span>Live Bus Map</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView("bus_logbook")}
+                  className={`${isEffectiveLandscape ? "min-h-[34px] py-1.5 px-2.5 rounded-lg text-xs" : "min-h-[46px] py-2.5 px-3 rounded-xl text-xs sm:text-sm"} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold transition cursor-pointer flex items-center justify-center whitespace-nowrap`}
+                >
+                  डीजल लॉग
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* ── COMPACT ACCOUNTS DIRECTORY STRIP ── */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/90 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className={`bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 flex justify-between ${isEffectiveLandscape ? "px-3.5 py-2.5 flex-row items-center gap-2.5" : "p-4 flex-col sm:flex-row sm:items-center gap-3"}`}>
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-              <Users className="w-5 h-5" />
+            <div className={`${isEffectiveLandscape ? "w-8 h-8 rounded-lg" : "w-10 h-10 rounded-xl"} bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0`}>
+              <Users className={isEffectiveLandscape ? "w-4 h-4" : "w-5 h-5"} />
             </div>
             <div className="min-w-0">
               <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white tabular-nums">
@@ -6881,18 +6990,18 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </p>
             </div>
           </div>
-          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0 w-full sm:w-auto">
+          <div className={isEffectiveLandscape ? "flex items-center gap-2 shrink-0" : "grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0 w-full sm:w-auto"}>
             <button
               type="button"
               onClick={() => setView("account_hub")}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition cursor-pointer flex items-center justify-center whitespace-nowrap"
+              className={`${isEffectiveLandscape ? "min-h-[32px] px-3 py-1.5 rounded-lg" : "min-h-[44px] px-4 py-2 rounded-xl"} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-bold transition cursor-pointer flex items-center justify-center whitespace-nowrap`}
             >
               Recovery Info
             </button>
             <button
               type="button"
               onClick={() => setView("accounts_directory")}
-              className="min-h-[44px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-bold transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs"
+              className={`${isEffectiveLandscape ? "min-h-[32px] px-3 py-1.5 rounded-lg" : "min-h-[44px] px-4 py-2 rounded-xl"} bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-bold transition cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap shadow-xs`}
             >
               <span>सभी अकाउंट्स</span>
               <ChevronRight className="w-4 h-4 shrink-0" />
@@ -6939,28 +7048,29 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           currentTeacherName={activeAdminDisplayName}
           onOpenFullTimetable={() => setView("timetable")}
           onOpenSyllabusTracker={() => setView("syllabus_pacing")}
+          compact={isEffectiveLandscape}
         />
 
         {/* ── SECTION 2: QUICK ACTION & ELITE SHORTCUT LAUNCHER ── */}
-        <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/90 dark:border-slate-800">
-          <div className="flex items-center justify-between gap-2 mb-3.5">
+        <div className={`bg-white dark:bg-slate-900 rounded-2xl ${isEffectiveLandscape ? "p-3" : "p-4 sm:p-5"} border border-slate-200/90 dark:border-slate-800`}>
+          <div className={`flex items-center justify-between gap-2 ${isEffectiveLandscape ? "mb-2" : "mb-3.5"}`}>
             <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
               Quick Launcher
             </h3>
             <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-              1-टैप स्कूल मॉड्यूल्स
+              {isCoaching ? "1-टैप कोचिंग मॉड्यूल्स" : "1-टैप स्कूल मॉड्यूल्स"}
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+          <div className={`grid ${isEffectiveLandscape ? "grid-cols-4 xl:grid-cols-8 gap-2" : "grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3"}`}>
             {/* Action 1: Online Test (Study Room) */}
             <button
               type="button"
               onClick={() => setView("school_study_room")}
-              className="p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-indigo-50/80 dark:bg-slate-950/60 dark:hover:bg-indigo-950/35 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[104px] active:scale-[0.98]"
+              className={`${isEffectiveLandscape ? "p-2.5 rounded-xl gap-1.5 min-h-[72px]" : "p-3.5 sm:p-4 rounded-2xl gap-3 min-h-[104px]"} border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-indigo-50/80 dark:bg-slate-950/60 dark:hover:bg-indigo-950/35 text-left transition cursor-pointer flex flex-col justify-between active:scale-[0.98]`}
             >
               <div className="flex items-center justify-between w-full">
-                <span className="w-9 h-9 rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                <span className={`${isEffectiveLandscape ? "w-7 h-7 rounded-lg" : "w-9 h-9 rounded-xl"} bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0`}>
                   <Radio className="w-4 h-4" />
                 </span>
                 <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">LIVE TEST</span>
@@ -6975,10 +7085,10 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => (isCoaching ? setShowQuickAddStudentModal(true) : setShowDirectAdmissionModal(true))}
-              className="p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-sky-50/80 dark:bg-slate-950/60 dark:hover:bg-sky-950/35 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[104px] active:scale-[0.98]"
+              className={`${isEffectiveLandscape ? "p-2.5 rounded-xl gap-1.5 min-h-[72px]" : "p-3.5 sm:p-4 rounded-2xl gap-3 min-h-[104px]"} border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-sky-50/80 dark:bg-slate-950/60 dark:hover:bg-sky-950/35 text-left transition cursor-pointer flex flex-col justify-between active:scale-[0.98]`}
             >
               <div className="flex items-center justify-between w-full">
-                <span className="w-9 h-9 rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                <span className={`${isEffectiveLandscape ? "w-7 h-7 rounded-lg" : "w-9 h-9 rounded-xl"} bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0`}>
                   <UserPlus className="w-4 h-4" />
                 </span>
                 <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300">
@@ -6986,7 +7096,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 </span>
               </div>
               <div>
-                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight">
+                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight truncate">
                   {isCoaching ? "Student Add Karein" : "नया एडमिशन"}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
@@ -6995,33 +7105,33 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </button>
 
-            {/* Action 3: Daily Homework */}
+            {/* Action 3: Daily Homework / DPP */}
             <button
               type="button"
               onClick={() => setView("homework")}
-              className="p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-indigo-50/80 dark:bg-slate-950/60 dark:hover:bg-indigo-950/35 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[104px] active:scale-[0.98]"
+              className={`${isEffectiveLandscape ? "p-2.5 rounded-xl gap-1.5 min-h-[72px]" : "p-3.5 sm:p-4 rounded-2xl gap-3 min-h-[104px]"} border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-indigo-50/80 dark:bg-slate-950/60 dark:hover:bg-indigo-950/35 text-left transition cursor-pointer flex flex-col justify-between active:scale-[0.98]`}
             >
               <div className="flex items-center justify-between w-full">
-                <span className="w-9 h-9 rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                <span className={`${isEffectiveLandscape ? "w-7 h-7 rounded-lg" : "w-9 h-9 rounded-xl"} bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0`}>
                   <BookOpen className="w-4 h-4" />
                 </span>
-                <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300">डायरी</span>
+                <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300">{isCoaching ? "DPP" : "डायरी"}</span>
               </div>
               <div>
-                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight">दैनिक गृहकार्य</p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">होमवर्क व क्लास पिक्स</p>
+                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight truncate">{isCoaching ? "दैनिक DPP व कार्य" : "दैनिक गृहकार्य"}</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">{isCoaching ? "DPP, शीट व अभ्यास" : "होमवर्क व क्लास पिक्स"}</p>
               </div>
             </button>
 
-            {/* Action 4: Class 1-12 Notes Manager (ELITE) */}
+            {/* Action 4: Notes Manager (ELITE) */}
             <button
               type="button"
               onClick={() => setView("class_notes_manager")}
-              className="p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-emerald-50/80 dark:bg-slate-950/60 dark:hover:bg-emerald-950/35 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[104px] active:scale-[0.98]"
-              title={isSchoolEliteCurriculum(school) ? "Class 1-12 Notes Manager — Elite Feature" : "Elite Plan Required"}
+              className={`${isEffectiveLandscape ? "p-2.5 rounded-xl gap-1.5 min-h-[72px]" : "p-3.5 sm:p-4 rounded-2xl gap-3 min-h-[104px]"} border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-emerald-50/80 dark:bg-slate-950/60 dark:hover:bg-emerald-950/35 text-left transition cursor-pointer flex flex-col justify-between active:scale-[0.98]`}
+              title={isSchoolEliteCurriculum(school) ? `${instituteTerms.notesManagerLabel} — Elite Feature` : "Elite Plan Required"}
             >
               <div className="flex items-center justify-between w-full gap-1">
-                <span className="w-9 h-9 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <span className={`${isEffectiveLandscape ? "w-7 h-7 rounded-lg" : "w-9 h-9 rounded-xl"} bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0`}>
                   <Sparkles className="w-4 h-4" />
                 </span>
                 <span className="inline-flex items-center gap-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 shrink-0">
@@ -7030,7 +7140,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 </span>
               </div>
               <div>
-                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight truncate">Class 1-12 Notes</p>
+                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight truncate">{isCoaching ? "Batch Notes" : "Class 1-12 Notes"}</p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">नोट्स, MCQ व PDF</p>
               </div>
             </button>
@@ -7039,11 +7149,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setView("video_lectures")}
-              className="p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-rose-50/80 dark:bg-slate-950/60 dark:hover:bg-rose-950/35 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[104px] active:scale-[0.98]"
+              className={`${isEffectiveLandscape ? "p-2.5 rounded-xl gap-1.5 min-h-[72px]" : "p-3.5 sm:p-4 rounded-2xl gap-3 min-h-[104px]"} border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-rose-50/80 dark:bg-slate-950/60 dark:hover:bg-rose-950/35 text-left transition cursor-pointer flex flex-col justify-between active:scale-[0.98]`}
               title={isSchoolEliteCurriculum(school) ? "Class Video Archive — Elite Feature" : "Elite Plan Required"}
             >
               <div className="flex items-center justify-between w-full gap-1">
-                <span className="w-9 h-9 rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                <span className={`${isEffectiveLandscape ? "w-7 h-7 rounded-lg" : "w-9 h-9 rounded-xl"} bg-rose-500/12 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0`}>
                   <Youtube className="w-4 h-4" />
                 </span>
                 <span className="inline-flex items-center gap-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 shrink-0">
@@ -7052,7 +7162,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 </span>
               </div>
               <div>
-                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight truncate">Video Archive</p>
+                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight truncate">{isCoaching ? "Lectures Archive" : "Video Archive"}</p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">डिजिटल वीडियो क्लास</p>
               </div>
             </button>
@@ -7061,11 +7171,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setView("entrance_test_hub")}
-              className="p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-purple-50/80 dark:bg-slate-950/60 dark:hover:bg-purple-950/35 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[104px] active:scale-[0.98]"
+              className={`${isEffectiveLandscape ? "p-2.5 rounded-xl gap-1.5 min-h-[72px]" : "p-3.5 sm:p-4 rounded-2xl gap-3 min-h-[104px]"} border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-purple-50/80 dark:bg-slate-950/60 dark:hover:bg-purple-950/35 text-left transition cursor-pointer flex flex-col justify-between active:scale-[0.98]`}
               title={hasEntranceExamAccess(school) ? "Entrance Test & 500-Q Bank — Elite Feature" : "Elite Plan Required"}
             >
               <div className="flex items-center justify-between w-full gap-1">
-                <span className="w-9 h-9 rounded-xl bg-purple-500/12 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+                <span className={`${isEffectiveLandscape ? "w-7 h-7 rounded-lg" : "w-9 h-9 rounded-xl"} bg-purple-500/12 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0`}>
                   <GraduationCap className="w-4 h-4" />
                 </span>
                 <span className="inline-flex items-center gap-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 shrink-0">
@@ -7079,33 +7189,52 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </button>
 
-            {/* Action 7: Annual Activity Plan */}
-            <button
-              type="button"
-              onClick={() => setView("annual_activity_plan")}
-              className="p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-amber-50/80 dark:bg-slate-950/60 dark:hover:bg-amber-950/35 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[104px] active:scale-[0.98]"
-            >
-              <div className="flex items-center justify-between w-full gap-1">
-                <span className="w-9 h-9 rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-                  <CalendarDays className="w-4 h-4" />
-                </span>
-                <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300">Apr–Mar</span>
-              </div>
-              <div>
-                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight truncate">Annual Plan</p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">वार्षिक गतिविधि कैलेंडर</p>
-              </div>
-            </button>
+            {/* Action 7: Coaching Test Series (+4/-1) or School Annual Plan */}
+            {isCoaching ? (
+              <button
+                type="button"
+                onClick={() => setView("coaching_test_series")}
+                className={`${isEffectiveLandscape ? "p-2.5 rounded-xl gap-1.5 min-h-[72px]" : "p-3.5 sm:p-4 rounded-2xl gap-3 min-h-[104px]"} border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-violet-50/80 dark:bg-slate-950/60 dark:hover:bg-violet-950/35 text-left transition cursor-pointer flex flex-col justify-between active:scale-[0.98]`}
+              >
+                <div className="flex items-center justify-between w-full gap-1">
+                  <span className={`${isEffectiveLandscape ? "w-7 h-7 rounded-lg" : "w-9 h-9 rounded-xl"} bg-violet-500/12 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0`}>
+                    <BarChart3 className="w-4 h-4" />
+                  </span>
+                  <span className="text-[10px] font-bold text-violet-700 dark:text-violet-300">+4 / -1</span>
+                </div>
+                <div>
+                  <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight truncate">Test Series Rank</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">मॉक टेस्ट व ऑटो रैंक</p>
+                </div>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setView("annual_activity_plan")}
+                className={`${isEffectiveLandscape ? "p-2.5 rounded-xl gap-1.5 min-h-[72px]" : "p-3.5 sm:p-4 rounded-2xl gap-3 min-h-[104px]"} border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-amber-50/80 dark:bg-slate-950/60 dark:hover:bg-amber-950/35 text-left transition cursor-pointer flex flex-col justify-between active:scale-[0.98]`}
+              >
+                <div className="flex items-center justify-between w-full gap-1">
+                  <span className={`${isEffectiveLandscape ? "w-7 h-7 rounded-lg" : "w-9 h-9 rounded-xl"} bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0`}>
+                    <CalendarDays className="w-4 h-4" />
+                  </span>
+                  <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300">Apr–Mar</span>
+                </div>
+                <div>
+                  <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white leading-tight truncate">Annual Plan</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">वार्षिक गतिविधि कैलेंडर</p>
+                </div>
+              </button>
+            )}
 
             {/* Action 8: Website CMS (ELITE) */}
             <button
               type="button"
               onClick={() => setView("website_cms")}
-              className="p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-teal-50/80 dark:bg-slate-950/60 dark:hover:bg-teal-950/35 text-left transition cursor-pointer flex flex-col justify-between gap-3 min-h-[104px] active:scale-[0.98]"
+              className={`${isEffectiveLandscape ? "p-2.5 rounded-xl gap-1.5 min-h-[72px]" : "p-3.5 sm:p-4 rounded-2xl gap-3 min-h-[104px]"} border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 hover:bg-teal-50/80 dark:bg-slate-950/60 dark:hover:bg-teal-950/35 text-left transition cursor-pointer flex flex-col justify-between active:scale-[0.98]`}
               title={isSchoolEliteCurriculum(school) ? "Website Manager (CMS) — Elite Feature" : "Elite Plan Required"}
             >
               <div className="flex items-center justify-between w-full gap-1">
-                <span className="w-9 h-9 rounded-xl bg-teal-500/12 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+                <span className={`${isEffectiveLandscape ? "w-7 h-7 rounded-lg" : "w-9 h-9 rounded-xl"} bg-teal-500/12 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0`}>
                   <Globe className="w-4 h-4" />
                 </span>
                 <span className="inline-flex items-center gap-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 shrink-0">
@@ -7122,12 +7251,12 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         </div>
 
         {/* ── 2-CARD BIOMETRIC & SMART ID HUB ── */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div className={`grid ${isEffectiveLandscape ? "grid-cols-2 gap-2.5" : "grid-cols-1 sm:grid-cols-2 gap-3.5"}`}>
           {/* Card 1: Unified AI Face Attendance, Face ID Studio & Pending Face Enrollment (ELITE) */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between gap-3.5">
+          <div className={`bg-white dark:bg-slate-900 rounded-2xl ${isEffectiveLandscape ? "p-3 gap-2" : "p-4 sm:p-5 gap-3.5"} border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between`}>
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-300 flex items-center justify-center shrink-0">
+                <div className={`${isEffectiveLandscape ? "w-8 h-8 rounded-lg" : "w-9 h-9 rounded-xl"} bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-300 flex items-center justify-center shrink-0`}>
                   <Camera className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
@@ -7151,7 +7280,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 <span>सभी {displayedStudents.length} छात्रों का Face ID रजिस्टर हो चुका है।</span>
               </div>
             ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800 border-y border-slate-100 dark:border-slate-800 max-h-20 overflow-y-auto">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 border-y border-slate-100 dark:border-slate-800 max-h-20 overflow-y-auto pr-2">
                 {pendingFaceStudents.slice(0, 4).map((st) => (
                   <div
                     key={`pface-${st.id}`}
@@ -7176,7 +7305,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setShowFaceKioskModal(true)}
-                className={`min-h-[46px] py-2.5 px-3 rounded-xl font-bold text-xs sm:text-sm transition cursor-pointer text-center flex items-center justify-center gap-1.5 shadow-xs ${
+                className={`${isEffectiveLandscape ? "min-h-[34px] py-1.5 px-2.5 rounded-lg text-xs" : "min-h-[46px] py-2.5 px-3 rounded-xl text-xs sm:text-sm"} font-bold transition cursor-pointer text-center flex items-center justify-center gap-1.5 shadow-xs ${
                   hasFaceAttendanceAccess(school)
                     ? "bg-purple-600 hover:bg-purple-500 text-white"
                     : "bg-slate-900 hover:bg-slate-800 text-white border border-amber-400/50"
@@ -7188,7 +7317,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setShowFaceStudioModal(true)}
-                className="min-h-[46px] py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm transition cursor-pointer flex items-center justify-center gap-1"
+                className={`${isEffectiveLandscape ? "min-h-[34px] py-1.5 px-2.5 rounded-lg text-xs" : "min-h-[46px] py-2.5 px-3 rounded-xl text-xs sm:text-sm"} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold transition cursor-pointer flex items-center justify-center gap-1`}
                 title={hasFaceAttendanceAccess(school) ? "लाइव फेस आईडी स्टुडियो व मैच टेस्ट" : "Elite Plan Only"}
               >
                 {!hasFaceAttendanceAccess(school) && <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
@@ -7198,10 +7327,10 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           </div>
 
           {/* Card 2: QR ID Scanner & Smart ID Cards (Included in Lite & Elite) */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between gap-3.5">
+          <div className={`bg-white dark:bg-slate-900 rounded-2xl ${isEffectiveLandscape ? "p-3 gap-2" : "p-4 sm:p-5 gap-3.5"} border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between`}>
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-300 flex items-center justify-center shrink-0">
+                <div className={`${isEffectiveLandscape ? "w-8 h-8 rounded-lg" : "w-9 h-9 rounded-xl"} bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-300 flex items-center justify-center shrink-0`}>
                   <QrCode className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
@@ -7232,7 +7361,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setShowUniversalScannerModal(true)}
-                className="min-h-[46px] py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs sm:text-sm transition cursor-pointer text-center flex items-center justify-center gap-1.5 shadow-xs"
+                className={`${isEffectiveLandscape ? "min-h-[34px] py-1.5 px-2.5 rounded-lg text-xs" : "min-h-[46px] py-2.5 px-3 rounded-xl text-xs sm:text-sm"} bg-sky-600 hover:bg-sky-500 text-white font-bold transition cursor-pointer text-center flex items-center justify-center gap-1.5 shadow-xs`}
               >
                 <QrCode className="w-4 h-4 shrink-0" />
                 <span>QR Scanner</span>
@@ -7240,7 +7369,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setView("id_cards")}
-                className="min-h-[46px] py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm transition cursor-pointer flex items-center justify-center"
+                className={`${isEffectiveLandscape ? "min-h-[34px] py-1.5 px-2.5 rounded-lg text-xs" : "min-h-[46px] py-2.5 px-3 rounded-xl text-xs sm:text-sm"} bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold transition cursor-pointer flex items-center justify-center`}
                 title="छात्र व स्टाफ ID कार्ड्स प्रिंट"
               >
                 <span>ID कार्ड्स</span>
@@ -7250,15 +7379,15 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         </div>
 
         {/* ── UNIFIED OPERATIONAL DESK (DISCOUNTS, ADMISSION ARREARS & ABSENTEE — CLEAN DIVIDER LISTS) ── */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div className={`grid ${isEffectiveLandscape ? "grid-cols-3 gap-2.5" : "grid-cols-1 sm:grid-cols-2 gap-3.5"}`}>
 
           {/* Card 3: Fee Discounts Summary Card */}
           {(() => {
             const discEntries = getCombinedDiscountLedger(schoolId, displayedStudents, allFees);
             const totalDiscAmt = discEntries.reduce((s, d) => s + (Number(d.discountAmount) || 0), 0);
             return (
-              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between gap-2.5">
-                <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
+              <div className={`bg-white dark:bg-slate-900 rounded-2xl ${isEffectiveLandscape ? "p-3 gap-2" : "p-4 sm:p-5 gap-2.5"} border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between`}>
+                <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
                   <div className="min-w-0">
                     <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
                       Fee Discounts ({DISPLAY_DISCOUNT_LABEL})
@@ -7270,7 +7399,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setView("discount_list")}
-                    className="min-h-[34px] px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold shrink-0 cursor-pointer whitespace-nowrap"
+                    className="min-h-[30px] px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold shrink-0 cursor-pointer whitespace-nowrap"
                   >
                     लिस्ट →
                   </button>
@@ -7281,7 +7410,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                     अभी तक कोई Discount दर्ज नहीं है।
                   </div>
                 ) : (
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-32 overflow-y-auto">
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-32 overflow-y-auto pr-2">
                     {discEntries.slice(0, 6).map((d) => (
                       <div
                         key={d.id}
@@ -7307,13 +7436,13 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           })()}
 
           {/* Card 6: Combined Admission Arrears & 1-Month Advance Fee */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between gap-2.5">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
-              <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-950 p-0.5 rounded-lg">
+          <div className={`bg-white dark:bg-slate-900 rounded-2xl ${isEffectiveLandscape ? "p-3 gap-2" : "p-4 sm:p-5 gap-2.5"} border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between`}>
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
+              <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-950 p-0.5 rounded-lg min-w-0">
                 <button
                   type="button"
                   onClick={() => setDuesCardTab("admission")}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap tabular-nums ${
+                  className={`px-2 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap tabular-nums ${
                     duesCardTab === "admission"
                       ? "bg-white dark:bg-slate-800 text-rose-700 dark:text-rose-300 shadow-xs"
                       : "text-slate-500 dark:text-slate-400"
@@ -7324,7 +7453,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setDuesCardTab("advance")}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap tabular-nums ${
+                  className={`px-2 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer whitespace-nowrap tabular-nums ${
                     duesCardTab === "advance"
                       ? "bg-white dark:bg-slate-800 text-amber-700 dark:text-amber-300 shadow-xs"
                       : "text-slate-500 dark:text-slate-400"
@@ -7347,7 +7476,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   <span>सभी छात्रों का एडमिशन शुल्क पूर्ण जमा है।</span>
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-32 overflow-y-auto">
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-32 overflow-y-auto pr-2">
                   {studentsWithAdmissionDues.slice(0, 12).map((st) => {
                     const due = Number(st.admissionDueBalance || 0) + Number(st.previousSessionDue || 0);
                     return (
@@ -7424,7 +7553,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 <span>सभी नए छात्रों की 1-माह एडवांस फीस जमा है।</span>
               </div>
             ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-32 overflow-y-auto">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-32 overflow-y-auto pr-2">
                 {studentsWithAdvanceDues.slice(0, 12).map((st) => {
                   const advDue = Number(st.advanceMonthlyFeeDue || st.monthlyFee || 0);
                   return (
@@ -7498,8 +7627,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           </div>
 
           {/* Card 7: Absentee Action Center */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between gap-2.5 sm:col-span-2">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
+          <div className={`bg-white dark:bg-slate-900 rounded-2xl ${isEffectiveLandscape ? "p-3 gap-2" : "p-4 sm:p-5 gap-2.5 sm:col-span-2"} border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between`}>
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
               <div className="flex items-center gap-2 min-w-0">
                 <div className="w-7 h-7 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
                   <AlertCircle className="w-4 h-4" />
@@ -7514,7 +7643,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={handleSend1DayPushAlerts}
-                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 dark:hover:bg-amber-950 text-amber-800 dark:text-amber-300 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                  className="min-h-[30px] px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 dark:hover:bg-amber-950 text-amber-800 dark:text-amber-300 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                   title="Send 1-Day Push Alerts"
                 >
                   Push Alert
@@ -7522,7 +7651,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setView("absentee")}
-                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                  className="min-h-[30px] px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                 >
                   सभी →
                 </button>
@@ -7535,7 +7664,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 <span>कोई लगातार अनुपस्थित छात्र नहीं है।</span>
               </div>
             ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-32 overflow-y-auto">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-32 overflow-y-auto pr-2">
                 {absenteeTrackerData.consecutiveAbsentees.map((st) => (
                   <div
                     key={`abs-${st.id}`}
@@ -7676,12 +7805,13 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           appTheme={appTheme}
           onOpenAttendance={() => setView("classes")}
           onOpenFees={() => setView("fees")}
+          compact={isEffectiveLandscape}
         />
 
         {/* ── ROW 4 (2-COLUMN MAX): FEE DUE LIST + BIRTHDAYS & CALENDAR (HALF-PAGE) ── */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-start">
+        <div className={`grid ${isEffectiveLandscape ? "grid-cols-2 gap-2.5" : "grid-cols-1 lg:grid-cols-2 gap-3"} items-start`}>
           {/* Left: Compact Fee Due List */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/90 dark:border-slate-800 shadow-xs space-y-3">
+          <div className={`bg-white dark:bg-slate-900 rounded-2xl ${isEffectiveLandscape ? "p-3 space-y-2" : "p-4 space-y-3"} border border-slate-200/90 dark:border-slate-800 shadow-xs`}>
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 shrink-0">
@@ -7745,24 +7875,24 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50/90 dark:bg-slate-950/60 text-slate-500 dark:text-slate-400 font-semibold text-[10px] uppercase border-b border-slate-200/80 dark:border-slate-800 sticky top-0">
                   <tr>
-                    <th className="px-3 py-2.5">छात्र</th>
-                    <th className="px-2 py-2.5">बकाया</th>
-                    <th className="px-3 py-2.5 text-right">स्लिप</th>
+                    <th className={isEffectiveLandscape ? "px-2.5 py-1.5" : "px-3 py-2.5"}>छात्र</th>
+                    <th className={isEffectiveLandscape ? "px-2 py-1.5" : "px-2 py-2.5"}>बकाया</th>
+                    <th className={`${isEffectiveLandscape ? "px-2.5 py-1.5" : "px-3 py-2.5"} text-right`}>स्लिप</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {feeDueList.slice(0, 10).map((st) => (
                     <tr key={`due-row-${st.id}`} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
-                      <td className="px-3 py-2.5">
+                      <td className={isEffectiveLandscape ? "px-2.5 py-1.5" : "px-3 py-2.5"}>
                         <p className="font-semibold text-slate-900 dark:text-white text-xs">{st.name}</p>
                         <p className="text-[10px] text-slate-400">
                           {st.className} • #{st.rollNo} • {st.dueMonths}
                         </p>
                       </td>
-                      <td className="px-2 py-2.5 font-bold text-rose-600 dark:text-rose-400 tabular-nums text-xs">
+                      <td className={`${isEffectiveLandscape ? "px-2 py-1.5" : "px-2 py-2.5"} font-bold text-rose-600 dark:text-rose-400 tabular-nums text-xs`}>
                         ₹{st.dueAmount.toLocaleString("en-IN")}
                       </td>
-                      <td className="px-3 py-2.5 text-right">
+                      <td className={`${isEffectiveLandscape ? "px-2.5 py-1.5" : "px-3 py-2.5"} text-right`}>
                         <div className="inline-flex items-center justify-end gap-1.5">
                           <button
                             type="button"
@@ -7812,9 +7942,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           </div>
 
           {/* Right: Compact Birthdays + Calendar */}
-          <div className="space-y-3">
+          <div className={isEffectiveLandscape ? "space-y-2.5" : "space-y-3"}>
             {todaysBirthdayStudents.length > 0 && (
-              <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs space-y-2.5">
+              <div className={`${isEffectiveLandscape ? "p-3 space-y-2" : "p-4 space-y-2.5"} rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs`}>
                 <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-100 dark:border-slate-800">
                   <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     <span className="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-500 shrink-0">
@@ -7857,6 +7987,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               students={displayedStudents}
               classes={displayedClasses}
               onOpenMessenger={() => setView("nsta_broadcast")}
+              compact={isEffectiveLandscape}
             />
           </div>
         </div>
@@ -10859,9 +10990,13 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         }`}>
               {view === "dashboard" && renderTopHeader()}
           <main className={`flex-1 flex flex-col w-full max-w-full mx-auto pb-24 md:pb-8 print:p-0 print:m-0 print:max-w-none print:min-w-0 ${
-            view === "subscription" ? "px-1.5 py-2 sm:p-4 lg:p-6" : "px-2 py-2.5 sm:p-4 lg:p-6"
+            view === "subscription"
+              ? "px-1.5 py-2 sm:p-4 lg:p-6"
+              : isEffectiveLandscape
+              ? "px-3 py-2.5 sm:px-4 sm:py-3"
+              : "px-2 py-2.5 sm:p-4 lg:p-6"
           } ${
-            isEffectiveLandscape ? "min-w-[980px] sm:min-w-0 max-w-7xl" : "min-w-0 max-w-7xl overflow-x-hidden"
+            isEffectiveLandscape ? "min-w-0 max-w-[1440px]" : "min-w-0 max-w-7xl overflow-x-hidden"
           }`}>
             <div className="w-full min-w-0 max-w-full flex-1 flex flex-col [&>*]:min-w-0">
               <Suspense
@@ -12907,6 +13042,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       <ClassCurriculumNotesManager
         schoolId={school!.id}
         schoolName={school?.name}
+        isCoaching={isCoaching}
         isSuperAdmin={false}
         isElite={isSchoolEliteCurriculum(school)}
         onBack={() => setView("dashboard")}
@@ -13345,8 +13481,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         ]
       : [
           { label: "Admission Enquiry CRM", subtitle: "Walk-In, Website Leads & Seat Matrix", icon: <PhoneCall className="w-5 h-5 text-emerald-500" />, view: "admission_crm", count: "CRM", locked: false, featured: true },
+          { label: "Growth Diary, Skills & SOS", subtitle: "Daily Diary, 6-Skills, Health & Alerts", icon: <Sparkles className="w-5 h-5 text-indigo-400" />, view: "student_growth_safety", count: "Trust ⚡", locked: false, featured: true },
         ]),
-    { label: "Growth Diary, Skills & SOS", subtitle: "Daily Diary, 6-Skills, Health & Alerts", icon: <Sparkles className="w-5 h-5 text-indigo-400" />, view: "student_growth_safety", count: "Trust ⚡", locked: false, featured: true },
     { label: "Multi-Branch & Franchise Hub", subtitle: "1-Click Campus Switcher & Consolidated Stats", icon: <Building2 className="w-5 h-5 text-indigo-500" />, view: "multi_branch", count: "Multi-Campus 🏢", locked: false, featured: true },
     ...(showTransportAndHostel
       ? [
@@ -13355,10 +13491,12 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         ]
       : []),
     { label: "Syllabus Pacing Tracker", subtitle: "Chapter Velocity, Backlog & Teacher Alerts", icon: <TrendingUp className="w-5 h-5 text-emerald-500" />, view: "syllabus_pacing", count: "Pacing 🎯", locked: false, featured: true },
-    { label: "Visitor & Security Desk", subtitle: "Visitor Gate Pass & Student Early Exit", icon: <Shield className="w-5 h-5 text-cyan-500" />, view: "visitor_security", count: "Gate Pass 🛡️", locked: false, featured: true },
+    ...(!isCoaching
+      ? [{ label: "Visitor & Security Desk", subtitle: "Visitor Gate Pass & Student Early Exit", icon: <Shield className="w-5 h-5 text-cyan-500" />, view: "visitor_security", count: "Gate Pass 🛡️", locked: false, featured: true }]
+      : []),
     { label: "Absenty Action Center", subtitle: "1-Day Push Notice & 2-Day+ Direct Call Tracker", icon: <AlertCircle className="w-5 h-5 text-rose-500" />, view: "absentee", count: "Action 🚨", locked: false, featured: true },
     { label: "NSTA Messenger", subtitle: "Class Groups, School Desk & Teacher Chat", icon: <MessageSquare className="w-5 h-5 text-indigo-500" />, view: "nsta_broadcast", count: "3 Screens ⚡", locked: false, featured: true },
-    { label: "School Community", subtitle: "Photo, Video & Chhutti Post", icon: <ImageIcon className="w-5 h-5 text-rose-500" />, view: "community", count: "LIVE", locked: false, featured: true },
+    { label: isCoaching ? "Coaching Community" : "School Community", subtitle: "Photo, Video & Chhutti Post", icon: <ImageIcon className="w-5 h-5 text-rose-500" />, view: "community", count: "LIVE", locked: false, featured: true },
     { label: "Timetable & Routine", subtitle: "Weekly Periods & Routine", icon: <Clock className="w-5 h-5 text-amber-500" />, view: "timetable", count: "8 Periods", locked: false },
     { label: instituteTerms.notesManagerLabel, subtitle: "Custom Curriculum, Notes & MCQ", icon: <Sparkles className="w-5 h-5 text-emerald-500" />, view: "class_notes_manager", count: isSchoolEliteCurriculum(school) ? "Elite 👑" : "Elite Req", locked: false, featured: true },
     { label: "Entrance Test & 500-Q Bank", subtitle: "500 Qs/Sub Bank & 100-Set PDF", icon: <GraduationCap className="w-5 h-5 text-indigo-500" />, view: "entrance_test_hub", count: !hasEntranceExamAccess(school) ? "🔒 Elite Lock" : isEntranceExamFeatureEnabled(school) ? "500 Q/Sub 👑" : "Website OFF", locked: !hasEntranceExamAccess(school), featured: true },
@@ -13379,9 +13517,13 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     { label: isCoaching ? "Batch Fee & Course Heads" : "Fee Structure & Heads", subtitle: isCoaching ? "Batch & Online Enrolment Heads" : "Class & Online Admission Heads", icon: <IndianRupee className="w-5 h-5 text-emerald-600" />, view: "fee_structure", count: "Setup", locked: false },
     { label: "Term / Exam Fee & Month Add", subtitle: "Test Fees, Reg-Only Defer & Exempt", icon: <CalendarClock className="w-5 h-5 text-indigo-500" />, view: "term_scheduler", count: "NEW ⚡", locked: false, featured: true },
     { label: isCoaching ? "Study Kit Control" : "Admission Kit Control", subtitle: "One-Time Rates, JSON & Kit Tracker", icon: <Package className="w-5 h-5 text-emerald-600" />, view: "admission_kit", count: "Kit Hub", locked: false, featured: true },
-    { label: "Marksheet (रिजल्ट)", subtitle: "Report Card & Print", icon: <FileSpreadsheet className="w-5 h-5 text-emerald-600" />, view: "marksheet_hub", count: "Official", locked: false },
+    ...(!isCoaching
+      ? [
+          { label: "Marksheet (रिजल्ट)", subtitle: "Report Card & Print", icon: <FileSpreadsheet className="w-5 h-5 text-emerald-600" />, view: "marksheet_hub", count: "Official", locked: false },
+          { label: "Annual Activity Plan", subtitle: "April–March 90+ Activities & PDF", icon: <CalendarDays className="w-5 h-5 text-indigo-600" />, view: "annual_activity_plan", count: "Apr–Mar ⚡", locked: false, featured: true },
+        ]
+      : []),
     { label: "Notice Board & Holidays", subtitle: "Circulars & Festival Holidays", icon: <Megaphone className="w-5 h-5 text-purple-600" />, view: "notices", count: "Circulars", locked: false },
-    { label: "Annual Activity Plan", subtitle: "April–March 90+ Activities & PDF", icon: <CalendarDays className="w-5 h-5 text-indigo-600" />, view: "annual_activity_plan", count: "Apr–Mar ⚡", locked: false, featured: true },
     { label: "Admit Cards", subtitle: "Exam Hall Tickets", icon: <FileText className="w-5 h-5 text-rose-500" />, view: "admit_cards", count: "Hall Ticket", locked: false },
     { label: "Certificates", subtitle: isCoaching ? "Completion, Bonafide & Merit" : "TC, Bonafide & Merit", icon: <Award className="w-5 h-5 text-amber-500" />, view: "certificates", count: "Merit", locked: false },
     { label: isCoaching ? "Batch Renewal / Re-Enrol" : "Re-Admission (पुनः प्रवेश)", subtitle: "Back Due & Next Session", icon: <UserPlus className="w-5 h-5 text-blue-600" />, view: "readmission", count: "पुनः प्रवेश", locked: false },
@@ -15125,7 +15267,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         <div className="p-4 space-y-3 max-w-2xl mx-auto">
           {displayedClasses.length > 1 && (
             <div className="bg-white dark:bg-slate-800 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3 overflow-x-auto no-scrollbar">
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0">Class चुनें:</span>
+              <span className="text-xs font-bold text-slate-700 dark:text-slate-200 shrink-0">{instituteTerms.classLabel} चुनें:</span>
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                 {displayedClasses.map(c => (
                   <button
@@ -15144,7 +15286,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </div>
             </div>
           )}
-          {!currentClass && <div className="text-slate-400 text-center py-8">Select a class first</div>}
+          {!currentClass && <div className="text-slate-400 text-center py-8">Select a {instituteTerms.classLabel.toLowerCase()} first</div>}
           {currentClass && (
             <>
               <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
@@ -15197,7 +15339,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-700">
                     <div>
                       <h4 className="font-black text-slate-900 dark:text-white text-sm sm:text-base">
-                        Add Multiple Books / Subjects for {selectedClass.name}
+                        Add Multiple Books / Subjects for {currentClass.name}
                       </h4>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         Preset bundle chunein, chips par click karein ya type karke ek saath add karein
@@ -15246,7 +15388,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                     <div className="flex flex-wrap gap-1.5">
                       {COMMON_BOOK_PRESETS.map((preset) => {
                         const isSelected = multiBookQueue.includes(preset.name);
-                        const isAlreadyAdded = subjects.some(s => (s.name || "").trim().toLowerCase() === preset.name.toLowerCase());
+                        const isAlreadyAdded = classSubjects.some(s => (s.name || "").trim().toLowerCase() === preset.name.toLowerCase());
                         return (
                           <button
                             key={preset.name}
@@ -15366,7 +15508,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               )}
 
               {/* Subjects List with Expandable Lessons & Topics Manager */}
-              {subjects.map((sub, idx) => (
+              {classSubjects.map((sub, idx) => (
                 <LessonTopicManagerPanel
                   key={sub.id || `subject-${sub.name || idx}-${idx}`}
                   schoolId={schoolId}
@@ -15377,16 +15519,20 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                       title: "Subject Delete Karein?",
                       message: `Kya aap "${sub.name}" subject ko delete karna chahte hain?`,
                       confirmLabel: "Delete Subject",
-                      onConfirm: () => deleteSubject(schoolId, sub.id),
+                      onConfirm: async () => {
+                        await deleteSubject(schoolId, sub.id);
+                        setSubjects(prev => prev.filter(s => s.id !== sub.id));
+                        toast.success(`"${sub.name}" delete ho gaya.`);
+                      },
                     });
                   }}
                 />
               ))}
 
-              {subjects.length === 0 && (
+              {classSubjects.length === 0 && (
                 <div className="text-center py-10 bg-white dark:bg-slate-800 rounded-2xl border border-dashed border-slate-200 dark:border-slate-700">
-                  <p className="font-bold text-sm text-slate-600 dark:text-slate-300">Is class me abhi koi subject nahi hai</p>
-                  <p className="text-xs text-slate-400 mt-1">Upar "+ Add Multiple Books" button par click karke ek saath sabhi books add karein</p>
+                  <p className="font-bold text-sm text-slate-600 dark:text-slate-300">Is {instituteTerms.classLabel.toLowerCase()} me abhi koi subject nahi hai</p>
+                  <p className="text-xs text-slate-400 mt-1">Upar "+ Add Multiple Books" ya "Single Add" button par click karke subject add karein</p>
                 </div>
               )}
             </>

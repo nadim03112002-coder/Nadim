@@ -1,4 +1,12 @@
 import { supabase, extractSchoolIdFromPath } from './supabaseClient';
+import {
+  decryptSchoolCollectionMapClient,
+  decryptSchoolDoc,
+  decryptSchoolDocsBatch,
+  encryptSchoolDoc,
+  extractSchoolEncryptionTarget,
+  isEncryptedEnvelope,
+} from '../utils/schoolEncryption';
 
 let schemaReadyCache: { ready: boolean; checkedAt: number } | null = null;
 let schemaProbePromise: Promise<boolean> | null = null;
@@ -75,7 +83,13 @@ export async function sbGetDocument<T = Record<string, any>>(docPath: string): P
       3500
     );
     if (error || !data) return null;
-    return (data.data ?? null) as T | null;
+    const raw = data.data ?? null;
+    if (!raw) return null;
+    const encTarget = extractSchoolEncryptionTarget(path);
+    if (encTarget.encrypted && encTarget.schoolId && isEncryptedEnvelope(raw)) {
+      return (await decryptSchoolDoc(encTarget.schoolId, raw)) as T;
+    }
+    return raw as T | null;
   } catch {
     return null;
   }
@@ -92,8 +106,20 @@ export async function sbSetDocument(
   if (!path || !collectionPath || !docId) return false;
 
   try {
-    let nextData = payload || {};
-    if (merge && !skipPreRead) {
+    const encTarget = extractSchoolEncryptionTarget(path);
+    let nextData: Record<string, any> = payload || {};
+
+    if (encTarget.encrypted && encTarget.schoolId) {
+      if (!isEncryptedEnvelope(nextData)) {
+        if (merge && !skipPreRead) {
+          const existing = await sbGetDocument<Record<string, any>>(path);
+          if (existing && typeof existing === 'object') {
+            nextData = { ...existing, ...nextData };
+          }
+        }
+        nextData = await encryptSchoolDoc(encTarget.schoolId, nextData);
+      }
+    } else if (merge && !skipPreRead) {
       const existing = await sbGetDocument<Record<string, any>>(path);
       if (existing && typeof existing === 'object') {
         nextData = { ...existing, ...payload };
@@ -162,7 +188,16 @@ export async function sbQueryCollection<T = Record<string, any>>(
 
     const { data, error } = await query;
     if (error || !Array.isArray(data)) return null;
-    return data.map((row: any) => row.data as T);
+    const rawList = data.map((row: any) => row.data as T);
+    const encTarget = extractSchoolEncryptionTarget(cleanCol);
+    if (encTarget.encrypted && encTarget.schoolId && rawList.some((r) => isEncryptedEnvelope(r))) {
+      return await Promise.all(
+        rawList.map((r) =>
+          isEncryptedEnvelope(r) ? (decryptSchoolDoc(encTarget.schoolId, r) as Promise<T>) : Promise.resolve(r)
+        )
+      );
+    }
+    return rawList;
   } catch {
     return null;
   }
@@ -193,10 +228,15 @@ export async function sbQueryCollectionWithIds<T = Record<string, any>>(
 
     const { data, error } = await query;
     if (error || !Array.isArray(data)) return null;
-    return data.map((row: any) => ({
+    const rows = data.map((row: any) => ({
       id: String(row.doc_id || row.data?.id || ''),
       data: row.data as T,
     }));
+    const encTarget = extractSchoolEncryptionTarget(cleanCol);
+    if (encTarget.encrypted && encTarget.schoolId) {
+      return (await decryptSchoolDocsBatch(encTarget.schoolId, rows)) as Array<{ id: string; data: T }>;
+    }
+    return rows;
   } catch {
     return null;
   }
@@ -209,18 +249,29 @@ export async function sbBatchSetDocuments(
 
   try {
     const nowIso = new Date().toISOString();
+    const prepared = await Promise.all(
+      entries.map(async (entry) => {
+        const meta = normalizeDocPath(entry.path);
+        if (!meta.path || !meta.collectionPath || !meta.docId) return null;
+        const encTarget = extractSchoolEncryptionTarget(meta.path);
+        let rowData = entry.data || {};
+        if (encTarget.encrypted && encTarget.schoolId && !isEncryptedEnvelope(rowData)) {
+          rowData = await encryptSchoolDoc(encTarget.schoolId, rowData);
+        }
+        return {
+          path: meta.path,
+          collection_path: meta.collectionPath,
+          doc_id: meta.docId,
+          school_id: String(rowData?.schoolId || meta.schoolId || '').trim(),
+          data: rowData,
+          updated_at: nowIso,
+        };
+      })
+    );
+
     const dedup = new Map<string, any>();
-    for (const entry of entries) {
-      const meta = normalizeDocPath(entry.path);
-      if (!meta.path || !meta.collectionPath || !meta.docId) continue;
-      dedup.set(meta.path, {
-        path: meta.path,
-        collection_path: meta.collectionPath,
-        doc_id: meta.docId,
-        school_id: String(entry.data?.schoolId || meta.schoolId || '').trim(),
-        data: entry.data || {},
-        updated_at: nowIso,
-      });
+    for (const item of prepared) {
+      if (item) dedup.set(item.path, item);
     }
 
     const rows = Array.from(dedup.values());
@@ -746,8 +797,14 @@ export async function sbRtdbGet<T = any>(rtdbPath: string): Promise<T | null> {
   if (!cleanPath) return null;
 
   try {
+    const encTarget = extractSchoolEncryptionTarget(cleanPath);
     const exact = await sbGetDocument<any>(cleanPath);
-    if (exact !== null) return exact as T;
+    if (exact !== null) {
+      if (encTarget.encrypted && encTarget.schoolId && !isEncryptedEnvelope(exact) && typeof exact === 'object') {
+        return (await decryptSchoolCollectionMapClient(encTarget.schoolId, exact)) as T;
+      }
+      return exact as T;
+    }
 
     const childRows = await sbQueryCollectionWithIds<any>(cleanPath);
     if (Array.isArray(childRows) && childRows.length > 0) {

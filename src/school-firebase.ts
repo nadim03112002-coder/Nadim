@@ -1,7 +1,23 @@
 // IIC×NSTA Smart School Ecosystem — Supabase-First + Firebase Hybrid CRUD Helpers
 import { runTransaction } from "firebase/firestore";
-import { ref, set, get, onValue, update, remove, runTransaction as rtdbRunTransaction } from "firebase/database";
+import {
+  ref,
+  set as rawRtdbSet,
+  get as rawRtdbGet,
+  onValue as rawRtdbOnValue,
+  update as rawRtdbUpdate,
+  remove,
+  runTransaction as rtdbRunTransaction,
+} from "firebase/database";
 import { db, rtdb, ensureFirebaseAuthSession } from "./firebase";
+import {
+  decryptSchoolCollectionMapClient,
+  decryptSchoolDoc,
+  encryptSchoolDoc,
+  ensureSchoolEncryptionKey,
+  extractSchoolEncryptionTarget,
+  isEncryptedEnvelope,
+} from "./utils/schoolEncryption";
 import {
   sbCol as col,
   sbDoc as d,
@@ -19,6 +35,166 @@ import {
   serverSchoolKvQuery,
 } from "./services/supabaseSchoolBridge";
 import { isSupabaseSchemaReady, sbRtdbGet, sbRtdbSet } from "./services/supabaseDbAdapter";
+
+const extractRtdbPath = (r: any): string => {
+  try {
+    const str = typeof r?.toString === "function" ? r.toString() : "";
+    if (!str) return "";
+    if (str.startsWith("http://") || str.startsWith("https://")) {
+      return decodeURIComponent(new URL(str).pathname).replace(/^\/+/, "");
+    }
+    return str.replace(/^\/+/, "");
+  } catch {
+    return "";
+  }
+};
+
+const wrapRtdbSnapshot = (origSnap: any, valOverride: any) => ({
+  exists: () => origSnap.exists(),
+  val: () => valOverride,
+  key: origSnap.key,
+  ref: origSnap.ref,
+});
+
+const decryptRtdbValueForPath = async (rtPath: string, rawVal: any): Promise<any> => {
+  if (!rawVal || typeof rawVal !== "object") return rawVal;
+  const encTarget = extractSchoolEncryptionTarget(rtPath);
+  if (!encTarget.encrypted || !encTarget.schoolId) return rawVal;
+  if (isEncryptedEnvelope(rawVal)) {
+    return decryptSchoolDoc(encTarget.schoolId, rawVal);
+  }
+  return decryptSchoolCollectionMapClient(encTarget.schoolId, rawVal);
+};
+
+const set = async (r: any, value: any) => {
+  const rtPath = extractRtdbPath(r);
+  const encTarget = extractSchoolEncryptionTarget(rtPath);
+  if (
+    encTarget.encrypted &&
+    encTarget.schoolId &&
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    !isEncryptedEnvelope(value)
+  ) {
+    const encrypted = await encryptSchoolDoc(encTarget.schoolId, value);
+    return rawRtdbSet(r, encrypted);
+  }
+  return rawRtdbSet(r, value);
+};
+
+const get = async (r: any) => {
+  const snap = await rawRtdbGet(r);
+  if (!snap.exists()) return snap;
+  const rtPath = extractRtdbPath(r);
+  const decVal = await decryptRtdbValueForPath(rtPath, snap.val());
+  return wrapRtdbSnapshot(snap, decVal);
+};
+
+const update = async (r: any, patch: Record<string, any>) => {
+  if (!patch || typeof patch !== "object") {
+    return rawRtdbUpdate(r, patch);
+  }
+  const rtPath = extractRtdbPath(r);
+  const parts = rtPath.split("/").filter(Boolean);
+
+  // Case A: Root multi-path update: update(ref(rtdb), { "schools/s1/...": obj })
+  if (parts.length === 0) {
+    const nextPatch: Record<string, any> = {};
+    await Promise.all(
+      Object.entries(patch).map(async ([subPath, val]) => {
+        const subTarget = extractSchoolEncryptionTarget(subPath);
+        if (
+          subTarget.encrypted &&
+          subTarget.schoolId &&
+          val &&
+          typeof val === "object" &&
+          !Array.isArray(val) &&
+          !isEncryptedEnvelope(val)
+        ) {
+          nextPatch[subPath] = await encryptSchoolDoc(subTarget.schoolId, val);
+        } else {
+          nextPatch[subPath] = val;
+        }
+      })
+    );
+    return rawRtdbUpdate(r, nextPatch);
+  }
+
+  const encTarget = extractSchoolEncryptionTarget(rtPath);
+  if (!encTarget.encrypted || !encTarget.schoolId) {
+    return rawRtdbUpdate(r, patch);
+  }
+
+  // Case B: Collection-level multi-key patch (e.g. schools/{id}/nsta_messages)
+  const isCollectionNode =
+    (parts[0] === "schools" && parts.length === 3) ||
+    ((parts[0] === "school_staff_attendance" || parts[0] === "school_admin_attendance") && parts.length === 2);
+  if (isCollectionNode) {
+    const nextPatch: Record<string, any> = {};
+    await Promise.all(
+      Object.entries(patch).map(async ([k, val]) => {
+        if (val === null || k.includes("/")) {
+          nextPatch[k] = val;
+        } else if (val && typeof val === "object" && !Array.isArray(val) && !isEncryptedEnvelope(val)) {
+          nextPatch[k] = await encryptSchoolDoc(encTarget.schoolId, val);
+        } else {
+          nextPatch[k] = val;
+        }
+      })
+    );
+    return rawRtdbUpdate(r, nextPatch);
+  }
+
+  // Case C: Single-doc partial update -> read+decrypt, merge, encrypt full envelope, write via rawRtdbSet
+  let existingPlain: Record<string, any> = {};
+  try {
+    const curSnap = await rawRtdbGet(r);
+    if (curSnap.exists()) {
+      const dec = await decryptRtdbValueForPath(rtPath, curSnap.val());
+      if (dec && typeof dec === "object" && !Array.isArray(dec)) {
+        existingPlain = dec;
+      }
+    }
+  } catch {}
+  const merged = { ...existingPlain, ...patch };
+  const encrypted = await encryptSchoolDoc(encTarget.schoolId, merged);
+  if (isEncryptedEnvelope(encrypted)) {
+    return rawRtdbSet(r, encrypted);
+  }
+  return rawRtdbUpdate(r, patch);
+};
+
+const onValue = (
+  r: any,
+  callback: (snap: any) => void,
+  onError?: (err: any) => void,
+  options?: any
+) => {
+  const rtPath = extractRtdbPath(r);
+  let seq = 0;
+  return rawRtdbOnValue(
+    r,
+    (snap: any) => {
+      const mySeq = ++seq;
+      if (!snap.exists()) {
+        callback(snap);
+        return;
+      }
+      void decryptRtdbValueForPath(rtPath, snap.val())
+        .then((decVal) => {
+          if (mySeq === seq) {
+            callback(wrapRtdbSnapshot(snap, decVal));
+          }
+        })
+        .catch(() => {
+          if (mySeq === seq) callback(snap);
+        });
+    },
+    onError,
+    options
+  );
+};
 
 const withTimeout = <T>(promise: Promise<T>, ms = 3000, fallbackVal?: T): Promise<T> => {
   return Promise.race([
@@ -1933,11 +2109,88 @@ export const deleteClass = async (schoolId: string, classId: string) => {
 
 // ── SUBJECTS ─────────────────────────────────────────────────────────────────
 const LOCAL_SUBJECTS_PREFIX = "nst_school_subjects_";
+const LOCAL_DELETED_SUBJECTS_PREFIX = "nst_school_deleted_subjects_";
+const LOCAL_CUSTOMIZED_SUBJECT_CLASSES_PREFIX = "nst_school_subjects_customized_";
+
+const getDeletedSubjectIds = (schoolId: string): Set<string> => {
+  try {
+    const arr = getSchoolCacheSync<string[]>(`${LOCAL_DELETED_SUBJECTS_PREFIX}${schoolId}`, []);
+    return new Set(Array.isArray(arr) ? arr.map((id) => String(id || "").trim()).filter(Boolean) : []);
+  } catch {
+    return new Set();
+  }
+};
+
+const recordDeletedSubjectId = (schoolId: string, subjectId: string) => {
+  if (!schoolId || !subjectId) return;
+  try {
+    const set = getDeletedSubjectIds(schoolId);
+    set.add(String(subjectId).trim());
+    const trimmed = Array.from(set).slice(-500);
+    setSchoolCacheSync(`${LOCAL_DELETED_SUBJECTS_PREFIX}${schoolId}`, trimmed);
+  } catch {}
+};
+
+const clearDeletedSubjectIds = (schoolId: string, subjectIds: string[]) => {
+  if (!schoolId || !Array.isArray(subjectIds) || subjectIds.length === 0) return;
+  try {
+    const set = getDeletedSubjectIds(schoolId);
+    let changed = false;
+    for (const id of subjectIds) {
+      if (set.delete(String(id || "").trim())) changed = true;
+    }
+    if (changed) {
+      setSchoolCacheSync(`${LOCAL_DELETED_SUBJECTS_PREFIX}${schoolId}`, Array.from(set));
+    }
+  } catch {}
+};
+
+const normalizeSubjectClassKey = (v?: string | null): string =>
+  String(v || "").trim().toLowerCase().replace(/^class\s+/i, "").replace(/\s+/g, " ");
+
+export const markClassSubjectsCustomized = (
+  schoolId: string | undefined | null,
+  classId?: string | null,
+  className?: string | null
+) => {
+  if (!schoolId) return;
+  try {
+    const raw = getSchoolCacheSync<string[]>(`${LOCAL_CUSTOMIZED_SUBJECT_CLASSES_PREFIX}${schoolId}`, []);
+    const set = new Set(Array.isArray(raw) ? raw.map((x) => String(x || "").trim()).filter(Boolean) : []);
+    if (classId) set.add(String(classId).trim());
+    if (className) {
+      set.add(String(className).trim());
+      set.add(normalizeSubjectClassKey(className));
+    }
+    setSchoolCacheSync(`${LOCAL_CUSTOMIZED_SUBJECT_CLASSES_PREFIX}${schoolId}`, Array.from(set).slice(-200));
+  } catch {}
+};
+
+export const hasCustomizedClassSubjects = (
+  schoolId: string | undefined | null,
+  classId?: string | null,
+  className?: string | null
+): boolean => {
+  if (!schoolId) return false;
+  try {
+    const raw = getSchoolCacheSync<string[]>(`${LOCAL_CUSTOMIZED_SUBJECT_CLASSES_PREFIX}${schoolId}`, []);
+    if (!Array.isArray(raw) || raw.length === 0) return false;
+    const set = new Set(raw.map((x) => String(x || "").trim()).filter(Boolean));
+    if (classId && set.has(String(classId).trim())) return true;
+    if (className && (set.has(String(className).trim()) || set.has(normalizeSubjectClassKey(className)))) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+};
 
 const getLocalSubjects = (schoolId: string): SchoolSubject[] => {
   try {
     const list = getSchoolCacheSync<SchoolSubject[]>(`${LOCAL_SUBJECTS_PREFIX}${schoolId}`, []);
-    return Array.isArray(list) ? list : [];
+    const deleted = getDeletedSubjectIds(schoolId);
+    return Array.isArray(list) ? list.filter((s) => s && !deleted.has(String(s.id || ""))) : [];
   } catch {
     return [];
   }
@@ -1945,13 +2198,23 @@ const getLocalSubjects = (schoolId: string): SchoolSubject[] => {
 
 const setLocalSubjects = (schoolId: string, subjects: SchoolSubject[]) => {
   try {
-    setSchoolCacheSync(`${LOCAL_SUBJECTS_PREFIX}${schoolId}`, Array.isArray(subjects) ? subjects : []);
+    const deleted = getDeletedSubjectIds(schoolId);
+    const cleaned = (Array.isArray(subjects) ? subjects : []).filter(
+      (s) => s && !deleted.has(String(s.id || ""))
+    );
+    setSchoolCacheSync(`${LOCAL_SUBJECTS_PREFIX}${schoolId}`, cleaned);
   } catch {}
 };
 
 export const saveSubject = async (subject: SchoolSubject) => {
-  const sanitized = sanitizeForFirestore(subject);
+  const sanitized = sanitizeForFirestore({
+    ...subject,
+    name: String(subject.name || "").trim(),
+    updatedAt: (subject as any).updatedAt || new Date().toISOString(),
+  });
   const cacheKey = `${LOCAL_SUBJECTS_PREFIX}${subject.schoolId}`;
+  clearDeletedSubjectIds(subject.schoolId, [subject.id]);
+  markClassSubjectsCustomized(subject.schoolId, subject.classId, subject.className);
   try {
     const cur = getLocalSubjects(subject.schoolId);
     setLocalSubjects(subject.schoolId, [sanitized, ...cur.filter(s => s.id !== subject.id)]);
@@ -1960,12 +2223,10 @@ export const saveSubject = async (subject: SchoolSubject) => {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("subjects-updated", { detail: { schoolId: subject.schoolId } }));
   }
-  if (rtdb) {
-    try { await withTimeout(set(ref(rtdb, `schools/${subject.schoolId}/subjects/${subject.id}`), sanitized), 2000); } catch {}
-  }
-  if (db) {
-    try { await withTimeout(setDoc(d(`schools/${subject.schoolId}/subjects/${subject.id}`), sanitized), 3000); } catch {}
-  }
+  await Promise.all([
+    rtdb ? withTimeout(set(ref(rtdb, `schools/${subject.schoolId}/subjects/${subject.id}`), sanitized), 2500).catch(() => {}) : Promise.resolve(),
+    db ? withTimeout(setDoc(d(`schools/${subject.schoolId}/subjects/${subject.id}`), sanitized), 3500).catch(() => {}) : Promise.resolve(),
+  ]);
   touchSchoolSyncVersion(subject.schoolId, "subjects");
 };
 
@@ -1975,16 +2236,23 @@ export const saveMultipleSubjects = async (subjects: SchoolSubject[]) => {
   const updates: Record<string, any> = {};
   const batch = db ? writeBatch(db) : null;
   const sanitizedList: SchoolSubject[] = [];
+  const nowIso = new Date().toISOString();
 
   subjects.forEach(sub => {
-    const sanitized = sanitizeForFirestore(sub);
+    const sanitized = sanitizeForFirestore({
+      ...sub,
+      name: String(sub.name || "").trim(),
+      updatedAt: (sub as any).updatedAt || nowIso,
+    });
     sanitizedList.push(sanitized);
     updates[`schools/${schoolId}/subjects/${sub.id}`] = sanitized;
     if (batch && db) {
       batch.set(d(`schools/${schoolId}/subjects/${sub.id}`), sanitized);
     }
+    markClassSubjectsCustomized(schoolId, sub.classId, sub.className);
   });
 
+  clearDeletedSubjectIds(schoolId, sanitizedList.map(s => s.id));
   const cacheKey = `${LOCAL_SUBJECTS_PREFIX}${schoolId}`;
   try {
     const cur = getLocalSubjects(schoolId);
@@ -1996,16 +2264,10 @@ export const saveMultipleSubjects = async (subjects: SchoolSubject[]) => {
     window.dispatchEvent(new CustomEvent("subjects-updated", { detail: { schoolId } }));
   }
 
-  if (rtdb) {
-    try {
-      await withTimeout(update(ref(rtdb), updates), 2500);
-    } catch {}
-  }
-  if (batch) {
-    try {
-      await withTimeout(batch.commit(), 3000);
-    } catch {}
-  }
+  await Promise.all([
+    rtdb ? withTimeout(update(ref(rtdb), updates), 2500).catch(() => {}) : Promise.resolve(),
+    batch ? withTimeout(batch.commit(), 3500).catch(() => {}) : Promise.resolve(),
+  ]);
   touchSchoolSyncVersion(schoolId, "subjects");
 };
 
@@ -2029,32 +2291,43 @@ export const getSubjects = async (schoolId: string, classId?: string): Promise<S
       15 * 60 * 1000
     );
 
-    const local = getLocalSubjects(schoolId).filter(s => !isDemoRecord(s));
+    const deletedSet = getDeletedSubjectIds(schoolId);
+    const local = getLocalSubjects(schoolId).filter(s => !isDemoRecord(s) && !deletedSet.has(String(s.id || "")));
     if (!fetch && local.length > 0) return local;
 
-    let gotFs = false;
+    let cloudRows: SchoolSubject[] | null = null;
     if (db) {
       try {
         const snap = await withTimeout(getDocs(col(`schools/${schoolId}/subjects`)), 2500);
-        const all = (snap as any).docs.map((docSnap: any) => docSnap.data() as SchoolSubject).filter((s: any) => s && !isDemoRecord(s));
-        gotFs = true;
-        setLocalSubjects(schoolId, all);
-        markSchoolCacheFresh(cacheKey, remoteVer);
-        return all;
+        const all = (snap as any).docs
+          .map((docSnap: any) => docSnap.data() as SchoolSubject)
+          .filter((s: any) => s && !isDemoRecord(s) && !deletedSet.has(String(s.id || "")));
+        cloudRows = all;
       } catch {}
     }
 
-    if (!gotFs && rtdb) {
+    if ((!cloudRows || cloudRows.length === 0) && rtdb) {
       try {
         const snap = await withTimeout(get(ref(rtdb, `schools/${schoolId}/subjects`)), 2000);
         const val = (snap as any)?.val?.();
         if (val && typeof val === "object") {
-          const all: SchoolSubject[] = (Object.values(val) as SchoolSubject[]).filter(s => s && !isDemoRecord(s));
-          setLocalSubjects(schoolId, all);
-          markSchoolCacheFresh(cacheKey, remoteVer);
-          return all;
+          cloudRows = (Object.values(val) as SchoolSubject[]).filter(
+            s => s && !isDemoRecord(s) && !deletedSet.has(String(s.id || ""))
+          );
         }
       } catch {}
+    }
+
+    if (cloudRows !== null) {
+      const anyCustomized = classId
+        ? hasCustomizedClassSubjects(schoolId, classId)
+        : local.some((s) => hasCustomizedClassSubjects(schoolId, s.classId, s.className));
+      if (cloudRows.length === 0 && local.length > 0 && anyCustomized) {
+        return local;
+      }
+      setLocalSubjects(schoolId, cloudRows);
+      markSchoolCacheFresh(cacheKey, remoteVer);
+      return cloudRows;
     }
 
     return local;
@@ -2112,20 +2385,23 @@ export const subscribeToSubjects = (schoolId: string, classId: string, cb: (subj
 
 export const deleteSubject = async (schoolId: string, subjectId: string) => {
   const cacheKey = `${LOCAL_SUBJECTS_PREFIX}${schoolId}`;
+  recordDeletedSubjectId(schoolId, subjectId);
   try {
     const cur = getLocalSubjects(schoolId);
+    const target = cur.find(s => s.id === subjectId);
+    if (target) {
+      markClassSubjectsCustomized(schoolId, target.classId, target.className);
+    }
     setLocalSubjects(schoolId, cur.filter(s => s.id !== subjectId));
     markSchoolCacheFresh(cacheKey);
   } catch {}
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("subjects-updated", { detail: { schoolId } }));
   }
-  if (rtdb) {
-    try { await withTimeout(remove(ref(rtdb, `schools/${schoolId}/subjects/${subjectId}`)), 2000); } catch {}
-  }
-  if (db) {
-    try { await withTimeout(deleteDoc(d(`schools/${schoolId}/subjects/${subjectId}`)), 2500); } catch {}
-  }
+  await Promise.all([
+    rtdb ? withTimeout(remove(ref(rtdb, `schools/${schoolId}/subjects/${subjectId}`)), 2500).catch(() => {}) : Promise.resolve(),
+    db ? withTimeout(deleteDoc(d(`schools/${schoolId}/subjects/${subjectId}`)), 3500).catch(() => {}) : Promise.resolve(),
+  ]);
   touchSchoolSyncVersion(schoolId, "subjects");
 };
 
@@ -4884,11 +5160,20 @@ export const markStudentQrAttendance = async (params: {
               transaction.get(fsDocRef(db, `schools/${params.schoolId}/attendance/${docId}`)),
               transaction.get(fsDocRef(db, `schools/${params.schoolId}/students/${params.studentId}`)),
             ]);
-            const existing = snap.exists() ? (snap.data() as AttendanceRecord) : null;
-            const stData = studentSnap.exists() ? studentSnap.data() : null;
+            const rawAtt = snap.exists() ? snap.data() : null;
+            const rawStu = studentSnap.exists() ? studentSnap.data() : null;
+            const existing =
+              rawAtt && isEncryptedEnvelope(rawAtt)
+                ? ((await decryptSchoolDoc(params.schoolId, rawAtt)) as AttendanceRecord)
+                : (rawAtt as AttendanceRecord | null);
+            const stData =
+              rawStu && isEncryptedEnvelope(rawStu)
+                ? await decryptSchoolDoc(params.schoolId, rawStu)
+                : rawStu;
             const outcome = computeQrAttendanceOutcome(existing, stData);
             if (outcome.committed && outcome.result.record) {
-              transaction.set(fsDocRef(db, `schools/${params.schoolId}/attendance/${docId}`), outcome.result.record);
+              const writeRec = await encryptSchoolDoc(params.schoolId, outcome.result.record);
+              transaction.set(fsDocRef(db, `schools/${params.schoolId}/attendance/${docId}`), writeRec);
             }
             return outcome;
           }),
@@ -4903,23 +5188,39 @@ export const markStudentQrAttendance = async (params: {
     if (!isOfflineNow && !txOutcome && rtdb) {
       await ensureFirebaseAuthSession().catch(() => null);
       try {
-        let latestOutcome: TxOutcome | null = null;
         const rtdbAttRef = ref(rtdb, `schools/${params.schoolId}/attendance/${docId}`);
-        await withTimeout(
-          rtdbRunTransaction(rtdbAttRef, (currentVal: any) => {
-            const outcome = computeQrAttendanceOutcome(
-              currentVal && typeof currentVal === "object" ? (currentVal as AttendanceRecord) : null,
-              null
-            );
-            latestOutcome = outcome;
-            if (outcome.committed && outcome.result.record) {
-              return outcome.result.record;
-            }
-            return undefined;
-          }),
-          4500
-        );
-        txOutcome = latestOutcome;
+        const [encKey, preRawSnap] = await Promise.all([
+          ensureSchoolEncryptionKey(params.schoolId).catch(() => null),
+          withTimeout(rawRtdbGet(rtdbAttRef), 2500).catch(() => null),
+        ]);
+        const preRawVal = preRawSnap && preRawSnap.exists() ? preRawSnap.val() : null;
+        if (encKey || isEncryptedEnvelope(preRawVal)) {
+          const preDec = isEncryptedEnvelope(preRawVal)
+            ? ((await decryptSchoolDoc(params.schoolId, preRawVal)) as AttendanceRecord)
+            : (preRawVal && typeof preRawVal === "object" ? (preRawVal as AttendanceRecord) : null);
+          const outcome = computeQrAttendanceOutcome(preDec, null);
+          if (outcome.committed && outcome.result.record) {
+            await withTimeout(set(rtdbAttRef, outcome.result.record), 3500);
+          }
+          txOutcome = outcome;
+        } else {
+          let latestOutcome: TxOutcome | null = null;
+          await withTimeout(
+            rtdbRunTransaction(rtdbAttRef, (currentVal: any) => {
+              const outcome = computeQrAttendanceOutcome(
+                currentVal && typeof currentVal === "object" ? (currentVal as AttendanceRecord) : null,
+                null
+              );
+              latestOutcome = outcome;
+              if (outcome.committed && outcome.result.record) {
+                return outcome.result.record;
+              }
+              return undefined;
+            }),
+            4500
+          );
+          txOutcome = latestOutcome;
+        }
       } catch (rtErr) {
         console.warn("[school-firebase] RTDB markStudentQrAttendance failed, falling back to offline queue:", rtErr);
       }
@@ -5581,23 +5882,41 @@ export const markStaffAttendanceAtomic = async (params: {
   if (!isOfflineNow && !committedDay && !rejectedOutcome && dayRef) {
     await ensureFirebaseAuthSession().catch(() => null);
     try {
-      let rtdbRej: StaffTxRejection | null = null;
-      const txRes = await withTimeout(
-        rtdbRunTransaction(dayRef, (currentData: any) => {
-          const outcome = computeStaffOutcome(currentData);
-          if ('rejection' in outcome) {
-            rtdbRej = outcome.rejection;
-            return;
-          }
-          rtdbRej = null;
-          return outcome.dayObj;
-        }),
-        4500
-      );
-      if (rtdbRej) {
-        rejectedOutcome = rtdbRej;
-      } else if (txRes.committed && txRes.snapshot.exists()) {
-        committedDay = txRes.snapshot.val() as StaffDailyAttendanceRecord;
+      const [encKey, preRawSnap] = await Promise.all([
+        ensureSchoolEncryptionKey(params.schoolId).catch(() => null),
+        withTimeout(rawRtdbGet(dayRef), 2500).catch(() => null),
+      ]);
+      const preRawVal = preRawSnap && preRawSnap.exists() ? preRawSnap.val() : null;
+      if (encKey || isEncryptedEnvelope(preRawVal)) {
+        const preDec = isEncryptedEnvelope(preRawVal)
+          ? await decryptSchoolDoc(params.schoolId, preRawVal)
+          : preRawVal;
+        const outcome = computeStaffOutcome(preDec);
+        if ("rejection" in outcome) {
+          rejectedOutcome = outcome.rejection;
+        } else {
+          await withTimeout(set(dayRef, outcome.dayObj), 3500);
+          committedDay = outcome.dayObj;
+        }
+      } else {
+        let rtdbRej: StaffTxRejection | null = null;
+        const txRes = await withTimeout(
+          rtdbRunTransaction(dayRef, (currentData: any) => {
+            const outcome = computeStaffOutcome(currentData);
+            if ('rejection' in outcome) {
+              rtdbRej = outcome.rejection;
+              return;
+            }
+            rtdbRej = null;
+            return outcome.dayObj;
+          }),
+          4500
+        );
+        if (rtdbRej) {
+          rejectedOutcome = rtdbRej;
+        } else if (txRes.committed && txRes.snapshot.exists()) {
+          committedDay = txRes.snapshot.val() as StaffDailyAttendanceRecord;
+        }
       }
     } catch (rtdbErr) {
       lastCloudError = rtdbErr;
@@ -5615,14 +5934,19 @@ export const markStaffAttendanceAtomic = async (params: {
       const fsCommitted = await withTimeout(
         runTransaction(db, async (transaction) => {
           const snap = await transaction.get(fsRef);
-          const existing = snap.exists() ? snap.data() : null;
+          const rawExisting = snap.exists() ? snap.data() : null;
+          const existing =
+            rawExisting && isEncryptedEnvelope(rawExisting)
+              ? await decryptSchoolDoc(params.schoolId, rawExisting)
+              : rawExisting;
           const outcome = computeStaffOutcome(existing);
           if ('rejection' in outcome) {
             fsRej = outcome.rejection;
             return null;
           }
           fsRej = null;
-          transaction.set(fsRef, outcome.dayObj);
+          const writeDoc = await encryptSchoolDoc(params.schoolId, outcome.dayObj);
+          transaction.set(fsRef, writeDoc);
           return outcome.dayObj;
         }),
         4500
@@ -10505,7 +10829,7 @@ export const bulkDeleteNstaMessagesForMe = async (
           slice.forEach((m) => {
             batch.set(
               d(`schools/${schoolId}/nsta_messages/${m.id}`),
-              { deletedFor: m.deletedFor || [userId] },
+              sanitizeForFirestore(m),
               { merge: true }
             );
           });

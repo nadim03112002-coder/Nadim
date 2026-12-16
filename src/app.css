@@ -3508,7 +3508,7 @@ html.nsta-video-fullscreen-active #nsta-floating-trigger {
 
 html.force-desktop-mode,
 body.force-desktop-mode {
-  min-width: 1024px;
+  min-width: 1280px;
   overflow-x: auto;
 }
 
@@ -3519,7 +3519,7 @@ body.force-desktop-mode {
 .force-desktop-mode .w-full.max-w-xl,
 .force-desktop-mode .max-w-md,
 .force-desktop-mode .max-w-lg {
-  max-width: 1380px !important;
+  max-width: 1440px !important;
   margin-left: auto !important;
   margin-right: auto !important;
 }
@@ -3531,15 +3531,15 @@ body.force-desktop-mode {
 }
 
 .force-desktop-mode #top-banner-container > div:first-child {
-  padding-top: 6px !important;
+  padding-top: 4px !important;
   padding-bottom: 4px !important;
-  max-width: 1380px !important;
+  max-width: 1440px !important;
   margin: 0 auto !important;
 }
 
 /* Slimmer bottom nav in desktop mode */
 .force-desktop-mode .iic-bottom-nav {
-  height: 46px !important;
+  height: 44px !important;
   padding-top: 2px !important;
   padding-bottom: 2px !important;
   max-width: 900px !important;
@@ -3558,25 +3558,11 @@ body.force-desktop-mode {
   height: 16px !important;
 }
 
-/* Multi-column grid transformations in desktop mode */
-.force-desktop-mode .grid-cols-1:not(.keep-single-col) {
+/* Multi-column grid transformations ONLY for unconstrained single-column stacks */
+.force-desktop-mode .grid-cols-1:not(.keep-single-col):not([class*="sm:grid-cols-"]):not([class*="md:grid-cols-"]):not([class*="lg:grid-cols-"]):not([class*="xl:grid-cols-"]) {
   display: grid !important;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)) !important;
   gap: 10px !important;
-}
-
-.force-desktop-mode .grid-cols-2 {
-  display: grid !important;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)) !important;
-  gap: 8px !important;
-}
-
-.force-desktop-mode .sm\:grid-cols-2 {
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)) !important;
-}
-
-.force-desktop-mode .lg\:grid-cols-3 {
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)) !important;
 }
 
 /* Compact cards in desktop mode — fits more on screen */
@@ -3588,7 +3574,7 @@ body.force-desktop-mode {
 .force-desktop-mode .p-4,
 .force-desktop-mode .p-5,
 .force-desktop-mode .p-6 {
-  padding: 10px 14px !important;
+  padding: 10px 12px !important;
 }
 
 .force-desktop-mode .py-3,
@@ -3618,18 +3604,18 @@ body.force-desktop-mode {
 
 /* Compact buttons in desktop mode */
 .force-desktop-mode button:not(.keep-large-btn) {
-  font-size: 13px !important;
+  font-size: 12px !important;
 }
 
 .force-desktop-mode .h-12,
 .force-desktop-mode .h-14,
 .force-desktop-mode .h-16 {
-  height: 38px !important;
+  height: 36px !important;
 }
 
 .force-desktop-mode .min-h-\[52px\],
 .force-desktop-mode .min-h-\[48px\] {
-  min-height: 36px !important;
+  min-height: 34px !important;
 }
 
 /* Compact typography in desktop mode */
