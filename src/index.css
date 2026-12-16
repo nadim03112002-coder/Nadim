@@ -1,0 +1,186 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *, .dark-mode, .dark-mode *));
+@source not "../public";
+@source not "../.aistudio";
+
+@layer base {
+  html:not(.force-desktop-mode),
+  html:not(.force-desktop-mode) body,
+  html:not(.force-desktop-mode) #root {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+  
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', monospace;
+  }
+}
+
+/* Smooth App & Auth Screen Animations */
+@keyframes lmFadeSlideUp {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes lmOrbitSpin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes lmPulseRing {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.85;
+  }
+}
+
+@keyframes lmShakeError {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+
+.lm-enter {
+  animation: lmFadeSlideUp 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.lm-enter-delay-1 {
+  animation: lmFadeSlideUp 0.46s cubic-bezier(0.16, 1, 0.3, 1) 0.06s both;
+}
+
+.lm-enter-delay-2 {
+  animation: lmFadeSlideUp 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.12s both;
+}
+
+.lm-shake {
+  animation: lmShakeError 0.38s ease-in-out both;
+}
+
+.lm-orbit-spin {
+  animation: lmOrbitSpin 12s linear infinite;
+}
+
+.lm-pulse-ring {
+  animation: lmPulseRing 2.6s ease-in-out infinite;
+}
+
+
+/* Print Styles for Official School Documents & DPS Fee Receipts */
+@media print {
+  :root:not(#__lmps_never__),
+  html:not(#__lmps_never__),
+  body:not(#__lmps_never__),
+  #root {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    background-image: none !important;
+    color: #000000 !important;
+    color-scheme: light !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+    overflow-x: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Hide navigation, buttons, app shell, splash, toasts, modals overlays when printing */
+  .no-print,
+  #pre-react-splash,
+  header,
+  nav,
+  .sidebar,
+  .action-buttons,
+  [data-sonner-toaster],
+  [data-sonner-toast],
+  [role="dialog"].no-print,
+  [role="dialog"] > div:first-child:not(.nst-print-keep) {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  body.lmps-print-portal-mounted > *:not(#lmps-a4-print-portal),
+  body:has(#lmps-a4-print-portal) > *:not(#lmps-a4-print-portal) {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  #lmps-a4-print-portal,
+  .nst-isolated-print-light {
+    display: block !important;
+    visibility: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    color-scheme: light !important;
+  }
+
+  /* Force display of the print-only container (supports multi-page documents) */
+  .print-only-container {
+    display: block !important;
+    width: 100% !important;
+    max-width: 210mm !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 auto !important;
+    box-sizing: border-box !important;
+    background: white !important;
+  }
+
+  /* 4-in-1 2x2 Grid for A4 */
+  .a4-grid-4x1 {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    grid-template-rows: 1fr 1fr !important;
+    gap: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    page-break-inside: avoid !important;
+  }
+
+  /* 6-in-1 2x3 Grid for A4 (2 columns x 3 rows) */
+  .a4-grid-6x1 {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    grid-template-rows: 1fr 1fr 1fr !important;
+    gap: 3mm !important;
+    width: 100% !important;
+    height: 100% !important;
+    page-break-inside: avoid !important;
+  }
+
+  /* Question Paper Print styling for 1-2 pages fit */
+  #exam-question-paper-print {
+    display: block !important;
+    width: 100% !important;
+    max-width: 210mm !important;
+    margin: 0 auto !important;
+    padding: 6mm 8mm !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+  }
+
+  .break-inside-avoid {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+}

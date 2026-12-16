@@ -1,0 +1,17 @@
+name: School Automation Notification Cron
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  trigger-school-automation:
+    runs-on: ubuntu-latest
+    if: ${{ secrets.CRON_SECRET != '' && secrets.APP_URL != '' }}
+    steps:
+      - name: Run IST School Notification Automation Cron
+        run: |
+          curl --fail --silent --show-error -X POST \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "${{ secrets.APP_URL }}/api/school-automation/run-cron"
