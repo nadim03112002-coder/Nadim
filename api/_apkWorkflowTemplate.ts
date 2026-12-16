@@ -11,9 +11,9 @@ on:
     branches:
       - main
       - master
-    paths:
-      - 'android/**'
-      - '.github/workflows/build-android-apk.yml'
+    paths-ignore:
+      - '**.md'
+      - '.aistudio/**'
   workflow_dispatch:
     inputs:
       school_id:
@@ -508,7 +508,7 @@ jobs:
           ANDROID_DEVELOPER_NAME: \${{ github.event.inputs.developer_name }}
           ANDROID_BUNDLED_FIRST_VIDEO_URL: \${{ env.BUNDLED_FIRST_REF_ACTIVE }}
           ANDROID_BUNDLED_REPEAT_VIDEO_URL: \${{ env.BUNDLED_REPEAT_REF_ACTIVE }}
-          ANDROID_VERSION_NAME: \${{ github.event.inputs.version_name }}
+          ANDROID_VERSION_NAME: \${{ github.event.inputs.version_name || format('1.{0}.0', github.run_number) }}
           ANDROID_VERSION_CODE: \${{ github.event.inputs.version_code || github.run_number }}
           SCHOOL_NAME: \${{ github.event.inputs.school_name }}
           SCHOOL_ID: \${{ github.event.inputs.school_id }}
@@ -549,7 +549,7 @@ jobs:
 
       - name: Publish School APK to GitHub Release
         id: publish_release
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}

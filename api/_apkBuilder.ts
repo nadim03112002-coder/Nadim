@@ -697,7 +697,8 @@ async function ensureGithubWorkflowReady(
   const hasLatestInputs =
     remoteYaml.includes("developer_name:") &&
     remoteYaml.includes("callback_url:") &&
-    remoteYaml.includes("school_first_video_url:");
+    remoteYaml.includes("school_first_video_url:") &&
+    remoteYaml.includes("paths-ignore:");
   const differsFromDesired = remoteYaml.trim() !== desiredYaml.trim();
   needsWorkflowSync =
     !remoteYaml || !hasDispatch || !hasLatestInputs || (forceSyncOnDiff && differsFromDesired);
