@@ -26,6 +26,9 @@ interface Props {
   classes: SchoolClass[];
   onOpenMessenger?: () => void;
   compact?: boolean;
+  leftTopSlot?: React.ReactNode;
+  rightTopSlot?: React.ReactNode;
+  splitColumns?: boolean;
 }
 
 const MONTH_NAMES = [
@@ -42,7 +45,10 @@ export const SchoolBirthdayCalendar: React.FC<Props> = ({
   students = [],
   classes = [],
   onOpenMessenger,
-  compact = false
+  compact = false,
+  leftTopSlot,
+  rightTopSlot,
+  splitColumns = false
 }) => {
   const today = useMemo(() => new Date(), []);
   const todayDay = today.getDate();
@@ -322,23 +328,10 @@ export const SchoolBirthdayCalendar: React.FC<Props> = ({
     }
   };
 
-  return (
-    <div className={compact ? "space-y-2.5" : "space-y-4"}>
-      {/* ── TOAST ALERT ── */}
-      {toastMessage && (
-        <div className="p-3.5 rounded-2xl bg-gradient-to-r from-indigo-50 via-purple-50 to-blue-50 dark:from-indigo-900 dark:via-purple-900 dark:to-slate-900 text-slate-900 dark:text-white text-xs sm:text-sm font-bold shadow-md border-2 border-indigo-700 dark:border-indigo-500/40 flex items-center justify-between gap-3 animate-in slide-in-from-top-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0" />
-            <span>{toastMessage}</span>
-          </div>
-          <button type="button" onClick={() => setToastMessage(null)} className="p-1 hover:bg-indigo-100 dark:hover:bg-white/20 rounded text-slate-700 dark:text-white">
-            ✕
-          </button>
-        </div>
-      )}
+  const useSplitLayout = Boolean(splitColumns || leftTopSlot || rightTopSlot);
 
-      {/* ── CARD 1: DEDICATED CALENDAR CARD (ALAG BORDER) ── */}
-      <div className={`bg-white dark:bg-slate-800 rounded-2xl border border-slate-200/80 dark:border-slate-700 shadow-xs ${compact ? "p-2.5" : "p-3"} flex flex-col`}>
+  const calendarCard = (
+      <div className={`bg-white dark:bg-slate-800 rounded-2xl border border-slate-200/80 dark:border-slate-700 shadow-xs ${compact ? "p-2.5" : "p-3"} flex flex-col ${useSplitLayout && !compact ? "order-3 lg:order-none" : ""}`}>
         {/* Month Navigation Strip */}
         <div className={`flex items-center justify-between gap-2 ${compact ? "mb-1.5" : "mb-2"}`}>
           <button
@@ -466,9 +459,10 @@ export const SchoolBirthdayCalendar: React.FC<Props> = ({
           </span>
         </div>
       </div>
+  );
 
-      {/* ── CARD 2: SEPARATE EVENTS & BIRTHDAYS CARD (ALAG BORDER • OPEN IN SAME LINE) ── */}
-      <div className={`bg-white dark:bg-slate-800 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/50 shadow-xs ${compact ? "p-2.5 space-y-2" : "p-3 space-y-2.5"}`}>
+  const eventsCard = (
+      <div className={`bg-white dark:bg-slate-800 rounded-2xl border border-indigo-200/80 dark:border-indigo-900/50 shadow-xs ${compact ? "p-2.5 space-y-2" : "p-3 space-y-2.5"} ${useSplitLayout && !compact ? "order-4 lg:order-none" : ""}`}>
         {/* Header */}
         <div className={`flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-700 ${compact ? "pb-1.5" : "pb-2"}`}>
           <div className="flex items-center gap-2 min-w-0">
@@ -654,6 +648,52 @@ export const SchoolBirthdayCalendar: React.FC<Props> = ({
           )}
         </div>
       </div>
+  );
+
+  const toastBanner = toastMessage ? (
+    <div className="p-3.5 rounded-2xl bg-gradient-to-r from-indigo-50 via-purple-50 to-blue-50 dark:from-indigo-900 dark:via-purple-900 dark:to-slate-900 text-slate-900 dark:text-white text-xs sm:text-sm font-bold shadow-md border-2 border-indigo-700 dark:border-indigo-500/40 flex items-center justify-between gap-3 animate-in slide-in-from-top-2">
+      <div className="flex items-center gap-2">
+        <Sparkles className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0" />
+        <span>{toastMessage}</span>
+      </div>
+      <button type="button" onClick={() => setToastMessage(null)} className="p-1 hover:bg-indigo-100 dark:hover:bg-white/20 rounded text-slate-700 dark:text-white">
+        ✕
+      </button>
+    </div>
+  ) : null;
+
+  return (
+    <div className={compact ? "space-y-2.5" : "space-y-3"}>
+      {toastBanner}
+
+      {useSplitLayout ? (
+        <div className={compact ? "grid grid-cols-2 gap-2.5 items-start" : "grid grid-cols-1 lg:grid-cols-2 gap-3 items-start"}>
+          {/* Left Column in Laptop / Landscape: Due List + School Events & Birthdays */}
+          <div className={compact ? "space-y-2.5 min-w-0" : "contents lg:block lg:space-y-3 min-w-0"}>
+            {leftTopSlot && (
+              <div className={compact ? "" : "order-1 lg:order-none"}>
+                {leftTopSlot}
+              </div>
+            )}
+            {eventsCard}
+          </div>
+
+          {/* Right Column in Laptop / Landscape: Today Birthdays + Calendar */}
+          <div className={compact ? "space-y-2.5 min-w-0" : "contents lg:block lg:space-y-3 min-w-0"}>
+            {rightTopSlot && (
+              <div className={compact ? "" : "order-2 lg:order-none"}>
+                {rightTopSlot}
+              </div>
+            )}
+            {calendarCard}
+          </div>
+        </div>
+      ) : (
+        <div className={compact ? "space-y-2.5" : "space-y-4"}>
+          {calendarCard}
+          {eventsCard}
+        </div>
+      )}
 
       {/* ── MODAL: ADD SCHOOL EVENT / MEETING / EXAM / RESULT DAY ── */}
       {showAddEventModal && (

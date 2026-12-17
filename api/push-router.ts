@@ -25,6 +25,7 @@ import {
   resolveSchoolApkInfo,
   handleSchoolApkDownload,
 } from "./_schoolApk.js";
+import { updateSchoolEmailServer } from "./_schoolEmailUpdate.js";
 import {
   resolveTelegramBotToken,
   getTelegramTokenDiagnostics,
@@ -1279,6 +1280,15 @@ export default async function handler(req: any, res: any) {
 
     if (method === "POST" && rawPath === "school-apk/build-webhook") {
       const result = await handleApkBuildWebhook(req);
+      return res.status(result.status).json(result.body);
+    }
+
+    if (method === "POST" && rawPath === "super-admin/update-school-email") {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "Super Admin authentication required" });
+      }
+      const result = await updateSchoolEmailServer(caller, req.body || {});
       return res.status(result.status).json(result.body);
     }
 

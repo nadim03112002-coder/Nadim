@@ -3,7 +3,7 @@ import React, { Suspense, useState, useEffect } from "react";
 import { lazyWithRetry, LazyPanelBoundary } from "../../utils/lazyWithRetry";
 import {
   subscribeToAllSchools, saveSchool, updateSchool, generateId, setSchoolLockCode,
-  assignSchoolAdminByEmail, checkEmailSchoolAllotment, lockSchool, deleteSchool,
+  assignSchoolAdminByEmail, checkEmailSchoolAllotment, updateSchoolEmail, lockSchool, deleteSchool,
   getLocalTeachers
 } from "../../school-firebase";
 import {
@@ -31,7 +31,7 @@ import {
   Users, IndianRupee, Settings, X, Zap, Tag, Lock, Eye, EyeOff, Shield, Trash2, Unlock, ArrowLeft,
   CreditCard, CheckCircle, AlertCircle, Clock, ChevronRight, FileText, StickyNote, Calendar, Crown,
   Bell, Sliders, Smartphone, Check, Sparkles, Camera, Upload, Code2, Globe, Loader2, LogOut, ClipboardCheck, Bug,
-  RefreshCw, Mail, Download, ExternalLink, Video, Image as ImageIcon, Wand2, GraduationCap
+  RefreshCw, Mail, Download, ExternalLink, Video, Image as ImageIcon, Wand2, GraduationCap, Pencil
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -1348,6 +1348,14 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
   const [assigningAdmin, setAssigningAdmin]     = useState(false);
   const [assignResult, setAssignResult]         = useState<{ ok: boolean; msg: string } | null>(null);
 
+  // Edit school email state
+  const [editingSchoolEmail, setEditingSchoolEmail]     = useState(false);
+  const [editSchoolEmailInput, setEditSchoolEmailInput] = useState("");
+  const [editContactEmailAlso, setEditContactEmailAlso] = useState(true);
+  const [editAdminEmailAlso, setEditAdminEmailAlso]     = useState(true);
+  const [updatingSchoolEmail, setUpdatingSchoolEmail]   = useState(false);
+  const [schoolEmailFeedback, setSchoolEmailFeedback]   = useState<{ ok: boolean; msg: string } | null>(null);
+
   // Delete confirmation state
   const [deleteConfirm, setDeleteConfirm]       = useState(false);
   const [deleting, setDeleting]                 = useState(false);
@@ -1601,6 +1609,11 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
 
   const openManage = (school: School) => {
     setSelectedSchool(school);
+    setEditingSchoolEmail(false);
+    setEditSchoolEmailInput(school.adminEmail || school.email || "");
+    setEditContactEmailAlso(true);
+    setEditAdminEmailAlso(true);
+    setSchoolEmailFeedback(null);
     setLockCodeInput(school.lockCode || '');
     setLockCodeActive(school.lockCodeActive ?? false);
     setShowLockCode(false);
@@ -2355,6 +2368,49 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
     setAssigningAdmin(false);
   };
 
+  const handleUpdateSchoolEmail = async () => {
+    if (!selectedSchool) return;
+    const cleanEmail = editSchoolEmailInput.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setSchoolEmailFeedback({ ok: false, msg: "Kripya valid email address enter karein." });
+      return;
+    }
+    if (!editContactEmailAlso && !editAdminEmailAlso) {
+      setSchoolEmailFeedback({ ok: false, msg: "Kam se kam ek email option (Contact ya Admin Login) select karein." });
+      return;
+    }
+    setUpdatingSchoolEmail(true);
+    setSchoolEmailFeedback(null);
+    try {
+      const updated = await updateSchoolEmail({
+        schoolId: selectedSchool.id,
+        newEmail: cleanEmail,
+        updateContactEmail: editContactEmailAlso,
+        updateAdminLoginEmail: editAdminEmailAlso,
+      });
+      const nextPatch: Partial<School> & Record<string, any> = {
+        ...(updated.email !== undefined ? { email: updated.email } : {}),
+        ...(updated.adminEmail !== undefined ? { adminEmail: updated.adminEmail } : {}),
+        ...(updated.adminUid !== undefined ? { adminUid: updated.adminUid } : {}),
+      };
+      setSelectedSchool(prev => (prev && prev.id === selectedSchool.id ? { ...prev, ...nextPatch } : prev));
+      setSchools(prev => prev.map(sc => (sc.id === selectedSchool.id ? { ...sc, ...nextPatch } : sc)));
+      setEditingSchoolEmail(false);
+      setSchoolEmailFeedback({
+        ok: true,
+        msg: `✅ School email update ho gaya: ${cleanEmail}`,
+      });
+      toast.success(`School email updated to ${cleanEmail}`);
+    } catch (e: any) {
+      setSchoolEmailFeedback({
+        ok: false,
+        msg: `❌ ${e?.message || "Email update karne me error aaya."}`,
+      });
+    } finally {
+      setUpdatingSchoolEmail(false);
+    }
+  };
+
   const updateSubscription = async (school: School, newSub: SchoolSubscription) => {
     const isElite = Boolean(newSub.isElite || newSub.customCurriculumEnabled);
     const updated = {
@@ -2688,14 +2744,104 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
         <div className="p-4 space-y-4 max-w-lg mx-auto">
           {/* School Info */}
           <div className="bg-white dark:bg-slate-800 rounded-xl p-4 shadow-sm">
-            <h3 className="font-semibold text-slate-700 dark:text-slate-200 mb-3">School Info</h3>
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h3 className="font-semibold text-slate-700 dark:text-slate-200">School Info</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingSchoolEmail(v => !v);
+                  setEditSchoolEmailInput(s.adminEmail || s.email || "");
+                  setSchoolEmailFeedback(null);
+                }}
+                className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Pencil className="w-3 h-3" />
+                {editingSchoolEmail ? "Close" : "Edit Email"}
+              </button>
+            </div>
             <div className="space-y-2 text-sm">
               {[["Email", s.email], ["Admin Email", s.adminEmail], ["Code", s.code]].map(([lbl, val]) => (
-                <div key={lbl} className="flex justify-between">
-                  <span className="text-slate-400">{lbl}</span>
-                  <span className="text-slate-700 dark:text-slate-200 font-mono text-xs">{val}</span>
+                <div key={lbl} className="flex justify-between gap-2">
+                  <span className="text-slate-400 shrink-0">{lbl}</span>
+                  <span className="text-slate-700 dark:text-slate-200 font-mono text-xs truncate">{val}</span>
                 </div>
               ))}
+              {editingSchoolEmail && (
+                <div className="mt-3 p-3 rounded-xl bg-indigo-50/70 dark:bg-slate-900/70 border border-indigo-200/80 dark:border-indigo-800/60 space-y-2.5">
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1">
+                      Naya School Email Address
+                    </label>
+                    <input
+                      type="email"
+                      value={editSchoolEmailInput}
+                      onChange={e => {
+                        setEditSchoolEmailInput(e.target.value);
+                        setSchoolEmailFeedback(null);
+                      }}
+                      placeholder="lmpsaffour.official@gmail.com"
+                      className="w-full px-3 py-2 text-xs font-mono border border-slate-300 dark:border-slate-600 rounded-lg bg-white dark:bg-slate-800 text-slate-800 dark:text-white"
+                    />
+                  </div>
+                  <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editContactEmailAlso}
+                        onChange={e => setEditContactEmailAlso(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-indigo-600"
+                      />
+                      <span>School Contact Email update karein</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editAdminEmailAlso}
+                        onChange={e => setEditAdminEmailAlso(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-indigo-600"
+                      />
+                      <span>Admin Login Email update karein (1 Email = 1 School)</span>
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Purana email ({s.adminEmail || s.email || "old"}) hat jayega aur naya email school profile + admin login dono par lag jayega.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleUpdateSchoolEmail}
+                      disabled={updatingSchoolEmail || !editSchoolEmailInput.trim()}
+                      className="flex-1 py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-60 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {updatingSchoolEmail ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                      {updatingSchoolEmail ? "Updating..." : "Save Email"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingSchoolEmail(false);
+                        setEditSchoolEmailInput(s.adminEmail || s.email || "");
+                        setSchoolEmailFeedback(null);
+                      }}
+                      disabled={updatingSchoolEmail}
+                      className="py-2 px-3 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+              {schoolEmailFeedback && (
+                <div
+                  className={`text-xs px-3 py-2 rounded-lg font-medium ${
+                    schoolEmailFeedback.ok
+                      ? "bg-green-50 text-green-700 dark:bg-green-900/30 dark:text-green-300"
+                      : "bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300"
+                  }`}
+                >
+                  {schoolEmailFeedback.msg}
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-slate-400">Status</span>
                 <span className={`font-medium ${s.active ? "text-green-500" : "text-red-400"}`}>{s.subscription.status}</span>

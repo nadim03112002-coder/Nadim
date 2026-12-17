@@ -869,7 +869,26 @@ async function findSchoolAdminAssignmentByEmail(
     }
   } catch {}
   if (cleanEmail === "n@gmail.com") {
-    return { schoolId: "MySyHGP5AguNdisdPKRu", schoolName: "LIFE MAKER PUBLIC SCHOOL" };
+    try {
+      const [sbDefault, kvDefault, rtdbDefault] = await Promise.all([
+        getSchoolFromSupabase("MySyHGP5AguNdisdPKRu").catch(() => null),
+        getKvDocFromSupabase<Record<string, any>>("schools/MySyHGP5AguNdisdPKRu").catch(() => null),
+        rtdbAdminFetch<Record<string, any>>("schools_profiles/MySyHGP5AguNdisdPKRu").catch(() => null),
+      ]);
+      const candidates = [sbDefault, kvDefault, rtdbDefault].filter(
+        (rec): rec is Record<string, any> => Boolean(rec && typeof rec === "object")
+      );
+      const assignedElsewhere = candidates.some((rec) => {
+        const adm = String(rec.adminEmail || "").trim().toLowerCase();
+        const em = String(rec.email || "").trim().toLowerCase();
+        return (adm && adm !== "n@gmail.com") || (em && em !== "n@gmail.com");
+      });
+      if (!assignedElsewhere) {
+        return { schoolId: "MySyHGP5AguNdisdPKRu", schoolName: "LIFE MAKER PUBLIC SCHOOL" };
+      }
+    } catch {
+      return { schoolId: "MySyHGP5AguNdisdPKRu", schoolName: "LIFE MAKER PUBLIC SCHOOL" };
+    }
   }
   return null;
 }

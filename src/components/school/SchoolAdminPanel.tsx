@@ -7808,10 +7808,10 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           compact={isEffectiveLandscape}
         />
 
-        {/* ── ROW 4 (2-COLUMN MAX): FEE DUE LIST + BIRTHDAYS & CALENDAR (HALF-PAGE) ── */}
-        <div className={`grid ${isEffectiveLandscape ? "grid-cols-2 gap-2.5" : "grid-cols-1 lg:grid-cols-2 gap-3"} items-start`}>
-          {/* Left: Compact Fee Due List */}
-          <div className={`bg-white dark:bg-slate-900 rounded-2xl ${isEffectiveLandscape ? "p-3 space-y-2" : "p-4 space-y-3"} border border-slate-200/90 dark:border-slate-800 shadow-xs`}>
+        {/* ── ROW 4 (2-COLUMN MAX): LEFT = DUE LIST + EVENTS/BIRTHDAYS · RIGHT = TODAY BIRTHDAYS + CALENDAR ── */}
+        {(() => {
+          const dueListCard = (
+            <div className={`bg-white dark:bg-slate-900 rounded-2xl ${isEffectiveLandscape ? "p-3 space-y-2" : "p-4 space-y-3"} border border-slate-200/90 dark:border-slate-800 shadow-xs`}>
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 shrink-0">
@@ -7871,7 +7871,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </button>
             </div>
 
-            <div className="overflow-x-auto max-h-64 overflow-y-auto rounded-xl border border-slate-200/80 dark:border-slate-800">
+            <div className={`overflow-x-auto ${isEffectiveLandscape ? "max-h-48" : "max-h-56"} overflow-y-auto rounded-xl border border-slate-200/80 dark:border-slate-800`}>
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50/90 dark:bg-slate-950/60 text-slate-500 dark:text-slate-400 font-semibold text-[10px] uppercase border-b border-slate-200/80 dark:border-slate-800 sticky top-0">
                   <tr>
@@ -7939,11 +7939,10 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 </tbody>
               </table>
             </div>
-          </div>
+            </div>
+          );
 
-          {/* Right: Compact Birthdays + Calendar */}
-          <div className={isEffectiveLandscape ? "space-y-2.5" : "space-y-3"}>
-            {todaysBirthdayStudents.length > 0 && (
+          const todaysBirthdayCard = todaysBirthdayStudents.length > 0 ? (
               <div className={`${isEffectiveLandscape ? "p-3 space-y-2" : "p-4 space-y-2.5"} rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs`}>
                 <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-100 dark:border-slate-800">
                   <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -7979,18 +7978,24 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   })}
                 </div>
               </div>
-            )}
+          ) : null;
 
-            <SchoolBirthdayCalendar
-              schoolId={schoolId}
-              schoolName={school?.name}
-              students={displayedStudents}
-              classes={displayedClasses}
-              onOpenMessenger={() => setView("nsta_broadcast")}
-              compact={isEffectiveLandscape}
-            />
-          </div>
-        </div>
+          return (
+            <Suspense fallback={dueListCard}>
+              <SchoolBirthdayCalendar
+                schoolId={schoolId}
+                schoolName={school?.name}
+                students={displayedStudents}
+                classes={displayedClasses}
+                onOpenMessenger={() => setView("nsta_broadcast")}
+                compact={isEffectiveLandscape}
+                splitColumns
+                leftTopSlot={dueListCard}
+                rightTopSlot={todaysBirthdayCard}
+              />
+            </Suspense>
+          );
+        })()}
       </div>
     );
   };

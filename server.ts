@@ -111,6 +111,7 @@ import {
   syncSchoolApkBuildStatus,
   triggerSchoolApkBuild,
 } from "./api/_apkBuilder.js";
+import { updateSchoolEmailServer } from "./api/_schoolEmailUpdate.js";
 import { getLatestApkWorkflowYaml } from "./api/_apkWorkflowTemplate.js";
 import {
   bindDeviceSessionHandler,
@@ -3399,6 +3400,19 @@ async function startServer() {
       return res.status(result.status).json(result.body);
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "APK webhook error" });
+    }
+  });
+
+  app.post("/api/super-admin/update-school-email", async (req, res) => {
+    try {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "Super Admin authentication required" });
+      }
+      const result = await updateSchoolEmailServer(caller, req.body || {});
+      return res.status(result.status).json(result.body);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to update school email" });
     }
   });
 

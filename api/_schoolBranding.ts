@@ -233,6 +233,10 @@ async function fetchJsonWithTimeout<T = any>(url: string, timeoutMs = 2500): Pro
   }
 }
 
+export function invalidatePublicSchoolsCache(): void {
+  cachedSchools = null;
+}
+
 export async function fetchAllPublicSchools(forceRefresh = false): Promise<PublicSchoolMeta[]> {
   if (!forceRefresh && cachedSchools && Date.now() - cachedSchools.fetchedAt < CACHE_TTL_MS) {
     return cachedSchools.data;

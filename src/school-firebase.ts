@@ -35,6 +35,7 @@ import {
   serverSchoolKvQuery,
 } from "./services/supabaseSchoolBridge";
 import { isSupabaseSchemaReady, sbRtdbGet, sbRtdbSet } from "./services/supabaseDbAdapter";
+import { authFetch } from "./utils/authFetch";
 
 const extractRtdbPath = (r: any): string => {
   try {
@@ -7763,7 +7764,10 @@ export const checkEmailSchoolAllotment = async (
   // 1. Check all schools in memory / cache / db
   const allSchools = await getAllSchools();
   const existing = allSchools.find(
-    s => (!excludeSchoolId || s.id !== excludeSchoolId) && s.adminEmail && s.adminEmail.trim().toLowerCase() === normEmail
+    s =>
+      (!excludeSchoolId || s.id !== excludeSchoolId) &&
+      ((s.adminEmail && s.adminEmail.trim().toLowerCase() === normEmail) ||
+        (s.email && s.email.trim().toLowerCase() === normEmail))
   );
   if (existing) {
     return { isAllotted: true, schoolName: existing.name, schoolId: existing.id };
@@ -7803,7 +7807,7 @@ export const checkEmailSchoolAllotment = async (
   return { isAllotted: false };
 };
 
-// Fast & reliable: updates School adminEmail, updates RTDB, and binds school_users with 1-to-1 enforcement
+// Fast & reliable: updates School adminEmail, updates RTDB, cleans stale email index, and binds school_users with 1-to-1 enforcement
 export const assignSchoolAdminByEmail = async (schoolId: string, email: string): Promise<SchoolUserProfile> => {
   const normEmail = email.trim().toLowerCase();
   if (!normEmail) throw new Error("Email address required");
@@ -7816,8 +7820,19 @@ export const assignSchoolAdminByEmail = async (schoolId: string, email: string):
     );
   }
 
+  const prevSchool = getLocalSchools().find(s => s.id === schoolId) || (await getSchool(schoolId).catch(() => null));
+  const oldAdminEmail = String(prevSchool?.adminEmail || "").trim().toLowerCase();
+
   // 1. Immediately update school adminEmail
   await updateSchool(schoolId, { adminEmail: normEmail });
+
+  // Clean up old admin email RTDB index if email changed
+  if (rtdb && oldAdminEmail && oldAdminEmail !== normEmail) {
+    const oldKey = oldAdminEmail.replace(/\./g, "_");
+    remove(ref(rtdb, `school_admins_by_email/${oldKey}`)).catch(() => {});
+    const oldPending = `pending_${oldAdminEmail.replace(/[^a-z0-9]/g, "_")}`;
+    remove(ref(rtdb, `school_users/${oldPending}`)).catch(() => {});
+  }
 
   // 2. Lookup existing user in Firestore or RTDB
   let targetUid = "";
@@ -7861,6 +7876,170 @@ export const assignSchoolAdminByEmail = async (schoolId: string, email: string):
   }
 
   return profile;
+};
+
+export const updateSchoolEmail = async (params: {
+  schoolId: string;
+  newEmail: string;
+  updateContactEmail?: boolean;
+  updateAdminLoginEmail?: boolean;
+}): Promise<{
+  schoolId: string;
+  email?: string;
+  adminEmail?: string;
+  adminUid?: string;
+  oldEmail?: string;
+  oldAdminEmail?: string;
+}> => {
+  const schoolId = String(params.schoolId || "").trim();
+  const normEmail = String(params.newEmail || "").trim().toLowerCase();
+  const updateContactEmail = params.updateContactEmail !== false;
+  const updateAdminLoginEmail = params.updateAdminLoginEmail !== false;
+
+  if (!schoolId) throw new Error("School ID required.");
+  if (!normEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normEmail)) {
+    throw new Error("Kripya valid Email address enter karein.");
+  }
+  if (!updateContactEmail && !updateAdminLoginEmail) {
+    throw new Error("Contact Email ya Admin Login Email me se kam se kam ek select karein.");
+  }
+
+  if (updateAdminLoginEmail) {
+    const allotmentCheck = await checkEmailSchoolAllotment(normEmail, schoolId);
+    if (allotmentCheck.isAllotted) {
+      throw new Error(
+        `Yeh Email (${normEmail}) pehle se "${allotmentCheck.schoolName}" school ko allot hai! Ek email par sirf 1 hi school allot ho sakta hai.`
+      );
+    }
+  }
+
+  const currentSchool =
+    getLocalSchools().find((s) => s.id === schoolId) || (await getSchool(schoolId, true).catch(() => null));
+  let oldEmail = String(currentSchool?.email || "").trim().toLowerCase();
+  let oldAdminEmail = String(currentSchool?.adminEmail || "").trim().toLowerCase();
+  let resolvedAdminUid = String((currentSchool as any)?.adminUid || "").trim();
+  let nextEmail = updateContactEmail ? normEmail : oldEmail;
+  let nextAdminEmail = updateAdminLoginEmail ? normEmail : oldAdminEmail;
+
+  let serverHandled = false;
+  try {
+    const res = await authFetch("/api/super-admin/update-school-email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        schoolId,
+        newEmail: normEmail,
+        updateContactEmail,
+        updateAdminLoginEmail,
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) {
+      serverHandled = true;
+      nextEmail = data.email ?? nextEmail;
+      nextAdminEmail = data.adminEmail ?? nextAdminEmail;
+      resolvedAdminUid = data.adminUid ?? "";
+      oldEmail = data.oldEmail ?? oldEmail;
+      oldAdminEmail = data.oldAdminEmail ?? oldAdminEmail;
+    } else if ([400, 401, 403, 404, 409].includes(res.status) && data?.error) {
+      throw new Error(data.error);
+    }
+  } catch (err: any) {
+    if (err instanceof Error && err.message && !/fetch|network|failed to fetch/i.test(err.message)) {
+      throw err;
+    }
+  }
+
+  const patch: Partial<School> & Record<string, any> = {
+    ...(updateContactEmail ? { email: nextEmail || normEmail } : {}),
+    ...(updateAdminLoginEmail ? { adminEmail: nextAdminEmail || normEmail, adminUid: resolvedAdminUid } : {}),
+  };
+
+  await updateSchool(schoolId, patch);
+
+  if (updateAdminLoginEmail && !serverHandled) {
+    const staleEmails = Array.from(
+      new Set([oldAdminEmail, updateContactEmail ? oldEmail : ""].filter((e) => e && e !== normEmail))
+    );
+    for (const stale of staleEmails) {
+      if (rtdb) {
+        remove(ref(rtdb, `school_admins_by_email/${stale.replace(/\./g, "_")}`)).catch(() => {});
+        const stalePending = `pending_${stale.replace(/[^a-z0-9]/g, "_")}`;
+        remove(ref(rtdb, `school_users/${stalePending}`)).catch(() => {});
+      }
+      if (db) {
+        try {
+          const oldQ = query(col("school_users"), where("email", "==", stale), where("schoolId", "==", schoolId));
+          const oldSnap = await withTimeout(getDocs(oldQ), 2000);
+          for (const docSnap of oldSnap.docs) {
+            const roleVal = String(docSnap.data()?.role || "").toUpperCase();
+            if (roleVal === "SCHOOL_ADMIN") {
+              await deleteDoc(d(`school_users/${docSnap.id}`)).catch(() => {});
+              if (rtdb) remove(ref(rtdb, `school_users/${cleanRtdbUid(docSnap.id)}`)).catch(() => {});
+            }
+          }
+        } catch {}
+      }
+    }
+    if (rtdb) {
+      await withTimeout(
+        set(ref(rtdb, `school_admins_by_email/${normEmail.replace(/\./g, "_")}`), {
+          schoolId,
+          email: normEmail,
+          assignedAt: new Date().toISOString(),
+        }),
+        2000
+      ).catch(() => {});
+    }
+    if (db) {
+      try {
+        const q = query(col("users"), where("email", "==", normEmail));
+        const snap = await withTimeout(getDocs(q), 2500);
+        if (!snap.empty) {
+          const uDoc = snap.docs[0];
+          const targetUid = uDoc.id || uDoc.data()?.id;
+          const targetName = uDoc.data()?.name || uDoc.data()?.displayName || normEmail;
+          if (targetUid) {
+            resolvedAdminUid = targetUid;
+            await updateSchool(schoolId, { adminUid: targetUid } as any);
+            await saveSchoolUserProfile({
+              uid: targetUid,
+              schoolId,
+              role: "SCHOOL_ADMIN",
+              name: targetName,
+              email: normEmail,
+            });
+          }
+        }
+      } catch {}
+    }
+  } else if (updateAdminLoginEmail && db) {
+    // Keep client Firestore school_users bridge synced when server handled Supabase/RTDB
+    const staleEmails = Array.from(
+      new Set([oldAdminEmail, updateContactEmail ? oldEmail : ""].filter((e) => e && e !== normEmail))
+    );
+    for (const stale of staleEmails) {
+      try {
+        const oldQ = query(col("school_users"), where("email", "==", stale), where("schoolId", "==", schoolId));
+        const oldSnap = await withTimeout(getDocs(oldQ), 2000);
+        for (const docSnap of oldSnap.docs) {
+          const roleVal = String(docSnap.data()?.role || "").toUpperCase();
+          if (roleVal === "SCHOOL_ADMIN") {
+            await deleteDoc(d(`school_users/${docSnap.id}`)).catch(() => {});
+          }
+        }
+      } catch {}
+    }
+  }
+
+  return {
+    schoolId,
+    email: patch.email,
+    adminEmail: patch.adminEmail,
+    adminUid: resolvedAdminUid,
+    oldEmail,
+    oldAdminEmail,
+  };
 };
 
 export const assignSchoolSubAdminByEmail = async (schoolId: string, email: string): Promise<SchoolUserProfile> => {
