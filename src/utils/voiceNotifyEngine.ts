@@ -332,6 +332,9 @@ export const speakNotification = (
  */
 export const stopVoiceNotification = () => {
   pendingSpeechQueue.length = 0;
+  try {
+    (window as any).LifeMakerAndroid?.stopNativeVoice?.();
+  } catch {}
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
     try {
       window.speechSynthesis.cancel();
@@ -433,13 +436,19 @@ if (typeof window !== "undefined") {
     const targetUrl = String(
       detail?.url || detail?.payload?.url || detail?.payload?.data?.url || ""
     );
-    if (
-      voiceExplicitlyOff ||
+    const isChatThread =
       threadType === "TEACHER_CHAT" ||
       threadType === "STUDENT_CHAT" ||
       targetUrl.includes("subTab=teacher") ||
-      targetUrl.includes("subTab=friend")
-    ) {
+      targetUrl.includes("subTab=friend");
+    let messengerVoiceEnabled = true;
+    try {
+      const saved = localStorage.getItem("nsta_messenger_voice_announcements");
+      messengerVoiceEnabled = saved === null ? true : JSON.parse(saved) !== false;
+    } catch {
+      messengerVoiceEnabled = localStorage.getItem("nsta_messenger_voice_announcements") !== "false";
+    }
+    if (voiceExplicitlyOff || (isChatThread && !messengerVoiceEnabled)) {
       return;
     }
     if (detail && (detail.title || detail.body)) {

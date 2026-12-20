@@ -415,16 +415,16 @@ async function dispatchFcmToUsers(
       const keys = target.keys;
       const isNativeAndroid = target.platform === "android_native";
       const notifTypeUpper = String(payload.type || "DEFAULT").trim().toUpperCase();
-      const isIncomingCallPush = notifTypeUpper === "CALL_INCOMING";
+      const isControlSilent =
+        notifTypeUpper === "CALL_CANCELLED" ||
+        notifTypeUpper === "CALL_ENDED" ||
+        notifTypeUpper === "CALL_ACCEPTED" ||
+        notifTypeUpper === "UPI_PROOF_RESOLVED";
       const suppressVoice =
+        isControlSilent ||
         payload.voiceSpeak === false ||
         payload.voiceSpeak === "0" ||
-        String(payload.voiceSpeak ?? "").toLowerCase() === "false" ||
-        (!isIncomingCallPush &&
-          (String(payload.threadType || "").toUpperCase() === "TEACHER_CHAT" ||
-            String(payload.threadType || "").toUpperCase() === "STUDENT_CHAT" ||
-            String(payload.url || "").includes("subTab=teacher") ||
-            String(payload.url || "").includes("subTab=friend")));
+        String(payload.voiceSpeak ?? "").toLowerCase() === "false";
       const sanitizedExtra: Record<string, string> = {};
       if (payload.extraData && typeof payload.extraData === "object") {
         for (const [ek, ev] of Object.entries(payload.extraData)) {
@@ -859,16 +859,16 @@ async function dispatchWebPush(
   try {
     const effectiveIcon = payload.icon || payload.senderPhoto || "/icons/icon-512.png?v=4";
     const notifTypeUp = String(payload.type || "SCHOOL_ALERT").toUpperCase();
-    const isIncomingCallPush = notifTypeUp === "CALL_INCOMING";
+    const isControlSilent =
+      notifTypeUp === "CALL_CANCELLED" ||
+      notifTypeUp === "CALL_ENDED" ||
+      notifTypeUp === "CALL_ACCEPTED" ||
+      notifTypeUp === "UPI_PROOF_RESOLVED";
     const suppressVoice =
+      isControlSilent ||
       payload.voiceSpeak === false ||
       payload.voiceSpeak === "0" ||
-      String(payload.voiceSpeak ?? "").toLowerCase() === "false" ||
-      (!isIncomingCallPush &&
-        (String(payload.threadType || "").toUpperCase() === "TEACHER_CHAT" ||
-          String(payload.threadType || "").toUpperCase() === "STUDENT_CHAT" ||
-          String(payload.url || "").includes("subTab=teacher") ||
-          String(payload.url || "").includes("subTab=friend")));
+      String(payload.voiceSpeak ?? "").toLowerCase() === "false";
     const sanitizedExtra: Record<string, string> = {};
     if (payload.extraData && typeof payload.extraData === "object") {
       for (const [ek, ev] of Object.entries(payload.extraData)) {
@@ -1091,7 +1091,8 @@ async function startServer() {
     const ownsTarget =
       reqUserId === caller.uid ||
       reqUserId === "guest" ||
-      (caller.studentId && reqUserId === caller.studentId);
+      (caller.studentId && reqUserId === caller.studentId) ||
+      (Array.isArray(caller.studentIds) && caller.studentIds.includes(reqUserId));
     if (!ownsTarget) {
       const staffOk =
         !caller.isAnonymous &&
@@ -1530,7 +1531,12 @@ async function startServer() {
             rec.students.length > 0 &&
             (!cleanSid || rec.schoolId === cleanSid || rec.students.some((s) => !s.schoolId || s.schoolId === cleanSid))
         );
-        if (caller.isAnonymous && !caller.studentId && !hasRegisteredStudentSub) {
+        if (
+          caller.isAnonymous &&
+          !caller.studentId &&
+          !(Array.isArray(caller.studentIds) && caller.studentIds.length > 0) &&
+          !hasRegisteredStudentSub
+        ) {
           return res.status(403).json({ error: "Authenticated account required to send direct alerts" });
         }
       }

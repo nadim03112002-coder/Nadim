@@ -56,7 +56,8 @@ import {
 } from './school-firebase';
 import { buildDefaultClassesFrom2027Chart } from './utils/schoolFeeChart2027';
 import type { School as SchoolEntity, SchoolClass, SchoolSession } from './school-types';
-import { resolveWebsiteAdmissionSessionLabel } from './utils/safeBrowserActions';
+import { resolveWebsiteAdmissionSessionLabel, safeOpenExternalUrl } from './utils/safeBrowserActions';
+import { appendOpenInChromeParam, isAndroidNativeWebView } from './utils/schoolApkUtils';
 import { findSchoolByDomain } from './utils/schoolDomainUtils';
 import {
   initGlobalBackNavigation,
@@ -308,10 +309,10 @@ const getSchoolParamFromUrl = (): string => {
 const isAppLaunchHubEnabled = (): boolean => {
   try {
     if (typeof window === 'undefined') return false;
+    if (isAndroidNativeWebView()) return true;
     const sp = new URLSearchParams(window.location.search);
     if (sp.get('website') === '1') return false;
     if (sp.get('hub') === '1' || sp.get('app') === '1') return true;
-    if ((window as any).LifeMakerAndroid) return true;
     if (window.matchMedia?.('(display-mode: standalone)')?.matches) return true;
     if ((window.navigator as any)?.standalone === true) return true;
   } catch {}
@@ -544,9 +545,11 @@ export function App() {
     }
   });
   const [urlSchoolParam, setUrlSchoolParam] = useState<string>(() => getSchoolParamFromUrl());
+  const isNativeApk = isAndroidNativeWebView();
   const [showPublicWebsite, setShowPublicWebsite] = useState<boolean>(() => {
     try {
       const path = normalizeRoutePath(window.location.pathname);
+      if (isAndroidNativeWebView()) return false;
       if (path === '/login') return false;
       if (path === '/admission') return true;
       // Already logged-in users (Admin, Teacher, Accountant, Driver, Parents/Students)
@@ -554,11 +557,12 @@ export function App() {
       if (getInitialUser()) return false;
       return true;
     } catch {
-      return !getInitialUser();
+      return !isAndroidNativeWebView() && !getInitialUser();
     }
   });
   const [publicView, setPublicView] = useState<'hub' | 'website'>(() => {
     try {
+      if (isAndroidNativeWebView()) return 'hub';
       const sp = new URLSearchParams(window.location.search);
       if (sp.get('website') === '1') return 'website';
       if (sessionStorage.getItem('nst_website_target_section')) return 'website';
@@ -734,7 +738,7 @@ export function App() {
     Boolean(!user && routePath === '/login'),
     () => {
       setShowBootSplash(false);
-      setShowPublicWebsite(true);
+      setShowPublicWebsite(!isNativeApk);
       setPublicView(isAppLaunchHubEnabled() ? 'hub' : 'website');
       navigateToPath('/', { clearSearch: true });
     },
@@ -746,7 +750,7 @@ export function App() {
     () => {
       setShowBootSplash(false);
       if (!user) {
-        setShowPublicWebsite(true);
+        setShowPublicWebsite(!isNativeApk);
       }
       navigateToPath('/', { clearSearch: true });
     },
@@ -771,11 +775,11 @@ export function App() {
         setShowBootSplash(false);
       } else if (nextRoute === '/admission') {
         setShowBootSplash(false);
-        setShowPublicWebsite(true);
+        setShowPublicWebsite(!isAndroidNativeWebView());
       } else if (nextRoute === '/') {
         setShowBootSplash(false);
         if (!getInitialUser()) {
-          setShowPublicWebsite(true);
+          setShowPublicWebsite(!isAndroidNativeWebView());
         }
       }
     });
@@ -1855,6 +1859,22 @@ export function App() {
 
   // Keep native Android APK Firebase Auth ID token fresh so VoiceGuardService & FCM sync pass RTDB auth rules
   useEffect(() => {
+    const pushFreshTokenToNative = async (forceRefresh = false) => {
+      try {
+        const fbUser = auth?.currentUser;
+        if (!fbUser) return;
+        const idToken = await fbUser.getIdToken(forceRefresh);
+        const bridge = (window as any).LifeMakerAndroid;
+        if (bridge && idToken && typeof bridge.setFirebaseAuthToken === 'function') {
+          bridge.setFirebaseAuthToken(idToken);
+        }
+      } catch {}
+    };
+
+    (window as any).__lmRefreshFirebaseIdToken = (forceRefresh = true) => {
+      void pushFreshTokenToNative(Boolean(forceRefresh));
+    };
+
     const unsubToken = onIdTokenChanged(auth, async (fbUser) => {
       setFirebaseAuthUid(fbUser?.uid || '');
       if (!fbUser) return;
@@ -1866,7 +1886,22 @@ export function App() {
         }
       } catch {}
     });
-    return () => unsubToken();
+
+    const intervalId = window.setInterval(() => {
+      if ((window as any).LifeMakerAndroid) {
+        void pushFreshTokenToNative(true);
+      }
+    }, 45 * 60 * 1000);
+
+    return () => {
+      unsubToken();
+      window.clearInterval(intervalId);
+      try {
+        if ((window as any).__lmRefreshFirebaseIdToken) {
+          delete (window as any).__lmRefreshFirebaseIdToken;
+        }
+      } catch {}
+    };
   }, []);
 
   // Refresh in-memory appSessionToken + verified student/staff claims on Web/PWA/APK reload
@@ -2222,6 +2257,21 @@ export function App() {
   })();
 
   const navigateToWebsiteSection = (section: Exclude<WebsiteTopNavSection, 'account'>) => {
+    if (isNativeApk) {
+      if (section === 'admissions') {
+        navigateToPath('/admission', { clearSearch: true });
+        return;
+      }
+      if (section === 'verify') {
+        navigateToPath('/verify', { clearSearch: true });
+        return;
+      }
+      setShowBootSplash(false);
+      setPublicView('hub');
+      setShowPublicWebsite(false);
+      navigateToPath('/', { clearSearch: true });
+      return;
+    }
     try {
       sessionStorage.setItem('nst_website_target_section', section);
     } catch {}
@@ -2250,34 +2300,56 @@ export function App() {
         : 'Switch to Student Portal';
     return (
       <div className="min-h-screen min-h-[100dvh] w-full max-w-full flex flex-col bg-slate-900 overflow-x-clip">
-        <PublicWebsiteTopBar
-          school={activePublicSchool}
-          schools={publicWebsiteSchools}
-          sessions={publicAdmSessions}
-          activeSection="verify"
-          isAuthenticated={isLoggedIn}
-          portalButtonLabel={verifyPortalLabel}
-          onSelectSection={navigateToWebsiteSection}
-          onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
-          onOpenAccount={handleOpenAccountSection}
-          onSwitchToPortal={() => {
-            if (isDriverUser(user)) {
-              setView('DRIVER');
-              try { localStorage.setItem('nst_app_view_mode', 'DRIVER'); } catch {}
-            } else if (isSchoolPortalUser(user)) {
-              setView('SCHOOL_ERP');
-              try { localStorage.setItem('nst_app_view_mode', 'SCHOOL_ERP'); } catch {}
-            }
-            setShowPublicWebsite(false);
-            triggerSplash('to_app');
-            navigateToPath('/', { clearSearch: true });
-          }}
-          onOpenAdmission={() => {
-            setShowBootSplash(false);
-            setShowPublicWebsite(true);
-            navigateToPath('/admission', { clearSearch: true });
-          }}
-        />
+        {isNativeApk ? (
+          <header className="sticky top-0 z-30 bg-[#070D19]/95 backdrop-blur-md border-b border-slate-800 px-3 sm:px-5 h-14 flex items-center justify-between gap-3 text-white">
+            <button
+              type="button"
+              onClick={() => {
+                setPublicView('hub');
+                setShowPublicWebsite(false);
+                navigateToPath('/', { clearSearch: true });
+              }}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to App</span>
+            </button>
+            <span className="text-xs sm:text-sm font-bold truncate text-slate-200">
+              {activePublicSchool?.name || 'Document Verification'}
+            </span>
+            <div className="w-16 shrink-0" />
+          </header>
+        ) : (
+          <PublicWebsiteTopBar
+            school={activePublicSchool}
+            schools={publicWebsiteSchools}
+            sessions={publicAdmSessions}
+            activeSection="verify"
+            isAuthenticated={isLoggedIn}
+            portalButtonLabel={verifyPortalLabel}
+            websiteOnlyMode={true}
+            onSelectSection={navigateToWebsiteSection}
+            onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
+            onOpenAccount={handleOpenAccountSection}
+            onSwitchToPortal={() => {
+              if (isDriverUser(user)) {
+                setView('DRIVER');
+                try { localStorage.setItem('nst_app_view_mode', 'DRIVER'); } catch {}
+              } else if (isSchoolPortalUser(user)) {
+                setView('SCHOOL_ERP');
+                try { localStorage.setItem('nst_app_view_mode', 'SCHOOL_ERP'); } catch {}
+              }
+              setShowPublicWebsite(false);
+              triggerSplash('to_app');
+              navigateToPath('/', { clearSearch: true });
+            }}
+            onOpenAdmission={() => {
+              setShowBootSplash(false);
+              setShowPublicWebsite(true);
+              navigateToPath('/admission', { clearSearch: true });
+            }}
+          />
+        )}
         <div className="flex-1 min-w-0 w-full flex flex-col">
           <ErrorBoundary fallbackLabel="Document Verification Portal">
             <Suspense
@@ -2495,6 +2567,13 @@ export function App() {
   };
 
   const handleVisitWebsiteFromPortal = (targetSchoolId?: string) => {
+    if (isNativeApk) {
+      const sid = targetSchoolId || activePublicSchool?.id || '';
+      const baseOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+      const liveUrl = sid ? `${baseOrigin}/?school=${encodeURIComponent(sid)}` : `${baseOrigin}/`;
+      safeOpenExternalUrl(appendOpenInChromeParam(liveUrl));
+      return;
+    }
     if (targetSchoolId) {
       handleSelectPublicSchool(targetSchoolId);
     }
@@ -2594,34 +2673,56 @@ export function App() {
     return (
       <>
       <div className="min-h-screen min-h-[100dvh] w-full max-w-full bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col overflow-x-clip">
-        <PublicWebsiteTopBar
-          school={activePublicSchool}
-          schools={publicWebsiteSchools}
-          sessions={publicAdmSessions}
-          activeSection="admissions"
-          isAuthenticated={loggedInMode}
-          portalButtonLabel={portalBtnLabel}
-          onSelectSection={navigateToWebsiteSection}
-          onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
-          onOpenAccount={handleOpenAccountSection}
-          onSwitchToPortal={() => {
-            if (isDriverUser(user)) {
-              setView('DRIVER');
-              try { localStorage.setItem('nst_app_view_mode', 'DRIVER'); } catch {}
-            } else if (isSchoolPortalUser(user)) {
-              setView('SCHOOL_ERP');
-              try { localStorage.setItem('nst_app_view_mode', 'SCHOOL_ERP'); } catch {}
-            }
-            setShowPublicWebsite(false);
-            triggerSplash('to_app');
-            navigateToPath('/');
-          }}
-          onOpenAdmission={() => {
-            try {
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            } catch {}
-          }}
-        />
+        {isNativeApk ? (
+          <header className="sticky top-0 z-30 bg-[#070D19]/95 backdrop-blur-md border-b border-slate-800 px-3 sm:px-5 h-14 flex items-center justify-between gap-3 text-white">
+            <button
+              type="button"
+              onClick={() => {
+                setShowPublicWebsite(false);
+                setPublicView('hub');
+                navigateToPath('/', { clearSearch: true });
+              }}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to App</span>
+            </button>
+            <span className="text-xs sm:text-sm font-bold truncate text-slate-200">
+              {activePublicSchool?.name || 'Online Admission'}
+            </span>
+            <div className="w-16 shrink-0" />
+          </header>
+        ) : (
+          <PublicWebsiteTopBar
+            school={activePublicSchool}
+            schools={publicWebsiteSchools}
+            sessions={publicAdmSessions}
+            activeSection="admissions"
+            isAuthenticated={loggedInMode}
+            portalButtonLabel={portalBtnLabel}
+            websiteOnlyMode={true}
+            onSelectSection={navigateToWebsiteSection}
+            onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
+            onOpenAccount={handleOpenAccountSection}
+            onSwitchToPortal={() => {
+              if (isDriverUser(user)) {
+                setView('DRIVER');
+                try { localStorage.setItem('nst_app_view_mode', 'DRIVER'); } catch {}
+              } else if (isSchoolPortalUser(user)) {
+                setView('SCHOOL_ERP');
+                try { localStorage.setItem('nst_app_view_mode', 'SCHOOL_ERP'); } catch {}
+              }
+              setShowPublicWebsite(false);
+              triggerSplash('to_app');
+              navigateToPath('/');
+            }}
+            onOpenAdmission={() => {
+              try {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              } catch {}
+            }}
+          />
+        )}
         <div className="flex-1 min-w-0 w-full flex flex-col">
           <ErrorBoundary fallbackLabel="Online Admission Form">
             <Suspense fallback={renderSchoolLoader(`Loading Online Admission ${nextYearNum}...`, true)}>
@@ -2674,7 +2775,14 @@ export function App() {
                   onLogin={handleLogin}
                   appSettings={settings}
                   logActivity={logActivity}
+                  backLabel={isNativeApk ? 'App Home' : 'Website'}
                   onBackToWebsite={() => {
+                    if (isNativeApk) {
+                      setShowPublicWebsite(false);
+                      setPublicView('hub');
+                      navigateToPath('/');
+                      return;
+                    }
                     triggerSplash('to_website');
                     setShowPublicWebsite(true);
                     navigateToPath('/');
@@ -2698,7 +2806,7 @@ export function App() {
       return renderPublicAdmissionShell(false);
     }
 
-    if (publicView === 'hub') {
+    if (isNativeApk || publicView === 'hub') {
       return (
         <>
         <div className={`min-h-screen min-h-[100dvh] w-full flex flex-col bg-[#F6F8FC] dark:bg-[#070D19] ${homeRevealActive ? 'nst-home-smooth-enter' : ''}`}>
@@ -2709,14 +2817,18 @@ export function App() {
                 schools={publicWebsiteSchools}
                 sessions={publicAdmSessions}
                 onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
-                onOpenSchoolWebsite={() => {
-                  setShowBootSplash(false);
-                  setPublicView('website');
-                  try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
-                }}
+                onOpenSchoolWebsite={
+                  isNativeApk
+                    ? undefined
+                    : () => {
+                        setShowBootSplash(false);
+                        setPublicView('website');
+                        try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
+                      }
+                }
                 onOpenAdmission={() => {
                   setShowBootSplash(false);
-                  setShowPublicWebsite(true);
+                  setShowPublicWebsite(!isNativeApk);
                   navigateToPath('/admission');
                 }}
                 onOpenLogin={handleOpenAccountSection}
@@ -2758,6 +2870,7 @@ export function App() {
               classes={publicAdmClasses}
               sessions={publicAdmSessions}
               isAuthenticated={false}
+              websiteOnlyMode={!isNativeApk}
               onBackToHub={
                 isAppLaunchHubEnabled()
                   ? () => {
@@ -2799,8 +2912,8 @@ export function App() {
     );
   }
 
-  // Logged-in user browsing Public School Website or Online Admission (/admission)
-  if (showPublicWebsite || routePath === '/admission') {
+  // Logged-in user browsing Public School Website (Web only) or Online Admission (/admission)
+  if (routePath === '/admission' || (!isNativeApk && showPublicWebsite)) {
     if (routePath === '/admission') {
       return renderPublicAdmissionShell(true);
     }
@@ -2916,7 +3029,7 @@ export function App() {
                 standaloneMode={true}
                 onOpenEntranceExam={() => setShowGlobalEntranceTest(true)}
                 onOpenBoardTest={() => setShowGlobalBoardTest(true)}
-                onVisitWebsite={() => handleVisitWebsiteFromPortal(user.schoolId)}
+                onVisitWebsite={isNativeApk ? undefined : () => handleVisitWebsiteFromPortal(user.schoolId)}
                 onLogout={handleLogout}
               />
             ) : (
@@ -2930,13 +3043,13 @@ export function App() {
                 user={user}
                 defaultSchoolId={user.schoolId || ''}
                 forceAdminView={user.role === 'SCHOOL_ADMIN' || user.role === 'ADMIN' || user.role === 'SUPERADMIN' || user.role === 'PRINCIPAL'}
-                onVisitWebsite={handleVisitWebsiteFromPortal}
+                onVisitWebsite={isNativeApk ? undefined : handleVisitWebsiteFromPortal}
                 onOpenEntranceExam={() => setShowGlobalEntranceTest(true)}
                 onOpenBoardTest={() => setShowGlobalBoardTest(true)}
                 onOpenPublicAdmission={(sid) => {
                   if (sid) handleSelectPublicSchool(sid, { skipSplash: true });
                   setShowBootSplash(false);
-                  setShowPublicWebsite(true);
+                  setShowPublicWebsite(!isNativeApk);
                   navigateToPath('/admission');
                 }}
                 onLogout={handleLogout}

@@ -242,6 +242,7 @@ import { rotateToLandscape, rotateToPortrait, isDesktopModeOn, setDesktopMode, u
 import { toast } from "sonner";
 import { ADMIN_WHATSAPP_NUMBER } from "../../constants";
 import { safeOpenExternalUrl, getDynamicAcademicSessionLabel, resolveWebsiteAdmissionSessionLabel, formatCleanSessionName } from "../../utils/safeBrowserActions";
+import { appendOpenInChromeParam, isAndroidNativeWebView } from "../../utils/schoolApkUtils";
 import { autoSyncSchoolPushIfPermitted, sendSchoolPushNotification } from "../../utils/schoolPushClient";
 import { subscribeUserToPush, syncNativeAndroidIdentity } from "../NotificationManager";
 import { useBackHandler } from "../../utils/backNavigation";
@@ -3999,7 +4000,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             ? "Elite Active: बैनर, हेड संदेश, फैकल्टी फोटो व गैलरी बदलें"
             : "Elite Only: Lite में केवल Default Website दिखती है (CMS बंद)",
         },
-        { id: "public_website" as AdminView, label: isCoaching ? "Public Coaching Website" : "Public School Website", icon: Globe, desc: isSchoolEliteCurriculum(school) ? "लाइव कस्टम वेबसाइट देखें" : "डिफ़ॉल्ट वेबसाइट देखें (Lite)" },
+        ...(!isAndroidNativeWebView()
+          ? [
+              { id: "public_website" as AdminView, label: isCoaching ? "Public Coaching Website" : "Public School Website", icon: Globe, desc: isSchoolEliteCurriculum(school) ? "लाइव कस्टम वेबसाइट देखें" : "डिफ़ॉल्ट वेबसाइट देखें (Lite)" },
+            ]
+          : []),
         { id: "subscription" as AdminView, label: "Plan & Subscription", icon: Crown, desc: "सत्र वैधता व ईआरपी स्थिति" },
       ]
     }
@@ -12936,7 +12941,14 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           onTeacherUpdated={(teacherId, patch) => {
             setTeachers(prev => prev.map(t => (t.id === teacherId ? { ...t, ...patch } : t)));
           }}
-          onPreviewWebsite={() => setView("public_website")}
+          onPreviewWebsite={() => {
+            if (isAndroidNativeWebView()) {
+              const liveUrl = `${window.location.origin}/?school=${encodeURIComponent(schoolId)}`;
+              safeOpenExternalUrl(appendOpenInChromeParam(liveUrl));
+              return;
+            }
+            setView("public_website");
+          }}
           onUpgradePlan={() => setView("subscription")}
           onBack={() => setView("dashboard")}
         />
@@ -12945,6 +12957,41 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   }
 
   if (view === "public_website") {
+    if (isAndroidNativeWebView()) {
+      const liveWebsiteUrl = `${window.location.origin}/?school=${encodeURIComponent(schoolId)}`;
+      return renderErpShell(
+        <div className="max-w-lg mx-auto my-8 p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-4">
+          <div className="w-12 h-12 mx-auto rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+            <ExternalLink className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              Open Live School Website in Browser
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              APK ke andar sirf App &amp; ERP panels chalte hain. Public Website dekhne ke liye Chrome browser me kholein.
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setView("dashboard")}
+              className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+            >
+              Back to Dashboard
+            </button>
+            <button
+              type="button"
+              onClick={() => safeOpenExternalUrl(appendOpenInChromeParam(liveWebsiteUrl))}
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Open in Chrome</span>
+            </button>
+          </div>
+        </div>
+      );
+    }
     return renderErpShell(
       <LazyPanelBoundary title="Public Website">
         <PublicSchoolWebsite
@@ -13534,7 +13581,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     { label: isCoaching ? "Batch Renewal / Re-Enrol" : "Re-Admission (पुनः प्रवेश)", subtitle: "Back Due & Next Session", icon: <UserPlus className="w-5 h-5 text-blue-600" />, view: "readmission", count: "पुनः प्रवेश", locked: false },
     { label: "Reports & Print", subtitle: "40+ Register Sheets", icon: <FileSpreadsheet className="w-5 h-5 text-cyan-600" />, view: "reports_hub", count: "40+ Reports", locked: false },
     { label: "Website Manager (CMS)", subtitle: "Custom Banner, Photos & Gallery", icon: <Sparkles className="w-5 h-5 text-amber-500" />, view: "website_cms", count: isSchoolEliteCurriculum(school) ? "Elite 👑" : "Elite Req", locked: false, featured: true },
-    { label: "Public Website", subtitle: isSchoolEliteCurriculum(school) ? "Live Custom Portal" : "Default Website (Lite)", icon: <Globe className="w-5 h-5 text-indigo-500" />, view: "public_website", count: "Live", locked: false },
+    ...(!isAndroidNativeWebView()
+      ? [
+          { label: "Public Website", subtitle: isSchoolEliteCurriculum(school) ? "Live Custom Portal" : "Default Website (Lite)", icon: <Globe className="w-5 h-5 text-indigo-500" />, view: "public_website", count: "Live", locked: false },
+        ]
+      : []),
     { label: isCoaching ? "Online Enrolments" : "Online Admissions", subtitle: "New Enquiries", icon: <UserPlus className="w-5 h-5 text-amber-500" />, view: "online_admissions", count: "Portal", locked: false },
   ];
 

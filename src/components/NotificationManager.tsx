@@ -491,6 +491,7 @@ export const syncNativeAndroidIdentity = async (
       }
     } catch {}
 
+    const messengerVoiceEnabled = isMessengerVoiceAnnounceEnabled();
     const payload = {
       userId,
       schoolId,
@@ -498,11 +499,15 @@ export const syncNativeAndroidIdentity = async (
       className,
       studentIds: extraList,
       parentFeeAmountVoiceEnabled: isParentFeeAmountVoiceEnabled(),
+      messengerVoiceEnabled,
       ...(authToken ? { authToken } : {}),
     };
 
     if (bridge && typeof bridge.syncIdentity === 'function') {
       bridge.syncIdentity(JSON.stringify(payload));
+    }
+    if (bridge && typeof bridge.setMessengerVoiceEnabled === 'function') {
+      bridge.setMessengerVoiceEnabled(messengerVoiceEnabled);
     }
     if (bridge && authToken && typeof bridge.setFirebaseAuthToken === 'function') {
       bridge.setFirebaseAuthToken(authToken);
@@ -548,6 +553,17 @@ export interface PushNotificationRequest {
   classLevel?: string;
 }
 
+export const isMessengerVoiceAnnounceEnabled = (): boolean => {
+  if (typeof window === 'undefined') return true;
+  try {
+    const saved = localStorage.getItem('nsta_messenger_voice_announcements');
+    if (saved === null) return true;
+    return JSON.parse(saved) !== false;
+  } catch {
+    return localStorage.getItem('nsta_messenger_voice_announcements') !== 'false';
+  }
+};
+
 const shouldSuppressVoiceForNotification = (data?: Record<string, any>): boolean => {
   if (!data) return false;
   const vs = data.voiceSpeak;
@@ -570,9 +586,15 @@ const shouldSuppressVoiceForNotification = (data?: Record<string, any>): boolean
     return true;
   }
   const threadType = String(data.threadType || '').trim().toUpperCase();
-  if (threadType === 'TEACHER_CHAT' || threadType === 'STUDENT_CHAT') return true;
   const url = String(data.url || '');
-  if (url.includes('subTab=teacher') || url.includes('subTab=friend')) return true;
+  if (
+    threadType === 'TEACHER_CHAT' ||
+    threadType === 'STUDENT_CHAT' ||
+    url.includes('subTab=teacher') ||
+    url.includes('subTab=friend')
+  ) {
+    return !isMessengerVoiceAnnounceEnabled();
+  }
   return false;
 };
 
@@ -836,28 +858,40 @@ export const listenToForegroundMessages = async (onMessageReceived?: (payload: a
       const body = safeFee.body;
       const icon = payload.notification?.icon || payload.data?.icon || '/icons/icon-512.png?v=4';
 
-      if (fcmType !== 'CALL_INCOMING' && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-        try {
-          if ('serviceWorker' in navigator) {
-            getFcmServiceWorkerRegistration().then((reg) => {
-              reg.showNotification(title, {
-                body,
-                icon,
-                badge: '/icons/badge-monochrome.png?v=5',
-                tag: 'fcm-foreground-' + Date.now(),
-                data: payload.data,
+      const msgDedupeId = String(payload?.data?.id || payload?.messageId || `${title}|${body}`);
+      if (fcmType !== 'CALL_INCOMING' && typeof window !== 'undefined') {
+        const nativeBridge = (window as any).LifeMakerAndroid;
+        if (nativeBridge && typeof nativeBridge.showNativeNotification === 'function') {
+          try {
+            nativeBridge.showNativeNotification(
+              msgDedupeId,
+              title,
+              body,
+              String(payload?.data?.url || '/?schoolPortal=1')
+            );
+          } catch (_) {}
+        } else if ('Notification' in window && Notification.permission === 'granted') {
+          try {
+            if ('serviceWorker' in navigator) {
+              getFcmServiceWorkerRegistration().then((reg) => {
+                reg.showNotification(title, {
+                  body,
+                  icon,
+                  badge: '/icons/badge-monochrome.png?v=5',
+                  tag: 'fcm-foreground-' + Date.now(),
+                  data: payload.data,
+                });
+              }).catch(() => {
+                try { new Notification(title, { body, icon }); } catch (_) {}
               });
-            }).catch(() => {
+            } else {
               try { new Notification(title, { body, icon }); } catch (_) {}
-            });
-          } else {
-            try { new Notification(title, { body, icon }); } catch (_) {}
-          }
-        } catch (_) {}
+            }
+          } catch (_) {}
+        }
       }
 
       // Also trigger chime & custom event for in-app toasts & voice readout
-      const msgDedupeId = String(payload?.data?.id || payload?.messageId || `${title}|${body}`);
       const suppressVoice = shouldSuppressVoiceForNotification(payload?.data);
       const isIncomingCall = fcmType === 'CALL_INCOMING';
       const spoke = isIncomingCall || suppressVoice
@@ -1668,7 +1702,7 @@ export const subscribeToUserNotifications = (
       } catch (_) {}
     }
 
-    // 4. Native OS Notification via Service Worker
+    // 4. Native OS Notification via Android Bridge or Service Worker
     const isAppHidden = typeof document !== 'undefined' && document.hidden;
     const isSchoolOrMessengerAlert = [
       'NSTA_MESSAGE',
@@ -1677,10 +1711,22 @@ export const subscribeToUserNotifications = (
       'MONTHLY_FEE',
       'HOMEWORK',
       'SCHOOL_HOLIDAY',
-    ].includes(String(item.type || ''));
+      'CHAT',
+      'FRIEND_REQUEST',
+    ].includes(rtdbItemType);
     const allowOsNotification = isAppHidden || item.urgent === true || isSchoolOrMessengerAlert;
+    const nativeBridge = typeof window !== 'undefined' ? (window as any).LifeMakerAndroid : null;
 
-    if (allowOsNotification && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+    if (!isIncomingCall && allowOsNotification && nativeBridge && typeof nativeBridge.showNativeNotification === 'function') {
+      try {
+        nativeBridge.showNativeNotification(
+          String(item.id || ''),
+          resolvedTitle || 'स्कूल सूचना',
+          resolvedBody || '',
+          String(item.url || '/?schoolPortal=1')
+        );
+      } catch (_) {}
+    } else if (!isIncomingCall && allowOsNotification && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
       try {
         if ('serviceWorker' in navigator) {
           const getAbsoluteUrl = (path: string) => {

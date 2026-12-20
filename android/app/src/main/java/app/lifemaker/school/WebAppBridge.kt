@@ -93,6 +93,47 @@ class WebAppBridge(private val activity: MainActivity) {
     }
 
     @JavascriptInterface
+    fun speakNativeVoice(text: String) {
+        if (!isTrustedHostActive) return
+        VoiceAnnouncer.speakDirect(activity.applicationContext, text, null)
+    }
+
+    @JavascriptInterface
+    fun showNativeNotification(
+        notifId: String?,
+        title: String?,
+        body: String?,
+        deepLinkUrl: String?
+    ) {
+        if (!isTrustedHostActive) return
+        val ctx = activity.applicationContext
+        val cleanTitle = title?.trim().orEmpty()
+        val cleanBody = body?.trim().orEmpty()
+        if (cleanTitle.isEmpty() && cleanBody.isEmpty()) return
+        val cleanId = notifId?.trim().orEmpty().ifBlank { "web_${System.currentTimeMillis()}" }
+        if (!AppPrefs.markNotifSeenIfNew(ctx, cleanId)) return
+        NotificationHelper.showVoiceNotification(
+            context = ctx,
+            notifKey = cleanId,
+            title = cleanTitle,
+            body = cleanBody,
+            deepLinkUrl = deepLinkUrl
+        )
+    }
+
+    @JavascriptInterface
+    fun isMessengerVoiceEnabled(): Boolean {
+        if (!isTrustedHostActive) return false
+        return AppPrefs.isMessengerVoiceEnabled(activity.applicationContext)
+    }
+
+    @JavascriptInterface
+    fun setMessengerVoiceEnabled(enabled: Boolean) {
+        if (!isTrustedHostActive) return
+        AppPrefs.setMessengerVoiceEnabled(activity.applicationContext, enabled)
+    }
+
+    @JavascriptInterface
     fun speakNativeIncomingCall(text: String, dedupeKey: String?) {
         if (!isTrustedHostActive) return
         if (!AppPrefs.isCallerVoiceAnnounceEnabled(activity.applicationContext)) return
@@ -448,9 +489,18 @@ class WebAppBridge(private val activity: MainActivity) {
                     obj.optBoolean("parentFeeAmountVoiceEnabled", false)
                 )
             }
+            if (obj.has("messengerVoiceEnabled")) {
+                AppPrefs.setMessengerVoiceEnabled(
+                    activity.applicationContext,
+                    obj.optBoolean("messengerVoiceEnabled", true)
+                )
+            }
             AppPrefs.saveIdentity(activity.applicationContext, userId, schoolId, studentIds)
+            if (userId.isNotEmpty() || studentIds.isNotEmpty()) {
+                LifeMakerMessagingService.syncStoredTokenIfReady(activity.applicationContext)
+            }
             activity.runOnUiThread {
-                if (userId.isEmpty() && studentIds.isEmpty()) {
+                if (userId.isEmpty() && studentIds.isEmpty() && schoolId.isEmpty()) {
                     VoiceGuardService.stop(activity.applicationContext)
                 } else if (AppPrefs.isVoiceGuardEnabled(activity.applicationContext)) {
                     VoiceGuardService.startOrUpdate(activity.applicationContext)

@@ -390,15 +390,7 @@ export async function sendSchoolPushNotification(payload: {
   const resolvedSenderIds = Array.from(senderIdSet).filter(Boolean);
   const resolvedPrimarySenderId = String(payload.senderId || resolvedSenderIds[0] || "").trim();
   const resolvedThreadType = payload.threadType || "";
-  const resolvedTypeUpper = String(payload.type || "SCHOOL_NOTICE").trim().toUpperCase();
-  const isIncomingCallPush = resolvedTypeUpper === "CALL_INCOMING";
-  const shouldVoiceSpeak =
-    payload.voiceSpeak !== false &&
-    (isIncomingCallPush ||
-      (resolvedThreadType !== "TEACHER_CHAT" &&
-        resolvedThreadType !== "STUDENT_CHAT" &&
-        !String(payload.url || "").includes("subTab=teacher") &&
-        !String(payload.url || "").includes("subTab=friend")));
+  const shouldVoiceSpeak = payload.voiceSpeak !== false;
 
   // 1. Dual-write to RTDB for instantaneous in-app & background SW wake up
   try {

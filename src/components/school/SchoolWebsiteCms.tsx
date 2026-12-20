@@ -102,8 +102,10 @@ import {
   uploadVideoToTelegram,
 } from "../../services/telegramStorageService";
 import {
+  appendOpenInChromeParam,
   buildSchoolApkFileName,
   getSchoolApkAbsoluteUrl,
+  isAndroidNativeWebView,
   isLegacyTwaApkUrl,
   prepareSchoolLogoPayloadForApk,
   processSchoolApkLogoUpload,
@@ -528,7 +530,12 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
           schoolName: schoolName || school.name,
           schoolCode: school.code,
           customDomain: school.customDomain || "",
-          applicationId: school.androidPackageId || `app.lifemaker.${sanitizeAndroidPackageSlug(schoolName || school.name, school.code)}`,
+          applicationId:
+            school.apkFcmConfigured === true && school.androidPackageId
+              ? school.androidPackageId
+              : school.androidPackageId === "app.lifemaker.school"
+              ? "app.lifemaker.school"
+              : "app.lifemaker.school",
           logoUrl: resolvedLogo,
           schoolLogoUrl: resolvedLogo,
           ...(finalLogoDataUrl ? { logoDataUrl: finalLogoDataUrl } : {}),
@@ -1412,10 +1419,24 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
     );
   };
 
+  const isNativeApk = isAndroidNativeWebView();
   const directSchoolUrl =
     typeof window !== "undefined"
       ? `${window.location.origin}/?school=${encodeURIComponent(school.id)}`
       : `/?school=${encodeURIComponent(school.id)}`;
+
+  const handleOpenWebsitePreview = () => {
+    if (isNativeApk) {
+      const opened = safeOpenExternalUrl(appendOpenInChromeParam(directSchoolUrl));
+      if (opened) {
+        toast.success("Live School Website Chrome browser me khul rahi hai...");
+      } else {
+        toast.info(directSchoolUrl);
+      }
+      return;
+    }
+    onPreviewWebsite();
+  };
 
   if (!hasCustomWebsite) {
     return (
@@ -1431,11 +1452,11 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            onClick={onPreviewWebsite}
+            onClick={handleOpenWebsitePreview}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition cursor-pointer"
           >
-            <Globe className="w-3.5 h-3.5" />
-            <span>Default Website देखें</span>
+            {isNativeApk ? <ExternalLink className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
+            <span>{isNativeApk ? "Open Live Website" : "Default Website देखें"}</span>
           </button>
         </div>
 
@@ -1485,11 +1506,11 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
             )}
             <button
               type="button"
-              onClick={onPreviewWebsite}
+              onClick={handleOpenWebsitePreview}
               className="px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer"
             >
-              <Globe className="w-4 h-4" />
-              <span>View Default School Website</span>
+              {isNativeApk ? <ExternalLink className="w-4 h-4" /> : <Globe className="w-4 h-4" />}
+              <span>{isNativeApk ? "Open Live Website" : "View Default School Website"}</span>
             </button>
           </div>
         </div>
@@ -1554,11 +1575,11 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
           </button>
           <button
             type="button"
-            onClick={onPreviewWebsite}
+            onClick={handleOpenWebsitePreview}
             className="px-3 py-2 min-h-[40px] rounded-xl bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
-            <Eye className="w-3.5 h-3.5 shrink-0" />
-            <span>Preview Website</span>
+            {isNativeApk ? <ExternalLink className="w-3.5 h-3.5 shrink-0" /> : <Eye className="w-3.5 h-3.5 shrink-0" />}
+            <span>{isNativeApk ? "Open Live Website" : "Preview Website"}</span>
           </button>
           <button
             type="button"
@@ -3954,7 +3975,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
                             : "📲 Real Native Android APK kaise bana kar yahan lagayein:"}
                         </p>
                         <p className="font-mono text-[10px]">
-                          GitHub → Actions → Build SCHOOL+ Android APK → school_name: "{schoolName || school.name}" · school_code: "{school.code || school.id}" · application_id: "app.lifemaker.{sanitizeAndroidPackageSlug(schoolName || school.name, school.code)}" → Build download karke upar "Upload School .APK" par upload karein.
+                          GitHub → Actions → Build SCHOOL+ Android APK → school_name: "{schoolName || school.name}" · school_code: "{school.code || school.id}" · application_id: "{school.apkFcmConfigured === true && school.androidPackageId ? school.androidPackageId : 'app.lifemaker.school'}" → Build download karke upar "Upload School .APK" par upload karein.
                         </p>
                       </div>
                     )}

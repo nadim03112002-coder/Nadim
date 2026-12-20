@@ -7,6 +7,7 @@ import {
   UserPlus,
   ChevronDown,
   Building2,
+  Smartphone,
   X,
 } from "lucide-react";
 import type { School, SchoolSession } from "../../school-types";
@@ -42,8 +43,10 @@ interface Props {
   activeSection: WebsiteTopNavSection;
   isAuthenticated?: boolean;
   portalButtonLabel?: string;
+  websiteOnlyMode?: boolean;
   onSelectSection: (section: Exclude<WebsiteTopNavSection, "account">) => void;
   onOpenAccount?: () => void;
+  onOpenAppDownload?: () => void;
   onSwitchToPortal?: () => void;
   onOpenAdmission?: () => void;
   onSelectSchool?: (schoolId: string) => void;
@@ -72,8 +75,10 @@ export const PublicWebsiteTopBar: React.FC<Props> = ({
   activeSection,
   isAuthenticated = false,
   portalButtonLabel = "Switch to Student Portal",
+  websiteOnlyMode = false,
   onSelectSection,
   onOpenAccount,
+  onOpenAppDownload,
   onSwitchToPortal,
   onOpenAdmission,
   onSelectSchool,
@@ -365,6 +370,24 @@ export const PublicWebsiteTopBar: React.FC<Props> = ({
                   <LayoutDashboard className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">{portalButtonLabel}</span>
                   <span className="sm:hidden">Portal</span>
+                </button>
+              ) : websiteOnlyMode ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenAppDownload) {
+                      onOpenAppDownload();
+                      return;
+                    }
+                    try {
+                      sessionStorage.setItem("nst_website_scroll_target", "official-school-app");
+                    } catch {}
+                    onSelectSection("home");
+                  }}
+                  className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>Get App</span>
                 </button>
               ) : (
                 onOpenAccount && (

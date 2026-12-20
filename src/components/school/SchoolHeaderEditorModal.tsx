@@ -778,7 +778,7 @@ export const SchoolHeaderEditorModal: React.FC<Props> = ({
                           : "📲 Is school ka Native Android .apk abhi set nahi hai:"}
                       </p>
                       <p className="font-mono text-[9.5px] opacity-90">
-                        GitHub → Actions → Build SCHOOL+ Android APK → school_name: "{details.schoolName || school?.name}" · school_code: "{details.code || school?.code || resolvedSchoolId}" · application_id: "app.lifemaker.{sanitizeAndroidPackageSlug(details.schoolName || school?.name, details.code || school?.code)}"
+                        GitHub → Actions → Build SCHOOL+ Android APK → school_name: "{details.schoolName || school?.name}" · school_code: "{details.code || school?.code || resolvedSchoolId}" · application_id: "{school?.apkFcmConfigured === true && school?.androidPackageId ? school.androidPackageId : 'app.lifemaker.school'}"
                       </p>
                     </div>
                   )}

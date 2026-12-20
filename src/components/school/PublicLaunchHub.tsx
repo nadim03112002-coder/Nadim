@@ -47,7 +47,7 @@ interface Props {
   schools?: School[];
   sessions?: SchoolSession[];
   onSelectSchool?: (schoolId: string) => void;
-  onOpenSchoolWebsite: () => void;
+  onOpenSchoolWebsite?: () => void;
   onOpenAdmission: () => void;
   onOpenLogin: () => void;
   onOpenEntranceExam: () => void;
@@ -95,6 +95,8 @@ export const PublicLaunchHub: React.FC<Props> = ({
   const [nstaClickShield, setNstaClickShield] = useState(false);
   const [notices, setNotices] = useState<SchoolNotice[]>([]);
   const [noticesLoading, setNoticesLoading] = useState<boolean>(false);
+  const [showNoticesModal, setShowNoticesModal] = useState<boolean>(false);
+  const [selectedNotice, setSelectedNotice] = useState<SchoolNotice | null>(null);
   const clickShieldTimerRef = useRef<number | null>(null);
 
   const [swipeFeedback, setSwipeFeedback] = useState<{
@@ -179,7 +181,20 @@ export const PublicLaunchHub: React.FC<Props> = ({
   };
 
   useBackHandler(isNstaOpen, closeNstaSafely, 35);
+  useBackHandler(showNoticesModal, () => {
+    setShowNoticesModal(false);
+    setSelectedNotice(null);
+  }, 25);
   useBackHandler(isSchoolPickerOpen, () => setIsSchoolPickerOpen(false), 15);
+
+  const openNoticeViewer = (notice?: SchoolNotice | null) => {
+    if (onOpenSchoolWebsite) {
+      onOpenSchoolWebsite();
+      return;
+    }
+    setSelectedNotice(notice || null);
+    setShowNoticesModal(true);
+  };
 
   const handleOpenNsta = () => {
     setNstaLoading(true);
@@ -667,25 +682,53 @@ export const PublicLaunchHub: React.FC<Props> = ({
                 <ArrowRight className="w-4 h-4 shrink-0" />
               </button>
 
-              <button
-                type="button"
-                onClick={onOpenSchoolWebsite}
-                className={`min-h-[48px] px-4 py-3 rounded-2xl font-semibold text-sm flex items-center justify-between gap-2.5 border transition-colors active:scale-[0.985] cursor-pointer ${
-                  isLightPrimaryHero
-                    ? "bg-slate-950/10 hover:bg-slate-950/15 border-slate-950/20 text-slate-950"
-                    : "bg-white/15 hover:bg-white/22 border-white/25 text-white backdrop-blur-sm"
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 min-w-0">
-                  <Building2 className="w-4.5 h-4.5 shrink-0" />
-                  <span className="truncate">
-                    {isCoaching
-                      ? pickLang(lang, "कोचिंग बैच, फीस व नोटिस", "Batches, Fees & Notices")
-                      : pickLang(lang, "स्कूल जानकारी, फीस व नोटिस", "School Info, Fees & Notices")}
+              {onOpenSchoolWebsite ? (
+                <button
+                  type="button"
+                  onClick={onOpenSchoolWebsite}
+                  className={`min-h-[48px] px-4 py-3 rounded-2xl font-semibold text-sm flex items-center justify-between gap-2.5 border transition-colors active:scale-[0.985] cursor-pointer ${
+                    isLightPrimaryHero
+                      ? "bg-slate-950/10 hover:bg-slate-950/15 border-slate-950/20 text-slate-950"
+                      : "bg-white/15 hover:bg-white/22 border-white/25 text-white backdrop-blur-sm"
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5 min-w-0">
+                    <Building2 className="w-4.5 h-4.5 shrink-0" />
+                    <span className="truncate">
+                      {isCoaching
+                        ? pickLang(lang, "कोचिंग बैच, फीस व नोटिस", "Batches, Fees & Notices")
+                        : pickLang(lang, "स्कूल जानकारी, फीस व नोटिस", "School Info, Fees & Notices")}
+                    </span>
                   </span>
-                </span>
-                <ArrowRight className="w-4 h-4 shrink-0" />
-              </button>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenVerification || onOpenAdmission}
+                  className={`min-h-[48px] px-4 py-3 rounded-2xl font-semibold text-sm flex items-center justify-between gap-2.5 border transition-colors active:scale-[0.985] cursor-pointer ${
+                    isLightPrimaryHero
+                      ? "bg-slate-950/10 hover:bg-slate-950/15 border-slate-950/20 text-slate-950"
+                      : "bg-white/15 hover:bg-white/22 border-white/25 text-white backdrop-blur-sm"
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5 min-w-0">
+                    {onOpenVerification ? (
+                      <ShieldCheck className="w-4.5 h-4.5 shrink-0" />
+                    ) : (
+                      <UserPlus className="w-4.5 h-4.5 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {onOpenVerification
+                        ? isCoaching
+                          ? pickLang(lang, "सर्टिफिकेट व रिजल्ट जांचें", "Verify Certificate & Result")
+                          : pickLang(lang, "TC, रिजल्ट व सर्टिफिकेट जांच", "Verify TC & Certificates")
+                        : pickLang(lang, `ऑनलाइन एडमिशन ${sessionLabel}`, `Online Admission ${sessionLabel}`)}
+                    </span>
+                  </span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+              )}
             </div>
 
             {admissionsOpen && (
@@ -846,7 +889,7 @@ export const PublicLaunchHub: React.FC<Props> = ({
 
               <button
                 type="button"
-                onClick={onOpenSchoolWebsite}
+                onClick={() => openNoticeViewer(null)}
                 className="min-h-[44px] px-2.5 text-xs font-semibold text-sky-700 dark:text-sky-400 hover:underline whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer"
               >
                 <span>{pickLang(lang, "सभी देखें", "View All")}</span>
@@ -865,7 +908,7 @@ export const PublicLaunchHub: React.FC<Props> = ({
                   <button
                     key={notice.id}
                     type="button"
-                    onClick={onOpenSchoolWebsite}
+                    onClick={() => openNoticeViewer(notice)}
                     className="w-full py-2 first:pt-0.5 last:pb-0 text-left flex items-center justify-between gap-3 group cursor-pointer"
                   >
                     <div className="min-w-0 flex-1">
@@ -903,7 +946,7 @@ export const PublicLaunchHub: React.FC<Props> = ({
                   <button
                     key={idx}
                     type="button"
-                    onClick={onOpenSchoolWebsite}
+                    onClick={() => openNoticeViewer(null)}
                     className="w-full py-2 first:pt-0.5 last:pb-0 text-left flex items-center justify-between gap-3 group cursor-pointer"
                   >
                     <p className="text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 line-clamp-1 group-hover:text-sky-700 dark:group-hover:text-sky-300">
@@ -944,7 +987,7 @@ export const PublicLaunchHub: React.FC<Props> = ({
                   <Phone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <span className="truncate">{pickLang(lang, "कॉल करें", "Call Campus")}</span>
                 </a>
-              ) : (
+              ) : onOpenSchoolWebsite ? (
                 <button
                   type="button"
                   onClick={onOpenSchoolWebsite}
@@ -953,11 +996,20 @@ export const PublicLaunchHub: React.FC<Props> = ({
                   <Building2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
                   <span className="truncate">{pickLang(lang, "संपर्क व पता", "Campus Info")}</span>
                 </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenAdmission}
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span className="truncate">{pickLang(lang, "ऑनलाइन एडमिशन", "Admission")}</span>
+                </button>
               )}
 
               <button
                 type="button"
-                onClick={onOpenVerification || onOpenSchoolWebsite}
+                onClick={() => (onOpenVerification || onOpenSchoolWebsite || onOpenLogin)()}
                 className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
               >
                 <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
@@ -1031,6 +1083,155 @@ export const PublicLaunchHub: React.FC<Props> = ({
           }}
           className="fixed inset-0 z-[140] bg-transparent"
         />
+      )}
+
+      {/* In-App Notice & Circulars Viewer (Used inside Android APK without embedded website) */}
+      {showNoticesModal && (
+        <div
+          className="fixed inset-0 z-[110] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => {
+            setShowNoticesModal(false);
+            setSelectedNotice(null);
+          }}
+        >
+          <div
+            className="w-full sm:max-w-lg max-h-[85dvh] bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-sky-50 dark:bg-sky-950/60 border border-sky-200/70 dark:border-sky-800/60 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0">
+                  <Megaphone className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    {selectedNotice
+                      ? selectedNotice.title
+                      : pickLang(lang, "ताज़ा सूचनाएं व परिपत्र", "Latest Notices & Circulars")}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {schoolDisplayName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNoticesModal(false);
+                  setSelectedNotice(null);
+                }}
+                className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                aria-label="Close notices"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3">
+              {selectedNotice ? (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    {selectedNotice.date && (
+                      <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 font-semibold tabular-nums">
+                        {selectedNotice.date}
+                      </span>
+                    )}
+                    {selectedNotice.type && (
+                      <span className="px-2.5 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 font-semibold uppercase text-[10px]">
+                        {selectedNotice.type}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
+                    {selectedNotice.content || selectedNotice.title}
+                  </p>
+                  {notices.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedNotice(null)}
+                      className="text-xs font-bold text-sky-700 dark:text-sky-400 hover:underline inline-flex items-center gap-1 cursor-pointer pt-2"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>{pickLang(lang, "सभी सूचनाएं देखें", "View all notices")}</span>
+                    </button>
+                  )}
+                </div>
+              ) : notices.length > 0 ? (
+                notices.map((notice) => (
+                  <button
+                    key={notice.id}
+                    type="button"
+                    onClick={() => setSelectedNotice(notice)}
+                    className="w-full text-left p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 hover:border-sky-300 dark:hover:border-sky-700 transition-colors cursor-pointer space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                        {notice.title}
+                      </p>
+                      {notice.date && (
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
+                          {notice.date}
+                        </span>
+                      )}
+                    </div>
+                    {notice.content && (
+                      <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                        {notice.content}
+                      </p>
+                    )}
+                  </button>
+                ))
+              ) : (
+                <div className="space-y-2.5">
+                  {(topTickerItems.length > 0
+                    ? topTickerItems
+                    : [
+                        pickLang(
+                          lang,
+                          `सत्र ${sessionLabel} · नवीनतम अपडेट्स और स्कूल सूचनाओं के लिए अपने पोर्टल में लॉगिन करें।`,
+                          `Session ${sessionLabel} · Login to your portal for full updates and campus circulars.`
+                        ),
+                      ]
+                  ).map((txt, idx) => (
+                    <div
+                      key={idx}
+                      className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 text-xs sm:text-sm text-slate-700 dark:text-slate-200"
+                    >
+                      {txt}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2.5 bg-slate-50/70 dark:bg-slate-900/40">
+              {admissionsOpen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNoticesModal(false);
+                    setSelectedNotice(null);
+                    onOpenAdmission();
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold cursor-pointer"
+                >
+                  {pickLang(lang, "ऑनलाइन एडमिशन", "Online Admission")}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNoticesModal(false);
+                  setSelectedNotice(null);
+                  onOpenLogin();
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-950 text-xs font-bold cursor-pointer"
+              >
+                {pickLang(lang, "पोर्टल लॉगिन", "Portal Login")}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

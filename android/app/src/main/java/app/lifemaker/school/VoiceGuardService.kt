@@ -62,29 +62,50 @@ class VoiceGuardService : Service() {
 
     @Synchronized
     private fun syncStreams() {
-        val desiredKeys = AppPrefs.getInboxKeys(applicationContext).toSet()
-        if (desiredKeys.isEmpty()) {
+        val desiredUserKeys = AppPrefs.getInboxKeys(applicationContext)
+        val rawSchoolId = AppPrefs.getSchoolId(applicationContext)
+        val safeSchoolId = if (rawSchoolId.isNotEmpty()) AppPrefs.sanitizeRtdbKey(rawSchoolId) else ""
+
+        val desiredStreamIds = linkedSetOf<String>()
+        desiredUserKeys.forEach { desiredStreamIds.add("user:$it") }
+        if (safeSchoolId.isNotEmpty()) {
+            desiredStreamIds.add("school:$safeSchoolId")
+        }
+
+        if (desiredStreamIds.isEmpty()) {
             stopAllStreams()
             return
         }
 
         // Stop streams no longer needed
-        for (existingKey in streamThreads.keys.toList()) {
-            if (!desiredKeys.contains(existingKey)) {
-                stopStream(existingKey)
+        for (existingStreamId in streamThreads.keys.toList()) {
+            if (!desiredStreamIds.contains(existingStreamId)) {
+                stopStream(existingStreamId)
             }
         }
 
-        // Start streams for newly synced student/user keys
-        for (key in desiredKeys) {
-            val currentThread = streamThreads[key]
+        // Start streams for newly synced student/user & school keys
+        for (streamId in desiredStreamIds) {
+            val currentThread = streamThreads[streamId]
             if (currentThread == null || !currentThread.isAlive) {
-                startStreamForKey(key)
+                if (streamId.startsWith("school:")) {
+                    startStreamForSchool(streamId, streamId.removePrefix("school:"))
+                } else {
+                    startStreamForKey(streamId, streamId.removePrefix("user:"))
+                }
             }
         }
     }
 
-    private fun startStreamForKey(inboxKey: String) {
+    private fun requestTokenRefreshFromUi() {
+        try {
+            sendBroadcast(Intent(ACTION_REFRESH_FIREBASE_AUTH_TOKEN).apply {
+                setPackage(packageName)
+            })
+        } catch (_: Exception) {}
+    }
+
+    private fun startStreamForKey(streamId: String, inboxKey: String) {
         val worker = Thread({
             var backoffMs = 3_000L
             while (running.get() && AppPrefs.isVoiceGuardEnabled(applicationContext)) {
@@ -100,10 +121,13 @@ class VoiceGuardService : Service() {
                         connectTimeout = 15_000
                         readTimeout = 70_000
                     }
-                    activeConnections[inboxKey] = conn
+                    activeConnections[streamId] = conn
 
                     val code = conn.responseCode
-                    if (code in 200..299) {
+                    if (code == 401 || code == 403) {
+                        requestTokenRefreshFromUi()
+                        backoffMs = backoffMs.coerceAtLeast(15_000L)
+                    } else if (code in 200..299) {
                         backoffMs = 3_000L
                         BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                             var eventName = ""
@@ -120,7 +144,7 @@ class VoiceGuardService : Service() {
                                     }
                                     line.isEmpty() -> {
                                         if (dataBuf.isNotEmpty()) {
-                                            handleSseEvent(inboxKey, eventName, dataBuf.toString())
+                                            handleSseEvent(inboxKey, isSchoolBroadcastStream = false, eventName = eventName, rawJson = dataBuf.toString())
                                             dataBuf.setLength(0)
                                         }
                                         eventName = ""
@@ -132,7 +156,7 @@ class VoiceGuardService : Service() {
                 } catch (_: Exception) {
                     // Transient reconnect handled by backoff below
                 } finally {
-                    activeConnections.remove(inboxKey)
+                    activeConnections.remove(streamId)
                     try { conn?.disconnect() } catch (_: Exception) {}
                 }
 
@@ -144,12 +168,85 @@ class VoiceGuardService : Service() {
                 }
                 backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
             }
-        }, "VoiceGuardSSE-$inboxKey")
-        streamThreads[inboxKey] = worker
+        }, "VoiceGuardSSE-user-$inboxKey")
+        streamThreads[streamId] = worker
         worker.start()
     }
 
-    private fun handleSseEvent(inboxKey: String, eventName: String, rawJson: String) {
+    private fun startStreamForSchool(streamId: String, schoolKey: String) {
+        val worker = Thread({
+            var backoffMs = 4_000L
+            while (running.get() && AppPrefs.isVoiceGuardEnabled(applicationContext)) {
+                var conn: HttpURLConnection? = null
+                try {
+                    val encodedSchool = URLEncoder.encode(schoolKey, "UTF-8")
+                    val authToken = AppPrefs.getFirebaseAuthToken(applicationContext)
+                    val authQuery = if (authToken.isNotEmpty()) "?auth=${URLEncoder.encode(authToken, "UTF-8")}" else ""
+                    val streamUrl = URL("${BuildConfig.RTDB_BASE_URL.trimEnd('/')}/school_notifications/$encodedSchool.json$authQuery")
+                    conn = (streamUrl.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        setRequestProperty("Accept", "text/event-stream")
+                        connectTimeout = 15_000
+                        readTimeout = 70_000
+                    }
+                    activeConnections[streamId] = conn
+
+                    val code = conn.responseCode
+                    if (code == 401 || code == 403) {
+                        requestTokenRefreshFromUi()
+                        backoffMs = backoffMs.coerceAtLeast(15_000L)
+                    } else if (code in 200..299) {
+                        backoffMs = 4_000L
+                        BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                            var eventName = ""
+                            val dataBuf = StringBuilder()
+
+                            while (running.get() && !Thread.currentThread().isInterrupted) {
+                                val line = reader.readLine() ?: break
+                                when {
+                                    line.startsWith("event:") -> {
+                                        eventName = line.substringAfter("event:").trim()
+                                    }
+                                    line.startsWith("data:") -> {
+                                        dataBuf.append(line.substringAfter("data:").trim())
+                                    }
+                                    line.isEmpty() -> {
+                                        if (dataBuf.isNotEmpty()) {
+                                            handleSseEvent(schoolKey, isSchoolBroadcastStream = true, eventName = eventName, rawJson = dataBuf.toString())
+                                            dataBuf.setLength(0)
+                                        }
+                                        eventName = ""
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Transient reconnect handled by backoff below
+                } finally {
+                    activeConnections.remove(streamId)
+                    try { conn?.disconnect() } catch (_: Exception) {}
+                }
+
+                if (!running.get() || Thread.currentThread().isInterrupted) break
+                try {
+                    Thread.sleep(backoffMs)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                backoffMs = (backoffMs * 2).coerceAtMost(35_000L)
+            }
+        }, "VoiceGuardSSE-school-$schoolKey")
+        streamThreads[streamId] = worker
+        worker.start()
+    }
+
+    private fun handleSseEvent(
+        inboxKey: String,
+        isSchoolBroadcastStream: Boolean,
+        eventName: String,
+        rawJson: String
+    ) {
         if (eventName != "put" && eventName != "patch") return
         if (rawJson == "null") return
 
@@ -162,36 +259,97 @@ class VoiceGuardService : Service() {
             if (path == "/" && dataObj is JSONObject) {
                 // Either initial map of notifications OR a single notification pushed at root
                 if (dataObj.has("title") && dataObj.has("id")) {
-                    processNotificationObject(inboxKey, dataObj.optString("id"), dataObj)
+                    processNotificationObject(inboxKey, dataObj.optString("id"), dataObj, isSchoolBroadcastStream)
                 } else {
                     val keys = dataObj.keys()
                     while (keys.hasNext()) {
                         val childKey = keys.next()
                         val item = dataObj.optJSONObject(childKey) ?: continue
-                        processNotificationObject(inboxKey, childKey, item)
+                        processNotificationObject(inboxKey, childKey, item, isSchoolBroadcastStream)
                     }
                 }
             } else if (dataObj is JSONObject) {
                 val childKey = path.trim('/').substringBefore('/')
-                processNotificationObject(inboxKey, childKey, dataObj)
+                processNotificationObject(inboxKey, childKey, dataObj, isSchoolBroadcastStream)
             }
         } catch (_: Exception) {}
     }
 
-    private fun processNotificationObject(inboxKey: String, notifKey: String, item: JSONObject) {
+    private fun isCurrentDeviceIntendedRecipient(item: JSONObject): Boolean {
+        val myKeys = buildSet {
+            val uid = AppPrefs.getUserId(applicationContext)
+            if (uid.isNotEmpty()) {
+                add(uid)
+                add(AppPrefs.sanitizeRtdbKey(uid))
+            }
+            AppPrefs.getStudentIds(applicationContext).forEach { sid ->
+                if (sid.isNotEmpty()) {
+                    add(sid)
+                    add(AppPrefs.sanitizeRtdbKey(sid))
+                }
+            }
+        }
+        val senderIdsArr = item.optJSONArray("senderIds")
+        if (senderIdsArr != null) {
+            for (i in 0 until senderIdsArr.length()) {
+                val s = senderIdsArr.optString(i, "").trim()
+                if (s.isNotEmpty() && myKeys.contains(s)) {
+                    return false
+                }
+            }
+        }
+        val senderId = item.optString("senderId", "").trim()
+        if (senderId.isNotEmpty() && myKeys.contains(senderId) && !item.optBoolean("allowSelf", false)) {
+            return false
+        }
+        val targetStudents = item.optJSONArray("studentIds")
+        val targetUsers = item.optJSONArray("targetUserIds")
+        val hasExplicitStudents = targetStudents != null && targetStudents.length() > 0
+        val hasExplicitUsers = targetUsers != null && targetUsers.length() > 0
+        if (!hasExplicitStudents && !hasExplicitUsers) {
+            return true
+        }
+        if (targetStudents != null) {
+            for (i in 0 until targetStudents.length()) {
+                val sid = targetStudents.optString(i, "").trim()
+                if (sid == "all" || (sid.isNotEmpty() && myKeys.contains(sid))) return true
+            }
+        }
+        if (targetUsers != null) {
+            for (i in 0 until targetUsers.length()) {
+                val uid = targetUsers.optString(i, "").trim()
+                if (uid.isNotEmpty() && myKeys.contains(uid)) return true
+            }
+        }
+        return item.optBoolean("schoolBroadcast", false) || item.optBoolean("classBroadcast", false)
+    }
+
+    private fun processNotificationObject(
+        inboxKey: String,
+        notifKey: String,
+        item: JSONObject,
+        isSchoolBroadcastStream: Boolean = false
+    ) {
         val notifId = item.optString("id").takeIf { it.isNotBlank() } ?: notifKey
         if (notifId.isBlank()) return
 
         val senderDeviceId = item.optString("senderDeviceId").trim()
         if (senderDeviceId.isNotEmpty() && senderDeviceId == AppPrefs.getOrCreateDeviceId(applicationContext)) {
-            deleteProcessedNotification(inboxKey, notifKey)
+            if (!isSchoolBroadcastStream) deleteProcessedNotification(inboxKey, notifKey)
             return
         }
 
         val timestamp = item.optLong("timestamp", 0L)
         val ageMs = System.currentTimeMillis() - timestamp
-        if (timestamp > 0L && ageMs > 30L * 60L * 1000L) {
-            deleteProcessedNotification(inboxKey, notifKey)
+        val maxAgeMs = if (isSchoolBroadcastStream) 5L * 60L * 1000L else 30L * 60L * 1000L
+        if (timestamp > 0L && ageMs > maxAgeMs) {
+            if (!isSchoolBroadcastStream) deleteProcessedNotification(inboxKey, notifKey)
+            return
+        }
+        if (isSchoolBroadcastStream && timestamp <= 0L) {
+            return
+        }
+        if (isSchoolBroadcastStream && !isCurrentDeviceIntendedRecipient(item)) {
             return
         }
 
@@ -360,12 +518,14 @@ class VoiceGuardService : Service() {
                 )
             }
         } else {
-            val suppressVoice =
-                voiceExplicitlyOff ||
+            val isChatThread =
                 threadType == "TEACHER_CHAT" ||
                 threadType == "STUDENT_CHAT" ||
                 targetUrl.contains("subTab=teacher") ||
                 targetUrl.contains("subTab=friend")
+            val suppressVoice =
+                voiceExplicitlyOff ||
+                (isChatThread && !AppPrefs.isMessengerVoiceEnabled(applicationContext))
 
             val (safeTitle, safeBody) = AppPrefs.formatPrivacySafeFeeNotification(
                 context = applicationContext,
@@ -396,7 +556,9 @@ class VoiceGuardService : Service() {
             )
         }
 
-        deleteProcessedNotification(inboxKey, notifKey)
+        if (!isSchoolBroadcastStream) {
+            deleteProcessedNotification(inboxKey, notifKey)
+        }
     }
 
     private fun deleteProcessedNotification(inboxKey: String, notifKey: String) {
@@ -435,10 +597,11 @@ class VoiceGuardService : Service() {
         private const val FOREGROUND_NOTIFICATION_ID = 4102
         const val ACTION_START_OR_SYNC = "app.lifemaker.school.VOICE_GUARD_SYNC"
         const val ACTION_STOP = "app.lifemaker.school.VOICE_GUARD_STOP"
+        const val ACTION_REFRESH_FIREBASE_AUTH_TOKEN = "app.lifemaker.school.REFRESH_FIREBASE_AUTH_TOKEN"
 
         fun startOrUpdate(context: Context) {
             if (!AppPrefs.isVoiceGuardEnabled(context)) return
-            if (AppPrefs.getInboxKeys(context).isEmpty()) return
+            if (AppPrefs.getInboxKeys(context).isEmpty() && AppPrefs.getSchoolId(context).isEmpty()) return
             val intent = Intent(context, VoiceGuardService::class.java).apply {
                 action = ACTION_START_OR_SYNC
             }

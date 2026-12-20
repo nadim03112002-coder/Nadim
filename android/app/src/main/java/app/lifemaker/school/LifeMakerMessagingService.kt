@@ -250,12 +250,14 @@ class LifeMakerMessagingService : FirebaseMessagingService() {
                 )
             }
         } else {
-            val suppressVoice =
-                voiceExplicitlyOff ||
+            val isChatThread =
                 threadType == "TEACHER_CHAT" ||
                 threadType == "STUDENT_CHAT" ||
                 targetUrl.orEmpty().contains("subTab=teacher") ||
                 targetUrl.orEmpty().contains("subTab=friend")
+            val suppressVoice =
+                voiceExplicitlyOff ||
+                (isChatThread && !AppPrefs.isMessengerVoiceEnabled(applicationContext))
 
             val (safeTitle, safeBody) = AppPrefs.formatPrivacySafeFeeNotification(
                 context = applicationContext,
@@ -288,93 +290,112 @@ class LifeMakerMessagingService : FirebaseMessagingService() {
     }
 
     private fun syncTokenToRtdbIfLoggedIn(token: String) {
-        val userId = AppPrefs.getUserId(applicationContext)
-        val studentIds = AppPrefs.getStudentIds(applicationContext)
-        val schoolId = AppPrefs.getSchoolId(applicationContext)
-        val deviceId = AppPrefs.getOrCreateDeviceId(applicationContext)
-
-        if (userId.isEmpty() && studentIds.isEmpty()) return
-
-        val keys = linkedSetOf<String>()
-        if (userId.isNotEmpty()) keys.add(AppPrefs.sanitizeRtdbKey(userId))
-        studentIds.forEach { keys.add(AppPrefs.sanitizeRtdbKey(it)) }
-
-        val isoNow = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }.format(Date())
-
-        executor.execute {
-            val authToken = AppPrefs.getFirebaseAuthToken(applicationContext)
-            val authQuery = if (authToken.isNotEmpty()) "?auth=${URLEncoder.encode(authToken, "UTF-8")}" else ""
-
-            // 1. Register on backend API (updates Supabase + RTDB with all student aliases)
-            try {
-                val apiBase = BuildConfig.APP_BASE_URL.trimEnd('/')
-                val apiUrl = URL("$apiBase/api/fcm/register-token")
-                val apiConn = (apiUrl.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                }
-                val studentArr = org.json.JSONArray().apply {
-                    studentIds.forEach { put(it) }
-                }
-                val apiBody = JSONObject().apply {
-                    put("userId", userId.ifBlank { studentIds.firstOrNull() ?: "" })
-                    put("token", token)
-                    put("platform", "android_native")
-                    put("deviceId", deviceId)
-                    if (schoolId.isNotEmpty()) put("schoolId", schoolId)
-                    if (studentIds.isNotEmpty()) {
-                        put("studentId", studentIds.first())
-                        put("studentIds", studentArr)
-                    }
-                }
-                OutputStreamWriter(apiConn.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(apiBody.toString())
-                }
-                apiConn.responseCode
-                apiConn.disconnect()
-            } catch (_: Exception) {}
-
-            // 2. Direct RTDB sync with auth token if available
-            val base = BuildConfig.RTDB_BASE_URL.trimEnd('/')
-            for (k in keys) {
-                try {
-                    val encodedKey = URLEncoder.encode("${k}__android", "UTF-8")
-                    val url = URL("$base/fcm_tokens/$encodedKey.json$authQuery")
-                    val conn = (url.openConnection() as HttpURLConnection).apply {
-                        requestMethod = "PUT"
-                        connectTimeout = 8000
-                        readTimeout = 8000
-                        doOutput = true
-                        setRequestProperty("Content-Type", "application/json")
-                    }
-                    val payload = JSONObject().apply {
-                        put("token", token)
-                        put("platform", "android_native")
-                        put("updatedAt", isoNow)
-                        put("deviceId", deviceId)
-                        if (userId.isNotEmpty()) put("userId", userId)
-                        if (schoolId.isNotEmpty()) put("schoolId", schoolId)
-                        if (studentIds.isNotEmpty()) {
-                            put("studentId", if (studentIds.contains(k)) k else studentIds.first())
-                        }
-                    }
-                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                        writer.write(payload.toString())
-                    }
-                    conn.responseCode
-                    conn.disconnect()
-                } catch (_: Exception) {}
-            }
-        }
+        syncTokenForContext(applicationContext, token, executor)
     }
 
     companion object {
         const val ACTION_NEW_FCM_TOKEN = "app.lifemaker.school.NEW_FCM_TOKEN"
         const val EXTRA_FCM_TOKEN = "extra_fcm_token"
+        private val sharedSyncExecutor = Executors.newSingleThreadExecutor()
+
+        fun syncStoredTokenIfReady(context: android.content.Context) {
+            val token = AppPrefs.getFcmToken(context)
+            if (token.isNotBlank()) {
+                syncTokenForContext(context.applicationContext, token, sharedSyncExecutor)
+            }
+        }
+
+        private fun syncTokenForContext(
+            context: android.content.Context,
+            token: String,
+            workerExecutor: java.util.concurrent.ExecutorService
+        ) {
+            val userId = AppPrefs.getUserId(context)
+            val studentIds = AppPrefs.getStudentIds(context)
+            val schoolId = AppPrefs.getSchoolId(context)
+            val deviceId = AppPrefs.getOrCreateDeviceId(context)
+
+            if (token.isBlank() || (userId.isEmpty() && studentIds.isEmpty())) return
+
+            val keys = linkedSetOf<String>()
+            if (userId.isNotEmpty()) keys.add(AppPrefs.sanitizeRtdbKey(userId))
+            studentIds.forEach { keys.add(AppPrefs.sanitizeRtdbKey(it)) }
+
+            val isoNow = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }.format(Date())
+
+            workerExecutor.execute {
+                val authToken = AppPrefs.getFirebaseAuthToken(context)
+                val authQuery = if (authToken.isNotEmpty()) "?auth=${URLEncoder.encode(authToken, "UTF-8")}" else ""
+
+                // 1. Register on backend API (updates Supabase + RTDB with all student/staff aliases)
+                if (authToken.isNotEmpty()) {
+                    try {
+                        val apiBase = BuildConfig.APP_BASE_URL.trimEnd('/')
+                        val apiUrl = URL("$apiBase/api/fcm/register-token")
+                        val apiConn = (apiUrl.openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            connectTimeout = 8000
+                            readTimeout = 8000
+                            doOutput = true
+                            setRequestProperty("Content-Type", "application/json")
+                            setRequestProperty("Authorization", "Bearer $authToken")
+                        }
+                        val studentArr = org.json.JSONArray().apply {
+                            studentIds.forEach { put(it) }
+                        }
+                        val apiBody = JSONObject().apply {
+                            put("userId", userId.ifBlank { studentIds.firstOrNull() ?: "" })
+                            put("token", token)
+                            put("platform", "android_native")
+                            put("deviceId", deviceId)
+                            if (schoolId.isNotEmpty()) put("schoolId", schoolId)
+                            if (studentIds.isNotEmpty()) {
+                                put("studentId", studentIds.first())
+                                put("studentIds", studentArr)
+                            }
+                        }
+                        OutputStreamWriter(apiConn.outputStream, Charsets.UTF_8).use { writer ->
+                            writer.write(apiBody.toString())
+                        }
+                        apiConn.responseCode
+                        apiConn.disconnect()
+                    } catch (_: Exception) {}
+                }
+
+                // 2. Direct RTDB sync with auth token if available
+                val base = BuildConfig.RTDB_BASE_URL.trimEnd('/')
+                for (k in keys) {
+                    try {
+                        val encodedKey = URLEncoder.encode("${k}__android", "UTF-8")
+                        val url = URL("$base/fcm_tokens/$encodedKey.json$authQuery")
+                        val conn = (url.openConnection() as HttpURLConnection).apply {
+                            requestMethod = "PUT"
+                            connectTimeout = 8000
+                            readTimeout = 8000
+                            doOutput = true
+                            setRequestProperty("Content-Type", "application/json")
+                        }
+                        val payload = JSONObject().apply {
+                            put("token", token)
+                            put("platform", "android_native")
+                            put("updatedAt", isoNow)
+                            put("deviceId", deviceId)
+                            if (userId.isNotEmpty()) put("userId", userId)
+                            if (schoolId.isNotEmpty()) put("schoolId", schoolId)
+                            if (studentIds.isNotEmpty()) {
+                                put("studentId", if (studentIds.contains(k)) k else studentIds.first())
+                            }
+                        }
+                        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                            writer.write(payload.toString())
+                        }
+                        conn.responseCode
+                        conn.disconnect()
+                    } catch (_: Exception) {}
+                }
+            }
+        }
     }
 }

@@ -454,17 +454,22 @@ jobs:
           PY
 
       - name: Prepare optional Firebase & Keystore secrets
+        id: firebase_config_step
         env:
           GS_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           TARGET_APP_ID: ${{ github.event.inputs.application_id }}
         run: |
+          FCM_OK="false"
           if [ -n "$GS_JSON" ]; then
             printf '%s' "$GS_JSON" > android/app/google-services.json
             python3 - <<'PY'
           import json, os
           path = "android/app/google-services.json"
           target_id = (os.environ.get("TARGET_APP_ID") or "app.lifemaker.school").strip()
+          out_path = os.environ.get("GITHUB_OUTPUT", "")
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          fcm_ok = False
           try:
               with open(path, "r", encoding="utf-8") as f:
                   data = json.load(f)
@@ -474,14 +479,23 @@ jobs:
               ]
               if target_id not in pkgs:
                   os.remove(path)
-                  print(f"Removed google-services.json because package {target_id} is not in client list ({pkgs})")
+                  warn_msg = f"⚠️ FCM Disabled: Removed google-services.json because package {target_id} is not registered in Firebase client list ({pkgs}). Use app.lifemaker.school or add {target_id} in Firebase Console."
+                  print(warn_msg)
+                  if summary_path:
+                      with open(summary_path, "a", encoding="utf-8") as sf:
+                          sf.write(f"### Firebase FCM Config Warning\n{warn_msg}\n")
               else:
+                  fcm_ok = True
                   print(f"Verified google-services.json matches {target_id}")
           except Exception as e:
               print(f"google-services.json check warning: {e}")
+          if out_path:
+              with open(out_path, "a", encoding="utf-8") as of:
+                  of.write(f"fcm_configured={'true' if fcm_ok else 'false'}\n")
           PY
           else
             echo "No ANDROID_GOOGLE_SERVICES_JSON secret found — skipping optional FCM config"
+            echo "fcm_configured=$FCM_OK" >> "$GITHUB_OUTPUT"
           fi
 
           if [ -n "$KS_B64" ]; then
@@ -595,6 +609,8 @@ jobs:
           FIRST_BUNDLED: ${{ steps.bundle_video_step.outputs.first_bundled }}
           REPEAT_BUNDLED: ${{ steps.bundle_video_step.outputs.repeat_bundled }}
           VIDEO_NOTICE: ${{ steps.bundle_video_step.outputs.video_notice }}
+          FCM_CONFIGURED: ${{ steps.firebase_config_step.outputs.fcm_configured }}
+          APPLICATION_ID: ${{ github.event.inputs.application_id || 'app.lifemaker.school' }}
           REPO_SLUG: ${{ github.repository }}
         run: |
           python3 - <<'PY'
@@ -614,6 +630,8 @@ jobs:
               "apkUrl": apk_url,
               "versionCode": int(os.environ.get("VERSION_CODE") or 1),
               "versionName": os.environ.get("VERSION_NAME", ""),
+              "applicationId": os.environ.get("APPLICATION_ID", "").strip(),
+              "fcmConfigured": os.environ.get("FCM_CONFIGURED", "").strip().lower() == "true",
               "bootVideoFirstBundled": os.environ.get("FIRST_BUNDLED", "").strip().lower() == "true",
               "bootVideoRepeatBundled": os.environ.get("REPEAT_BUNDLED", "").strip().lower() == "true",
               "bootVideoNotice": os.environ.get("VIDEO_NOTICE", "").strip(),

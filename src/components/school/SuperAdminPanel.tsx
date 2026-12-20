@@ -2929,7 +2929,18 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                 />
               </div>
               <div>
-                <label className="text-[11px] text-slate-500 mb-1 block">Android Application ID (Package Name)</label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-[11px] text-slate-500 block">Android Application ID (Package Name)</label>
+                  {managePackageId.trim() && managePackageId.trim() !== "app.lifemaker.school" && (
+                    <button
+                      type="button"
+                      onClick={() => setManagePackageId("app.lifemaker.school")}
+                      className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      Use FCM-Verified ID (app.lifemaker.school)
+                    </button>
+                  )}
+                </div>
                 <input
                   type="text"
                   placeholder="app.lifemaker.school"
@@ -2937,6 +2948,11 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                   onChange={e => setManagePackageId(e.target.value)}
                   className="w-full px-3 py-2 border dark:border-slate-600 rounded-lg bg-white dark:bg-slate-950 text-slate-800 dark:text-white text-xs font-mono"
                 />
+                {managePackageId.trim() && managePackageId.trim() !== "app.lifemaker.school" && (
+                  <p className="text-[10px] text-amber-600 dark:text-amber-400 mt-1">
+                    Note: Native Firebase FCM push ke liye yeh package name Firebase google-services.json mein hona chahiye (default: app.lifemaker.school).
+                  </p>
+                )}
               </div>
               <button
                 type="button"

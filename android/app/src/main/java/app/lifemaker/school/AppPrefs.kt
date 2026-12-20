@@ -80,6 +80,7 @@ object AppPrefs {
     private const val KEY_FCM_TOKEN = "fcm_token"
     private const val KEY_DEVICE_ID = "device_id"
     private const val KEY_VOICE_GUARD_ENABLED = "voice_guard_enabled"
+    private const val KEY_MESSENGER_VOICE_ENABLED = "messenger_voice_enabled_v1"
     private const val KEY_CALLER_VOICE_ANNOUNCE_ENABLED = "caller_voice_announce_enabled"
     private const val KEY_PARENT_CALLER_ID_ENABLED = "parent_caller_id_enabled"
     private const val KEY_PARENT_DUE_VOICE_ENABLED = "parent_due_voice_enabled"
@@ -225,6 +226,13 @@ object AppPrefs {
 
     fun setVoiceGuardEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_VOICE_GUARD_ENABLED, enabled).apply()
+    }
+
+    fun isMessengerVoiceEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_MESSENGER_VOICE_ENABLED, true)
+
+    fun setMessengerVoiceEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_MESSENGER_VOICE_ENABLED, enabled).apply()
     }
 
     fun getDeviceAdminEnabledAt(context: Context): Long =

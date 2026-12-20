@@ -3039,17 +3039,11 @@ export const SchoolEcosystem: React.FC<Props> = ({
               }`} />
             </button>
 
-            {/* 2. Visit School Website / Online Admission (Always routed via Website) */}
-            {(onVisitWebsite || onOpenPublicAdmission) && (
+            {/* 2. Visit School Website (Web Only) or Online Admission (APK) */}
+            {onVisitWebsite ? (
               <button
                 type="button"
-                onClick={() => {
-                  if (onVisitWebsite) {
-                    onVisitWebsite(effectiveSchoolId);
-                  } else if (onOpenPublicAdmission) {
-                    onOpenPublicAdmission(effectiveSchoolId);
-                  }
-                }}
+                onClick={() => onVisitWebsite(effectiveSchoolId)}
                 className={`w-full p-4 rounded-2xl border transition-all text-left flex items-center justify-between group shadow-md cursor-pointer active:scale-[0.99] ${
                   erpTheme === "white"
                     ? "bg-white hover:bg-emerald-50/70 border-emerald-300 hover:border-emerald-500"
@@ -3077,7 +3071,38 @@ export const SchoolEcosystem: React.FC<Props> = ({
                   erpTheme === "white" ? "text-slate-500 group-hover:text-emerald-600" : "text-slate-400 group-hover:text-emerald-400"
                 }`} />
               </button>
-            )}
+            ) : onOpenPublicAdmission ? (
+              <button
+                type="button"
+                onClick={() => onOpenPublicAdmission(effectiveSchoolId)}
+                className={`w-full p-4 rounded-2xl border transition-all text-left flex items-center justify-between group shadow-md cursor-pointer active:scale-[0.99] ${
+                  erpTheme === "white"
+                    ? "bg-white hover:bg-emerald-50/70 border-emerald-300 hover:border-emerald-500"
+                    : "bg-gradient-to-r from-emerald-950/40 via-slate-900 to-cyan-950/30 border-emerald-600/40 hover:border-emerald-400 hover:bg-slate-900/90"
+                }`}
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center group-hover:scale-105 transition-transform ${
+                    erpTheme === "white"
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-600"
+                      : "bg-emerald-500/20 border-emerald-500/30 text-emerald-400"
+                  }`}>
+                    <UserPlus className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className={`font-bold text-sm flex items-center gap-1.5 ${erpTheme === "white" ? "text-slate-900" : "text-white"}`}>
+                      Online Admission Form
+                    </h3>
+                    <p className={`text-[11px] ${erpTheme === "white" ? "text-slate-600" : "text-slate-400"}`}>
+                      नए सत्र के लिए ऑनलाइन एडमिशन फॉर्म व स्टेटस देखें
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className={`w-5 h-5 group-hover:translate-x-1 transition-all shrink-0 ml-2 ${
+                  erpTheme === "white" ? "text-slate-500 group-hover:text-emerald-600" : "text-slate-400 group-hover:text-emerald-400"
+                }`} />
+              </button>
+            ) : null}
 
             {/* 3. Account Logout / Switch Account */}
             {onLogout && (

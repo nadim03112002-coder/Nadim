@@ -843,13 +843,36 @@ export interface TermAttendanceDetail {
   note?: string;
 }
 
+export const getNextAcademicSession = (sessionStr?: string | null): string => {
+  const formatted = formatAcademicSession(sessionStr || "2026-27");
+  const parts = formatted.split("-");
+  if (parts.length === 2) {
+    const y1 = parseInt(parts[0], 10);
+    const y2 = parseInt(parts[1], 10);
+    if (!isNaN(y1) && !isNaN(y2)) {
+      return `${y1 + 1}-${String(y2 + 1).padStart(2, "0")}`;
+    }
+  }
+  return "2027-28";
+};
+
+export const syncExamTitleSession = (title: string, sessionStr: string): string => {
+  const cleanSess = formatAcademicSession(sessionStr);
+  const trimmed = (title || "").trim();
+  if (!trimmed) return `Annual Examination ${cleanSess}`;
+  if (/\b20\d{2}\s*[-/]\s*\d{2,4}\b/.test(trimmed)) {
+    return trimmed.replace(/\b20\d{2}\s*[-/]\s*\d{2,4}\b/g, cleanSess);
+  }
+  return trimmed;
+};
+
 export const DEFAULT_TERMS: TermAttendanceDetail[] = [
-  { termKey: "pa1", termName: "PA - 1", workingDays: 45, presentDays: 42, scorePct: 88, note: "Regular & Attentive" },
-  { termKey: "pa2", termName: "PA - 2", workingDays: 40, presentDays: 24, scorePct: 58, note: "⚠️ Low Attendance Affected Score" },
-  { termKey: "halfYearly", termName: "Half-Yearly Exam", workingDays: 85, presentDays: 78, scorePct: 82, note: "Attendance Recovered, Good Result" },
-  { termKey: "pa3", termName: "PA - 3", workingDays: 42, presentDays: 39, scorePct: 86, note: "Consistent Classroom Focus" },
-  { termKey: "pa4", termName: "PA - 4", workingDays: 38, presentDays: 36, scorePct: 90, note: "Very Active & Regular" },
-  { termKey: "annual", termName: "Final Annual Exam", workingDays: 90, presentDays: 86, scorePct: 93, note: "Outstanding Overall Performance" },
+  { termKey: "pa1", termName: "PA - 1", workingDays: 45, presentDays: 42, scorePct: 96, note: "Regular & Attentive" },
+  { termKey: "pa2", termName: "PA - 2", workingDays: 40, presentDays: 35, scorePct: 90, note: "Consistent & Steady" },
+  { termKey: "halfYearly", termName: "Half-Yearly Exam", workingDays: 85, presentDays: 78, scorePct: 90, note: "Good Mid-Term Progress" },
+  { termKey: "pa3", termName: "PA - 3", workingDays: 42, presentDays: 39, scorePct: 97, note: "Consistent Classroom Focus" },
+  { termKey: "pa4", termName: "PA - 4", workingDays: 38, presentDays: 36, scorePct: 99, note: "Very Active & Regular" },
+  { termKey: "annual", termName: "Final Annual Exam", workingDays: 90, presentDays: 86, scorePct: 94, note: "Outstanding Overall Performance" },
 ];
 
 export interface ExamOption {
@@ -1126,13 +1149,21 @@ export const MarksheetGenerator: React.FC<Props> = ({
       } as React.CSSProperties)
     : ({ fontFamily: "'Inter', sans-serif" } as React.CSSProperties);
 
-  // Exam Meta (Defaults: Pre-Board / Annual with Dropdown selection)
-  const [examTitle, setExamTitle] = useState("Annual Examination 2026-27");
-  const [publishDate, setPublishDate] = useState(new Date().toISOString().split("T")[0]);
+  // Exam Meta (Defaults: Synced with activeSession)
   const [sessionName, setSessionName] = useState(() => formatAcademicSession(activeSession?.name || "2026-27"));
+  const [examTitle, setExamTitle] = useState(() => `Annual Examination ${formatAcademicSession(activeSession?.name || "2026-27")}`);
+  const [publishDate, setPublishDate] = useState(new Date().toISOString().split("T")[0]);
   const [gradingScaleType, setGradingScaleType] = useState<"5.0" | "10.0">("5.0");
   const [promotionStatusMode, setPromotionStatusMode] = useState<"auto" | "eligible_board" | "appearing_board" | "promoted" | "custom">("auto");
   const [customPromotionText, setCustomPromotionText] = useState<string>("");
+
+  useEffect(() => {
+    if (!activeSession?.name) return;
+    const syncedSess = formatAcademicSession(activeSession.name);
+    setSessionName(syncedSess);
+    setExamTitle(prev => syncExamTitleSession(prev, syncedSess));
+    setPromoTargetSession(getNextAcademicSession(syncedSess));
+  }, [activeSession?.name]);
 
   // Attendance Summary Box States (Default 220 Working Days / 198 Student Attendance = 90%)
   const [totalWorkingDays, setTotalWorkingDays] = useState<number>(220);
@@ -1259,11 +1290,11 @@ export const MarksheetGenerator: React.FC<Props> = ({
         setSubjects(WING_PRESETS[detected].subjects);
       }
       if (isBoardClass(cls.name)) {
-        setExamTitle(`PRE-BOARD EXAMINATION (${sessionName || "2026-27"})`);
+        setExamTitle(`PRE-BOARD EXAMINATION (${formatAcademicSession(sessionName)})`);
         setPromotionStatusMode("eligible_board");
       }
     }
-  }, [classes, selectedClassId, sessionName]);
+  }, [classes, selectedClassId]);
 
   // Auto-fetch any custom exams created in School Admin / Marks Manager
   useEffect(() => {
@@ -1558,8 +1589,9 @@ export const MarksheetGenerator: React.FC<Props> = ({
 
   // Load Subject Presets (Including 10, 12, and 15 subject slots)
   const loadSubjectPreset = (presetType: "class10" | "class10_12sub" | "comp_15sub" | "class12sci" | "class12com" | "primary") => {
+    const activeSess = formatAcademicSession(sessionName);
     if (presetType === "class10") {
-      setExamTitle("SECONDARY SCHOOL EXAMINATION (CLASS X) 2026-27");
+      setExamTitle(`SECONDARY SCHOOL EXAMINATION (CLASS X) ${activeSess}`);
       setSubjects([
         { id: "sub_1", code: "101", name: "English Language & Lit.", theory: 68, mcq: 18, practical: 0, highest: 92, maxTheory: 80, maxMcq: 20, maxPractical: 0 },
         { id: "sub_2", code: "102", name: "Hindi / Regional Lang.", theory: 72, mcq: 17, practical: 0, highest: 94, maxTheory: 80, maxMcq: 20, maxPractical: 0 },
@@ -1569,7 +1601,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
         { id: "sub_6", code: "106", name: "Information Technology (ICT)", theory: 28, mcq: 19, practical: 48, highest: 99, maxTheory: 30, maxMcq: 20, maxPractical: 50 },
       ]);
     } else if (presetType === "class10_12sub") {
-      setExamTitle("SECONDARY SCHOOL COMPREHENSIVE EVALUATION (12 SUBJECTS) 2026-27");
+      setExamTitle(`SECONDARY SCHOOL COMPREHENSIVE EVALUATION (12 SUBJECTS) ${activeSess}`);
       setSubjects([
         { id: "sub_1", code: "101", name: "English Language", theory: 68, mcq: 18, practical: 0, highest: 95, maxTheory: 80, maxMcq: 20, maxPractical: 0 },
         { id: "sub_2", code: "102", name: "Hindi / Regional", theory: 72, mcq: 17, practical: 0, highest: 94, maxTheory: 80, maxMcq: 20, maxPractical: 0 },
@@ -1585,7 +1617,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
         { id: "sub_12", code: "112", name: "Computer & AI", theory: 28, mcq: 19, practical: 48, highest: 100, maxTheory: 30, maxMcq: 20, maxPractical: 50 },
       ]);
     } else if (presetType === "comp_15sub") {
-      setExamTitle("ANNUAL COMPREHENSIVE TRANSCRIPT (15 SUBJECTS & SKILLS) 2026-27");
+      setExamTitle(`ANNUAL COMPREHENSIVE TRANSCRIPT (15 SUBJECTS & SKILLS) ${activeSess}`);
       setSubjects([
         { id: "sub_1", code: "001", name: "English Comm.", theory: 68, mcq: 18, practical: 0, highest: 95, maxTheory: 80, maxMcq: 20, maxPractical: 0 },
         { id: "sub_2", code: "002", name: "Hindi / Mother Tongue", theory: 70, mcq: 17, practical: 0, highest: 94, maxTheory: 80, maxMcq: 20, maxPractical: 0 },
@@ -1604,7 +1636,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
         { id: "sub_15", code: "015", name: "General Knowledge & Aptitude", theory: 45, mcq: 45, practical: 0, highest: 98, maxTheory: 50, maxMcq: 50, maxPractical: 0 },
       ]);
     } else if (presetType === "class12sci") {
-      setExamTitle("SENIOR SECONDARY EXAMINATION (CLASS XII SCIENCE) 2026-27");
+      setExamTitle(`SENIOR SECONDARY EXAMINATION (CLASS XII SCIENCE) ${activeSess}`);
       setSubjects([
         { id: "sub_1", code: "301", name: "English Core", theory: 66, mcq: 18, practical: 0, highest: 95, maxTheory: 80, maxMcq: 20, maxPractical: 0 },
         { id: "sub_2", code: "042", name: "Physics", theory: 50, mcq: 15, practical: 29, highest: 98, maxTheory: 50, maxMcq: 20, maxPractical: 30 },
@@ -1614,7 +1646,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
         { id: "sub_6", code: "083", name: "Computer Science", theory: 48, mcq: 18, practical: 29, highest: 99, maxTheory: 50, maxMcq: 20, maxPractical: 30 },
       ]);
     } else if (presetType === "class12com") {
-      setExamTitle("SENIOR SECONDARY EXAMINATION (CLASS XII COMMERCE) 2026-27");
+      setExamTitle(`SENIOR SECONDARY EXAMINATION (CLASS XII COMMERCE) ${activeSess}`);
       setSubjects([
         { id: "sub_1", code: "301", name: "English Core", theory: 66, mcq: 18, practical: 0, highest: 95, maxTheory: 80, maxMcq: 20, maxPractical: 0 },
         { id: "sub_2", code: "055", name: "Accountancy", theory: 64, mcq: 16, practical: 19, highest: 98, maxTheory: 60, maxMcq: 20, maxPractical: 20 },
@@ -1623,7 +1655,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
         { id: "sub_5", code: "065", name: "Informatics Practices", theory: 52, mcq: 18, practical: 28, highest: 99, maxTheory: 50, maxMcq: 20, maxPractical: 30 },
       ]);
     } else {
-      setExamTitle("ANNUAL SUMMATIVE EVALUATION 2026-27");
+      setExamTitle(`ANNUAL SUMMATIVE EVALUATION ${activeSess}`);
       setSubjects([
         { id: "sub_1", code: "01", name: "English", theory: 42, mcq: 10, practical: 0, highest: 50, maxTheory: 40, maxMcq: 10, maxPractical: 0 },
         { id: "sub_2", code: "02", name: "Mathematics", theory: 45, mcq: 10, practical: 0, highest: 50, maxTheory: 40, maxMcq: 10, maxPractical: 0 },
@@ -2337,9 +2369,10 @@ export const MarksheetGenerator: React.FC<Props> = ({
     const isVeryCompact = subjects.length > 12;
 
     const cleanSessionText = formatAcademicSession(sessionName);
-    const cleanExamHeading = (examTitle || `Annual Examination ${cleanSessionText}`)
+    const rawExamHeading = (examTitle || `Annual Examination ${cleanSessionText}`)
       .replace(/\(?\s*cbse\s+full\s+year\s*\)?/gi, "")
       .trim() || `Annual Examination ${cleanSessionText}`;
+    const cleanExamHeading = syncExamTitleSession(rawExamHeading, cleanSessionText);
     const cleanCurriculumLine = (schoolDetails.affiliation || "CBSE Pattern Curriculum")
       .replace(/\(?\s*cbse\s+full\s+year\s*\)?/gi, "CBSE Pattern Curriculum")
       .replace(/affiliation\s*code\s*:?\s*/gi, "School Code: ")
@@ -2370,17 +2403,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
       return "2027";
     })();
 
-    const nextSessionString = (() => {
-      const parts = (sessionName || "2026-27").split("-");
-      if (parts.length === 2) {
-        const y1 = parseInt(parts[0], 10);
-        const y2 = parseInt(parts[1], 10);
-        if (!isNaN(y1) && !isNaN(y2)) {
-          return `${y1 + 1}-${String(y2 + 1).padStart(2, "0")}`;
-        }
-      }
-      return "2027-28";
-    })();
+    const nextSessionString = getNextAcademicSession(cleanSessionText);
 
     const nextClassString = (() => {
       const cn = cName || "";
@@ -2469,11 +2492,11 @@ export const MarksheetGenerator: React.FC<Props> = ({
                   <th className="p-1 border-r border-slate-700 text-center w-6">SL</th>
                   <th className="p-1 border-r border-slate-700 text-center w-10 font-mono">Code</th>
                   <th className="p-1 border-r border-slate-700">Foundational Skill / Subject</th>
-                  <th className="p-1 border-r border-slate-700 text-center w-14">Oral (50)</th>
-                  <th className="p-1 border-r border-slate-700 text-center w-14">Activity (50)</th>
-                  <th className="p-1 border-r border-slate-700 text-center w-12 bg-indigo-950">Total</th>
-                  <th className="p-1 border-r border-slate-700 text-center w-20 bg-indigo-950">Stars</th>
-                  <th className="p-1 text-center w-12 bg-indigo-950">Grade</th>
+                  <th className="px-1.5 py-1 border-r border-slate-700 text-center whitespace-nowrap">Oral (50)</th>
+                  <th className="px-1.5 py-1 border-r border-slate-700 text-center whitespace-nowrap">Activity (50)</th>
+                  <th className="px-1.5 py-1 border-r border-slate-700 text-center min-w-[58px] bg-indigo-950 whitespace-nowrap">Total</th>
+                  <th className="px-1.5 py-1 border-r border-slate-700 text-center min-w-[78px] bg-indigo-950 whitespace-nowrap">Stars</th>
+                  <th className="px-1.5 py-1 text-center min-w-[44px] bg-indigo-950 whitespace-nowrap">Grade</th>
                 </tr>
               </thead>
               <tbody className={`divide-y divide-slate-300 font-medium ${isVeryCompactTable ? "text-[8px]" : "text-[9.5px]"}`}>
@@ -2491,11 +2514,11 @@ export const MarksheetGenerator: React.FC<Props> = ({
                       <td className={`${cellPad} text-center font-bold text-slate-500 border-r border-slate-300`}>{idx + 1}</td>
                       <td className={`${cellPad} text-center font-mono font-bold text-slate-700 border-r border-slate-300`}>{sub.code}</td>
                       <td className={`${cellPad} font-black text-slate-900 border-r border-slate-300 truncate max-w-[130px]`}>{sub.name}</td>
-                      <td className={`${cellPad} text-center font-bold text-slate-800 border-r border-slate-300`}>{oral}</td>
-                      <td className={`${cellPad} text-center font-bold text-slate-800 border-r border-slate-300`}>{act}</td>
-                      <td className={`${cellPad} text-center font-black text-indigo-900 border-r border-slate-300 bg-indigo-50/50`}>{total}</td>
-                      <td className={`${cellPad} text-center border-r border-slate-300 bg-amber-50/50 text-[10px]`}>{stars}</td>
-                      <td className={`${cellPad} text-center font-black bg-indigo-50/50 text-emerald-700`}>{grade}</td>
+                      <td className={`${cellPad} text-center font-bold text-slate-800 border-r border-slate-300 tabular-nums`}>{oral}</td>
+                      <td className={`${cellPad} text-center font-bold text-slate-800 border-r border-slate-300 tabular-nums`}>{act}</td>
+                      <td className={`${cellPad} text-center font-black text-indigo-900 border-r border-slate-300 bg-indigo-50/50 tabular-nums`}>{total}</td>
+                      <td className={`${cellPad} text-center border-r border-slate-300 bg-amber-50/50 text-[10px] whitespace-nowrap`}>{stars}</td>
+                      <td className={`${cellPad} text-center font-black bg-indigo-50/50 text-emerald-700 whitespace-nowrap`}>{grade}</td>
                     </tr>
                   );
                 })}
@@ -2505,13 +2528,13 @@ export const MarksheetGenerator: React.FC<Props> = ({
                   <td colSpan={5} className="p-1.5 text-right uppercase tracking-wider border-r border-slate-700 text-[10px]">
                     Overall Foundational Evaluation
                   </td>
-                  <td className="p-1 text-center border-r border-slate-700 text-amber-300 text-xs">
+                  <td className="px-1.5 py-1 text-center border-r border-slate-700 text-amber-300 text-[11px] whitespace-nowrap tabular-nums">
                     {totals.grandTotal} / {totals.grandMax}
                   </td>
-                  <td className="p-1 text-center border-r border-slate-700 text-amber-300 text-xs">
+                  <td className="px-1.5 py-1 text-center border-r border-slate-700 text-amber-300 text-xs whitespace-nowrap">
                     {getStarRating(parseFloat(totals.overallPct))}
                   </td>
-                  <td className="p-1 text-center bg-amber-400 text-slate-950 font-black text-xs">
+                  <td className="px-1.5 py-1 text-center bg-amber-400 text-slate-950 font-black text-xs whitespace-nowrap">
                     {totals.overallGrade}
                   </td>
                 </tr>
@@ -2570,10 +2593,10 @@ export const MarksheetGenerator: React.FC<Props> = ({
                     Grand Total Marks &amp; GPA
                   </td>
                   <td className="p-1 text-center border-r border-slate-700 text-slate-300">—</td>
-                  <td className="p-1 text-center border-r border-slate-700 text-amber-300 text-xs">
+                  <td className="px-1.5 py-1 text-center border-r border-slate-700 text-amber-300 text-[11px] whitespace-nowrap tabular-nums">
                     {totals.grandTotal} / {totals.grandMax}
                   </td>
-                  <td className="p-1 text-center bg-amber-400 text-slate-950 font-black text-xs">
+                  <td className="px-1.5 py-1 text-center bg-amber-400 text-slate-950 font-black text-xs whitespace-nowrap">
                     {totals.overallGrade}
                   </td>
                 </tr>
@@ -2595,7 +2618,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
                 <th className="p-1 border-r border-slate-700 text-center w-12">Theory (80)</th>
                 <th className="p-1 border-r border-slate-700 text-center w-12">Practical/IA</th>
                 <th className="p-1 border-r border-slate-700 text-center w-11 bg-slate-800">Highest</th>
-                <th className="p-1 border-r border-slate-700 text-center w-12 bg-indigo-950">Total</th>
+                <th className="px-1.5 py-1 border-r border-slate-700 text-center min-w-[58px] bg-indigo-950 whitespace-nowrap">Total</th>
                 <th className="p-1 border-r border-slate-700 text-center w-10 bg-indigo-950">Point</th>
                 <th className="p-1 text-center w-12 bg-indigo-950">Grade</th>
               </tr>
@@ -2634,13 +2657,13 @@ export const MarksheetGenerator: React.FC<Props> = ({
                   Grand Total Marks &amp; GPA
                 </td>
                 <td className="p-1 text-center border-r border-slate-700 text-slate-300">—</td>
-                <td className="p-1 text-center border-r border-slate-700 text-amber-300 text-xs">
+                <td className="px-1.5 py-1 text-center border-r border-slate-700 text-amber-300 text-[11px] whitespace-nowrap tabular-nums">
                   {totals.grandTotal} / {totals.grandMax}
                 </td>
-                <td className="p-1 text-center border-r border-slate-700 text-amber-300 text-xs">
+                <td className="px-1.5 py-1 text-center border-r border-slate-700 text-amber-300 text-xs whitespace-nowrap">
                   {totals.gpa}
                 </td>
-                <td className="p-1 text-center bg-amber-400 text-slate-950 font-black text-xs">
+                <td className="px-1.5 py-1 text-center bg-amber-400 text-slate-950 font-black text-xs whitespace-nowrap">
                   {totals.overallGrade}
                 </td>
               </tr>
@@ -3134,300 +3157,81 @@ export const MarksheetGenerator: React.FC<Props> = ({
                         </p>
                       </div>
                     </div>
-                    <span className="px-2 py-0.5 rounded bg-slate-900 text-amber-300 font-mono text-[8.5px] font-black uppercase tracking-wider">
-                      {isHalfYearly ? `${sessionName} Term-1` : `${sessionName} Cumulative`}
+                    <span className="px-2 py-0.5 rounded bg-slate-900 text-amber-300 font-mono text-[8.5px] font-black uppercase tracking-wider whitespace-nowrap">
+                      {isHalfYearly ? `${cleanSessionText} Term-1` : `${cleanSessionText} Cumulative`}
                     </span>
                   </div>
 
-                  {/* Multi-Term Examination Marks Matrix */}
-                  <div className="border-2 border-slate-900 rounded-lg overflow-hidden mb-1.5">
-                    <div className="bg-slate-900 text-white text-[9px] font-black px-2 py-1 flex items-center justify-between">
-                      <span>{isHalfYearly ? "TERM-1 FORMATIVE MARKS MATRIX" : "TERM-WISE EXAMINATION MARKS MATRIX"}</span>
-                      <span className="text-amber-300 font-mono text-[8px]">
-                        {isHalfYearly ? "PA-1, PA-2 & Half-Yearly" : "PA 1, PA 2, Half Yearly, PA 3, PA 4 & Final"}
-                      </span>
-                    </div>
-                    <table className="w-full text-left text-[8.5px] border-collapse">
-                      <thead className="bg-slate-100 text-slate-800 font-bold border-b border-slate-300">
-                        {isHalfYearly ? (
-                          <tr>
-                            <th className="p-1 border-r border-slate-300">Subject</th>
-                            <th className="p-1 text-center border-r border-slate-300 w-14">PA-1 (40)</th>
-                            <th className="p-1 text-center border-r border-slate-300 w-14">PA-2 (40)</th>
-                            <th className="p-1 text-center border-r border-slate-300 w-16 bg-indigo-50">Half-Yr (100)</th>
-                            <th className="p-1 text-center border-r border-slate-300 w-14 bg-amber-50">Term-1 Avg</th>
-                            <th className="p-1 text-center w-12">Trend</th>
-                          </tr>
-                        ) : (
-                          <tr>
-                            <th className="p-1 border-r border-slate-300">Subject</th>
-                            <th className="p-1 text-center border-r border-slate-300 w-11">PA-1 (40)</th>
-                            <th className="p-1 text-center border-r border-slate-300 w-11">PA-2 (40)</th>
-                            <th className="p-1 text-center border-r border-slate-300 w-12 bg-indigo-50">Half-Yr (100)</th>
-                            <th className="p-1 text-center border-r border-slate-300 w-11">PA-3 (40)</th>
-                            <th className="p-1 text-center border-r border-slate-300 w-11">PA-4 (40)</th>
-                            <th className="p-1 text-center border-r border-slate-300 w-12 bg-amber-50">Annual (100)</th>
-                            <th className="p-1 text-center w-10">Trend</th>
-                          </tr>
-                        )}
-                      </thead>
-                      <tbody className="divide-y divide-slate-200 font-medium">
-                        {subjects.map((sub, idx) => {
-                          const pa1 = sub.pa1 ?? Math.round(sub.theory * 0.45);
-                          const pa2 = sub.pa2 ?? Math.round(sub.theory * 0.42);
-                          const hy = sub.halfYearly ?? Math.round((sub.theory + (sub.mcq || 0)) * 0.95);
-                          const pa3 = sub.pa3 ?? Math.round(sub.theory * 0.47);
-                          const pa4 = sub.pa4 ?? Math.round(sub.theory * 0.48);
-                          const ann = sub.annual ?? (sub.theory + (sub.mcq || 0) + (sub.practical || 0));
-                          const isGrowing = isHalfYearly ? pa2 >= pa1 : ann >= hy;
-                          const t1Avg = Math.round(((pa1 + pa2) / 80) * 100);
-
-                          if (isHalfYearly) {
-                            const rowPad = isDenseSubjects ? "py-0.5 px-1" : "p-1";
-                            return (
-                              <tr key={sub.id || idx} className={idx % 2 === 0 ? "bg-white" : "bg-slate-50/70"}>
-                                <td className={`${rowPad} font-bold text-slate-900 border-r border-slate-300 truncate max-w-[120px]`}>{sub.name}</td>
-                                <td className={`${rowPad} text-center font-mono border-r border-slate-300`}>{pa1}</td>
-                                <td className={`${rowPad} text-center font-mono border-r border-slate-300`}>{pa2}</td>
-                                <td className={`${rowPad} text-center font-mono font-bold text-indigo-900 border-r border-slate-300 bg-indigo-50/40`}>{hy}</td>
-                                <td className={`${rowPad} text-center font-mono font-bold text-amber-900 border-r border-slate-300 bg-amber-50/40`}>{t1Avg}%</td>
-                                <td className={`${rowPad} text-center font-bold`}>
-                                  {isGrowing ? <span className="text-emerald-700">↗ Up</span> : <span className="text-amber-700">→ Stb</span>}
-                                </td>
-                              </tr>
-                            );
-                          }
-
-                          const rowPad = isDenseSubjects ? "py-0.5 px-1" : "p-1";
-                          return (
-                            <tr key={sub.id || idx} className={idx % 2 === 0 ? "bg-white" : "bg-slate-50/70"}>
-                              <td className={`${rowPad} font-bold text-slate-900 border-r border-slate-300 truncate max-w-[105px]`}>{sub.name}</td>
-                              <td className={`${rowPad} text-center font-mono border-r border-slate-300`}>{pa1}</td>
-                              <td className={`${rowPad} text-center font-mono border-r border-slate-300`}>{pa2}</td>
-                              <td className={`${rowPad} text-center font-mono font-bold text-indigo-900 border-r border-slate-300 bg-indigo-50/40`}>{hy}</td>
-                              <td className={`${rowPad} text-center font-mono border-r border-slate-300`}>{pa3}</td>
-                              <td className={`${rowPad} text-center font-mono border-r border-slate-300`}>{pa4}</td>
-                              <td className={`${rowPad} text-center font-mono font-bold text-amber-900 border-r border-slate-300 bg-amber-50/40`}>{ann}</td>
-                              <td className={`${rowPad} text-center font-bold`}>
-                                {isGrowing ? <span className="text-emerald-700">↗ Up</span> : <span className="text-amber-700">→ Stb</span>}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* TERM ATTENDANCE VS EXAM MARKS CORRELATION BOX */}
-                  <div className="border-2 border-slate-900 rounded-lg overflow-hidden mb-1.5">
-                    <div className="bg-indigo-950 text-white text-[9px] font-black px-2 py-1 flex items-center justify-between">
-                      <span className="flex items-center gap-1">
-                        <span>📅 {isHalfYearly ? "TERM-1 ATTENDANCE VS SCORE CORRELATION" : "TERM-WISE ATTENDANCE VS EXAM MARKS CORRELATION"}</span>
-                      </span>
-                      <span className="text-indigo-200 text-[8px]">उपस्थिति एवं परीक्षा परिणाम सह-संबंध</span>
-                    </div>
-                    <table className="w-full text-left text-[8.5px] border-collapse">
-                      <thead className="bg-slate-100 text-slate-800 font-bold border-b border-slate-300">
-                        <tr>
-                          <th className="p-1 border-r border-slate-300">Term / Exam Cycle</th>
-                          <th className="p-1 text-center border-r border-slate-300 w-13">School Days</th>
-                          <th className="p-1 text-center border-r border-slate-300 w-13">Student Attd</th>
-                          <th className="p-1 text-center border-r border-slate-300 w-11">Attd %</th>
-                          <th className="p-1 text-center border-r border-slate-300 w-11">Score %</th>
-                          <th className="p-1 text-center">Regularity Impact</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200 font-medium">
-                        {(isHalfYearly
-                          ? termAttendance.filter(t => t.termKey === "pa1" || t.termKey === "pa2" || (t as any).termId === "pa1" || (t as any).termId === "pa2")
-                          : termAttendance
-                        ).map((t, idx) => {
-                          const attdPct = t.attdPct ?? (t.workingDays ? Math.round((t.presentDays / t.workingDays) * 100) : 0);
-                          const isLowAttd = attdPct < 75;
-                          return (
-                            <tr key={t.termKey || t.termId || idx} className={isLowAttd ? "bg-rose-50/80" : (idx % 2 === 0 ? "bg-white" : "bg-slate-50/50")}>
-                              <td className="p-1 font-bold text-slate-900 border-r border-slate-300">{t.termName}</td>
-                              <td className="p-1 text-center font-mono border-r border-slate-300">{t.workingDays}</td>
-                              <td className="p-1 text-center font-mono font-bold text-slate-800 border-r border-slate-300">{t.presentDays}</td>
-                              <td className={`p-1 text-center font-mono font-black border-r border-slate-300 ${isLowAttd ? "text-rose-700 bg-rose-100/60" : "text-emerald-800"}`}>
-                                {attdPct}%
-                              </td>
-                              <td className="p-1 text-center font-mono font-bold text-indigo-900 border-r border-slate-300">
-                                {t.scorePct}%
-                              </td>
-                              <td className="p-1 text-center font-bold">
-                                {isLowAttd ? (
-                                  <span className="text-[7.5px] px-1 py-0.5 rounded bg-rose-100 text-rose-800 font-black">
-                                    ⚠️ Low Attd Affected Marks
-                                  </span>
-                                ) : (
-                                  <span className="text-[7.5px] px-1 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
-                                    {t.note || t.remark || "Regular & Attentive"}
-                                  </span>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                    {/* Official Parent Advisory Notice */}
-                    <div className="bg-amber-50/95 border-t border-amber-300 px-2 py-1 text-[8px] text-amber-950 font-medium flex items-start gap-1">
-                      <span className="font-black text-amber-800 shrink-0">📌 अभिभावक परामर्श / Note:</span>
-                      <span>विद्यार्थी की उपस्थिति एवं परीक्षा प्राप्तांकों का प्रत्यक्ष संबंध है। 75% से कम उपस्थिति वाले सत्रों में विषय स्पष्टता कम होने से अंकों पर नकारात्मक प्रभाव पड़ता है। कृपया छात्र की शत-प्रतिशत उपस्थिति सुनिश्चित करें।</span>
-                    </div>
-                  </div>
-
-                  {/* Bottom Insight Section: Smart Visual Charts OR Classic Notes */}
-                  {marksheetStyle === "visual_charts" ? (
-                    <div className="grid grid-cols-12 gap-2 text-[8.5px] mb-1.5">
-                      {/* CIRCLE DONUT: Subject Performance Distribution */}
-                      <div className="col-span-6 p-1.5 rounded-lg border-2 border-slate-900 bg-white flex flex-col justify-between">
-                        <div className="flex items-center justify-between border-b border-slate-200 pb-1 mb-1">
-                          <span className="font-black text-slate-900 text-[8.5px] uppercase tracking-wide flex items-center gap-1">
-                            <span>⭕</span> विषय प्रवीणता चक्र (Subject Mastery)
-                          </span>
-                          <span className="font-mono text-[8px] font-bold text-indigo-900">{subjects.length} Subs</span>
-                        </div>
-
-                        {(() => {
-                          const strongSubs = subjects.filter(s => {
-                            const tot = (s.theory || 0) + (s.mcq || 0) + (s.practical || 0);
-                            const mx = (s.maxTheory || 0) + (s.maxMcq || 0) + (s.maxPractical || 0) || 100;
-                            return (tot / mx) >= 0.80;
-                          });
-                          const avgSubs = subjects.filter(s => {
-                            const tot = (s.theory || 0) + (s.mcq || 0) + (s.practical || 0);
-                            const mx = (s.maxTheory || 0) + (s.maxMcq || 0) + (s.maxPractical || 0) || 100;
-                            const r = tot / mx;
-                            return r >= 0.60 && r < 0.80;
-                          });
-                          const focusSubs = subjects.filter(s => {
-                            const tot = (s.theory || 0) + (s.mcq || 0) + (s.practical || 0);
-                            const mx = (s.maxTheory || 0) + (s.maxMcq || 0) + (s.maxPractical || 0) || 100;
-                            return (tot / mx) < 0.60;
-                          });
-
-                          const totalN = Math.max(1, subjects.length);
-                          const c = 150.8; // 2 * PI * 24
-                          const strongDash = (strongSubs.length / totalN) * c;
-                          const avgDash = (avgSubs.length / totalN) * c;
-                          const focusDash = (focusSubs.length / totalN) * c;
-
-                          return (
-                            <div className="flex items-center gap-2">
-                              {/* SVG Donut Circle */}
-                              <div className="relative w-13 h-13 shrink-0 flex items-center justify-center">
-                                <svg className="w-13 h-13 -rotate-90" viewBox="0 0 60 60">
-                                  <circle cx="30" cy="30" r="24" fill="none" stroke="#f1f5f9" strokeWidth="6" />
-                                  <circle
-                                    cx="30" cy="30" r="24" fill="none" stroke="#10b981" strokeWidth="6"
-                                    strokeDasharray={`${strongDash} ${c}`} strokeDashoffset="0"
-                                  />
-                                  <circle
-                                    cx="30" cy="30" r="24" fill="none" stroke="#f59e0b" strokeWidth="6"
-                                    strokeDasharray={`${avgDash} ${c}`} strokeDashoffset={`-${strongDash}`}
-                                  />
-                                  <circle
-                                    cx="30" cy="30" r="24" fill="none" stroke="#ef4444" strokeWidth="6"
-                                    strokeDasharray={`${focusDash} ${c}`} strokeDashoffset={`-${strongDash + avgDash}`}
-                                  />
-                                </svg>
-                                <div className="absolute inset-0 flex flex-col items-center justify-center text-center leading-none">
-                                  <span className="font-black text-slate-950 text-[9px]">{totals.overallPct}%</span>
-                                  <span className="text-[6px] font-bold text-slate-400 uppercase">SCORE</span>
-                                </div>
-                              </div>
-
-                              {/* Breakdown Legend */}
-                              <div className="space-y-0.5 text-[7px] flex-1 min-w-0">
-                                <div className="flex items-center gap-1 truncate">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
-                                  <span className="font-black text-emerald-900 shrink-0">Strong (80%+):</span>
-                                  <span className="text-slate-600 truncate">{strongSubs.map(s => s.name.split(" ")[0]).join(", ") || "None"}</span>
-                                </div>
-                                <div className="flex items-center gap-1 truncate">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
-                                  <span className="font-black text-amber-900 shrink-0">Average (60-79%):</span>
-                                  <span className="text-slate-600 truncate">{avgSubs.map(s => s.name.split(" ")[0]).join(", ") || "None"}</span>
-                                </div>
-                                <div className="flex items-center gap-1 truncate">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
-                                  <span className="font-black text-rose-900 shrink-0">Focus (&lt;60%):</span>
-                                  <span className="text-slate-600 truncate">{focusSubs.map(s => s.name.split(" ")[0]).join(", ") || "None (Great!)"}</span>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })()}
-                      </div>
-
-                      {/* TIMELINE PROGRESS BARS: Exam Growth Trend */}
-                      <div className="col-span-6 p-1.5 rounded-lg border-2 border-slate-900 bg-white flex flex-col justify-between">
-                        <div className="flex items-center justify-between border-b border-slate-200 pb-1 mb-1">
-                          <span className="font-black text-slate-900 text-[8.5px] uppercase tracking-wide flex items-center gap-1">
-                            <span>📈</span> परीक्षा प्रगति ग्राफ़ (Score Timeline)
-                          </span>
-                          <span className="font-black text-[7px] text-emerald-700 bg-emerald-50 px-1 py-0.2 rounded border border-emerald-200">
-                            ↗ +24% Recovery
-                          </span>
-                        </div>
-
-                        {/* Visual Bars */}
-                        <div className="flex items-end justify-between gap-1 pt-1 h-12">
-                          {(isHalfYearly
-                            ? [
-                                { label: "PA-1", pct: 88, color: "bg-emerald-500" },
-                                { label: "PA-2", pct: 58, color: "bg-rose-500" },
-                                { label: "Half-Yr", pct: 82, color: "bg-indigo-600" },
-                              ]
-                            : [
-                                { label: "PA-1", pct: 88, color: "bg-emerald-500" },
-                                { label: "PA-2", pct: 58, color: "bg-rose-500" },
-                                { label: "Half-Yr", pct: 82, color: "bg-indigo-600" },
-                                { label: "PA-3", pct: 86, color: "bg-emerald-500" },
-                                { label: "PA-4", pct: 90, color: "bg-emerald-500" },
-                                { label: "Annual", pct: 93, color: "bg-amber-500" },
-                              ]
-                          ).map((item, i) => (
-                            <div key={i} className="flex-1 flex flex-col items-center gap-0.5 h-full justify-end">
-                              <span className="font-mono text-[7px] font-black text-slate-700 leading-none">{item.pct}%</span>
-                              <div className="w-full bg-slate-100 rounded-t-xs h-6 flex items-end overflow-hidden border-b border-slate-300">
-                                <div
-                                  className={`w-full ${item.color} rounded-t-xs transition-all`}
-                                  style={{ height: `${Math.round((item.pct / 100) * 100)}%` }}
-                                ></div>
-                              </div>
-                              <span className="text-[7px] font-bold text-slate-600 font-mono leading-none truncate max-w-full">{item.label}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    /* Classic Text Highlight Boxes */
-                    <div className="grid grid-cols-2 gap-2 text-[8.5px] mb-1.5">
-                      <div className="p-1.5 rounded-lg border border-slate-300 bg-slate-50">
-                        <span className="font-black text-slate-800 uppercase tracking-wide block mb-0.5 text-[8px]">
-                          🌟 Strengths &amp; Top Achievement
-                        </span>
-                        <p className="text-slate-700 leading-tight">
-                          Highest command demonstrated in <strong>{subjects[0]?.name || "Core Subjects"}</strong> with excellent conceptual grasp and project work.
-                        </p>
-                      </div>
-                      <div className="p-1.5 rounded-lg border border-slate-300 bg-slate-50">
-                        <span className="font-black text-slate-800 uppercase tracking-wide block mb-0.5 text-[8px]">
-                          🎯 Recommended Focus Area
-                        </span>
-                        <p className="text-slate-700 leading-tight">
-                          Consistent daily revision and class participation advised to improve numerical and analytical problem-solving speed.
-                        </p>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* PART-B: CO-SCHOLASTIC & LIFE SKILLS (Moved to Left Column to balance Left & Right height on 1 page) */}
                   {(() => {
+                    const computedRows = subjects.map((sub) => {
+                      const pa1 = sub.pa1 ?? Math.round(sub.theory * 0.45);
+                      const pa2 = sub.pa2 ?? Math.round(sub.theory * 0.42);
+                      const hy = sub.halfYearly ?? Math.round((sub.theory + (sub.mcq || 0)) * 0.95);
+                      const pa3 = sub.pa3 ?? Math.round(sub.theory * 0.47);
+                      const pa4 = sub.pa4 ?? Math.round(sub.theory * 0.48);
+                      const ann = sub.annual ?? (sub.theory + (sub.mcq || 0) + (sub.practical || 0));
+                      const subMax100 = (Number(sub.maxTheory || 0) + Number(sub.maxMcq || 0) + Number(sub.maxPractical || 0)) || 100;
+                      return { sub, pa1, pa2, hy, pa3, pa4, ann, subMax100 };
+                    });
+                    const countSubs = Math.max(1, computedRows.length);
+                    const totalPa1 = computedRows.reduce((s, r) => s + r.pa1, 0);
+                    const totalPa2 = computedRows.reduce((s, r) => s + r.pa2, 0);
+                    const totalHy = computedRows.reduce((s, r) => s + r.hy, 0);
+                    const totalPa3 = computedRows.reduce((s, r) => s + r.pa3, 0);
+                    const totalPa4 = computedRows.reduce((s, r) => s + r.pa4, 0);
+                    const totalAnn = computedRows.reduce((s, r) => s + r.ann, 0);
+                    const totalAnnMax = Math.max(1, computedRows.reduce((s, r) => s + r.subMax100, 0));
+
+                    const termScoreMap: Record<string, number> = {
+                      pa1: Math.round((totalPa1 / (countSubs * 40)) * 100),
+                      pa2: Math.round((totalPa2 / (countSubs * 40)) * 100),
+                      halfYearly: Math.round((totalHy / (countSubs * 100)) * 100),
+                      half_yearly: Math.round((totalHy / (countSubs * 100)) * 100),
+                      pa3: Math.round((totalPa3 / (countSubs * 40)) * 100),
+                      pa4: Math.round((totalPa4 / (countSubs * 40)) * 100),
+                      annual: Math.round((totalAnn / totalAnnMax) * 100),
+                    };
+
+                    const timelineSeries = (isHalfYearly
+                      ? [
+                          { label: "PA-1", pct: termScoreMap.pa1 },
+                          { label: "PA-2", pct: termScoreMap.pa2 },
+                          { label: "Half-Yr", pct: termScoreMap.halfYearly },
+                        ]
+                      : [
+                          { label: "PA-1", pct: termScoreMap.pa1 },
+                          { label: "PA-2", pct: termScoreMap.pa2 },
+                          { label: "Half-Yr", pct: termScoreMap.halfYearly },
+                          { label: "PA-3", pct: termScoreMap.pa3 },
+                          { label: "PA-4", pct: termScoreMap.pa4 },
+                          { label: "Annual", pct: termScoreMap.annual },
+                        ]
+                    ).map(item => ({
+                      ...item,
+                      color:
+                        item.pct >= 85
+                          ? "bg-emerald-500"
+                          : item.pct >= 70
+                          ? "bg-indigo-600"
+                          : item.pct >= 55
+                          ? "bg-amber-500"
+                          : "bg-rose-500",
+                    }));
+
+                    const firstScore = timelineSeries[0]?.pct ?? 0;
+                    const lastScore = timelineSeries[timelineSeries.length - 1]?.pct ?? 0;
+                    const minScore = Math.min(...timelineSeries.map(x => x.pct));
+                    const recoveryGain = lastScore - minScore;
+                    const netGrowth = lastScore - firstScore;
+                    const timelineTrendBadge =
+                      minScore <= firstScore - 5 && recoveryGain >= 5
+                        ? `↗ +${recoveryGain}% Recovery`
+                        : netGrowth >= 3
+                        ? `↗ +${netGrowth}% Growth`
+                        : lastScore >= 85
+                        ? `★ Top Consistent (${lastScore}%)`
+                        : `→ ${lastScore}% Final`;
+
                     const scoreNum = parseFloat(totals.overallPct || "0");
                     const g1 = scoreNum >= 80 ? "A+" : scoreNum >= 60 ? "A" : "B+";
                     const g2 = scoreNum >= 75 ? "A" : "B+";
@@ -3435,47 +3239,361 @@ export const MarksheetGenerator: React.FC<Props> = ({
                     const g4 = attendancePercentage >= 75 ? "A+" : "B";
                     const g5 = scoreNum >= 70 ? "A" : "B+";
                     const g6 = scoreNum >= 75 ? "A+" : "A";
+
                     return (
-                      <div className="border-2 border-slate-900 rounded-lg overflow-hidden mb-1">
-                        <div className="bg-slate-900 text-white text-[8.5px] font-black px-2 py-0.5 flex items-center justify-between">
-                          <span className="uppercase tracking-wider">
-                            {isHalfYearly
-                              ? "PART-B: TERM-1 CO-SCHOLASTIC & LIFE SKILLS (सह-शैक्षणिक व कौशल)"
-                              : "PART-B: ANNUAL CO-SCHOLASTIC & LIFE SKILLS (सह-शैक्षणिक व कौशल)"}
-                          </span>
-                          <span className="text-amber-300 font-mono text-[7.5px] font-black">Scale: A+, A, B</span>
+                      <>
+                        {/* Multi-Term Examination Marks Matrix */}
+                        <div className="border-2 border-slate-900 rounded-lg overflow-hidden mb-1.5">
+                          <div className="bg-slate-900 text-white text-[9px] font-black px-2 py-1 flex items-center justify-between gap-2">
+                            <span className="whitespace-nowrap">{isHalfYearly ? "TERM-1 FORMATIVE MARKS MATRIX" : "TERM-WISE EXAMINATION MARKS MATRIX"}</span>
+                            <span className="text-amber-300 font-mono text-[8px] whitespace-nowrap">
+                              {isHalfYearly ? "PA-1, PA-2 & Half-Yearly" : "PA 1, PA 2, Half Yearly, PA 3, PA 4 & Final"}
+                            </span>
+                          </div>
+                          <table className="w-full text-left text-[8.5px] border-collapse">
+                            <thead className="bg-slate-100 text-slate-800 font-bold border-b border-slate-300">
+                              {isHalfYearly ? (
+                                <tr>
+                                  <th className="px-1.5 py-1 border-r border-slate-300">Subject</th>
+                                  <th className="px-1.5 py-1 text-center border-r border-slate-300 whitespace-nowrap leading-tight">
+                                    <span className="block">PA-1</span>
+                                    <span className="block text-[7px] font-semibold text-slate-500">(40)</span>
+                                  </th>
+                                  <th className="px-1.5 py-1 text-center border-r border-slate-300 whitespace-nowrap leading-tight">
+                                    <span className="block">PA-2</span>
+                                    <span className="block text-[7px] font-semibold text-slate-500">(40)</span>
+                                  </th>
+                                  <th className="px-1.5 py-1 text-center border-r border-slate-300 bg-indigo-50 whitespace-nowrap leading-tight">
+                                    <span className="block">Half-Yr</span>
+                                    <span className="block text-[7px] font-semibold text-indigo-700">(100)</span>
+                                  </th>
+                                  <th className="px-1.5 py-1 text-center border-r border-slate-300 bg-amber-50 whitespace-nowrap leading-tight">
+                                    <span className="block">Term-1</span>
+                                    <span className="block text-[7px] font-semibold text-amber-800">Avg</span>
+                                  </th>
+                                  <th className="px-1.5 py-1 text-center whitespace-nowrap">Trend</th>
+                                </tr>
+                              ) : (
+                                <tr>
+                                  <th className="px-1.5 py-1 border-r border-slate-300">Subject</th>
+                                  <th className="px-1.5 py-1 text-center border-r border-slate-300 whitespace-nowrap leading-tight">
+                                    <span className="block">PA-1</span>
+                                    <span className="block text-[7px] font-semibold text-slate-500">(40)</span>
+                                  </th>
+                                  <th className="px-1.5 py-1 text-center border-r border-slate-300 whitespace-nowrap leading-tight">
+                                    <span className="block">PA-2</span>
+                                    <span className="block text-[7px] font-semibold text-slate-500">(40)</span>
+                                  </th>
+                                  <th className="px-1.5 py-1 text-center border-r border-slate-300 bg-indigo-50 whitespace-nowrap leading-tight">
+                                    <span className="block">Half-Yr</span>
+                                    <span className="block text-[7px] font-semibold text-indigo-700">(100)</span>
+                                  </th>
+                                  <th className="px-1.5 py-1 text-center border-r border-slate-300 whitespace-nowrap leading-tight">
+                                    <span className="block">PA-3</span>
+                                    <span className="block text-[7px] font-semibold text-slate-500">(40)</span>
+                                  </th>
+                                  <th className="px-1.5 py-1 text-center border-r border-slate-300 whitespace-nowrap leading-tight">
+                                    <span className="block">PA-4</span>
+                                    <span className="block text-[7px] font-semibold text-slate-500">(40)</span>
+                                  </th>
+                                  <th className="px-1.5 py-1 text-center border-r border-slate-300 bg-amber-50 whitespace-nowrap leading-tight">
+                                    <span className="block">Annual</span>
+                                    <span className="block text-[7px] font-semibold text-amber-800">(100)</span>
+                                  </th>
+                                  <th className="px-1.5 py-1 text-center whitespace-nowrap">Trend</th>
+                                </tr>
+                              )}
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 font-medium">
+                              {computedRows.map(({ sub, pa1, pa2, hy, pa3, pa4, ann }, idx) => {
+                                const isGrowing = isHalfYearly ? pa2 >= pa1 : ann >= hy;
+                                const t1Avg = Math.round(((pa1 + pa2) / 80) * 100);
+                                const rowPad = isDenseSubjects ? "py-0.5 px-1.5" : "py-1 px-1.5";
+
+                                if (isHalfYearly) {
+                                  return (
+                                    <tr key={sub.id || idx} className={idx % 2 === 0 ? "bg-white" : "bg-slate-50/70"}>
+                                      <td className={`${rowPad} font-bold text-slate-900 border-r border-slate-300 truncate max-w-[140px]`}>{sub.name}</td>
+                                      <td className={`${rowPad} text-center font-mono tabular-nums whitespace-nowrap border-r border-slate-300`}>{pa1}</td>
+                                      <td className={`${rowPad} text-center font-mono tabular-nums whitespace-nowrap border-r border-slate-300`}>{pa2}</td>
+                                      <td className={`${rowPad} text-center font-mono tabular-nums whitespace-nowrap font-bold text-indigo-900 border-r border-slate-300 bg-indigo-50/40`}>{hy}</td>
+                                      <td className={`${rowPad} text-center font-mono tabular-nums whitespace-nowrap font-bold text-amber-900 border-r border-slate-300 bg-amber-50/40`}>{t1Avg}%</td>
+                                      <td className={`${rowPad} text-center font-bold whitespace-nowrap`}>
+                                        {isGrowing ? <span className="text-emerald-700">↗ Up</span> : <span className="text-amber-700">→ Stb</span>}
+                                      </td>
+                                    </tr>
+                                  );
+                                }
+
+                                return (
+                                  <tr key={sub.id || idx} className={idx % 2 === 0 ? "bg-white" : "bg-slate-50/70"}>
+                                    <td className={`${rowPad} font-bold text-slate-900 border-r border-slate-300 truncate max-w-[135px]`}>{sub.name}</td>
+                                    <td className={`${rowPad} text-center font-mono tabular-nums whitespace-nowrap border-r border-slate-300`}>{pa1}</td>
+                                    <td className={`${rowPad} text-center font-mono tabular-nums whitespace-nowrap border-r border-slate-300`}>{pa2}</td>
+                                    <td className={`${rowPad} text-center font-mono tabular-nums whitespace-nowrap font-bold text-indigo-900 border-r border-slate-300 bg-indigo-50/40`}>{hy}</td>
+                                    <td className={`${rowPad} text-center font-mono tabular-nums whitespace-nowrap border-r border-slate-300`}>{pa3}</td>
+                                    <td className={`${rowPad} text-center font-mono tabular-nums whitespace-nowrap border-r border-slate-300`}>{pa4}</td>
+                                    <td className={`${rowPad} text-center font-mono tabular-nums whitespace-nowrap font-bold text-amber-900 border-r border-slate-300 bg-amber-50/40`}>{ann}</td>
+                                    <td className={`${rowPad} text-center font-bold whitespace-nowrap`}>
+                                      {isGrowing ? <span className="text-emerald-700">↗ Up</span> : <span className="text-amber-700">→ Stb</span>}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
                         </div>
-                        <div className="grid grid-cols-2 divide-x divide-slate-300 bg-white text-[8px]">
-                          <div className="p-1 space-y-0.5">
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-slate-800 font-bold truncate">Work Education (कम्प्यूटर/कार्य)</span>
-                              <span className="font-black text-indigo-950 bg-indigo-50 border border-indigo-200 px-1 rounded text-[7.5px] font-mono shrink-0">{g1}</span>
+
+                        {/* TERM ATTENDANCE VS EXAM MARKS CORRELATION BOX */}
+                        <div className="border-2 border-slate-900 rounded-lg overflow-hidden mb-1.5">
+                          <div className="bg-indigo-950 text-white text-[9px] font-black px-2 py-1 flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-1 whitespace-nowrap">
+                              <span>📅 {isHalfYearly ? "TERM-1 ATTENDANCE VS SCORE CORRELATION" : "TERM-WISE ATTENDANCE VS EXAM MARKS CORRELATION"}</span>
+                            </span>
+                            <span className="text-indigo-200 text-[8px] whitespace-nowrap">उपस्थिति एवं परीक्षा परिणाम सह-संबंध</span>
+                          </div>
+                          <table className="w-full text-left text-[8.5px] border-collapse">
+                            <thead className="bg-slate-100 text-slate-800 font-bold border-b border-slate-300">
+                              <tr>
+                                <th className="px-1.5 py-1 border-r border-slate-300 whitespace-nowrap">Term / Exam Cycle</th>
+                                <th className="px-1.5 py-1 text-center border-r border-slate-300 whitespace-nowrap leading-tight">
+                                  <span className="block">School</span>
+                                  <span className="block">Days</span>
+                                </th>
+                                <th className="px-1.5 py-1 text-center border-r border-slate-300 whitespace-nowrap leading-tight">
+                                  <span className="block">Student</span>
+                                  <span className="block">Attd</span>
+                                </th>
+                                <th className="px-1.5 py-1 text-center border-r border-slate-300 whitespace-nowrap">Attd %</th>
+                                <th className="px-1.5 py-1 text-center border-r border-slate-300 whitespace-nowrap">Score %</th>
+                                <th className="px-1.5 py-1 text-center whitespace-nowrap">Regularity Impact</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 font-medium">
+                              {(isHalfYearly
+                                ? termAttendance.filter(t => t.termKey === "pa1" || t.termKey === "pa2" || (t as any).termId === "pa1" || (t as any).termId === "pa2")
+                                : termAttendance
+                              ).map((t, idx) => {
+                                const rawKey = String(t.termKey || (t as any).termId || "");
+                                const attdPct = t.attdPct ?? (t.workingDays ? Math.round((t.presentDays / t.workingDays) * 100) : 0);
+                                const syncedScorePct = termScoreMap[rawKey] ?? t.scorePct;
+                                const isLowAttd = attdPct < 75;
+                                const isHighScore = syncedScorePct >= 90;
+                                const isGoodScore = syncedScorePct >= 75;
+                                const impactBadge = isLowAttd
+                                  ? syncedScorePct < 75
+                                    ? { cls: "bg-rose-100 text-rose-800 font-black", text: "⚠️ Low Attd Affected Marks" }
+                                    : { cls: "bg-amber-100 text-amber-900 font-black", text: "⚠️ Low Attd (Good Score)" }
+                                  : isHighScore
+                                  ? { cls: "bg-emerald-100 text-emerald-800 font-bold", text: (t.note && !/low\s*attd|low\s*attendance/i.test(t.note) ? t.note : "Outstanding Performance") }
+                                  : isGoodScore
+                                  ? { cls: "bg-emerald-100 text-emerald-800 font-bold", text: (t.note && !/low\s*attd|low\s*attendance/i.test(t.note) ? t.note : "Regular & Attentive") }
+                                  : { cls: "bg-amber-100 text-amber-900 font-bold", text: "Regular Attd • Needs Focus" };
+
+                                return (
+                                  <tr key={rawKey || idx} className={isLowAttd ? "bg-rose-50/80" : (idx % 2 === 0 ? "bg-white" : "bg-slate-50/50")}>
+                                    <td className="px-1.5 py-1 font-bold text-slate-900 border-r border-slate-300 whitespace-nowrap">{t.termName}</td>
+                                    <td className="px-1.5 py-1 text-center font-mono tabular-nums border-r border-slate-300">{t.workingDays}</td>
+                                    <td className="px-1.5 py-1 text-center font-mono tabular-nums font-bold text-slate-800 border-r border-slate-300">{t.presentDays}</td>
+                                    <td className={`px-1.5 py-1 text-center font-mono tabular-nums font-black border-r border-slate-300 ${isLowAttd ? "text-rose-700 bg-rose-100/60" : "text-emerald-800"}`}>
+                                      {attdPct}%
+                                    </td>
+                                    <td className="px-1.5 py-1 text-center font-mono tabular-nums font-bold text-indigo-900 border-r border-slate-300">
+                                      {syncedScorePct}%
+                                    </td>
+                                    <td className="px-1.5 py-1 text-center font-bold whitespace-nowrap">
+                                      <span className={`text-[7.5px] px-1.5 py-0.5 rounded inline-block whitespace-nowrap ${impactBadge.cls}`}>
+                                        {impactBadge.text}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                          {/* Official Parent Advisory Notice */}
+                          <div className="bg-amber-50/95 border-t border-amber-300 px-2 py-1 text-[8px] text-amber-950 font-medium flex items-start gap-1">
+                            <span className="font-black text-amber-800 shrink-0">📌 अभिभावक परामर्श / Note:</span>
+                            <span>विद्यार्थी की उपस्थिति एवं परीक्षा प्राप्तांकों का प्रत्यक्ष संबंध है। 75% से कम उपस्थिति वाले सत्रों में विषय स्पष्टता कम होने से अंकों पर नकारात्मक प्रभाव पड़ता है। कृपया छात्र की शत-प्रतिशत उपस्थिति सुनिश्चित करें।</span>
+                          </div>
+                        </div>
+
+                        {/* Bottom Insight Section: Smart Visual Charts OR Classic Notes */}
+                        {marksheetStyle === "visual_charts" ? (
+                          <div className="grid grid-cols-12 gap-2 text-[8.5px] mb-1.5">
+                            {/* CIRCLE DONUT: Subject Performance Distribution */}
+                            <div className="col-span-6 p-1.5 rounded-lg border-2 border-slate-900 bg-white flex flex-col justify-between">
+                              <div className="flex items-center justify-between border-b border-slate-200 pb-1 mb-1">
+                                <span className="font-black text-slate-900 text-[8.5px] uppercase tracking-wide flex items-center gap-1">
+                                  <span>⭕</span> विषय प्रवीणता चक्र (Subject Mastery)
+                                </span>
+                                <span className="font-mono text-[8px] font-bold text-indigo-900">{subjects.length} Subs</span>
+                              </div>
+
+                              {(() => {
+                                const strongSubs = subjects.filter(s => {
+                                  const tot = (s.theory || 0) + (s.mcq || 0) + (s.practical || 0);
+                                  const mx = (s.maxTheory || 0) + (s.maxMcq || 0) + (s.maxPractical || 0) || 100;
+                                  return (tot / mx) >= 0.80;
+                                });
+                                const avgSubs = subjects.filter(s => {
+                                  const tot = (s.theory || 0) + (s.mcq || 0) + (s.practical || 0);
+                                  const mx = (s.maxTheory || 0) + (s.maxMcq || 0) + (s.maxPractical || 0) || 100;
+                                  const r = tot / mx;
+                                  return r >= 0.60 && r < 0.80;
+                                });
+                                const focusSubs = subjects.filter(s => {
+                                  const tot = (s.theory || 0) + (s.mcq || 0) + (s.practical || 0);
+                                  const mx = (s.maxTheory || 0) + (s.maxMcq || 0) + (s.maxPractical || 0) || 100;
+                                  return (tot / mx) < 0.60;
+                                });
+
+                                const totalN = Math.max(1, subjects.length);
+                                const c = 150.8; // 2 * PI * 24
+                                const strongDash = (strongSubs.length / totalN) * c;
+                                const avgDash = (avgSubs.length / totalN) * c;
+                                const focusDash = (focusSubs.length / totalN) * c;
+
+                                return (
+                                  <div className="flex items-center gap-2">
+                                    {/* SVG Donut Circle */}
+                                    <div className="relative w-13 h-13 shrink-0 flex items-center justify-center">
+                                      <svg className="w-13 h-13 -rotate-90" viewBox="0 0 60 60">
+                                        <circle cx="30" cy="30" r="24" fill="none" stroke="#f1f5f9" strokeWidth="6" />
+                                        <circle
+                                          cx="30" cy="30" r="24" fill="none" stroke="#10b981" strokeWidth="6"
+                                          strokeDasharray={`${strongDash} ${c}`} strokeDashoffset="0"
+                                        />
+                                        <circle
+                                          cx="30" cy="30" r="24" fill="none" stroke="#f59e0b" strokeWidth="6"
+                                          strokeDasharray={`${avgDash} ${c}`} strokeDashoffset={`-${strongDash}`}
+                                        />
+                                        <circle
+                                          cx="30" cy="30" r="24" fill="none" stroke="#ef4444" strokeWidth="6"
+                                          strokeDasharray={`${focusDash} ${c}`} strokeDashoffset={`-${strongDash + avgDash}`}
+                                        />
+                                      </svg>
+                                      <div className="absolute inset-0 flex flex-col items-center justify-center text-center leading-none">
+                                        <span className="font-black text-slate-950 text-[9px]">{totals.overallPct}%</span>
+                                        <span className="text-[6px] font-bold text-slate-400 uppercase">SCORE</span>
+                                      </div>
+                                    </div>
+
+                                    {/* Breakdown Legend */}
+                                    <div className="space-y-0.5 text-[7px] flex-1 min-w-0">
+                                      <div className="flex items-center gap-1 truncate">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+                                        <span className="font-black text-emerald-900 shrink-0">Strong (80%+):</span>
+                                        <span className="text-slate-600 truncate">{strongSubs.map(s => s.name.split(" ")[0]).join(", ") || "None"}</span>
+                                      </div>
+                                      <div className="flex items-center gap-1 truncate">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
+                                        <span className="font-black text-amber-900 shrink-0">Average (60-79%):</span>
+                                        <span className="text-slate-600 truncate">{avgSubs.map(s => s.name.split(" ")[0]).join(", ") || "None"}</span>
+                                      </div>
+                                      <div className="flex items-center gap-1 truncate">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"></span>
+                                        <span className="font-black text-rose-900 shrink-0">Focus (&lt;60%):</span>
+                                        <span className="text-slate-600 truncate">{focusSubs.map(s => s.name.split(" ")[0]).join(", ") || "None (Great!)"}</span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-slate-800 font-bold truncate">Art &amp; Craft (कला व शिल्प)</span>
-                              <span className="font-black text-indigo-950 bg-indigo-50 border border-indigo-200 px-1 rounded text-[7.5px] font-mono shrink-0">{g2}</span>
-                            </div>
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-slate-800 font-bold truncate">Health, Yoga &amp; Sports (खेल/योग)</span>
-                              <span className="font-black text-indigo-950 bg-indigo-50 border border-indigo-200 px-1 rounded text-[7.5px] font-mono shrink-0">{g3}</span>
+
+                            {/* TIMELINE PROGRESS BARS: Exam Growth Trend */}
+                            <div className="col-span-6 p-1.5 rounded-lg border-2 border-slate-900 bg-white flex flex-col justify-between">
+                              <div className="flex items-center justify-between gap-1 border-b border-slate-200 pb-1 mb-1">
+                                <span className="font-black text-slate-900 text-[8.2px] uppercase tracking-wide flex items-center gap-1 whitespace-nowrap">
+                                  <span>📈</span> परीक्षा प्रगति ग्राफ़ (Score Timeline)
+                                </span>
+                                <span className="font-black text-[7px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 whitespace-nowrap shrink-0">
+                                  {timelineTrendBadge}
+                                </span>
+                              </div>
+
+                              {/* Visual Bars (Synced with Marks Matrix) */}
+                              <div className="flex items-end justify-between gap-1.5 pt-1 h-12">
+                                {timelineSeries.map((item, i) => (
+                                  <div key={i} className="flex-1 min-w-0 flex flex-col items-center gap-0.5 h-full justify-end">
+                                    <span className="font-mono text-[7px] font-black text-slate-700 leading-none tabular-nums">{item.pct}%</span>
+                                    <div className="w-full bg-slate-100 rounded-t-xs h-6 flex items-end overflow-hidden border-b border-slate-300">
+                                      <div
+                                        className={`w-full ${item.color} rounded-t-xs transition-all`}
+                                        style={{ height: `${Math.max(8, Math.min(100, item.pct))}%` }}
+                                      ></div>
+                                    </div>
+                                    <span className="text-[6.8px] font-bold text-slate-700 leading-none whitespace-nowrap">{item.label}</span>
+                                  </div>
+                                ))}
+                              </div>
                             </div>
                           </div>
-                          <div className="p-1 space-y-0.5">
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-slate-800 font-bold truncate">Discipline &amp; Punctuality (अनुशासन)</span>
-                              <span className="font-black text-emerald-900 bg-emerald-50 border border-emerald-200 px-1 rounded text-[7.5px] font-mono shrink-0">{g4}</span>
+                        ) : (
+                          /* Classic Text Highlight Boxes */
+                          <div className="grid grid-cols-2 gap-2 text-[8.5px] mb-1.5">
+                            <div className="p-1.5 rounded-lg border border-slate-300 bg-slate-50">
+                              <span className="font-black text-slate-800 uppercase tracking-wide block mb-0.5 text-[8px]">
+                                🌟 Strengths &amp; Top Achievement
+                              </span>
+                              <p className="text-slate-700 leading-tight">
+                                Highest command demonstrated in <strong>{subjects[0]?.name || "Core Subjects"}</strong> with excellent conceptual grasp and project work.
+                              </p>
                             </div>
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-slate-800 font-bold truncate">Attitude &amp; Values (सद्व्यवहार)</span>
-                              <span className="font-black text-emerald-900 bg-emerald-50 border border-emerald-200 px-1 rounded text-[7.5px] font-mono shrink-0">{g5}</span>
+                            <div className="p-1.5 rounded-lg border border-slate-300 bg-slate-50">
+                              <span className="font-black text-slate-800 uppercase tracking-wide block mb-0.5 text-[8px]">
+                                🎯 Recommended Focus Area
+                              </span>
+                              <p className="text-slate-700 leading-tight">
+                                Consistent daily revision and class participation advised to improve numerical and analytical problem-solving speed.
+                              </p>
                             </div>
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-slate-800 font-bold truncate">Class Participation (कक्षा संवाद)</span>
-                              <span className="font-black text-indigo-950 bg-indigo-50 border border-indigo-200 px-1 rounded text-[7.5px] font-mono shrink-0">{g6}</span>
+                          </div>
+                        )}
+
+                        {/* PART-B: CO-SCHOLASTIC & LIFE SKILLS (Left Column) */}
+                        <div className="border-2 border-slate-900 rounded-lg overflow-hidden mb-1">
+                          <div className="bg-slate-900 text-white text-[8.5px] font-black px-2 py-0.5 flex items-center justify-between gap-2">
+                            <span className="uppercase tracking-wider">
+                              {isHalfYearly
+                                ? "PART-B: TERM-1 CO-SCHOLASTIC & LIFE SKILLS (सह-शैक्षणिक व कौशल)"
+                                : "PART-B: ANNUAL CO-SCHOLASTIC & LIFE SKILLS (सह-शैक्षणिक व कौशल)"}
+                            </span>
+                            <span className="text-amber-300 font-mono text-[7.5px] font-black whitespace-nowrap">Scale: A+, A, B</span>
+                          </div>
+                          <div className="grid grid-cols-2 divide-x divide-slate-300 bg-white text-[8px]">
+                            <div className="px-1.5 py-1 space-y-1">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-slate-800 font-bold min-w-0 flex-1 truncate leading-snug">Work Education (कम्प्यूटर/कार्य)</span>
+                                <span className="inline-flex items-center justify-center min-w-[22px] px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-300 text-indigo-950 font-black text-[7.5px] leading-none shrink-0">{g1 || "A"}</span>
+                              </div>
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-slate-800 font-bold min-w-0 flex-1 truncate leading-snug">Art &amp; Craft (कला व शिल्प)</span>
+                                <span className="inline-flex items-center justify-center min-w-[22px] px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-300 text-indigo-950 font-black text-[7.5px] leading-none shrink-0">{g2 || "A"}</span>
+                              </div>
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-slate-800 font-bold min-w-0 flex-1 truncate leading-snug">Health, Yoga &amp; Sports (खेल/योग)</span>
+                                <span className="inline-flex items-center justify-center min-w-[22px] px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-300 text-indigo-950 font-black text-[7.5px] leading-none shrink-0">{g3 || "A+"}</span>
+                              </div>
+                            </div>
+                            <div className="px-1.5 py-1 space-y-1">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-slate-800 font-bold min-w-0 flex-1 truncate leading-snug">Discipline &amp; Punctuality (अनुशासन)</span>
+                                <span className="inline-flex items-center justify-center min-w-[22px] px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-300 text-emerald-950 font-black text-[7.5px] leading-none shrink-0">{g4 || "A+"}</span>
+                              </div>
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-slate-800 font-bold min-w-0 flex-1 truncate leading-snug">Attitude &amp; Values (सद्व्यवहार)</span>
+                                <span className="inline-flex items-center justify-center min-w-[22px] px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-300 text-emerald-950 font-black text-[7.5px] leading-none shrink-0">{g5 || "A"}</span>
+                              </div>
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-slate-800 font-bold min-w-0 flex-1 truncate leading-snug">Class Participation (कक्षा संवाद)</span>
+                                <span className="inline-flex items-center justify-center min-w-[22px] px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-300 text-indigo-950 font-black text-[7.5px] leading-none shrink-0">{g6 || "A+"}</span>
+                              </div>
                             </div>
                           </div>
                         </div>
-                      </div>
+                      </>
                     );
                   })()}
                 </div>
@@ -4221,7 +4339,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
       );
     };
 
-    const outerSession = sessionName || "2026-27";
+    const outerSession = formatAcademicSession(sessionName);
     const outerBoardYear = (() => {
       const parts = outerSession.trim().split("-");
       if (parts.length === 2) {
@@ -4232,15 +4350,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
       }
       return "2027";
     })();
-    const outerNextSession = (() => {
-      const parts = outerSession.split("-");
-      if (parts.length === 2) {
-        const y1 = parseInt(parts[0], 10);
-        const y2 = parseInt(parts[1], 10);
-        if (!isNaN(y1) && !isNaN(y2)) return `${y1 + 1}-${String(y2 + 1).padStart(2, "0")}`;
-      }
-      return "2027-28";
-    })();
+    const outerNextSession = getNextAcademicSession(outerSession);
     const outerNextClass = (() => {
       const cn = currentClass?.name || "";
       const numMatch = cn.match(/\d+/);
@@ -5250,7 +5360,15 @@ export const MarksheetGenerator: React.FC<Props> = ({
               <input
                 type="text"
                 value={sessionName}
-                onChange={e => setSessionName(e.target.value)}
+                onChange={e => {
+                  const val = e.target.value;
+                  setSessionName(val);
+                  if (/^\d{4}\s*[-/]\s*\d{2,4}$/.test(val.trim())) {
+                    const fmt = formatAcademicSession(val);
+                    setExamTitle(prev => syncExamTitleSession(prev, fmt));
+                    setPromoTargetSession(getNextAcademicSession(fmt));
+                  }
+                }}
                 placeholder="2026-27"
                 className="w-full px-3 py-1.5 text-xs font-bold bg-white dark:bg-slate-800 text-slate-900 dark:text-white rounded-xl border border-slate-300 dark:border-slate-600 focus:ring-2 focus:ring-indigo-500 outline-none"
               />
@@ -5377,7 +5495,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
                 onClick={() => {
                   setActiveWing("pre_primary");
                   setSubjects(WING_PRESETS.pre_primary.subjects);
-                  setExamTitle("NURSERY / KG FOUNDATIONAL PROGRESS REPORT 2026-27");
+                  setExamTitle(`NURSERY / KG FOUNDATIONAL PROGRESS REPORT ${formatAcademicSession(sessionName)}`);
                 }}
                 className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
                   activeWing === "pre_primary"
@@ -5398,7 +5516,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
                 onClick={() => {
                   setActiveWing("primary");
                   setSubjects(WING_PRESETS.primary.subjects);
-                  setExamTitle("PRIMARY ACADEMIC REPORT CARD (CLASS 1 - 5) 2026-27");
+                  setExamTitle(`PRIMARY ACADEMIC REPORT CARD (CLASS 1 - 5) ${formatAcademicSession(sessionName)}`);
                 }}
                 className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
                   activeWing === "primary"
@@ -5419,7 +5537,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
                 onClick={() => {
                   setActiveWing("middle_secondary");
                   setSubjects(WING_PRESETS.middle_secondary.subjects);
-                  setExamTitle("ANNUAL EXAMINATION TRANSCRIPT (CLASS 6 - 10) 2026-27");
+                  setExamTitle(`ANNUAL EXAMINATION TRANSCRIPT (CLASS 6 - 10) ${formatAcademicSession(sessionName)}`);
                 }}
                 className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
                   activeWing === "middle_secondary" && !isBoardClass(currentClass?.name) && !examTitle.includes("PRE-BOARD")
@@ -5440,7 +5558,7 @@ export const MarksheetGenerator: React.FC<Props> = ({
                 onClick={() => {
                   setActiveWing("middle_secondary");
                   loadSubjectPreset("class10");
-                  setExamTitle(`PRE-BOARD EXAMINATION (${sessionName || "2026-27"})`);
+                  setExamTitle(`PRE-BOARD EXAMINATION (${formatAcademicSession(sessionName)})`);
                   setPromotionStatusMode("eligible_board");
                 }}
                 className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${

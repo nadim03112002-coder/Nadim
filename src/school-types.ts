@@ -764,6 +764,7 @@ export interface School {
   apkBuildTag?: string;
   apkBuildError?: string;
   apkBuildUpdatedAt?: string;
+  apkFcmConfigured?: boolean;
   smtpConfigured?: boolean;
   smtpMaskedEmail?: string;
   websiteConfig?: SchoolWebsiteConfig;

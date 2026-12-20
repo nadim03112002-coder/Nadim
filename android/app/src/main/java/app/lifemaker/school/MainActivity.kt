@@ -138,8 +138,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isTrustedAppHost(host: String?): Boolean {
-        val clean = host?.trim()?.lowercase(Locale.US) ?: return false
-        return clean == appBaseHost
+        val clean = host?.trim()?.lowercase(Locale.US)?.removePrefix("www.") ?: return false
+        return clean.isNotEmpty() && clean == appBaseHost.removePrefix("www.")
     }
 
     private val trustedInternalHosts: Set<String> by lazy {
@@ -162,10 +162,19 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     var activeNstaCallJson: JSONObject? = null
 
+    private var lastResumeTokenRefreshAt: Long = 0L
+
     private val fcmTokenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val token = intent?.getStringExtra(LifeMakerMessagingService.EXTRA_FCM_TOKEN) ?: return
             pushFcmTokenToWebView(token)
+        }
+    }
+
+    private val tokenRefreshReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != VoiceGuardService.ACTION_REFRESH_FIREBASE_AUTH_TOKEN) return
+            requestWebViewFirebaseAuthTokenRefresh(force = true)
         }
     }
 
@@ -523,7 +532,9 @@ class MainActivity : AppCompatActivity() {
         requestNotificationPermissionIfNeeded()
         fetchAndRegisterFcmTokenIfConfigured()
 
-        if (AppPrefs.isVoiceGuardEnabled(applicationContext) && AppPrefs.getInboxKeys(applicationContext).isNotEmpty()) {
+        if (AppPrefs.isVoiceGuardEnabled(applicationContext) &&
+            (AppPrefs.getInboxKeys(applicationContext).isNotEmpty() || AppPrefs.getSchoolId(applicationContext).isNotEmpty())
+        ) {
             VoiceGuardService.startOrUpdate(applicationContext)
         }
     }
@@ -706,18 +717,21 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         val filter = IntentFilter(LifeMakerMessagingService.ACTION_NEW_FCM_TOKEN)
+        val tokenRefreshFilter = IntentFilter(VoiceGuardService.ACTION_REFRESH_FIREBASE_AUTH_TOKEN)
         val parentCallFilter = IntentFilter(ParentCallerAlertHelper.ACTION_INCOMING_PARENT_CALL)
         val missedCallFilter = IntentFilter(ParentCallerAlertHelper.ACTION_MISSED_SCHOOL_CALL)
         val busGpsFilter = IntentFilter(BusGpsForegroundService.ACTION_BUS_LOCATION_UPDATE)
         val nstaCallActionFilter = IntentFilter(ParentCallOverlayService.ACTION_NSTA_CALL_NATIVE_ACTION)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(fcmTokenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(tokenRefreshReceiver, tokenRefreshFilter, Context.RECEIVER_NOT_EXPORTED)
             registerReceiver(incomingParentCallReceiver, parentCallFilter, Context.RECEIVER_NOT_EXPORTED)
             registerReceiver(missedSchoolCallReceiver, missedCallFilter, Context.RECEIVER_NOT_EXPORTED)
             registerReceiver(busGpsReceiver, busGpsFilter, Context.RECEIVER_NOT_EXPORTED)
             registerReceiver(nstaCallNativeActionReceiver, nstaCallActionFilter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             registerReceiver(fcmTokenReceiver, filter)
+            registerReceiver(tokenRefreshReceiver, tokenRefreshFilter)
             registerReceiver(incomingParentCallReceiver, parentCallFilter)
             registerReceiver(missedSchoolCallReceiver, missedCallFilter)
             registerReceiver(busGpsReceiver, busGpsFilter)
@@ -741,6 +755,9 @@ class MainActivity : AppCompatActivity() {
         }
         try {
             unregisterReceiver(fcmTokenReceiver)
+        } catch (_: Exception) {}
+        try {
+            unregisterReceiver(tokenRefreshReceiver)
         } catch (_: Exception) {}
         try {
             unregisterReceiver(incomingParentCallReceiver)
@@ -806,6 +823,17 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isAppInForeground = true
+        fetchAndRegisterFcmTokenIfConfigured()
+        if (AppPrefs.isVoiceGuardEnabled(applicationContext) &&
+            (AppPrefs.getInboxKeys(applicationContext).isNotEmpty() || AppPrefs.getSchoolId(applicationContext).isNotEmpty())
+        ) {
+            VoiceGuardService.startOrUpdate(applicationContext)
+        }
+        val nowResumeMs = System.currentTimeMillis()
+        if (nowResumeMs - lastResumeTokenRefreshAt > 20L * 60L * 1000L) {
+            lastResumeTokenRefreshAt = nowResumeMs
+            requestWebViewFirebaseAuthTokenRefresh(force = true)
+        }
         val activeCall = activeNstaCallJson
         if (activeCall != null) {
             val activeId = activeCall.optString("callId", "").trim()
@@ -1695,6 +1723,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun requestWebViewFirebaseAuthTokenRefresh(force: Boolean = true) {
+        if (!::webView.isInitialized || !webAppBridge.isTrustedHostActive) return
+        val forceArg = if (force) "true" else "false"
+        webView.post {
+            try {
+                webView.evaluateJavascript(
+                    "if (typeof window.__lmRefreshFirebaseIdToken === 'function') { window.__lmRefreshFirebaseIdToken($forceArg); }",
+                    null
+                )
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun pushFcmTokenToWebView(token: String) {
         if (token.isBlank()) return
         val quoted = JSONObject.quote(token)
@@ -1713,6 +1754,7 @@ class MainActivity : AppCompatActivity() {
             FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
                 if (!token.isNullOrBlank()) {
                     AppPrefs.setFcmToken(applicationContext, token)
+                    LifeMakerMessagingService.syncStoredTokenIfReady(applicationContext, token)
                     pushFcmTokenToWebView(token)
                 }
             }

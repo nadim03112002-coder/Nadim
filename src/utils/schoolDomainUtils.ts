@@ -60,15 +60,21 @@ export function findSchoolByDomain<
   return schools.find((s) => matchesSchoolDomain(s, target));
 }
 
+export const DEFAULT_VERIFIED_ANDROID_PACKAGE_ID = "app.lifemaker.school";
+
 export function buildAndroidPackageId(opts: {
   customPackageId?: string | null;
   schoolCode?: string | null;
   schoolName?: string | null;
   schoolId?: string | null;
+  preferUniqueSlug?: boolean;
 }): string {
   const explicit = String(opts.customPackageId || "").trim().toLowerCase();
   if (/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){2,}$/.test(explicit)) {
     return explicit;
+  }
+  if (!opts.preferUniqueSlug) {
+    return DEFAULT_VERIFIED_ANDROID_PACKAGE_ID;
   }
   const rawSlug = String(opts.schoolCode || opts.schoolName || opts.schoolId || "school")
     .trim()

@@ -111,6 +111,7 @@ import { formatMonthLabel } from "../../utils/feeFifoAllocation";
 import { getSchoolFeeDiscountSlabs, computeSlabDiscountAmount } from "../../utils/feeDiscountSlabs";
 import { sendSchoolPushNotification } from "../../utils/schoolPushClient";
 import { speakNotification, stopVoiceNotification } from "../../utils/voiceNotifyEngine";
+import { syncNativeAndroidIdentity } from "../NotificationManager";
 import {
   isParentFeeAmountVoiceEnabled,
   formatPrivacySafeFeeNotification,
@@ -730,6 +731,9 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       try {
         localStorage.setItem("nsta_messenger_voice_announcements", JSON.stringify(next));
       } catch {}
+      try {
+        (window as any).LifeMakerAndroid?.setMessengerVoiceEnabled?.(next);
+      } catch {}
       if (!next) {
         stopVoiceNotification();
         setToastNotification("🔇 आवाज़ बंद (Voice Announce Muted)");
@@ -741,6 +745,17 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       return next;
     });
   };
+
+  // Sync Messenger user/student/teacher/school identity + voice setting to native Android APK bridge
+  useEffect(() => {
+    const extraIds = [student?.id, teacher?.id].filter((v): v is string => Boolean(v && String(v).trim()));
+    if (!currentUserId && extraIds.length === 0 && !school?.id) return;
+    void syncNativeAndroidIdentity({
+      userId: currentUserId,
+      schoolId: school?.id,
+      extraIds,
+    });
+  }, [school?.id, currentUserId, currentUserRole, student?.id, teacher?.id]);
 
   // Direct Teacher Chat selection state
   const [isTeacherChatOpen, setIsTeacherChatOpen] = useState<boolean>(true);
@@ -2321,8 +2336,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       if (msgMs < mountedAtMsRef.current - 5000) continue;
       if (nowMs - msgMs > 60_000) continue;
 
-      // 3. Only School Desk & Class Group live announcements belong on voice readout (skip call log summary bubbles)
-      if (m.threadType === "TEACHER_CHAT" || m.threadType === "STUDENT_CHAT") continue;
+      // 3. Skip call log summary bubbles from TTS readout
       if (m.attachmentType === "CALL" || m.callData) continue;
 
       // 4. Strict recipient/role privacy check — only speak if this notification belongs to THIS user!
@@ -3815,7 +3829,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
               body,
               type: "NSTA_MESSAGE",
               threadType: "TEACHER_CHAT",
-              voiceSpeak: false,
+              voiceSpeak: true,
               icon: senderPhoto,
               senderPhoto,
               url: `/?schoolPortal=1&schoolTab=messenger&subTab=teacher&teacherId=${encodeURIComponent(String(teacherTargetId))}`,
@@ -3835,7 +3849,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
               body,
               type: "NSTA_MESSAGE",
               threadType: "TEACHER_CHAT",
-              voiceSpeak: false,
+              voiceSpeak: true,
               icon: senderPhoto,
               senderPhoto,
               url: `/?schoolPortal=1&schoolTab=messenger&subTab=teacher&studentId=${encodeURIComponent(primarySenderId)}`,
@@ -3855,7 +3869,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
               body,
               type: "NSTA_MESSAGE",
               threadType: "TEACHER_CHAT",
-              voiceSpeak: false,
+              voiceSpeak: true,
               icon: senderPhoto,
               senderPhoto,
               url: `/?schoolPortal=1&schoolTab=messenger&subTab=teacher&teacherId=${encodeURIComponent(primarySenderId)}`,
@@ -3872,7 +3886,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
               body,
               type: "NSTA_MESSAGE",
               threadType: "TEACHER_CHAT",
-              voiceSpeak: false,
+              voiceSpeak: true,
               icon: senderPhoto,
               senderPhoto,
               url: `/?schoolPortal=1&schoolTab=messenger&subTab=teacher&teacherId=${encodeURIComponent(primarySenderId)}`,
@@ -3952,7 +3966,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
               body,
               type: "NSTA_MESSAGE",
               threadType: "STUDENT_CHAT",
-              voiceSpeak: false,
+              voiceSpeak: true,
               icon: senderPhoto,
               senderPhoto,
               url: `/?schoolPortal=1&schoolTab=messenger&subTab=friend&studentId=${encodeURIComponent(String(msg.studentId || ""))}`,
@@ -3977,7 +3991,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
               body,
               type: "NSTA_MESSAGE",
               threadType: "STUDENT_CHAT",
-              voiceSpeak: false,
+              voiceSpeak: true,
               icon: senderPhoto,
               senderPhoto,
               url: `/?schoolPortal=1&schoolTab=messenger&subTab=friend&studentId=${encodeURIComponent(primarySenderId)}`,

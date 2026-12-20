@@ -84,6 +84,8 @@ import {
   LogOut,
   Trash2,
   Users,
+  Smartphone,
+  ClipboardCheck,
 } from "lucide-react";
 import {
   DEFAULT_SCHOOL_ID,
@@ -200,6 +202,7 @@ interface Props {
   onBackToHub?: () => void;
   onOpenAdmission?: () => void;
   onOpenVerification?: (type: string, data?: string) => void;
+  websiteOnlyMode?: boolean;
 }
 
 type WebsiteSection = "home" | "about" | "campus" | "gallery" | "admissions" | "verify" | "contact";
@@ -267,6 +270,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   onBackToHub,
   onOpenAdmission,
   onOpenVerification,
+  websiteOnlyMode = !isAndroidNativeWebView(),
 }) => {
   const isCoaching = isCoachingInstitute(school);
   const terms = getInstituteTerms(school);
@@ -1688,6 +1692,48 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
     } catch {}
   };
 
+  const scrollToOfficialAppSection = () => {
+    const attemptScroll = () => {
+      const target =
+        document.getElementById("official-school-app") ||
+        document.getElementById("contact-school-app");
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+        return true;
+      }
+      return false;
+    };
+    if (activeSection !== "home") {
+      setActiveSection("home");
+      window.setTimeout(() => {
+        if (!attemptScroll()) {
+          try {
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          } catch {}
+        }
+      }, 150);
+      return;
+    }
+    attemptScroll();
+  };
+
+  useEffect(() => {
+    try {
+      const scrollTarget = sessionStorage.getItem("nst_website_scroll_target");
+      if (scrollTarget === "official-school-app") {
+        sessionStorage.removeItem("nst_website_scroll_target");
+        window.setTimeout(() => {
+          const target =
+            document.getElementById("official-school-app") ||
+            document.getElementById("contact-school-app");
+          if (target) {
+            target.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        }, 180);
+      }
+    } catch {}
+  }, [school?.id]);
+
   const handleInquirySubmit = async (e: React.FormEvent, isVisit = false) => {
     e.preventDefault();
     if (!inquiryParent.trim() || !inquiryPhone.trim()) {
@@ -2701,6 +2747,15 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                 <span className="hidden sm:inline">{portalButtonLabel}</span>
                 <span className="sm:hidden">Portal</span>
               </button>
+            ) : websiteOnlyMode ? (
+              <button
+                type="button"
+                onClick={scrollToOfficialAppSection}
+                className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Get App</span>
+              </button>
             ) : (
               onOpenAccount && (
                 <button
@@ -2976,6 +3031,28 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                         style={{ color: isLightWebsite ? webTheme.primaryColor : webTheme.accentColor }}
                       />
                     </button>
+
+                    {showEntranceExamOnSite && (
+                      <button
+                        type="button"
+                        onClick={() => setIsEntranceTestOpen(true)}
+                        className={`${
+                          admissionsOpen && onOpenAdmission ? "col-span-2 sm:col-span-1" : ""
+                        } px-4 sm:px-5 py-2.5 sm:py-3 font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer border`}
+                        style={{
+                          backgroundColor: isLightWebsite ? "#F1F5F9" : "rgba(255,255,255,0.10)",
+                          borderColor: isLightWebsite ? "#CBD5E1" : "rgba(255,255,255,0.22)",
+                          color: isLightWebsite ? "#0F172A" : "#ffffff",
+                          borderRadius: webRadius,
+                        }}
+                      >
+                        <ClipboardCheck
+                          className="w-4 h-4 shrink-0"
+                          style={{ color: isLightWebsite ? webTheme.primaryColor : webTheme.accentColor }}
+                        />
+                        <span>{isCoaching ? "Daily / Demo Test" : "Entrance Exam"}</span>
+                      </button>
+                    )}
                   </div>
 
 
@@ -4116,16 +4193,28 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                         Apply from home, upload student documents, review transparent class-wise fees, and track live application approval status.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onOpenAdmission ? onOpenAdmission() : navigateSection("admissions")
-                      }
-                      className="text-xs font-bold text-indigo-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 cursor-pointer self-start"
-                    >
-                      <span>{admissionsOpen ? "Apply Online Now" : "Check Admission Portal"}</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenAdmission ? onOpenAdmission() : navigateSection("admissions")
+                        }
+                        className="text-xs font-bold text-indigo-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>{admissionsOpen ? "Apply Online Now" : "Check Admission Portal"}</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                      {showEntranceExamOnSite && (
+                        <button
+                          type="button"
+                          onClick={() => setIsEntranceTestOpen(true)}
+                          className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ClipboardCheck className="w-3.5 h-3.5" />
+                          <span>{isCoaching ? "Take Demo Test" : "Entrance Exam"}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {/* Parent Feature 2: Live Homework, Smart Class & Video Lectures */}
@@ -4144,10 +4233,25 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => (onSwitchToPortal || onOpenAccount)?.()}
+                      onClick={() => {
+                        if (!isAuthenticated && websiteOnlyMode) {
+                          scrollToOfficialAppSection();
+                          toast.info(
+                            "Student Portal ke liye Official School App (.APK) download karein. Desktop/iPhone login neeche Footer me hai."
+                          );
+                          return;
+                        }
+                        (onSwitchToPortal || onOpenAccount)?.();
+                      }}
                       className="text-xs font-bold text-indigo-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 cursor-pointer self-start"
                     >
-                      <span>{isAuthenticated ? portalButtonLabel : "Open Student Portal"}</span>
+                      <span>
+                        {isAuthenticated
+                          ? portalButtonLabel
+                          : websiteOnlyMode
+                            ? "Download School App (.APK)"
+                            : "Open Student Portal"}
+                      </span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -4219,10 +4323,25 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => (onSwitchToPortal || onOpenAccount)?.()}
+                      onClick={() => {
+                        if (!isAuthenticated && websiteOnlyMode) {
+                          scrollToOfficialAppSection();
+                          toast.info(
+                            "School Store aur uniform booking Official School App (.APK) me milti hai. Desktop/iPhone login neeche Footer me hai."
+                          );
+                          return;
+                        }
+                        (onSwitchToPortal || onOpenAccount)?.();
+                      }}
                       className="text-xs font-bold text-indigo-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 cursor-pointer self-start"
                     >
-                      <span>Open School Store</span>
+                      <span>
+                        {isAuthenticated
+                          ? "Open School Store"
+                          : websiteOnlyMode
+                            ? "Download School App (.APK)"
+                            : "Open School Store"}
+                      </span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -5471,7 +5590,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
 
                 {/* Symmetrical Action Grid — zero ragged widths on mobile or desktop */}
                 <div
-                  className="grid gap-2.5 w-full lg:w-auto shrink-0 grid-cols-1 lg:min-w-[210px]"
+                  className="grid gap-2.5 w-full lg:w-auto shrink-0 grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 lg:min-w-[220px]"
                 >
                   <button
                     type="button"
@@ -5481,6 +5600,16 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                     <UserPlus className="w-4 h-4 shrink-0" />
                     <span>Fill Online Form</span>
                   </button>
+                  {showEntranceExamOnSite && (
+                    <button
+                      type="button"
+                      onClick={() => setIsEntranceTestOpen(true)}
+                      className="w-full min-h-[46px] px-5 py-3 rounded-xl bg-white/10 hover:bg-white/18 border border-white/20 text-white font-bold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
+                    >
+                      <ClipboardCheck className="w-4 h-4 shrink-0 text-amber-300" />
+                      <span>{isCoaching ? "Take Demo Test" : "Give Entrance Exam"}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </section>
@@ -7212,7 +7341,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                   onClick={onOpenAccount}
                   className="text-amber-400 hover:text-amber-300 font-bold cursor-pointer"
                 >
-                  Login / Create Account
+                  {websiteOnlyMode ? "Staff / Desktop Login" : "Login / Create Account"}
                 </button>
               )
             )}

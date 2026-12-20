@@ -1482,6 +1482,10 @@ export async function triggerSchoolApkBuild(input: {
   const logoSummarySuffix = logoIncluded
     ? " School Logo app icon ke roop mein attach ho gaya hai."
     : "";
+  const isCustomFcmPackage = applicationId !== "app.lifemaker.school";
+  const fcmPackageNote = isCustomFcmPackage
+    ? ` (Note: Package ${applicationId} ke liye ANDROID_GOOGLE_SERVICES_JSON me matching package hona chahiye; standard FCM Push ke liye 'app.lifemaker.school' best hai.)`
+    : "";
 
   return {
     status: 200,
@@ -1504,7 +1508,7 @@ export async function triggerSchoolApkBuild(input: {
         repeat: Boolean(schoolRepeatVideoUrl),
       },
       ...(bootVideoWarnings.length > 0 ? { bootVideoWarning: bootVideoWarnings.join(" | ") } : {}),
-      message: `${schoolName} ka Native Android APK GitHub cloud par automatic ban raha hai (3–4 min lagenge).${logoSummarySuffix}${videoSummarySuffix}`,
+      message: `${schoolName} ka Native Android APK GitHub cloud par automatic ban raha hai (3–4 min lagenge).${logoSummarySuffix}${videoSummarySuffix}${fcmPackageNote}`,
     },
   };
 }
@@ -1681,6 +1685,7 @@ export async function handleApkBuildWebhook(req: any) {
   const versionCode = Number(body.versionCode || 0) || undefined;
   const versionName = String(body.versionName || "").trim() || undefined;
   const errorMsg = String(body.error || "").trim();
+  const fcmConfigured = typeof body.fcmConfigured === "boolean" ? body.fcmConfigured : undefined;
   const bootVideoFirstBundled = body.bootVideoFirstBundled === true;
   const bootVideoRepeatBundled = body.bootVideoRepeatBundled === true;
   const bootVideoNotice = String(body.bootVideoNotice || "").trim();
@@ -1759,6 +1764,7 @@ export async function handleApkBuildWebhook(req: any) {
       ...(runId ? { apkBuildRunId: runId } : {}),
       ...(versionCode ? { latestApkVersionCode: versionCode } : {}),
       ...(versionName ? { latestApkVersionName: versionName } : {}),
+      ...(fcmConfigured !== undefined ? { apkFcmConfigured: fcmConfigured } : {}),
       apkBootVideoBundled: bootVideoFirstBundled || bootVideoRepeatBundled,
       ...(bootVideoNotice ? { apkBootVideoNotice: bootVideoNotice } : {}),
       apkBuildUpdatedAt: nowIso,
@@ -1776,6 +1782,7 @@ export async function handleApkBuildWebhook(req: any) {
         ok: true,
         status: "ready",
         apkUrl: resolvedApkUrl,
+        ...(fcmConfigured !== undefined ? { fcmConfigured } : {}),
         bootVideoFirstBundled,
         bootVideoRepeatBundled,
         bootVideoNotice,

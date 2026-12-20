@@ -385,16 +385,16 @@ async function dispatchWebPush(
     await ensureVapidConfigured();
     const effectiveIcon = payload.icon || payload.senderPhoto || "/icons/icon-512.png?v=4";
     const notifTypeUp = String(payload.type || "SCHOOL_ALERT").toUpperCase();
-    const isIncomingCallPush = notifTypeUp === "CALL_INCOMING";
+    const isControlSilent =
+      notifTypeUp === "CALL_CANCELLED" ||
+      notifTypeUp === "CALL_ENDED" ||
+      notifTypeUp === "CALL_ACCEPTED" ||
+      notifTypeUp === "UPI_PROOF_RESOLVED";
     const suppressVoice =
+      isControlSilent ||
       payload.voiceSpeak === false ||
       payload.voiceSpeak === "0" ||
-      String(payload.voiceSpeak ?? "").toLowerCase() === "false" ||
-      (!isIncomingCallPush &&
-        (String(payload.threadType || "").toUpperCase() === "TEACHER_CHAT" ||
-          String(payload.threadType || "").toUpperCase() === "STUDENT_CHAT" ||
-          String(payload.url || "").includes("subTab=teacher") ||
-          String(payload.url || "").includes("subTab=friend")));
+      String(payload.voiceSpeak ?? "").toLowerCase() === "false";
     const sanitizedExtra: Record<string, string> = {};
     if (payload.extraData && typeof payload.extraData === "object") {
       for (const [ek, ev] of Object.entries(payload.extraData)) {
@@ -667,16 +667,16 @@ async function dispatchFcmToUsers(
       const keys = target.keys;
       const isNativeAndroid = target.platform === "android_native";
       const notifTypeUpper = String(payload.type || "DEFAULT").trim().toUpperCase();
-      const isIncomingCallPush = notifTypeUpper === "CALL_INCOMING";
+      const isControlSilent =
+        notifTypeUpper === "CALL_CANCELLED" ||
+        notifTypeUpper === "CALL_ENDED" ||
+        notifTypeUpper === "CALL_ACCEPTED" ||
+        notifTypeUpper === "UPI_PROOF_RESOLVED";
       const suppressVoice =
+        isControlSilent ||
         payload.voiceSpeak === false ||
         payload.voiceSpeak === "0" ||
-        String(payload.voiceSpeak ?? "").toLowerCase() === "false" ||
-        (!isIncomingCallPush &&
-          (String(payload.threadType || "").toUpperCase() === "TEACHER_CHAT" ||
-            String(payload.threadType || "").toUpperCase() === "STUDENT_CHAT" ||
-            String(payload.url || "").includes("subTab=teacher") ||
-            String(payload.url || "").includes("subTab=friend")));
+        String(payload.voiceSpeak ?? "").toLowerCase() === "false";
       const sanitizedExtra: Record<string, string> = {};
       if (payload.extraData && typeof payload.extraData === "object") {
         for (const [ek, ev] of Object.entries(payload.extraData)) {
@@ -1495,7 +1495,8 @@ export default async function handler(req: any, res: any) {
             (Array.isArray(caller.studentIds) && caller.studentIds.length > 0)
         );
         const memberOk = hasVerifiedId && (!cleanSid || (await isAuthorizedSchoolMember(caller, cleanSid)));
-        if (!memberOk && caller.isAnonymous && !caller.studentId) {
+        const hasAnyStudentId = Boolean(caller.studentId || (Array.isArray(caller.studentIds) && caller.studentIds.length > 0));
+        if (!memberOk && caller.isAnonymous && !hasAnyStudentId) {
           return res.status(403).json({ error: "Authenticated account required to send direct alerts" });
         }
       }
@@ -1683,16 +1684,16 @@ export default async function handler(req: any, res: any) {
       // Mirror notification to linked parent UIDs in RTDB user_notifications/{uid} so Google Parents get instant chime/voice
       if (resolvedParentUserIds.size > 0) {
         const resolvedNotifId = String(notifId || `school_srv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`).replace(/[.#$[\]/]/g, "_");
-        const isIncomingCallPush = upperType === "CALL_INCOMING";
+        const isControlSilent =
+          upperType === "CALL_CANCELLED" ||
+          upperType === "CALL_ENDED" ||
+          upperType === "CALL_ACCEPTED" ||
+          upperType === "UPI_PROOF_RESOLVED";
         const shouldVoice =
+          !isControlSilent &&
           voiceSpeak !== false &&
           voiceSpeak !== "0" &&
-          String(voiceSpeak ?? "").toLowerCase() !== "false" &&
-          (isIncomingCallPush ||
-            (String(threadType || "").toUpperCase() !== "TEACHER_CHAT" &&
-              String(threadType || "").toUpperCase() !== "STUDENT_CHAT" &&
-              !url.includes("subTab=teacher") &&
-              !url.includes("subTab=friend")));
+          String(voiceSpeak ?? "").toLowerCase() !== "false";
         const rtdbNotifPayload = {
           id: resolvedNotifId,
           type: type || "SCHOOL_NOTICE",

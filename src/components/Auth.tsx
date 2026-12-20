@@ -122,6 +122,7 @@ interface Props {
   logActivity?: (action: string, details: string, user?: User) => void;
   appSettings?: SystemSettings;
   onBackToWebsite?: () => void;
+  backLabel?: string;
 }
 
 type AuthView = 'LOGIN' | 'SIGNUP' | 'RECOVERY' | 'SUCCESS_ID';
@@ -197,7 +198,7 @@ const saveLocalOtpCooldown = (email: string, seconds: number, sendCount = 1, coo
 // Persistent session
 setPersistence(auth, browserLocalPersistence).catch(() => {});
 
-export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBackToWebsite }) => {
+export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBackToWebsite, backLabel = 'Website' }) => {
   const [view, setView] = useState<AuthView>('LOGIN');
   const [generatedId, setGeneratedId] = useState<string>('');
 
@@ -3598,8 +3599,8 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
             className="auth-btn-compact inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border text-[11.5px] font-semibold tracking-tight transition-all cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
           >
             <ArrowLeft size={13} className="auth-ink-muted shrink-0" />
-            <Globe size={12} className="auth-ink-primary shrink-0" />
-            <span className="auth-ink-primary">Website</span>
+            {backLabel === 'Website' && <Globe size={12} className="auth-ink-primary shrink-0" />}
+            <span className="auth-ink-primary">{backLabel}</span>
           </button>
         ) : (
           <span className="text-xs font-extrabold auth-ink-primary tracking-wide">
