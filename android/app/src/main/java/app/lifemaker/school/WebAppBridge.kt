@@ -93,12 +93,6 @@ class WebAppBridge(private val activity: MainActivity) {
     }
 
     @JavascriptInterface
-    fun speakNativeVoice(text: String) {
-        if (!isTrustedHostActive) return
-        VoiceAnnouncer.speakDirect(activity.applicationContext, text, null)
-    }
-
-    @JavascriptInterface
     fun showNativeNotification(
         notifId: String?,
         title: String?,
