@@ -4,7 +4,7 @@ import QRCode from "react-qr-code";
 import { resolveSchoolSignatory, type School, type SchoolClass, type SchoolStudent, type SchoolSession } from "../../school-types";
 import {
   FileText, Printer, ChevronLeft, Plus, Trash2, Calendar, Clock,
-  CheckSquare, Square, Award, AlertCircle, Building2, Layers, Edit3, User, Shield, Sparkles, UserPlus, PenTool, Palette, Download, Loader2, Save, Bell
+  CheckSquare, Square, Award, AlertCircle, Building2, Layers, Edit3, User, Shield, ShieldCheck, Sparkles, UserPlus, PenTool, Palette, Download, Loader2, Save, Bell, Scissors, Users
 } from "lucide-react";
 import { toast } from "sonner";
 import { SchoolHeaderEditorModal, type SchoolHeaderDetails } from "./SchoolHeaderEditorModal";
@@ -41,6 +41,55 @@ export interface TimetableItem {
   secondReportingTime?: string;
 }
 
+interface ResponsiveA4SheetFrameProps {
+  scale: number;
+  widthPx: number;
+  children: React.ReactNode;
+}
+
+const ResponsiveA4SheetFrame: React.FC<ResponsiveA4SheetFrameProps> = ({
+  scale,
+  widthPx,
+  children,
+}) => {
+  const scalerRef = useRef<HTMLDivElement>(null);
+  const [naturalHeight, setNaturalHeight] = useState<number>(0);
+
+  useEffect(() => {
+    const el = scalerRef.current;
+    if (!el || typeof window === "undefined") return;
+    const syncHeight = () => {
+      const h = el.offsetHeight;
+      if (h > 0) setNaturalHeight(h);
+    };
+    syncHeight();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncHeight) : null;
+    if (ro) ro.observe(el);
+    return () => ro?.disconnect();
+  }, [scale, children]);
+
+  return (
+    <div
+      className="admitcard-preview-frame mx-auto overflow-hidden print:overflow-visible print:w-full print:h-auto"
+      style={{
+        width: `${Math.round(widthPx * scale)}px`,
+        height: naturalHeight > 0 ? `${Math.ceil(naturalHeight * scale)}px` : undefined,
+      }}
+    >
+      <div
+        ref={scalerRef}
+        className="admitcard-preview-scaler origin-top-left print:transform-none print:w-full"
+        style={{
+          width: `${widthPx}px`,
+          transform: `scale(${scale})`,
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+};
+
 export const AdmitCardManager: React.FC<Props> = ({
   school,
   classes,
@@ -64,6 +113,15 @@ export const AdmitCardManager: React.FC<Props> = ({
   const [templateTick, setTemplateTick] = useState(0);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const printAreaRef = useRef<HTMLDivElement>(null);
+  const previewStageRef = useRef<HTMLDivElement>(null);
+  const [previewStageWidth, setPreviewStageWidth] = useState<number>(794);
+  const [previewZoomMode, setPreviewZoomMode] = useState<"fit" | "actual">("fit");
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+
+  const markImageFailed = (src?: string) => {
+    if (!src) return;
+    setFailedImages((prev) => (prev[src] ? prev : { ...prev, [src]: true }));
+  };
 
   useEffect(() => {
     const handler = () => setTemplateTick(t => t + 1);
@@ -143,7 +201,12 @@ export const AdmitCardManager: React.FC<Props> = ({
   const [candidateRoll, setCandidateRoll] = useState("");
   const [candidateAdmNo, setCandidateAdmNo] = useState("");
   const [candidateFather, setCandidateFather] = useState("");
+  const [candidateMother, setCandidateMother] = useState("");
+  const [candidateDob, setCandidateDob] = useState("");
+  const [candidateGender, setCandidateGender] = useState("");
   const [candidatePhone, setCandidatePhone] = useState("");
+  const [candidateAddress, setCandidateAddress] = useState("");
+  const [candidateApaarId, setCandidateApaarId] = useState("");
   const [candidatePhoto, setCandidatePhoto] = useState("");
   const [candidateClass, setCandidateClass] = useState("");
 
@@ -154,7 +217,12 @@ export const AdmitCardManager: React.FC<Props> = ({
       setCandidateRoll(currentStudent.rollNo || "101");
       setCandidateAdmNo(currentStudent.admissionNo || "ADM-" + (currentStudent.rollNo || "101"));
       setCandidateFather(currentStudent.fatherName || "Shri Parent");
+      setCandidateMother(currentStudent.motherName || "");
+      setCandidateDob(currentStudent.dateOfBirth || "");
+      setCandidateGender(currentStudent.gender || "");
       setCandidatePhone(currentStudent.phone || "");
+      setCandidateAddress([currentStudent.address, currentStudent.city].filter(Boolean).join(", "));
+      setCandidateApaarId(currentStudent.apaarId || "");
       setCandidatePhoto(currentStudent.photoUrl || "");
       setCandidateClass(currentClass?.name || "Class 10");
     }
@@ -313,10 +381,42 @@ export const AdmitCardManager: React.FC<Props> = ({
   const [rules, setRules] = useState<string[]>(DEFAULT_RULES);
   const [newRule, setNewRule] = useState("");
 
-  // Bulk Mode
+  // Bulk Mode & Multi-Up A4 Density (1 = Full A4, 2 = Half A4, 3 = 3-per-A4)
   const [bulkMode, setBulkMode] = useState(false);
+  const [cardsPerPage, setCardsPerPage] = useState<1 | 2 | 3>(() => {
+    try {
+      const saved = Number(localStorage.getItem("lmps_admit_cards_per_page"));
+      if (saved === 1 || saved === 2 || saved === 3) return saved;
+    } catch {}
+    return 1;
+  });
+  const [slot2StudentId, setSlot2StudentId] = useState<string>("__auto__");
+  const [slot3StudentId, setSlot3StudentId] = useState<string>("__auto__");
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<"preview" | "timetable" | "candidate" | "rules">("preview");
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("lmps_admit_cards_per_page", String(cardsPerPage));
+    } catch {}
+  }, [cardsPerPage]);
+
+  useEffect(() => {
+    const el = previewStageRef.current;
+    if (!el || typeof window === "undefined") return;
+    const measure = () => {
+      const w = el.clientWidth;
+      if (w > 0) setPreviewStageWidth(w);
+    };
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (ro) ro.observe(el);
+    window.addEventListener("resize", measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [bulkMode, cardsPerPage]);
 
   const addTimetableRow = () => {
     const newId = "tt_" + Date.now();
@@ -361,27 +461,104 @@ export const AdmitCardManager: React.FC<Props> = ({
     setSelectedStudentIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   };
 
+  const resolveSingleModeSlots = (): (SchoolStudent | undefined)[] => {
+    if (cardsPerPage === 1) return [currentStudent || undefined];
+    const primary = currentStudent || undefined;
+    const candidatesPool = classStudents.filter(s => s.id !== primary?.id);
+    const pickSlot = (overrideId: string, autoOffset: number): SchoolStudent | undefined => {
+      if (overrideId === "__blank__") return undefined;
+      if (overrideId !== "__auto__") {
+        return classStudents.find(s => s.id === overrideId) || candidatesPool[autoOffset];
+      }
+      return candidatesPool[autoOffset];
+    };
+    const slots: (SchoolStudent | undefined)[] = [primary];
+    if (cardsPerPage >= 2) slots.push(pickSlot(slot2StudentId, 0));
+    if (cardsPerPage >= 3) {
+      const s2 = slots[1];
+      const remainingPool = candidatesPool.filter(s => s.id !== s2?.id);
+      if (slot3StudentId === "__blank__") {
+        slots.push(undefined);
+      } else if (slot3StudentId !== "__auto__") {
+        slots.push(classStudents.find(s => s.id === slot3StudentId) || remainingPool[0]);
+      } else {
+        slots.push(remainingPool[0]);
+      }
+    }
+    return slots;
+  };
+
+  const chunkStudentsForSheets = (list: SchoolStudent[], size: 1 | 2 | 3): SchoolStudent[][] => {
+    if (list.length === 0) return [];
+    const chunks: SchoolStudent[][] = [];
+    for (let i = 0; i < list.length; i += size) {
+      chunks.push(list.slice(i, i + size));
+    }
+    return chunks;
+  };
+
   const handlePrint = () => {
     if (printAreaRef.current) {
+      const hasMultiSheet = bulkMode && printAreaRef.current.querySelectorAll(".admitcard-print-page").length > 1;
       const admitCss = `
-        @page { size: A4 portrait; margin: 6mm; }
+        @page { size: A4 portrait; margin: 5mm; }
+        * { box-sizing: border-box !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+        html, body {
+          margin: 0 !important;
+          padding: 0 !important;
+          background: #ffffff !important;
+        }
+        .print-center-stage {
+          padding: 0 !important;
+          margin: 0 !important;
+          width: 100% !important;
+        }
+        .admitcard-preview-frame {
+          width: 100% !important;
+          height: auto !important;
+          overflow: visible !important;
+          margin: 0 auto !important;
+          box-shadow: none !important;
+        }
+        .admitcard-preview-scaler {
+          transform: none !important;
+          width: 100% !important;
+          height: auto !important;
+        }
         .admitcard-print-page {
           width: 100% !important;
-          max-width: 196mm !important;
+          min-width: 0 !important;
+          max-width: 198mm !important;
           margin: 0 auto !important;
           padding: 0 !important;
-          display: block !important;
-          page-break-after: ${bulkMode ? "always" : "auto"} !important;
-          break-after: ${bulkMode ? "page" : "auto"} !important;
+          display: flex !important;
+          flex-direction: column !important;
+          page-break-after: ${hasMultiSheet ? "always" : "auto"} !important;
+          break-after: ${hasMultiSheet ? "page" : "auto"} !important;
           page-break-inside: avoid !important;
           break-inside: avoid !important;
           background: #ffffff !important;
         }
         .admitcard-print-page:last-child { page-break-after: auto !important; break-after: auto !important; }
+        .admitcard-half-slot {
+          height: 136mm !important;
+          max-height: 136mm !important;
+          overflow: hidden !important;
+        }
+        .admitcard-third-slot {
+          height: 89mm !important;
+          max-height: 89mm !important;
+          overflow: hidden !important;
+        }
+        .admitcard-cut-divider {
+          height: 4.5mm !important;
+          display: flex !important;
+          align-items: center !important;
+        }
       `;
       const docTitle = bulkMode
-        ? `Admit_Cards_${currentClass?.name || "Class"}`
-        : `Admit_Card_${candidateName || currentStudent?.name || "Student"}`;
+        ? `Admit_Cards_${currentClass?.name || "Class"}_${cardsPerPage}up`
+        : `Admit_Card_${candidateName || currentStudent?.name || "Student"}_${cardsPerPage}up`;
       printElementInIframe(printAreaRef.current, docTitle, admitCss, "portrait");
       return;
     }
@@ -395,21 +572,21 @@ export const AdmitCardManager: React.FC<Props> = ({
       const pages = Array.from(printAreaRef.current.querySelectorAll(".admitcard-print-page")) as HTMLElement[];
       if (pages.length > 1) {
         await exportMultiPageElementsToPdf(pages, {
-          filename: `Admit_Cards_${currentClass?.name || "Class"}_Bulk`,
+          filename: `Admit_Cards_${currentClass?.name || "Class"}_${cardsPerPage}up`,
           orientation: "portrait",
           widthPx: 794,
-          marginMm: 6,
-          scale: 1.9,
+          marginMm: 5,
+          scale: cardsPerPage > 1 ? 2 : 1.9,
         });
       } else {
         const target = pages[0] || printAreaRef.current;
         await exportElementToPdf(target, {
-          filename: `Admit_Card_${candidateName || currentStudent?.name || "Student"}`,
+          filename: `Admit_Card_${candidateName || currentStudent?.name || "Student"}_${cardsPerPage}up`,
           format: "a4",
           orientation: "portrait",
           widthPx: 794,
           pageMode: "fit_single",
-          marginMm: 6,
+          marginMm: 5,
           scale: 2.2,
         });
       }
@@ -422,16 +599,453 @@ export const AdmitCardManager: React.FC<Props> = ({
     }
   };
 
-  // Render single Hall Ticket / Admit Card
-  const renderAdmitCard = (student?: SchoolStudent) => {
-    const isSingle = !bulkMode || !student || (currentStudent && student.id === currentStudent.id);
-    const sName = isSingle ? (candidateName || student?.name || "Candidate Name") : (student?.name || "Candidate Name");
-    const sRoll = isSingle ? (candidateRoll || student?.rollNo || "101") : (student?.rollNo || "101");
-    const sAdm = isSingle ? (candidateAdmNo || student?.admissionNo || `ADM-${sRoll}`) : (student?.admissionNo || `ADM-${sRoll}`);
-    const sFather = isSingle ? (candidateFather || student?.fatherName || "Shri Parent") : (student?.fatherName || "Shri Parent");
-    const sPhone = isSingle ? (candidatePhone || student?.phone || "—") : (student?.phone || "—");
-    const sPhoto = isSingle ? (candidatePhoto || student?.photoUrl || "") : (student?.photoUrl || "");
-    const sClass = isSingle ? (candidateClass || currentClass?.name || "Class 10") : (currentClass?.name || "Class 10");
+  const resolveCandidateFields = (student?: SchoolStudent, slotIndex = 0) => {
+    const isPrimaryEdited =
+      slotIndex === 0 && (!student || !currentStudent || student.id === currentStudent.id);
+    const sName = isPrimaryEdited ? (candidateName || student?.name || "Candidate Name") : (student?.name || "Candidate Name");
+    const sRoll = isPrimaryEdited ? (candidateRoll || student?.rollNo || "101") : (student?.rollNo || "101");
+    const sAdm = isPrimaryEdited ? (candidateAdmNo || student?.admissionNo || `ADM-${sRoll}`) : (student?.admissionNo || `ADM-${sRoll}`);
+    const sFather = isPrimaryEdited ? (candidateFather || student?.fatherName || "Shri Parent") : (student?.fatherName || "Shri Parent");
+    const sMother = isPrimaryEdited ? (candidateMother || student?.motherName || "—") : (student?.motherName || "—");
+    const sDob = isPrimaryEdited ? (candidateDob || student?.dateOfBirth || "—") : (student?.dateOfBirth || "—");
+    const rawGender = isPrimaryEdited ? (candidateGender || student?.gender || "") : (student?.gender || "");
+    const sGender = rawGender ? rawGender.charAt(0).toUpperCase() + rawGender.slice(1) : "—";
+    const sPhone = isPrimaryEdited ? (candidatePhone || student?.phone || "—") : (student?.phone || "—");
+    const fullStudentAddr = [student?.address, student?.city].filter(Boolean).join(", ");
+    const sAddress = isPrimaryEdited ? (candidateAddress || fullStudentAddr || "—") : (fullStudentAddr || "—");
+    const sApaar = isPrimaryEdited ? (candidateApaarId || student?.apaarId || "") : (student?.apaarId || "");
+    const sPhoto = isPrimaryEdited ? (candidatePhoto || student?.photoUrl || "") : (student?.photoUrl || "");
+    const sClass = isPrimaryEdited ? (candidateClass || currentClass?.name || "Class 10") : (currentClass?.name || "Class 10");
+    return { sName, sRoll, sAdm, sFather, sMother, sDob, sGender, sPhone, sAddress, sApaar, sPhoto, sClass };
+  };
+
+  // Compact Half-A4 (2/Page) & Third-A4 (3/Page) Executive Renderer
+  const renderCompactAdmitSlot = (
+    student: SchoolStudent | undefined,
+    density: 2 | 3,
+    slotIndex: number,
+    isBlankSlot = false
+  ) => {
+    const palette = useCustomAdmitTpl
+      ? activeAdmitTemplate.colors
+      : {
+          primaryColor: "#0f172a",
+          accentColor: "#1d4ed8",
+          badgeBg: "#fef3c7",
+          badgeText: "#78350f",
+          borderColor: "#0f172a",
+          surfaceTint: "#f8fafc",
+          headerTextColor: "#ffffff",
+        };
+    const isTwoUp = density === 2;
+    const cleanExamTitle = examName.replace(/\bBOARD\s+/gi, "").trim();
+    const cleanSess = formatAcademicSession(sessionName);
+    const schoolInitials = (schoolDetails.schoolName || "SC")
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0])
+      .join("")
+      .toUpperCase() || "SC";
+    const savedLogo = getSavedSchoolLogo(schoolDetails.logoUrl, school?.id);
+    const resolvedLogoSrc = savedLogo ? cleanLogoUrl(savedLogo) : "";
+    const showLogoImg = Boolean(resolvedLogoSrc && !failedImages[resolvedLogoSrc]);
+    const regNoVisible = getVisibleSchoolRegNo(school, schoolDetails.code);
+    const leftSignLabel = (useCustomAdmitTpl && activeAdmitTemplate.leftSignatoryLabel)
+      ? activeAdmitTemplate.leftSignatoryLabel
+      : (examController || "Exam Controller");
+    const admitSig = resolveSchoolSignatory(
+      { ...school, ...schoolDetails, examControllerName: examController, examControllerSignatureUrl } as Partial<School>,
+      schoolDetails.signatureRouting?.admitCard || school?.signatureRouting?.admitCard || "principal",
+      principalTitle
+    );
+    const rightSignLabel = (useCustomAdmitTpl && activeAdmitTemplate.rightSignatoryLabel)
+      ? activeAdmitTemplate.rightSignatoryLabel
+      : admitSig.roleLabel;
+
+    if (isBlankSlot) {
+      return (
+        <div
+          className={`${
+            isTwoUp ? "admitcard-half-slot h-[136mm]" : "admitcard-third-slot h-[89mm]"
+          } w-full border-2 border-dashed border-slate-300 rounded-xl bg-slate-50/40 flex flex-col items-center justify-center text-slate-400 text-xs font-bold print:border-slate-200`}
+        >
+          <span>Empty Slot {slotIndex + 1} (Optional)</span>
+          <span className="text-[10px] font-medium mt-0.5 print:hidden">
+            Upar dropdown se 2nd/3rd student select karein ya Bulk Class Print chunein
+          </span>
+        </div>
+      );
+    }
+
+    const { sName, sRoll, sAdm, sFather, sMother, sDob, sGender, sPhone, sAddress, sApaar, sPhoto, sClass } = resolveCandidateFields(student, slotIndex);
+    const showStudentPhoto = Boolean(sPhoto && !failedImages[sPhoto]);
+    const qrData = buildAdmitCardQrUrl({
+      schoolId: school?.id || "",
+      schoolName: schoolDetails.schoolName,
+      schoolCode: getVisibleSchoolRegNo(school, schoolDetails.code),
+      schoolAddress: schoolDetails.address,
+      schoolPhone: schoolDetails.phone,
+      examName,
+      session: cleanSess,
+      studentId: student?.id || "",
+      rollNo: sRoll,
+      admNo: sAdm,
+      name: sName,
+      fatherName: sFather,
+      phone: sPhone,
+      className: sClass,
+      centerName,
+      examController,
+      principalTitle,
+      timetable,
+    });
+
+    const useTwoColCompactTable = isTwoUp && timetable.length > 6;
+    const compactRightSigText =
+      rightSignLabel.length > 26
+        ? rightSignLabel.replace(/Principal\s*\/\s*Center\s*Superintendent/i, "Principal / Supdt.")
+        : rightSignLabel;
+
+    return (
+      <div
+        className={`${
+          isTwoUp
+            ? "admitcard-half-slot h-[136mm] max-h-[136mm] px-3.5 py-2"
+            : "admitcard-third-slot h-[89mm] max-h-[89mm] px-3 py-1.5"
+        } w-full bg-white text-slate-900 overflow-hidden relative flex flex-col justify-between rounded-xl print:rounded-lg`}
+        style={{
+          fontFamily: "'Plus Jakarta Sans', 'Public Sans', 'Inter', sans-serif",
+          border: `2px solid ${palette.borderColor}`,
+          boxShadow: `inset 0 0 0 1px ${palette.accentColor}26`,
+        }}
+      >
+        {/* Top Institutional Masthead */}
+        <div
+          className={`relative z-10 flex items-center justify-between gap-3 ${
+            isTwoUp ? "px-3 py-1.5 rounded-lg" : "px-2.5 py-1 rounded-md"
+          }`}
+          style={{
+            background: `linear-gradient(120deg, ${palette.primaryColor} 0%, ${palette.accentColor} 100%)`,
+            color: palette.headerTextColor,
+          }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            {showLogoImg ? (
+              <img
+                src={resolvedLogoSrc}
+                alt={schoolDetails.schoolName}
+                referrerPolicy="no-referrer"
+                onError={() => markImageFailed(resolvedLogoSrc)}
+                className={`${isTwoUp ? "w-9 h-9" : "w-7 h-7"} object-contain rounded-lg bg-white p-0.5 shrink-0 border border-white/50`}
+              />
+            ) : (
+              <div
+                className={`${isTwoUp ? "w-9 h-9 text-xs" : "w-7 h-7 text-[10px]"} rounded-lg font-black flex items-center justify-center shrink-0 border border-white/30`}
+                style={{ backgroundColor: palette.badgeBg, color: palette.badgeText }}
+              >
+                {schoolInitials}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className={`${isTwoUp ? "text-[13.5px]" : "text-[11px]"} font-black uppercase tracking-wide leading-tight truncate`}>
+                {schoolDetails.schoolName}
+              </div>
+              <div className={`${isTwoUp ? "text-[9px]" : "text-[7.5px]"} opacity-90 truncate mt-0.5`}>
+                {schoolDetails.address || schoolDetails.affiliation || "Official Examination Board"}
+                {regNoVisible ? ` · Reg: ${regNoVisible}` : ""}
+              </div>
+            </div>
+          </div>
+
+          <div className="text-right shrink-0">
+            <div
+              className={`inline-block font-black uppercase tracking-wider whitespace-nowrap ${
+                isTwoUp ? "text-[9px] px-2.5 py-0.5 rounded" : "text-[8px] px-2 py-0.5 rounded-sm"
+              }`}
+              style={{ backgroundColor: palette.badgeBg, color: palette.badgeText }}
+            >
+              ADMIT CARD · {cleanSess}
+            </div>
+            <div className={`${isTwoUp ? "text-[10px]" : "text-[8.5px]"} font-bold mt-0.5 opacity-95 whitespace-nowrap max-w-[240px] truncate`}>
+              {cleanExamTitle}
+            </div>
+          </div>
+        </div>
+
+        {/* Passport-Size Student Photo + Expanded Candidate Particulars (Roll No inside student details) */}
+        <div className="relative z-10 flex items-stretch gap-2.5">
+          {/* Passport-Size Photo Frame (~3.5:4.5 portrait ratio) */}
+          <div
+            className={`${
+              isTwoUp ? "w-[82px] h-[104px]" : "w-[62px] h-[78px]"
+            } rounded-lg overflow-hidden bg-slate-50 flex items-center justify-center shrink-0 border-2`}
+            style={{ borderColor: palette.borderColor + "66" }}
+          >
+            {showStudentPhoto ? (
+              <img
+                src={sPhoto}
+                alt={sName}
+                referrerPolicy="no-referrer"
+                onError={() => markImageFailed(sPhoto)}
+                className="w-full h-full object-cover object-top"
+              />
+            ) : (
+              <div className="flex flex-col items-center justify-center text-slate-400 p-1 text-center">
+                <User className={isTwoUp ? "w-6 h-6" : "w-5 h-5"} />
+                <span className="text-[7px] font-bold leading-tight mt-1 uppercase">Passport<br />Photo</span>
+              </div>
+            )}
+          </div>
+
+          {/* Unified Student Data Particulars Grid (Roll No included inline, no separate box) */}
+          <div
+            className={`flex-1 min-w-0 rounded-lg border ${
+              isTwoUp ? "px-3 py-1.5 text-[10px]" : "px-2.5 py-1 text-[8.5px]"
+            } flex flex-col justify-center`}
+            style={{ backgroundColor: palette.surfaceTint, borderColor: palette.borderColor + "28" }}
+          >
+            <div className={`grid grid-cols-12 ${isTwoUp ? "gap-x-3 gap-y-1" : "gap-x-2 gap-y-0.5"} items-baseline`}>
+              <div className="col-span-5 truncate">
+                <span className="text-slate-500 font-semibold">Candidate: </span>
+                <span className={`${isTwoUp ? "text-[11px]" : "text-[9px]"} font-black text-slate-950 uppercase`}>
+                  {sName}
+                </span>
+              </div>
+              <div className="col-span-3 truncate">
+                <span className="text-slate-500 font-semibold">Roll No: </span>
+                <span className="font-black text-slate-950 tabular-nums">{sRoll}</span>
+              </div>
+              <div className="col-span-4 text-right truncate">
+                <span className="text-slate-500 font-semibold">Class: </span>
+                <span className="font-black text-slate-900">{sClass}</span>
+              </div>
+
+              <div className="col-span-6 truncate">
+                <span className="text-slate-500 font-semibold">Father&apos;s Name: </span>
+                <span className="font-bold text-slate-800">{sFather}</span>
+              </div>
+              <div className="col-span-6 text-right truncate">
+                <span className="text-slate-500 font-semibold">Mother&apos;s Name: </span>
+                <span className="font-bold text-slate-800">{sMother}</span>
+              </div>
+
+              <div className="col-span-4 truncate">
+                <span className="text-slate-500 font-semibold">DOB: </span>
+                <span className="font-bold text-slate-800 tabular-nums">{sDob}</span>
+              </div>
+              <div className="col-span-4 truncate">
+                <span className="text-slate-500 font-semibold">Adm No: </span>
+                <span className="font-bold text-slate-800 tabular-nums">{sAdm}</span>
+              </div>
+              <div className="col-span-4 text-right truncate">
+                <span className="text-slate-500 font-semibold">Phone: </span>
+                <span className="font-bold text-slate-800 tabular-nums">{sPhone}</span>
+              </div>
+
+              <div className="col-span-4 truncate">
+                <span className="text-slate-500 font-semibold">{sApaar ? "APAAR: " : "Gender: "}</span>
+                <span className="font-bold text-slate-800 tabular-nums">{sApaar || sGender}</span>
+              </div>
+              <div className="col-span-8 text-right truncate">
+                <span className="text-slate-500 font-semibold">Address: </span>
+                <span className="font-bold text-slate-800">{sAddress}</span>
+              </div>
+
+              <div className="col-span-12 truncate pt-0.5 border-t border-slate-200/80">
+                <span className="text-slate-500 font-semibold">Exam Center: </span>
+                <span className="font-black text-slate-900">{centerName}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Examination Timetable Zone */}
+        <div className="relative z-10">
+          {isTwoUp && !useTwoColCompactTable ? (
+            <div className="border rounded-lg overflow-hidden" style={{ borderColor: palette.borderColor + "40" }}>
+              <table className="w-full text-left border-collapse text-[10px]">
+                <thead style={{ backgroundColor: palette.primaryColor, color: palette.headerTextColor }}>
+                  <tr>
+                    <th className="py-1 px-2 w-7 text-center font-bold border-r border-white/20">#</th>
+                    <th className="py-1 px-2.5 font-bold border-r border-white/20">Subject Name</th>
+                    <th className="py-1 px-2.5 w-[96px] font-bold border-r border-white/20 whitespace-nowrap">Exam Date</th>
+                    <th className="py-1 px-2 w-[68px] font-bold border-r border-white/20 whitespace-nowrap">Sitting</th>
+                    <th className="py-1 px-2.5 w-[150px] font-bold border-r border-white/20 whitespace-nowrap">Exam Timing</th>
+                    <th className="py-1 px-2 w-[78px] font-bold whitespace-nowrap">Room</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {timetable.slice(0, 6).map((row, idx) => (
+                    <tr key={row.id} style={{ backgroundColor: idx % 2 === 1 ? palette.surfaceTint : "#ffffff" }}>
+                      <td className="py-0.5 px-2 text-center font-bold text-slate-500 border-r border-slate-200 tabular-nums">
+                        {idx + 1}
+                      </td>
+                      <td className="py-0.5 px-2.5 font-black text-slate-900 border-r border-slate-200 truncate max-w-[230px]">
+                        {row.subject}
+                        {row.sitting === "both" && row.secondSubject ? ` / ${row.secondSubject}` : ""}
+                      </td>
+                      <td className="py-0.5 px-2.5 font-bold text-slate-700 border-r border-slate-200 tabular-nums whitespace-nowrap">
+                        {row.date}
+                      </td>
+                      <td className="py-0.5 px-2 font-semibold text-slate-700 border-r border-slate-200 whitespace-nowrap">
+                        {row.sitting === "both" ? "1st+2nd" : row.sitting === "2nd" ? "2nd" : "1st"}
+                      </td>
+                      <td className="py-0.5 px-2.5 font-semibold text-slate-700 border-r border-slate-200 tabular-nums whitespace-nowrap">
+                        {row.time}
+                      </td>
+                      <td className="py-0.5 px-2 font-bold text-slate-700 whitespace-nowrap">
+                        {row.room || "Hall 1"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div>
+              <div className="flex items-center justify-between mb-0.5">
+                <span
+                  className="text-[8.5px] font-black uppercase tracking-wider flex items-center gap-1"
+                  style={{ color: palette.primaryColor }}
+                >
+                  <Calendar className="w-2.5 h-2.5" style={{ color: palette.accentColor }} />
+                  Examination Schedule ({timetable.length} Papers)
+                </span>
+                <span className="text-[8px] font-semibold text-slate-500">
+                  {timetable.length > (isTwoUp ? 10 : 8)
+                    ? `Showing first ${isTwoUp ? 10 : 8} papers · Report 30m prior`
+                    : "Carry School ID Card · No Electronic Devices"}
+                </span>
+              </div>
+              <div className={`grid ${isTwoUp ? "grid-cols-2 gap-1.5" : timetable.length > 8 ? "grid-cols-3 gap-1" : "grid-cols-2 gap-1"}`}>
+                {timetable.slice(0, isTwoUp ? 10 : 8).map((row, idx) => (
+                  <div
+                    key={row.id}
+                    className={`rounded-md border ${
+                      isTwoUp ? "px-2.5 py-1" : "px-2 py-0.5"
+                    } flex items-center justify-between gap-2`}
+                    style={{
+                      backgroundColor: idx % 2 === 0 ? "#ffffff" : palette.surfaceTint,
+                      borderColor: palette.borderColor + "30",
+                    }}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className={`${isTwoUp ? "text-[9.5px]" : "text-[8px]"} font-black text-slate-900 truncate`}>
+                        {idx + 1}. {row.subject}
+                      </div>
+                      <div className={`${isTwoUp ? "text-[8.5px]" : "text-[7px]"} font-semibold text-slate-600 tabular-nums whitespace-nowrap`}>
+                        {row.date} · {row.time}
+                      </div>
+                    </div>
+                    <span
+                      className="text-[7px] font-extrabold px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
+                      style={{ backgroundColor: palette.badgeBg, color: palette.badgeText }}
+                    >
+                      {row.room || "Hall"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Niyam (Rules) Box with Larger QR Verification Code on Right Side + Balanced 3-Column Signatories */}
+        <div className="relative z-10">
+          <div
+            className={`rounded-lg border flex items-center justify-between gap-3 ${
+              isTwoUp ? "px-3 py-1.5 mb-1.5" : "px-2.5 py-1 mb-1"
+            }`}
+            style={{ backgroundColor: palette.surfaceTint, borderColor: palette.borderColor + "30" }}
+          >
+            <div className="min-w-0 flex-1">
+              <div
+                className={`${isTwoUp ? "text-[8.5px]" : "text-[7.5px]"} font-black uppercase tracking-wider leading-none mb-0.5`}
+                style={{ color: palette.primaryColor }}
+              >
+                Important Rules &amp; Guidelines (नियम):
+              </div>
+              <div className={`${isTwoUp ? "text-[8.5px]" : "text-[7.5px]"} text-slate-700 leading-snug line-clamp-3`}>
+                {(rules.length > 0 ? rules : ["Arrive 30 mins prior with Admit Card & ID."])
+                  .slice(0, isTwoUp ? 3 : 2)
+                  .map((r, i) => `${i + 1}. ${r}`)
+                  .join("  ")}
+              </div>
+            </div>
+            <div
+              className="flex flex-col items-center justify-center pl-2.5 border-l shrink-0"
+              style={{ borderColor: palette.borderColor + "28" }}
+            >
+              <div className="p-1 bg-white border border-slate-300 rounded-md">
+                <QRCode value={qrData} size={isTwoUp ? 62 : 48} level="L" />
+              </div>
+              <span className="text-[7px] font-black uppercase tracking-tight text-slate-600 leading-none mt-0.5">
+                Scan Verify
+              </span>
+            </div>
+          </div>
+
+          <div
+            className={`grid grid-cols-3 gap-6 ${isTwoUp ? "pt-1" : "pt-0.5"} border-t text-center`}
+            style={{ borderColor: palette.borderColor + "35" }}
+          >
+            <div>
+              <div className={`${isTwoUp ? "h-5" : "h-4"} border-b border-slate-400 mb-1`} />
+              <p className={`${isTwoUp ? "text-[9px]" : "text-[8px]"} font-bold text-slate-700 leading-none`}>
+                Candidate Signature
+              </p>
+            </div>
+            <div>
+              <div className={`${isTwoUp ? "h-5 pb-0.5" : "h-4 pb-0.5"} border-b border-slate-400 mb-1 flex items-end justify-center`}>
+                {examControllerSignatureUrl && !failedImages[examControllerSignatureUrl] ? (
+                  <img
+                    src={examControllerSignatureUrl}
+                    alt="Controller"
+                    referrerPolicy="no-referrer"
+                    onError={() => markImageFailed(examControllerSignatureUrl)}
+                    className="max-h-4 max-w-[90px] object-contain"
+                  />
+                ) : (
+                  <span className="text-[8px] text-slate-400 font-semibold">Sign / Stamp</span>
+                )}
+              </div>
+              <p className={`${isTwoUp ? "text-[9px]" : "text-[8px]"} font-bold text-slate-800 leading-none truncate`}>
+                {leftSignLabel}
+              </p>
+            </div>
+            <div>
+              <div className={`${isTwoUp ? "h-5 pb-0.5" : "h-4 pb-0.5"} border-b border-slate-400 mb-1 flex items-end justify-center`}>
+                {admitSig.signatureUrl && !failedImages[admitSig.signatureUrl] ? (
+                  <img
+                    src={admitSig.signatureUrl}
+                    alt={compactRightSigText}
+                    referrerPolicy="no-referrer"
+                    onError={() => markImageFailed(admitSig.signatureUrl)}
+                    className="max-h-4 max-w-[90px] object-contain"
+                  />
+                ) : (
+                  <span className="italic font-serif font-black text-[9.5px] leading-none" style={{ color: palette.primaryColor }}>
+                    {admitSig.role === "principal" ? principalName : admitSig.name}
+                  </span>
+                )}
+              </div>
+              <p
+                className={`${isTwoUp ? "text-[9px]" : "text-[8px]"} font-black text-slate-900 uppercase tracking-wide leading-none truncate`}
+                title={rightSignLabel}
+              >
+                {compactRightSigText}
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // Render single Hall Ticket / Admit Card (Full A4 Page)
+  const renderAdmitCard = (student?: SchoolStudent, slotIndex = 0) => {
+    const { sName, sRoll, sAdm, sFather, sMother, sDob, sGender, sPhone, sAddress, sApaar, sPhoto, sClass } = resolveCandidateFields(student, slotIndex);
 
     const qrData = buildAdmitCardQrUrl({
       schoolId: school?.id || "",
@@ -458,8 +1072,17 @@ export const AdmitCardManager: React.FC<Props> = ({
     const admitVariant = useCustomAdmitTpl ? (activeAdmitTemplate.layoutVariant || "classic_ribbon") : "default";
     const cleanExamTitle = examName.replace(/\bBOARD\s+/gi, "");
     const cleanSess = formatAcademicSession(sessionName);
-    const schoolInitials = (schoolDetails.schoolName || "SC").slice(0, 2).toUpperCase();
-    const savedLogo = getSavedSchoolLogo(schoolDetails.logoUrl);
+    const schoolInitials = (schoolDetails.schoolName || "SC")
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0])
+      .join("")
+      .toUpperCase() || "SC";
+    const savedLogo = getSavedSchoolLogo(schoolDetails.logoUrl, school?.id);
+    const resolvedLogoSrc = savedLogo ? cleanLogoUrl(savedLogo) : "";
+    const showLogoImg = Boolean(resolvedLogoSrc && !failedImages[resolvedLogoSrc]);
+    const showStudentPhoto = Boolean(sPhoto && !failedImages[sPhoto]);
     const regNoVisible = getVisibleSchoolRegNo(school, schoolDetails.code);
     const leftSignLabel = (useCustomAdmitTpl && activeAdmitTemplate.leftSignatoryLabel) ? activeAdmitTemplate.leftSignatoryLabel : (examController || "Exam Controller");
     const admitSig = resolveSchoolSignatory(
@@ -485,31 +1108,35 @@ export const AdmitCardManager: React.FC<Props> = ({
 
       const renderLogoEl = (sizeCls = "w-13 h-13", roundCls = "rounded-xl") => (
         <>
-          {savedLogo ? (
+          {showLogoImg ? (
             <img
-              src={cleanLogoUrl(savedLogo)}
-              alt="School Logo"
+              src={resolvedLogoSrc}
+              alt={schoolDetails.schoolName}
+              referrerPolicy="no-referrer"
               className={`${sizeCls} object-contain ${roundCls} border border-slate-300 bg-white p-0.5 shrink-0`}
-              onError={(e) => {
-                (e.target as HTMLElement).style.display = "none";
-                const fb = (e.target as HTMLElement).parentElement?.querySelector(".admit-logo-fallback") as HTMLElement;
-                if (fb) fb.style.display = "flex";
-              }}
+              onError={() => markImageFailed(resolvedLogoSrc)}
             />
-          ) : null}
-          <div
-            className={`${sizeCls} ${roundCls} font-black text-lg items-center justify-center shrink-0 admit-logo-fallback ${savedLogo ? "hidden" : "flex"}`}
-            style={{ backgroundColor: admitColors.badgeBg, color: admitColors.badgeText }}
-          >
-            {schoolInitials}
-          </div>
+          ) : (
+            <div
+              className={`${sizeCls} ${roundCls} font-black text-lg flex items-center justify-center shrink-0 admit-logo-fallback`}
+              style={{ backgroundColor: admitColors.badgeBg, color: admitColors.badgeText }}
+            >
+              {schoolInitials}
+            </div>
+          )}
         </>
       );
 
       const renderPhotoEl = (boxCls = "w-24 h-28 rounded-xl border-2") => (
         <div className={`${boxCls} overflow-hidden bg-slate-100 flex items-center justify-center shrink-0`} style={{ borderColor: admitColors.borderColor }}>
-          {sPhoto ? (
-            <img src={sPhoto} alt={sName} className="w-full h-full object-cover object-top" />
+          {showStudentPhoto ? (
+            <img
+              src={sPhoto}
+              alt={sName}
+              referrerPolicy="no-referrer"
+              onError={() => markImageFailed(sPhoto)}
+              className="w-full h-full object-cover object-top"
+            />
           ) : (
             <div className="flex flex-col items-center justify-center p-2 text-center text-slate-400">
               <User className="w-7 h-7 mb-1" />
@@ -604,15 +1231,23 @@ export const AdmitCardManager: React.FC<Props> = ({
 
       const renderRulesBlock = (sharp = false) => (
         <div
-          className={`p-2.5 border text-[10px] space-y-0.5 mb-4 relative z-10 ${sharp ? "rounded-none" : "rounded-lg"}`}
+          className={`p-3 border text-[10px] mb-4 relative z-10 flex items-center justify-between gap-4 ${sharp ? "rounded-none" : "rounded-lg"}`}
           style={{ backgroundColor: admitColors.surfaceTint, borderColor: admitColors.borderColor + "55", color: "#1e293b" }}
         >
-          <p className="font-black uppercase tracking-tight" style={{ color: admitColors.primaryColor }}>
-            Important Rules &amp; Guidelines for Candidates:
-          </p>
-          {rules.map((rule, idx) => (
-            <p key={idx} className="leading-snug">&bull; {rule}</p>
-          ))}
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="font-black uppercase tracking-tight" style={{ color: admitColors.primaryColor }}>
+              Important Rules &amp; Guidelines (नियम):
+            </p>
+            {rules.map((rule, idx) => (
+              <p key={idx} className="leading-snug">&bull; {rule}</p>
+            ))}
+          </div>
+          <div className="flex flex-col items-center justify-center shrink-0 pl-3 border-l" style={{ borderColor: admitColors.borderColor + "35" }}>
+            {renderQrEl(72)}
+            <span className="text-[7.5px] font-black uppercase tracking-tight text-slate-600 mt-1">
+              Scan Verify
+            </span>
+          </div>
         </div>
       );
 
@@ -667,11 +1302,16 @@ export const AdmitCardManager: React.FC<Props> = ({
           }
         >
           <div><span className="text-slate-500 font-bold">Candidate: </span><span className="font-black text-slate-900 text-[13px]">{sName}</span></div>
-          <div><span className="text-slate-500 font-bold">Roll Number: </span><span className="font-black text-[13px] tabular-nums" style={{ color: admitColors.primaryColor }}>{sRoll}</span></div>
+          <div><span className="text-slate-500 font-bold">Roll Number: </span><span className="font-bold text-slate-900 tabular-nums">{sRoll}</span></div>
+          <div><span className="text-slate-500 font-bold">Father&apos;s Name: </span><span className="font-bold text-slate-800">{sFather}</span></div>
+          <div><span className="text-slate-500 font-bold">Mother&apos;s Name: </span><span className="font-bold text-slate-800">{sMother}</span></div>
           <div><span className="text-slate-500 font-bold">Class &amp; Sec: </span><span className="font-bold text-slate-800">{sClass}</span></div>
           <div><span className="text-slate-500 font-bold">Adm / Reg: </span><span className="font-bold text-slate-800 tabular-nums">{sAdm}</span></div>
-          <div><span className="text-slate-500 font-bold">Father&apos;s Name: </span><span className="font-bold text-slate-800">{sFather}</span></div>
+          <div><span className="text-slate-500 font-bold">Date of Birth: </span><span className="font-bold text-slate-800 tabular-nums">{sDob}</span></div>
+          <div><span className="text-slate-500 font-bold">Gender: </span><span className="font-bold text-slate-800">{sGender}</span></div>
           <div><span className="text-slate-500 font-bold">Phone: </span><span className="font-bold text-slate-800 tabular-nums">{sPhone}</span></div>
+          <div><span className="text-slate-500 font-bold">{sApaar ? "APAAR / PEN: " : "Session: "}</span><span className="font-bold text-slate-800 tabular-nums">{sApaar || cleanSess}</span></div>
+          <div className="col-span-2 truncate"><span className="text-slate-500 font-bold">Address: </span><span className="font-bold text-slate-800">{sAddress}</span></div>
         </div>
       );
 
@@ -730,16 +1370,14 @@ export const AdmitCardManager: React.FC<Props> = ({
                 </div>
 
                 <div className="my-3 flex flex-col items-center gap-2 w-full">
-                  {renderPhotoEl("w-28 h-32 rounded-xl border-2 bg-white")}
-                  <div className="w-full rounded-lg py-1.5 px-2 bg-black/25 backdrop-blur-xs">
-                    <div className="text-[9px] uppercase opacity-80 font-bold">Exam Roll No</div>
-                    <div className="text-lg font-black tracking-wider tabular-nums">{sRoll}</div>
-                  </div>
+                  {renderPhotoEl("w-32 h-40 rounded-xl border-2 bg-white")}
+                  <span className="text-[9px] font-bold uppercase tracking-wider opacity-85">Passport Photo</span>
                 </div>
 
                 <div className="flex flex-col items-center gap-1">
-                  {renderQrEl(56)}
-                  <span className="text-[8.5px] font-bold opacity-85 uppercase tracking-wider">{cleanSess}</span>
+                  <span className="text-[9px] font-bold opacity-85 uppercase tracking-wider px-2.5 py-1 rounded bg-black/25">
+                    Session {cleanSess}
+                  </span>
                 </div>
               </div>
 
@@ -811,23 +1449,23 @@ export const AdmitCardManager: React.FC<Props> = ({
 
                 {/* Candidate Spotlight inside Dark Zone */}
                 <div className="grid grid-cols-12 gap-4 items-center pt-3.5">
-                  <div className="col-span-3 flex items-center gap-2">
-                    {renderPhotoEl("w-22 h-26 rounded-xl border-2 bg-white")}
+                  <div className="col-span-3 flex items-center justify-center">
+                    {renderPhotoEl("w-28 h-36 rounded-xl border-2 bg-white")}
                   </div>
-                  <div className="col-span-6 space-y-1 text-xs">
-                    <div className="text-[10px] uppercase tracking-widest opacity-80 font-bold">Candidate Name</div>
+                  <div className="col-span-9 space-y-1 text-xs">
+                    <div className="text-[10px] uppercase tracking-widest opacity-80 font-bold">Candidate Details</div>
                     <div className="text-lg font-black uppercase tracking-tight leading-none">{sName}</div>
-                    <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 pt-1.5 text-[11px]">
+                    <div className="grid grid-cols-3 gap-x-3 gap-y-1 pt-1.5 text-[11px]">
+                      <div><span className="opacity-75">Roll No: </span><strong className="tabular-nums">{sRoll}</strong></div>
                       <div><span className="opacity-75">Class: </span><strong>{sClass}</strong></div>
                       <div><span className="opacity-75">Adm No: </span><strong className="tabular-nums">{sAdm}</strong></div>
                       <div><span className="opacity-75">Father: </span><strong>{sFather}</strong></div>
+                      <div><span className="opacity-75">Mother: </span><strong>{sMother}</strong></div>
+                      <div><span className="opacity-75">DOB: </span><strong className="tabular-nums">{sDob}</strong></div>
+                      <div><span className="opacity-75">Gender: </span><strong>{sGender}</strong></div>
                       <div><span className="opacity-75">Phone: </span><strong className="tabular-nums">{sPhone}</strong></div>
-                    </div>
-                  </div>
-                  <div className="col-span-3 flex flex-col items-end gap-1.5">
-                    <div className="w-full rounded-xl px-3 py-2 text-center bg-black/25 border border-white/25">
-                      <div className="text-[9px] uppercase tracking-wider opacity-85 font-bold">Roll Number</div>
-                      <div className="text-xl font-black tabular-nums">{sRoll}</div>
+                      {sApaar && <div><span className="opacity-75">APAAR: </span><strong className="tabular-nums">{sApaar}</strong></div>}
+                      <div className="col-span-3 truncate"><span className="opacity-75">Address: </span><strong>{sAddress}</strong></div>
                     </div>
                   </div>
                 </div>
@@ -837,11 +1475,8 @@ export const AdmitCardManager: React.FC<Props> = ({
               <div className="p-5 bg-white relative z-10 flex-1 flex flex-col justify-between">
                 <div>
                   <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl border mb-3.5" style={{ backgroundColor: admitColors.surfaceTint, borderColor: admitColors.borderColor + "45" }}>
-                    <div>
-                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Examination Center / Venue</span>
-                      <span className="text-xs font-black text-slate-900">{centerName}</span>
-                    </div>
-                    {renderQrEl(46)}
+                    <span className="text-[10px] font-bold uppercase text-slate-500">Examination Center / Venue</span>
+                    <span className="text-xs font-black text-slate-900">{centerName}</span>
                   </div>
                   {renderTimetableBlock("light_header", false)}
                   {renderRulesBlock(false)}
@@ -901,9 +1536,9 @@ export const AdmitCardManager: React.FC<Props> = ({
 
                 <div className="grid grid-cols-12 gap-4 mb-3.5 items-center" style={{ fontFamily: "'Inter', sans-serif" }}>
                   <div className="col-span-9">{candidateDataGrid("boxed")}</div>
-                  <div className="col-span-3 flex items-center justify-end gap-2">
-                    {renderPhotoEl("w-22 h-26 rounded-md border-2")}
-                    {renderQrEl(48)}
+                  <div className="col-span-3 flex flex-col items-center justify-center gap-1">
+                    {renderPhotoEl("w-28 h-36 rounded-md border-2")}
+                    <span className="text-[8.5px] font-bold uppercase text-slate-500">Passport Photo</span>
                   </div>
                 </div>
 
@@ -931,12 +1566,12 @@ export const AdmitCardManager: React.FC<Props> = ({
               <div className="h-2.5 w-full relative z-10" style={{ background: `linear-gradient(90deg, ${admitColors.primaryColor}, ${admitColors.accentColor})` }} />
               <div className="p-5 relative z-10 flex-1 flex flex-col justify-between">
                 <div>
-                  {/* Spotlight Hero Photo + School + Stamp Roll */}
+                  {/* Spotlight Hero Passport Photo + Candidate Details */}
                   <div className="flex items-stretch gap-4 p-3.5 rounded-2xl border-2 mb-3.5" style={{ backgroundColor: admitColors.surfaceTint, borderColor: admitColors.borderColor }}>
                     <div className="flex flex-col items-center gap-1.5 shrink-0">
-                      {renderPhotoEl("w-28 h-34 rounded-xl border-3 bg-white shadow-sm")}
+                      {renderPhotoEl("w-32 h-40 rounded-xl border-3 bg-white shadow-sm")}
                       <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded" style={{ backgroundColor: admitColors.primaryColor, color: admitColors.headerTextColor }}>
-                        Verified Candidate
+                        Passport Photo
                       </span>
                     </div>
                     <div className="flex-1 flex flex-col justify-between min-w-0">
@@ -951,26 +1586,23 @@ export const AdmitCardManager: React.FC<Props> = ({
                             <p className="text-[10.5px] font-extrabold uppercase mt-0.5" style={{ color: admitColors.accentColor }}>{cleanExamTitle} ({cleanSess})</p>
                           </div>
                         </div>
-                        <div className="px-3 py-1.5 rounded-xl border-2 text-center shrink-0 bg-white" style={{ borderColor: admitColors.primaryColor }}>
-                          <div className="text-[8.5px] font-bold uppercase text-slate-500">Roll No</div>
-                          <div className="text-xl font-black leading-none tabular-nums" style={{ color: admitColors.primaryColor }}>{sRoll}</div>
-                        </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs pt-2">
-                        <div><span className="text-slate-500 font-bold">Name: </span><strong className="text-sm text-slate-950">{sName}</strong></div>
+                      <div className="grid grid-cols-3 gap-x-3 gap-y-1 text-xs pt-2">
+                        <div className="col-span-2"><span className="text-slate-500 font-bold">Name: </span><strong className="text-sm text-slate-950">{sName}</strong></div>
+                        <div><span className="text-slate-500 font-bold">Roll No: </span><strong className="tabular-nums text-slate-900">{sRoll}</strong></div>
                         <div><span className="text-slate-500 font-bold">Class: </span><strong>{sClass}</strong></div>
                         <div><span className="text-slate-500 font-bold">Father: </span><strong>{sFather}</strong></div>
+                        <div><span className="text-slate-500 font-bold">Mother: </span><strong>{sMother}</strong></div>
+                        <div><span className="text-slate-500 font-bold">DOB: </span><strong className="tabular-nums">{sDob}</strong></div>
+                        <div><span className="text-slate-500 font-bold">Gender: </span><strong>{sGender}</strong></div>
                         <div><span className="text-slate-500 font-bold">Adm No: </span><strong className="tabular-nums">{sAdm}</strong></div>
-                        <div className="col-span-2 flex items-center justify-between pt-1">
-                          <div><span className="text-slate-500 font-bold">Center: </span><strong className="text-slate-900">{centerName}</strong></div>
-                          <div><span className="text-slate-500 font-bold">Phone: </span><strong className="tabular-nums">{sPhone}</strong></div>
+                        <div><span className="text-slate-500 font-bold">Phone: </span><strong className="tabular-nums">{sPhone}</strong></div>
+                        <div className="col-span-2 truncate"><span className="text-slate-500 font-bold">Address: </span><strong>{sAddress}</strong></div>
+                        <div className="col-span-3 truncate pt-1 border-t border-slate-200">
+                          <span className="text-slate-500 font-bold">Center: </span><strong className="text-slate-900">{centerName}</strong>
                         </div>
                       </div>
-                    </div>
-                    <div className="flex flex-col items-center justify-center shrink-0 pl-2 border-l" style={{ borderColor: admitColors.borderColor + "40" }}>
-                      {renderQrEl(58)}
-                      <span className="text-[8px] font-bold uppercase text-slate-500 mt-1">Scan Verify</span>
                     </div>
                   </div>
 
@@ -1044,39 +1676,20 @@ export const AdmitCardManager: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  {/* CBSE Dedicated Roll Number Strip */}
-                  {isCbse && (
-                    <div className="grid grid-cols-3 border mb-3 text-xs" style={{ borderColor: admitColors.borderColor, backgroundColor: admitColors.surfaceTint }}>
-                      <div className="p-2 border-r" style={{ borderColor: admitColors.borderColor }}>
-                        <span className="text-[9.5px] font-bold uppercase text-slate-500 block">Examination Roll No.</span>
-                        <span className="text-base font-black tabular-nums" style={{ color: admitColors.primaryColor }}>{sRoll}</span>
-                      </div>
-                      <div className="p-2 border-r" style={{ borderColor: admitColors.borderColor }}>
-                        <span className="text-[9.5px] font-bold uppercase text-slate-500 block">Admission / Reg. No.</span>
-                        <span className="text-sm font-black text-slate-900 tabular-nums">{sAdm}</span>
-                      </div>
-                      <div className="p-2">
-                        <span className="text-[9.5px] font-bold uppercase text-slate-500 block">Examination Center</span>
-                        <span className="text-xs font-bold text-slate-900">{centerName}</span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Candidate Particulars + Photo/QR */}
+                  {/* Candidate Particulars + Passport Photo */}
                   <div className="grid grid-cols-12 gap-4 mb-3.5 items-center">
                     <div className="col-span-9 space-y-2">
                       {candidateDataGrid(isMinimal ? "clean" : "boxed")}
-                      {!isCbse && (
-                        <div className="flex items-center justify-between text-xs px-2.5 py-1.5 border rounded" style={{ borderColor: "#cbd5e1", backgroundColor: isInkSaver ? "#ffffff" : admitColors.surfaceTint }}>
-                          <span className="font-bold text-slate-600">Examination Center:</span>
-                          <span className="font-black text-slate-900">{centerName}</span>
-                        </div>
-                      )}
+                      <div className="flex items-center justify-between text-xs px-2.5 py-1.5 border rounded" style={{ borderColor: "#cbd5e1", backgroundColor: isInkSaver ? "#ffffff" : admitColors.surfaceTint }}>
+                        <span className="font-bold text-slate-600">Examination Center:</span>
+                        <span className="font-black text-slate-900">{centerName}</span>
+                      </div>
                     </div>
                     <div className="col-span-3 flex flex-col items-center gap-1.5">
-                      {renderPhotoEl(`w-24 h-28 ${isCbse ? "rounded-none" : "rounded-lg"} border-2`)}
-                      {isCbse && <span className="text-[8.5px] font-bold uppercase text-slate-500">Affix Sign Below Photo</span>}
-                      {renderQrEl(46)}
+                      {renderPhotoEl(`w-30 h-38 ${isCbse ? "rounded-none" : "rounded-lg"} border-2`)}
+                      <span className="text-[8.5px] font-bold uppercase text-slate-500">
+                        {isCbse ? "Affix Sign Below Photo" : "Passport Photo"}
+                      </span>
                     </div>
                   </div>
 
@@ -1268,7 +1881,7 @@ export const AdmitCardManager: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* Candidate + Photo/QR */}
+            {/* Candidate + Passport Photo */}
             <div className={`grid grid-cols-12 gap-4 mb-3.5 items-center relative z-10 ${isFloating ? "bg-white p-3 rounded-2xl border shadow-xs" : ""}`} style={isFloating ? { borderColor: admitColors.borderColor + "40" } : undefined}>
               <div className="col-span-9 space-y-2 text-xs">
                 {candidateDataGrid(isFloating ? "clean" : "boxed")}
@@ -1280,9 +1893,9 @@ export const AdmitCardManager: React.FC<Props> = ({
                   <span className="font-black text-right">{centerName}</span>
                 </div>
               </div>
-              <div className="col-span-3 flex flex-col items-center justify-center gap-2">
-                {renderPhotoEl(`w-24 h-28 ${isFloating ? "rounded-2xl" : isDiagonal ? "rounded-none" : "rounded-xl"} border-2 bg-white`)}
-                {renderQrEl(48)}
+              <div className="col-span-3 flex flex-col items-center justify-center gap-1.5">
+                {renderPhotoEl(`w-30 h-38 ${isFloating ? "rounded-2xl" : isDiagonal ? "rounded-none" : "rounded-xl"} border-2 bg-white`)}
+                <span className="text-[8.5px] font-bold uppercase text-slate-500">Passport Photo</span>
               </div>
             </div>
 
@@ -1313,204 +1926,319 @@ export const AdmitCardManager: React.FC<Props> = ({
       );
     }
 
-    const sheetBoxStyle: React.CSSProperties = { fontFamily: "'Inter', sans-serif" };
+    const sheetBoxStyle: React.CSSProperties = { fontFamily: "'Plus Jakarta Sans', 'Public Sans', 'Inter', sans-serif" };
 
     return (
       <div key={student?.id || "single"} className="admitcard-print-page w-full flex justify-center">
       <div
-        className="admitcard-sheet-box w-full max-w-[780px] bg-white rounded-2xl border-2 border-slate-900 print:border-2 print:border-black shadow-xl overflow-hidden p-6 text-slate-900 print:shadow-none print:m-0 print:max-w-none print:rounded-none relative flex flex-col justify-between"
-        style={sheetBoxStyle}
+        className="admitcard-sheet-box w-full max-w-[794px] bg-white rounded-2xl border-[2.5px] border-slate-900 print:border-2 print:border-black shadow-xl overflow-hidden text-slate-900 print:shadow-none print:m-0 print:max-w-none print:rounded-none relative flex flex-col justify-between"
+        style={{
+          ...sheetBoxStyle,
+          boxShadow: "inset 0 0 0 3px #ffffff, inset 0 0 0 4px #cbd5e1",
+        }}
       >
-        {/* School Header */}
-        <div className="border-b-2 border-slate-900 pb-3 mb-4 text-center relative z-10">
-          <div className="flex items-center justify-center gap-3.5 mb-1">
-            {getSavedSchoolLogo(schoolDetails.logoUrl) ? (
-              <img
-                src={cleanLogoUrl(getSavedSchoolLogo(schoolDetails.logoUrl))}
-                alt="School Logo"
-                className="w-14 h-14 object-contain rounded-xl border border-slate-300 bg-white p-0.5"
-                onError={(e) => {
-                  (e.target as HTMLElement).style.display = 'none';
-                  const fb = (e.target as HTMLElement).parentElement?.querySelector('.admit-logo-fallback') as HTMLElement;
-                  if (fb) fb.style.display = 'flex';
-                }}
-              />
-            ) : null}
-            <div
-              className={`w-14 h-14 rounded-xl bg-slate-900 text-amber-300 font-black text-xl items-center justify-center admit-logo-fallback ${getSavedSchoolLogo(schoolDetails.logoUrl) ? 'hidden' : 'flex'}`}
-            >
-              {(schoolDetails.schoolName || "SC").slice(0, 2).toUpperCase()}
-            </div>
-            <div className="text-left">
-              <h1 className="text-xl font-black uppercase tracking-wider text-slate-950 leading-tight">{schoolDetails.schoolName}</h1>
-              {schoolDetails.address && <p className="text-xs text-slate-600">{schoolDetails.address}</p>}
-              <p className="text-[10px] font-semibold text-slate-500 tracking-wide uppercase">
-                {schoolDetails.affiliation || "CBSE Pattern Curriculum"}
-                {schoolDetails.phone ? ` • Helpline: ${schoolDetails.phone}` : ""}
-                {getVisibleSchoolRegNo(school, schoolDetails.code) ? ` • Center / Reg Code: ${getVisibleSchoolRegNo(school, schoolDetails.code)}` : ""}
-              </p>
-            </div>
-          </div>
+        {/* Top Executive Accent Bar */}
+        <div
+          className="h-2.5 w-full"
+          style={{ background: "linear-gradient(90deg, #0f172a 0%, #1e3a8a 55%, #b45309 100%)" }}
+        />
 
-          <div className="mt-2">
-            <span className="inline-block px-4 py-1 rounded-full bg-slate-900 text-white font-black text-xs uppercase tracking-widest">
-              EXAMINATION ADMIT CARD / HALL TICKET
-            </span>
-            <p className="text-xs font-bold text-indigo-950 mt-1 uppercase tracking-wide">
-              {examName.replace(/\bBOARD\s+/gi, "")} &bull; Session: {formatAcademicSession(sessionName)}
-            </p>
-          </div>
-        </div>
-
-        {/* Student Profile & Details Table */}
-        <div className="grid grid-cols-12 gap-4 mb-4 items-center">
-          <div className="col-span-9 space-y-1.5 text-xs">
-            <div className="grid grid-cols-2 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
-              <div>
-                <span className="text-slate-500 font-bold">Candidate Name: </span>
-                <span className="font-black text-slate-900 text-sm">{sName}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 font-bold">Roll Number: </span>
-                <span className="font-black text-indigo-700 text-sm">{sRoll}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 font-bold">Class &amp; Section: </span>
-                <span className="font-bold text-slate-800">{sClass}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 font-bold">Admission / Reg No: </span>
-                <span className="font-bold text-slate-800">{sAdm}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 font-bold">Father's Name: </span>
-                <span className="font-bold text-slate-800">{sFather}</span>
-              </div>
-              <div>
-                <span className="text-slate-500 font-bold">Contact / Phone: </span>
-                <span className="font-bold text-slate-800">{sPhone}</span>
-              </div>
-            </div>
-            <div className="p-2 bg-indigo-50/70 rounded-xl border border-indigo-100 flex items-center justify-between">
-              <span className="font-bold text-indigo-900">Examination Center:</span>
-              <span className="font-bold text-slate-800 text-right">{centerName}</span>
-            </div>
-          </div>
-
-          {/* Photo and QR Box */}
-          <div className="col-span-3 flex flex-col items-center justify-center gap-2">
-            <div className="w-24 h-28 border-2 border-slate-300 rounded-xl overflow-hidden bg-slate-100 flex items-center justify-center">
-              {sPhoto ? (
-                <img src={sPhoto} alt="Photo" className="w-full h-full object-cover" />
-              ) : (
-                <div className="flex flex-col items-center justify-center p-2 text-center text-slate-400">
-                  <User className="w-8 h-8 mb-1" />
-                  <span className="text-[9px] font-bold">Affix Candidate Photo</span>
+        <div className="p-6 flex-1 flex flex-col justify-between">
+          <div>
+            {/* Institutional Masthead */}
+            <div className="border-b-2 border-slate-900 pb-3.5 mb-4 relative z-10">
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  {showLogoImg ? (
+                    <img
+                      src={resolvedLogoSrc}
+                      alt={schoolDetails.schoolName}
+                      referrerPolicy="no-referrer"
+                      className="w-15 h-15 object-contain rounded-xl border-2 border-slate-200 bg-white p-1 shrink-0"
+                      onError={() => markImageFailed(resolvedLogoSrc)}
+                    />
+                  ) : (
+                    <div
+                      className="w-15 h-15 rounded-xl bg-slate-900 text-amber-300 font-black text-xl flex items-center justify-center shrink-0 admit-logo-fallback"
+                    >
+                      {schoolInitials}
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <h1 className="text-xl font-black uppercase tracking-wide text-slate-950 leading-tight">{schoolDetails.schoolName}</h1>
+                    {schoolDetails.address && <p className="text-xs text-slate-600 font-medium mt-0.5">{schoolDetails.address}</p>}
+                    <p className="text-[10px] font-bold text-slate-500 tracking-wider uppercase mt-0.5">
+                      {schoolDetails.affiliation || "CBSE Pattern Curriculum"}
+                      {schoolDetails.phone ? ` · Helpline: ${schoolDetails.phone}` : ""}
+                      {regNoVisible ? ` · Reg/Code: ${regNoVisible}` : ""}
+                    </p>
+                  </div>
                 </div>
-              )}
-            </div>
-            <div className="p-1 bg-white border border-slate-300 rounded shadow-sm">
-              <QRCode value={qrData} size={52} level="L" />
-            </div>
-          </div>
-        </div>
 
-        {/* Timetable Schedule Table (Fully dynamic) */}
-        <div className="mb-4 relative z-10">
-          <h4 className="text-xs font-black uppercase tracking-wider text-slate-800 mb-1.5 flex items-center gap-1.5">
-            <Calendar className="w-3.5 h-3.5 text-indigo-600" /> Exam Schedule &amp; Timetable:
-          </h4>
-          <div className="overflow-hidden border border-slate-300 rounded-xl">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead className="bg-slate-900 text-white font-bold">
-                <tr>
-                  <th className="p-2 border-r border-slate-700 w-10 text-center">#</th>
-                  <th className="p-2 border-r border-slate-700">Subject Name</th>
-                  <th className="p-2 border-r border-slate-700 w-24">Exam Date</th>
-                  <th className="p-2 border-r border-slate-700 w-24">Sitting</th>
-                  <th className="p-2 border-r border-slate-700 w-44">Exam Timing</th>
-                  <th className="p-2 w-24">Room No</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {timetable.map((row, idx) => {
-                  const sitLabel = row.sitting === "both" ? "1st + 2nd Sitting" : row.sitting === "2nd" ? "2nd Sitting" : "1st Sitting";
-                  return (
-                    <tr key={row.id} className={idx % 2 === 0 ? "bg-white" : "bg-slate-50"}>
-                      <td className="p-2 font-bold text-slate-500 border-r border-slate-200 text-center">{idx + 1}</td>
-                      <td className="p-2 font-black text-slate-900 border-r border-slate-200">
-                        <div>{row.subject}</div>
-                        {row.sitting === "both" && row.secondSubject && (
-                          <div className="text-[10px] font-bold text-indigo-700 mt-0.5">2nd: {row.secondSubject}</div>
-                        )}
-                      </td>
-                      <td className="p-2 font-bold text-slate-700 border-r border-slate-200">{row.date}</td>
-                      <td className="p-2 font-bold text-slate-700 border-r border-slate-200">{sitLabel}</td>
-                      <td className="p-2 font-semibold text-slate-700 border-r border-slate-200">
-                        <div>{row.time}</div>
-                        {row.sitting === "both" && row.secondTime && (
-                          <div className="text-[10px] text-slate-600 mt-0.5">{row.secondTime}</div>
-                        )}
-                      </td>
-                      <td className="p-2 font-bold text-slate-700">{row.room || "Room 1"}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Rules & Instructions (Editable) */}
-        <div className="p-3 bg-amber-50/70 rounded-xl border border-amber-200 text-[10px] text-amber-950 space-y-1 mb-5 relative z-10">
-          <p className="font-black text-amber-950 uppercase tracking-tight">Important Rules &amp; Guidelines for Candidates:</p>
-          {rules.map((rule, idx) => (
-            <p key={idx} className="leading-snug">&bull; {rule}</p>
-          ))}
-        </div>
-
-        {/* Signatures Footer */}
-        <div className="grid grid-cols-3 gap-6 pt-4 border-t border-slate-300 text-center text-xs relative z-10">
-          <div>
-            <div className="h-8 border-b border-slate-400 mb-1"></div>
-            <p className="font-bold text-slate-700">Candidate Signature</p>
-            <p className="text-[10px] text-slate-500">(परीक्षार्थी हस्ताक्षर)</p>
-          </div>
-          <div>
-            <div className="h-8 border-b border-slate-400 mb-1 flex items-end justify-center">
-              {examControllerSignatureUrl ? (
-                <img
-                  src={examControllerSignatureUrl}
-                  alt="Exam Controller Signature"
-                  className="max-h-7 max-w-[110px] object-contain mb-0.5"
-                />
-              ) : (
-                <span className="text-[11px] font-semibold text-slate-400">Sign / Stamp</span>
-              )}
+                <div className="text-right shrink-0">
+                  <span className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-md bg-slate-900 text-amber-300 font-black text-[10.5px] uppercase tracking-widest">
+                    <ShieldCheck className="w-3.5 h-3.5" /> ADMIT CARD
+                  </span>
+                  <div className="text-xs font-black text-slate-900 mt-1.5 uppercase tracking-wide">
+                    {examName.replace(/\bBOARD\s+/gi, "")}
+                  </div>
+                  <div className="text-[10.5px] font-bold text-slate-600 tabular-nums">
+                    Academic Session: {formatAcademicSession(sessionName)}
+                  </div>
+                </div>
+              </div>
             </div>
-            <p className="font-bold text-slate-700">{examController || "Exam Controller"}</p>
-            <p className="text-[10px] text-slate-500">(परीक्षा नियंत्रक)</p>
-          </div>
-          <div>
-            <div className="h-8 border-b border-slate-400 mb-1 flex items-end justify-center">
-              {admitSig.signatureUrl ? (
-                <img
-                  src={admitSig.signatureUrl}
-                  alt={`${rightSignLabel} Signature`}
-                  className="max-h-7 max-w-[110px] object-contain mb-0.5"
-                />
-              ) : (
-                <span className="italic font-serif font-black text-indigo-800 text-sm">
-                  {admitSig.role === "principal" ? principalName : admitSig.name}
+
+            {/* Candidate Dossier Grid (Roll No inline inside student data) + Large Passport Photo */}
+            <div className="grid grid-cols-12 gap-4 mb-4 items-stretch">
+              <div className="col-span-9 flex flex-col justify-between gap-2 text-xs">
+                <div className="grid grid-cols-3 gap-x-4 gap-y-2 bg-slate-50/90 p-3.5 rounded-xl border border-slate-200">
+                  <div className="col-span-2">
+                    <span className="text-[9.5px] uppercase tracking-wider text-slate-500 font-bold block">Candidate Name</span>
+                    <span className="font-black text-slate-950 text-sm uppercase">{sName}</span>
+                  </div>
+                  <div>
+                    <span className="text-[9.5px] uppercase tracking-wider text-slate-500 font-bold block">Exam Roll No</span>
+                    <span className="font-black text-slate-900 text-[13px] tabular-nums">{sRoll}</span>
+                  </div>
+                  <div>
+                    <span className="text-[9.5px] uppercase tracking-wider text-slate-500 font-bold block">Class &amp; Section</span>
+                    <span className="font-bold text-slate-800">{sClass}</span>
+                  </div>
+                  <div>
+                    <span className="text-[9.5px] uppercase tracking-wider text-slate-500 font-bold block">Father&apos;s Name</span>
+                    <span className="font-bold text-slate-800">{sFather}</span>
+                  </div>
+                  <div>
+                    <span className="text-[9.5px] uppercase tracking-wider text-slate-500 font-bold block">Mother&apos;s Name</span>
+                    <span className="font-bold text-slate-800">{sMother}</span>
+                  </div>
+                  <div>
+                    <span className="text-[9.5px] uppercase tracking-wider text-slate-500 font-bold block">Date of Birth (DOB)</span>
+                    <span className="font-bold text-slate-800 tabular-nums">{sDob}</span>
+                  </div>
+                  <div>
+                    <span className="text-[9.5px] uppercase tracking-wider text-slate-500 font-bold block">Gender</span>
+                    <span className="font-bold text-slate-800">{sGender}</span>
+                  </div>
+                  <div>
+                    <span className="text-[9.5px] uppercase tracking-wider text-slate-500 font-bold block">Admission / Reg No</span>
+                    <span className="font-bold text-slate-800 tabular-nums">{sAdm}</span>
+                  </div>
+                  <div>
+                    <span className="text-[9.5px] uppercase tracking-wider text-slate-500 font-bold block">Guardian Contact</span>
+                    <span className="font-bold text-slate-800 tabular-nums">{sPhone}</span>
+                  </div>
+                  <div className="col-span-2 truncate">
+                    <span className="text-[9.5px] uppercase tracking-wider text-slate-500 font-bold block">Residential Address</span>
+                    <span className="font-bold text-slate-800">{sAddress}</span>
+                  </div>
+                  {sApaar && (
+                    <div className="col-span-3 pt-1 border-t border-slate-200/80 flex items-center justify-between">
+                      <span className="text-[9.5px] uppercase tracking-wider text-slate-500 font-bold">APAAR / PEN ID</span>
+                      <span className="font-bold text-slate-900 tabular-nums">{sApaar}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="px-3 py-2 bg-slate-900 text-white rounded-xl flex items-center justify-between">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-amber-300">Examination Center / Venue</span>
+                  <span className="text-xs font-black text-right">{centerName}</span>
+                </div>
+              </div>
+
+              {/* Passport Photo Frame (Large Portrait Ratio) */}
+              <div className="col-span-3 flex flex-col items-center justify-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                <div className="w-32 h-40 border-2 border-slate-400 rounded-lg overflow-hidden bg-white flex items-center justify-center shadow-xs">
+                  {showStudentPhoto ? (
+                    <img
+                      src={sPhoto}
+                      alt={sName}
+                      referrerPolicy="no-referrer"
+                      onError={() => markImageFailed(sPhoto)}
+                      className="w-full h-full object-cover object-top"
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center justify-center p-2 text-center text-slate-400">
+                      <User className="w-10 h-10 mb-1" />
+                      <span className="text-[9px] font-bold uppercase leading-tight">Affix Passport<br />Size Photo</span>
+                    </div>
+                  )}
+                </div>
+                <span className="text-[8.5px] font-bold uppercase tracking-wider text-slate-500">
+                  Passport Size Photo
                 </span>
-              )}
+              </div>
             </div>
-            <p className="font-black text-slate-900 uppercase tracking-wider text-[11px]">{rightSignLabel}</p>
-            <p className="text-[10px] text-slate-500">(केन्द्राधीक्षक / मुहर)</p>
+
+            {/* Timetable Schedule Table */}
+            <div className="mb-4 relative z-10">
+              <h4 className="text-[11px] font-black uppercase tracking-widest text-slate-800 mb-1.5 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-blue-800" /> Official Examination Timetable &amp; Sitting Plan
+              </h4>
+              <div className="overflow-hidden border border-slate-300 rounded-xl">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="bg-slate-900 text-white font-bold">
+                    <tr>
+                      <th className="p-2 border-r border-slate-700 w-10 text-center">#</th>
+                      <th className="p-2 border-r border-slate-700">Subject Name</th>
+                      <th className="p-2 border-r border-slate-700 w-24">Exam Date</th>
+                      <th className="p-2 border-r border-slate-700 w-24">Sitting</th>
+                      <th className="p-2 border-r border-slate-700 w-44">Exam Timing</th>
+                      <th className="p-2 w-24">Room No</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {timetable.map((row, idx) => {
+                      const sitLabel = row.sitting === "both" ? "1st + 2nd Sitting" : row.sitting === "2nd" ? "2nd Sitting" : "1st Sitting";
+                      return (
+                        <tr key={row.id} className={idx % 2 === 0 ? "bg-white" : "bg-slate-50"}>
+                          <td className="p-2 font-bold text-slate-500 border-r border-slate-200 text-center tabular-nums">{idx + 1}</td>
+                          <td className="p-2 font-black text-slate-900 border-r border-slate-200">
+                            <div>{row.subject}</div>
+                            {row.sitting === "both" && row.secondSubject && (
+                              <div className="text-[10px] font-bold text-indigo-700 mt-0.5">2nd: {row.secondSubject}</div>
+                            )}
+                          </td>
+                          <td className="p-2 font-bold text-slate-700 border-r border-slate-200 tabular-nums">{row.date}</td>
+                          <td className="p-2 font-bold text-slate-700 border-r border-slate-200">{sitLabel}</td>
+                          <td className="p-2 font-semibold text-slate-700 border-r border-slate-200 tabular-nums">
+                            <div>{row.time}</div>
+                            {row.sitting === "both" && row.secondTime && (
+                              <div className="text-[10px] text-slate-600 mt-0.5">{row.secondTime}</div>
+                            )}
+                          </td>
+                          <td className="p-2 font-bold text-slate-700">{row.room || "Room 1"}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Rules & Instructions (Niyam) Box with Larger Right-Side QR Verification */}
+            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-300 text-[10px] text-slate-800 mb-4 relative z-10 flex items-center justify-between gap-4">
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="font-black text-slate-950 uppercase tracking-wider text-[10px]">
+                  Important Instructions for Candidates (परीक्षार्थी नियम):
+                </p>
+                {rules.map((rule, idx) => (
+                  <p key={idx} className="leading-snug">&bull; {rule}</p>
+                ))}
+              </div>
+              <div className="flex flex-col items-center justify-center shrink-0 pl-3.5 border-l border-slate-300">
+                <div className="bg-white border border-slate-300 rounded-lg p-1.5">
+                  <QRCode value={qrData} size={78} level="L" />
+                </div>
+                <span className="text-[8px] font-black uppercase tracking-wider text-slate-600 mt-1 text-center">
+                  Scan Verify
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Signatures Footer */}
+          <div className="grid grid-cols-3 gap-6 pt-3 border-t-2 border-slate-200 text-center text-xs relative z-10">
+            <div>
+              <div className="h-8 border-b border-slate-400 mb-1"></div>
+              <p className="font-bold text-slate-800">Candidate Signature</p>
+              <p className="text-[10px] text-slate-500">(परीक्षार्थी हस्ताक्षर)</p>
+            </div>
+            <div>
+              <div className="h-8 border-b border-slate-400 mb-1 flex items-end justify-center">
+                {examControllerSignatureUrl && !failedImages[examControllerSignatureUrl] ? (
+                  <img
+                    src={examControllerSignatureUrl}
+                    alt="Exam Controller Signature"
+                    referrerPolicy="no-referrer"
+                    onError={() => markImageFailed(examControllerSignatureUrl)}
+                    className="max-h-7 max-w-[110px] object-contain mb-0.5"
+                  />
+                ) : (
+                  <span className="text-[11px] font-semibold text-slate-400">Sign / Stamp</span>
+                )}
+              </div>
+              <p className="font-bold text-slate-800">{examController || "Exam Controller"}</p>
+              <p className="text-[10px] text-slate-500">(परीक्षा नियंत्रक)</p>
+            </div>
+            <div>
+              <div className="h-8 border-b border-slate-400 mb-1 flex items-end justify-center">
+                {admitSig.signatureUrl && !failedImages[admitSig.signatureUrl] ? (
+                  <img
+                    src={admitSig.signatureUrl}
+                    alt={`${rightSignLabel} Signature`}
+                    referrerPolicy="no-referrer"
+                    onError={() => markImageFailed(admitSig.signatureUrl)}
+                    className="max-h-7 max-w-[110px] object-contain mb-0.5"
+                  />
+                ) : (
+                  <span className="italic font-serif font-black text-slate-900 text-sm">
+                    {admitSig.role === "principal" ? principalName : admitSig.name}
+                  </span>
+                )}
+              </div>
+              <p className="font-black text-slate-900 uppercase tracking-wider text-[11px]">{rightSignLabel}</p>
+              <p className="text-[10px] text-slate-500">(केन्द्राधीक्षक / मुहर)</p>
+            </div>
           </div>
         </div>
       </div>
       </div>
+    );
+  };
+
+  // Scales true 794px A4 sheets cleanly to fit mobile viewports without crushing text
+  const A4_SHEET_WIDTH_PX = 794;
+  const isCompactViewport = previewStageWidth < A4_SHEET_WIDTH_PX;
+  const computedFitScale = isCompactViewport
+    ? Math.max(0.36, Math.min(1, (previewStageWidth - 8) / A4_SHEET_WIDTH_PX))
+    : 1;
+  const activePreviewScale = previewZoomMode === "fit" ? computedFitScale : 1;
+
+  // Renders 1 A4 Sheet containing 1 (Full), 2 (Half-A4), or 3 (Compact Third-A4) Admit Cards
+  const renderAdmitSheetPage = (slots: (SchoolStudent | undefined)[], pageKey: string) => {
+    const sheetInner =
+      cardsPerPage === 1 ? (
+        renderAdmitCard(slots[0], 0)
+      ) : (
+        <div className="admitcard-print-page w-[794px] max-w-[794px] mx-auto bg-white p-3 print:p-0 rounded-2xl shadow-lg print:shadow-none print:rounded-none flex flex-col justify-start">
+          {slots.map((stu, slotIdx) => {
+            const isBlank = !stu && (bulkMode || slotIdx > 0);
+            return (
+              <React.Fragment key={`${pageKey}_slot_${slotIdx}`}>
+                {slotIdx > 0 && (
+                  <div className="admitcard-cut-divider flex items-center justify-center gap-2 py-1 print:py-0 select-none">
+                    <div className="flex-1 border-t border-dashed border-slate-400" />
+                    <span className="inline-flex items-center gap-1 text-[8.5px] font-black uppercase tracking-widest text-slate-500 px-1.5">
+                      <Scissors className="w-2.5 h-2.5" /> Cut Along Line
+                    </span>
+                    <div className="flex-1 border-t border-dashed border-slate-400" />
+                  </div>
+                )}
+                {renderCompactAdmitSlot(stu, cardsPerPage, slotIdx, isBlank)}
+              </React.Fragment>
+            );
+          })}
+        </div>
+      );
+
+    if (activePreviewScale >= 0.999) {
+      return (
+        <div key={pageKey} className="w-full overflow-x-auto pb-1 flex justify-start sm:justify-center print:overflow-visible print:pb-0 print:block">
+          <div className="w-[794px] shrink-0 print:w-full">{sheetInner}</div>
+        </div>
+      );
+    }
+
+    return (
+      <ResponsiveA4SheetFrame
+        key={pageKey}
+        scale={activePreviewScale}
+        widthPx={A4_SHEET_WIDTH_PX}
+      >
+        {sheetInner}
+      </ResponsiveA4SheetFrame>
     );
   };
 
@@ -1519,8 +2247,8 @@ export const AdmitCardManager: React.FC<Props> = ({
       <style>{`
         @media print {
           @page {
-            size: auto;
-            margin: 6mm;
+            size: A4 portrait;
+            margin: 5mm;
           }
           * {
             -webkit-print-color-adjust: exact !important;
@@ -1532,15 +2260,26 @@ export const AdmitCardManager: React.FC<Props> = ({
             background: #ffffff !important;
             height: auto !important;
           }
+          .admitcard-preview-frame {
+            width: 100% !important;
+            height: auto !important;
+            overflow: visible !important;
+          }
+          .admitcard-preview-scaler {
+            transform: none !important;
+            width: 100% !important;
+            height: auto !important;
+          }
           .admitcard-print-page {
             width: 100% !important;
-            max-width: 196mm !important;
+            max-width: 198mm !important;
             height: auto !important;
             min-height: 0 !important;
             padding: 0 !important;
             margin: 0 auto !important;
             box-sizing: border-box !important;
-            display: block !important;
+            display: flex !important;
+            flex-direction: column !important;
             page-break-after: ${bulkMode ? "always" : "auto"} !important;
             break-after: ${bulkMode ? "page" : "auto"} !important;
             page-break-inside: avoid !important;
@@ -1556,10 +2295,24 @@ export const AdmitCardManager: React.FC<Props> = ({
             margin: 0 !important;
             box-sizing: border-box !important;
           }
+          .admitcard-half-slot {
+            height: 136mm !important;
+            max-height: 136mm !important;
+            overflow: hidden !important;
+          }
+          .admitcard-third-slot {
+            height: 89mm !important;
+            max-height: 89mm !important;
+            overflow: hidden !important;
+          }
+          .admitcard-cut-divider {
+            height: 4.5mm !important;
+            padding: 0 !important;
+          }
         }
       `}</style>
       {/* Top Navbar */}
-      <div className="bg-gradient-to-r from-blue-50 via-indigo-50 to-sky-50 dark:from-slate-900 dark:via-indigo-950 dark:to-slate-900 px-4 py-4 text-slate-900 dark:text-white border-b-2 border-indigo-700 dark:border-indigo-500 shadow-md sticky top-0 z-30 print:hidden">
+      <div className="bg-gradient-to-r from-blue-50 via-indigo-50 to-sky-50 dark:from-slate-900 dark:via-indigo-950 dark:to-slate-900 px-4 py-3 text-slate-900 dark:text-white border-b-2 border-indigo-700 dark:border-indigo-500 shadow-md sticky top-0 z-30 print:hidden">
         <div className="max-w-6xl mx-auto flex items-center justify-between flex-wrap gap-2">
           <button
             onClick={onBack}
@@ -1568,17 +2321,42 @@ export const AdmitCardManager: React.FC<Props> = ({
             <ChevronLeft className="w-4 h-4" /> School Dashboard
           </button>
           <div className="flex items-center gap-2 flex-wrap">
+            {/* 1 / 2 / 3 Per A4 Page Selector */}
+            <div className="inline-flex items-center bg-white dark:bg-slate-800 p-0.5 rounded-lg border border-indigo-300 dark:border-slate-600 shadow-xs">
+              <span className="text-[10px] font-black uppercase text-slate-500 dark:text-slate-400 px-2 hidden sm:inline">
+                A4 Layout:
+              </span>
+              {([
+                { val: 1 as const, label: "1 / Page" },
+                { val: 2 as const, label: "2 / Page" },
+                { val: 3 as const, label: "3 / Page" },
+              ]).map((opt) => (
+                <button
+                  key={opt.val}
+                  type="button"
+                  onClick={() => setCardsPerPage(opt.val)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-black transition-all cursor-pointer ${
+                    cardsPerPage === opt.val
+                      ? "bg-slate-900 text-amber-300 shadow-xs"
+                      : "text-slate-700 dark:text-slate-200 hover:bg-indigo-50 dark:hover:bg-slate-700"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
             <button
               onClick={() => setShowTemplateStudio(true)}
               className="px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 bg-slate-900 hover:bg-indigo-700 text-white shadow transition-all cursor-pointer"
             >
-              <Palette className="w-3.5 h-3.5 text-amber-300" /> Templates (10+)
+              <Palette className="w-3.5 h-3.5 text-amber-300" /> Templates
             </button>
             <button
               onClick={() => setShowSchoolHeaderModal(true)}
               className="px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white shadow transition-all cursor-pointer"
             >
-              <Building2 className="w-3.5 h-3.5 text-amber-300" /> 🏫 School Details Edit
+              <Building2 className="w-3.5 h-3.5 text-amber-300" /> School Edit
             </button>
             <button
               onClick={() => setBulkMode(!bulkMode)}
@@ -1589,6 +2367,15 @@ export const AdmitCardManager: React.FC<Props> = ({
               }`}
             >
               <Layers className="w-3.5 h-3.5" /> {bulkMode ? "Single Mode" : "Bulk Class Print"}
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              disabled={downloadingPdf}
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg text-xs font-black flex items-center gap-1.5 shadow cursor-pointer"
+            >
+              {downloadingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+              Save PDF
             </button>
             <button
               type="button"
@@ -1991,7 +2778,7 @@ export const AdmitCardManager: React.FC<Props> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
-                  <label className="text-xs font-bold text-slate-500 block mb-1">Father's Name:</label>
+                  <label className="text-xs font-bold text-slate-500 block mb-1">Father&apos;s Name:</label>
                   <input
                     type="text"
                     value={candidateFather}
@@ -1999,6 +2786,42 @@ export const AdmitCardManager: React.FC<Props> = ({
                     className="w-full px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-white rounded-xl border-0"
                   />
                 </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-500 block mb-1">Mother&apos;s Name:</label>
+                  <input
+                    type="text"
+                    value={candidateMother}
+                    onChange={e => setCandidateMother(e.target.value)}
+                    placeholder="Smt. Mother Name"
+                    className="w-full px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-white rounded-xl border-0"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-500 block mb-1">Date of Birth (DOB):</label>
+                  <input
+                    type="text"
+                    value={candidateDob}
+                    onChange={e => setCandidateDob(e.target.value)}
+                    placeholder="DD/MM/YYYY"
+                    className="w-full px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-white rounded-xl border-0"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-500 block mb-1">Gender:</label>
+                  <select
+                    value={candidateGender}
+                    onChange={e => setCandidateGender(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-white rounded-xl border-0"
+                  >
+                    <option value="">Select</option>
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-500 block mb-1">Contact Phone:</label>
                   <input
@@ -2018,6 +2841,16 @@ export const AdmitCardManager: React.FC<Props> = ({
                   />
                 </div>
                 <div>
+                  <label className="text-xs font-bold text-slate-500 block mb-1">APAAR / PEN ID (Optional):</label>
+                  <input
+                    type="text"
+                    placeholder="12-digit APAAR ID"
+                    value={candidateApaarId}
+                    onChange={e => setCandidateApaarId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-white rounded-xl border-0"
+                  />
+                </div>
+                <div>
                   <label className="text-xs font-bold text-slate-500 block mb-1">Photo URL (Optional):</label>
                   <input
                     type="text"
@@ -2027,6 +2860,17 @@ export const AdmitCardManager: React.FC<Props> = ({
                     className="w-full px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-white rounded-xl border-0"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-500 block mb-1">Residential Address:</label>
+                <input
+                  type="text"
+                  placeholder="Village / Ward / Street / City"
+                  value={candidateAddress}
+                  onChange={e => setCandidateAddress(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-bold bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-white rounded-xl border-0"
+                />
               </div>
             </div>
           )}
@@ -2087,36 +2931,136 @@ export const AdmitCardManager: React.FC<Props> = ({
         </div>
 
         {/* Content Display (Print-ready) */}
-        {bulkMode ? (
-          <div>
-            <div className="flex items-center justify-between bg-white dark:bg-slate-800 p-3 rounded-xl shadow-sm mb-4 print:hidden border border-slate-200 dark:border-slate-700">
-              <div className="flex items-center gap-2">
+        <div ref={previewStageRef} className="w-full">
+          {isCompactViewport && (
+            <div className="max-w-[794px] mx-auto mb-2.5 px-2.5 py-1.5 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 print:hidden">
+              <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                A4 Preview ({previewZoomMode === "fit" ? `${Math.round(activePreviewScale * 100)}% Fit` : "100% Zoom"})
+              </span>
+              <div className="inline-flex items-center bg-slate-100 dark:bg-slate-700 p-0.5 rounded-lg">
                 <button
-                  onClick={toggleSelectAll}
-                  className="text-xs font-bold text-indigo-600 hover:underline flex items-center gap-1"
+                  type="button"
+                  onClick={() => setPreviewZoomMode("fit")}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-black transition-colors cursor-pointer ${
+                    previewZoomMode === "fit"
+                      ? "bg-slate-900 text-amber-300"
+                      : "text-slate-600 dark:text-slate-300"
+                  }`}
                 >
-                  {selectedStudentIds.length === classStudents.length ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
-                  {selectedStudentIds.length === classStudents.length ? "Deselect All" : "Select All Class"}
+                  Fit A4
                 </button>
-                <span className="text-xs text-slate-500">
-                  ({selectedStudentIds.length > 0 ? selectedStudentIds.length : classStudents.length} of {classStudents.length} Students Selected)
+                <button
+                  type="button"
+                  onClick={() => setPreviewZoomMode("actual")}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-black transition-colors cursor-pointer ${
+                    previewZoomMode === "actual"
+                      ? "bg-slate-900 text-amber-300"
+                      : "text-slate-600 dark:text-slate-300"
+                  }`}
+                >
+                  Full Size
+                </button>
+              </div>
+            </div>
+          )}
+
+          {bulkMode ? (
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-800 p-3 rounded-xl shadow-sm mb-4 print:hidden border border-slate-200 dark:border-slate-700">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    onClick={toggleSelectAll}
+                    className="text-xs font-bold text-indigo-600 hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    {selectedStudentIds.length === classStudents.length ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
+                    {selectedStudentIds.length === classStudents.length ? "Deselect All" : "Select All Class"}
+                  </button>
+                  <span className="text-xs text-slate-500 tabular-nums">
+                    ({selectedStudentIds.length > 0 ? selectedStudentIds.length : classStudents.length} of {classStudents.length} Students &bull;{" "}
+                    {chunkStudentsForSheets(
+                      selectedStudentIds.length > 0
+                        ? classStudents.filter(s => selectedStudentIds.includes(s.id))
+                        : classStudents,
+                      cardsPerPage
+                    ).length}{" "}
+                    A4 Page{chunkStudentsForSheets(
+                      selectedStudentIds.length > 0
+                        ? classStudents.filter(s => selectedStudentIds.includes(s.id))
+                        : classStudents,
+                      cardsPerPage
+                    ).length > 1 ? "s" : ""} @ {cardsPerPage}/page)
+                  </span>
+                </div>
+                <span className="text-xs font-bold text-emerald-600">
+                  Print Ready ({cardsPerPage === 1 ? "1 Full Card/A4" : cardsPerPage === 2 ? "2 Half Cards/A4" : "3 Compact Cards/A4"})
                 </span>
               </div>
-              <span className="text-xs font-bold text-emerald-600">Print Ready</span>
-            </div>
 
-            <div ref={printAreaRef} className="space-y-6 print:space-y-0">
-              {(selectedStudentIds.length > 0
-                ? classStudents.filter(s => selectedStudentIds.includes(s.id))
-                : classStudents
-              ).map(student => renderAdmitCard(student))}
+              <div ref={printAreaRef} className="space-y-6 print:space-y-0">
+                {chunkStudentsForSheets(
+                  selectedStudentIds.length > 0
+                    ? classStudents.filter(s => selectedStudentIds.includes(s.id))
+                    : classStudents,
+                  cardsPerPage
+                ).map((sheetStudents, pageIdx) =>
+                  renderAdmitSheetPage(sheetStudents, `bulk_page_${pageIdx}`)
+                )}
+              </div>
             </div>
-          </div>
-        ) : (
-          <div ref={printAreaRef} className="flex justify-center print:block">
-            {renderAdmitCard(currentStudent || undefined)}
-          </div>
-        )}
+          ) : (
+            <div>
+              {cardsPerPage > 1 && (
+                <div className="max-w-[794px] mx-auto mb-3 bg-white dark:bg-slate-800 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-wrap items-center justify-between gap-2 print:hidden">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200">
+                    <Users className="w-4 h-4 text-indigo-600" />
+                    <span>
+                      {cardsPerPage === 2 ? "Half-A4 (2 Cards Sheet)" : "Compact A4 (3 Cards Sheet)"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={slot2StudentId}
+                      onChange={(e) => setSlot2StudentId(e.target.value)}
+                      className="px-2.5 py-1 text-xs font-bold bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-white rounded-lg border border-slate-200 dark:border-slate-600"
+                      title="2nd Card Student"
+                    >
+                      <option value="__auto__">Card 2: Auto Next Student</option>
+                      <option value="__blank__">Card 2: Blank Slot</option>
+                      {classStudents
+                        .filter((s) => s.id !== currentStudent?.id)
+                        .map((s) => (
+                          <option key={s.id} value={s.id}>
+                            Card 2: {s.name} (Roll {s.rollNo})
+                          </option>
+                        ))}
+                    </select>
+                    {cardsPerPage === 3 && (
+                      <select
+                        value={slot3StudentId}
+                        onChange={(e) => setSlot3StudentId(e.target.value)}
+                        className="px-2.5 py-1 text-xs font-bold bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-white rounded-lg border border-slate-200 dark:border-slate-600"
+                        title="3rd Card Student"
+                      >
+                        <option value="__auto__">Card 3: Auto Next Student</option>
+                        <option value="__blank__">Card 3: Blank Slot</option>
+                        {classStudents
+                          .filter((s) => s.id !== currentStudent?.id)
+                          .map((s) => (
+                            <option key={s.id} value={s.id}>
+                              Card 3: {s.name} (Roll {s.rollNo})
+                            </option>
+                          ))}
+                      </select>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div ref={printAreaRef} className="space-y-4 print:space-y-0 print:block">
+                {renderAdmitSheetPage(resolveSingleModeSlots(), "single_sheet")}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {showSchoolHeaderModal && (

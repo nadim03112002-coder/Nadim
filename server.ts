@@ -1002,7 +1002,7 @@ async function startServer() {
 
   app.use(
     express.json({
-      limit: "5mb",
+      limit: "25mb",
       verify: (req: any, _res, buf) => {
         if (req.originalUrl?.includes("/api/razorpay/webhook")) {
           req.rawBody = buf.toString("utf8");
@@ -1010,7 +1010,7 @@ async function startServer() {
       },
     })
   );
-  app.use(express.urlencoded({ extended: true, limit: "5mb" }));
+  app.use(express.urlencoded({ extended: true, limit: "25mb" }));
 
   app.post("/api/print-document", async (req, res) => {
     try {
@@ -3765,9 +3765,18 @@ async function startServer() {
 
   // Global Express error handler so middleware errors never terminate the process
   app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    console.error("[Server] Express middleware error:", err?.message || err);
+    const isTooLarge = err?.type === "entity.too.large" || err?.status === 413 || err?.statusCode === 413;
+    const status = isTooLarge ? 413 : Number(err?.status || err?.statusCode) || 500;
+    const msg = isTooLarge
+      ? "Request payload too large (max 25MB)."
+      : (err?.message || "Internal Server Error");
+    if (status >= 500) {
+      console.error("[Server] Express middleware error:", msg);
+    } else {
+      console.warn(`[Server] Client request rejected (${status}):`, msg);
+    }
     if (!res.headersSent) {
-      res.status(err?.status || 500).json({ error: err?.message || "Internal Server Error" });
+      res.status(status).json({ ok: false, error: msg });
     }
   });
 

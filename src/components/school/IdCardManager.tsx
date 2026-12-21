@@ -619,7 +619,7 @@ export const IdCardManager: React.FC<Props> = ({
             </>
           ) : (
             <>
-              <div className="flex justify-between gap-1"><span className="text-slate-400 font-bold">Emp ID:</span><span className="font-mono font-black text-slate-900">{item.employeeId || item.id.slice(0, 6).toUpperCase()}</span></div>
+              <div className="flex justify-between gap-1"><span className="text-slate-400 font-bold">Emp ID:</span><span className="font-mono font-black text-slate-900">{item.employeeId || String(item.id || "").slice(0, 6).toUpperCase()}</span></div>
               <div className="flex justify-between gap-1"><span className="text-slate-400 font-bold">Dept:</span><span className="font-bold text-slate-800 truncate">{item.department || "Academic"}</span></div>
               <div className="flex justify-between gap-1"><span className="text-slate-400 font-bold">Contact:</span><span className="font-semibold text-slate-800">{item.phone || "—"}</span></div>
             </>
@@ -1179,7 +1179,7 @@ export const IdCardManager: React.FC<Props> = ({
                   <>
                     <p className="col-span-2 whitespace-nowrap">
                       <strong className="text-slate-400 font-bold">Emp ID:</strong>{" "}
-                      <span className="font-mono font-black text-slate-900">{item.employeeId || item.id.slice(0, 6).toUpperCase()}</span>
+                      <span className="font-mono font-black text-slate-900">{item.employeeId || String(item.id || "").slice(0, 6).toUpperCase()}</span>
                     </p>
                     <p className="col-span-2 truncate">
                       <strong className="text-slate-400 font-bold">Dept:</strong>{" "}
@@ -1203,7 +1203,7 @@ export const IdCardManager: React.FC<Props> = ({
                 <ShieldCheck className="w-2.5 h-2.5 text-emerald-600 inline shrink-0" /> Scan ID
               </span>
               <span className="text-[5.8px] text-slate-600 font-mono font-bold whitespace-nowrap">
-                {item.admissionNo || item.rollNo || item.id.slice(0, 6)}
+                {item.admissionNo || item.rollNo || String(item.id || "").slice(0, 6)}
               </span>
             </div>
           </div>
@@ -1321,7 +1321,7 @@ export const IdCardManager: React.FC<Props> = ({
               Scan ID
             </span>
             <span className="text-[6px] text-slate-600 font-mono font-bold whitespace-nowrap">
-              {item.admissionNo || item.rollNo || item.id.slice(0, 6)}
+              {item.admissionNo || item.rollNo || String(item.id || "").slice(0, 6)}
             </span>
           </div>
         </div>
@@ -1400,7 +1400,7 @@ export const IdCardManager: React.FC<Props> = ({
             <>
               <div className="flex justify-between border-b border-slate-100 pb-0.5">
                 <span className="text-slate-400 font-bold">Emp ID:</span>
-                <span className="font-mono font-black text-slate-900">{item.employeeId || item.id.slice(0, 6).toUpperCase()}</span>
+                <span className="font-mono font-black text-slate-900">{item.employeeId || String(item.id || "").slice(0, 6).toUpperCase()}</span>
               </div>
               <div className="flex justify-between border-b border-slate-100 pb-0.5">
                 <span className="text-slate-400 font-bold">Department:</span>
@@ -2065,11 +2065,11 @@ export const IdCardManager: React.FC<Props> = ({
                           {item.photoUrl ? (
                             <img src={item.photoUrl} alt="" className="w-full h-full object-cover" />
                           ) : (
-                            item.name.slice(0, 1)
+                            String(item.name || (item as any).studentName || (activeTab === "staff" ? "T" : "S")).slice(0, 1).toUpperCase()
                           )}
                         </div>
                         <div>
-                          <p className="font-bold text-slate-800 dark:text-white text-sm">{item.name}</p>
+                          <p className="font-bold text-slate-800 dark:text-white text-sm">{item.name || (item as any).studentName || "Unnamed"}</p>
                           <p className="text-xs text-slate-400">
                             {activeTab === "students" ? `Roll: #${item.rollNo || "—"} • Adm: ${item.admissionNo || "—"}` : item.designation}
                           </p>

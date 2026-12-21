@@ -640,7 +640,9 @@ export const StudentQuickActionModal: React.FC<Props> = ({
   if (!isOpen || !student) return null;
 
   const cur = activeStudent || student;
-  const className = classes.find(c => c.id === cur.classId)?.name || cur.className || cur.classId || "Class";
+  const safeStudentName = String(cur?.name || (cur as any)?.studentName || "Student").trim() || "Student";
+  const safeStudentInitial = safeStudentName.charAt(0).toUpperCase();
+  const className = (classes || []).find(c => c.id === cur.classId)?.name || cur.className || cur.classId || "Class";
   const schoolName = school?.name || "School";
   const schoolPhone = school?.phone || school?.mobile || "";
 
@@ -1091,10 +1093,10 @@ export const StudentQuickActionModal: React.FC<Props> = ({
             </div>
             <div class="content">
               <div class="photo-box">
-                ${cur.photoUrl ? `<img src="${cur.photoUrl}" alt="Photo" />` : `<span style="font-size:16pt;font-weight:900;color:#94a3b8;">${escapeHtml(cur.name.charAt(0))}</span>`}
+                ${cur.photoUrl ? `<img src="${cur.photoUrl}" alt="Photo" />` : `<span style="font-size:16pt;font-weight:900;color:#94a3b8;">${escapeHtml(safeStudentInitial)}</span>`}
               </div>
               <div class="details">
-                <div class="st-name">${escapeHtml(cur.name)}</div>
+                <div class="st-name">${escapeHtml(safeStudentName)}</div>
                 <div class="field-row"><span class="field-lbl">Class & Roll:</span><span class="field-val">${escapeHtml(className)} (Roll: ${cur.rollNo || "—"})</span></div>
                 <div class="field-row"><span class="field-lbl">Adm. No:</span><span class="field-val">${cur.admissionNo || "—"}</span></div>
                 <div class="field-row"><span class="field-lbl">Father:</span><span class="field-val">${escapeHtml(cur.fatherName || "—")}</span></div>
@@ -1170,10 +1172,10 @@ export const StudentQuickActionModal: React.FC<Props> = ({
           </div>
           <div class="content">
             <div class="photo-box">
-              ${cur.photoUrl ? `<img src="${cur.photoUrl}" alt="Photo" />` : `<span style="font-size:20px;font-weight:900;color:#94a3b8;">${escapeHtml(cur.name.charAt(0))}</span>`}
+              ${cur.photoUrl ? `<img src="${cur.photoUrl}" alt="Photo" />` : `<span style="font-size:20px;font-weight:900;color:#94a3b8;">${escapeHtml(safeStudentInitial)}</span>`}
             </div>
             <div class="details">
-              <div class="st-name">${escapeHtml(cur.name)}</div>
+              <div class="st-name">${escapeHtml(safeStudentName)}</div>
               <div class="field-row"><span class="field-lbl">Class & Roll:</span><span class="field-val">${escapeHtml(className)} (Roll: ${cur.rollNo || "—"})</span></div>
               <div class="field-row"><span class="field-lbl">Adm. No:</span><span class="field-val">${cur.admissionNo || "—"}</span></div>
               <div class="field-row"><span class="field-lbl">Father:</span><span class="field-val">${escapeHtml(cur.fatherName || "—")}</span></div>
@@ -1454,11 +1456,11 @@ export const StudentQuickActionModal: React.FC<Props> = ({
         <div className="p-4 bg-gradient-to-r from-blue-50 via-indigo-50 to-sky-50 dark:from-slate-900 dark:via-indigo-950 dark:to-slate-900 text-slate-900 dark:text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-2 border-indigo-700 dark:border-indigo-500 shadow-sm">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-14 h-14 rounded-xl bg-white dark:bg-white/10 border-2 border-indigo-700 dark:border-white/20 flex items-center justify-center font-black text-xl text-indigo-800 dark:text-white overflow-hidden shadow-inner shrink-0 relative">
-              <span>{cur.name.charAt(0).toUpperCase()}</span>
+              <span>{safeStudentInitial}</span>
               {cur.photoUrl && (
                 <img
                   src={cur.photoUrl}
-                  alt={cur.name}
+                  alt={safeStudentName}
                   className="absolute inset-0 w-full h-full object-cover"
                   onError={(e) => {
                     (e.currentTarget as HTMLImageElement).style.display = "none";
@@ -1468,7 +1470,7 @@ export const StudentQuickActionModal: React.FC<Props> = ({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-lg font-black leading-tight text-slate-900 dark:text-white">{cur.name}</h3>
+                <h3 className="text-lg font-black leading-tight text-slate-900 dark:text-white">{safeStudentName}</h3>
                 {cur.rollNo && (
                   <span className="bg-blue-100 dark:bg-blue-500/30 border border-blue-700 dark:border-blue-400/40 text-blue-900 dark:text-blue-200 text-[11px] px-2 py-0.5 rounded-full font-bold">
                     Roll #{cur.rollNo}
@@ -2738,13 +2740,13 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                     {cur.photoUrl ? (
                       <img src={cur.photoUrl} alt="Photo" className="w-full h-full object-cover" />
                     ) : (
-                      <span className="text-2xl font-black text-slate-400">{cur.name.charAt(0)}</span>
+                      <span className="text-2xl font-black text-slate-400">{safeStudentInitial}</span>
                     )}
                   </div>
 
                   <div className="text-xs space-y-1 min-w-0 flex-1">
                     <h4 className="font-black text-sm text-blue-900 dark:text-blue-300 uppercase leading-tight truncate">
-                      {cur.name}
+                      {safeStudentName}
                     </h4>
                     <p className="text-slate-600 dark:text-slate-300 font-semibold">
                       Class: <strong>{className}</strong> (Roll: {cur.rollNo || "—"})

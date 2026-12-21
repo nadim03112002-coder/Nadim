@@ -1653,6 +1653,18 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     return realClasses;
   }, [classes, schoolDemoActive, activeSession]);
 
+  const getClassLabel = React.useCallback(
+    (clsId?: string) => {
+      if (!clsId) return "Class";
+      return (
+        displayedClasses.find((c) => c.id === clsId)?.name ||
+        classes.find((c) => c.id === clsId)?.name ||
+        "Class"
+      );
+    },
+    [displayedClasses, classes]
+  );
+
   const displayedTeachers = React.useMemo(() => {
     const mergeAccountantsIntoTeachers = (baseTeachers: SchoolTeacher[], accPool: SchoolAccountant[]) => {
       const normPhone = (p?: string) => String(p || "").replace(/[^0-9]/g, "").slice(-10);
@@ -3581,7 +3593,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       })
       .sort((a, b) => b.sortTs - a.sortTs)
       .slice(0, 5);
-  }, [mergedRealFees, displayedStudents, displayedClasses]);
+  }, [mergedRealFees, displayedStudents, getClassLabel]);
 
   // ── ABSENTEE ACTION SUMMARY (1-Day & Consecutive Tracker — 100% REAL DATA) ──
   const absenteeTrackerData = React.useMemo(() => {
@@ -4855,9 +4867,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     const isBlack = appTheme === "black";
     return (
       <>
-        <header className={`nst-portal-header sticky top-0 z-20 print:hidden shadow-xs border-b ${
+        <header className={`nst-portal-header sticky top-0 z-30 print:hidden shadow-xs border-b overflow-visible ${
           isEffectiveLandscape
-            ? "px-3 py-1.5 flex items-center justify-between gap-2 flex-nowrap overflow-x-auto no-scrollbar"
+            ? "px-3 py-1.5 flex items-center justify-between gap-2 flex-nowrap"
             : "px-2.5 sm:px-6 py-2 sm:py-2.5 flex items-center justify-between gap-2 sm:gap-3 flex-nowrap"
         } ${
           isWhite
@@ -5269,22 +5281,29 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               >
                 <Settings className={`w-4 h-4 ${showHeaderSettingsMenu || view === "school_profile" || view === "receipt_header" || view === "razorpay_setup" ? "text-white" : isWhite ? "text-blue-600" : "text-blue-400"}`} />
               </button>
+            </div>
+          </div>
+        </header>
 
-              {showHeaderSettingsMenu && (
-                <>
-                  <div
-                    className="fixed inset-0 z-40"
-                    onClick={() => setShowHeaderSettingsMenu(false)}
-                  />
-                  <div
-                    className={`absolute right-0 top-full mt-2 w-72 max-h-[82vh] overflow-y-auto rounded-2xl border shadow-2xl z-50 p-3 space-y-2.5 animate-in fade-in zoom-in-95 duration-150 ${
-                      isWhite
-                        ? "bg-white border-slate-200 text-slate-900"
-                        : isBlack
-                        ? "bg-[#0a0a0a] border-neutral-800 text-slate-100"
-                        : "bg-[#0b1b3a] border-[#26467e] text-white"
-                    }`}
-                  >
+        {showHeaderSettingsMenu && (
+          <>
+            <div
+              className="fixed inset-0 z-[90]"
+              onClick={() => setShowHeaderSettingsMenu(false)}
+            />
+            <div
+              className={`fixed z-[95] w-72 max-w-[calc(100vw-1rem)] max-h-[82vh] overflow-y-auto rounded-2xl border shadow-2xl p-3 space-y-2.5 animate-in fade-in zoom-in-95 duration-150 ${
+                isEffectiveLandscape
+                  ? "top-[52px] right-3"
+                  : "top-[56px] sm:top-[60px] right-2.5 sm:right-6"
+              } ${
+                isWhite
+                  ? "bg-white border-slate-200 text-slate-900"
+                  : isBlack
+                  ? "bg-[#0a0a0a] border-neutral-800 text-slate-100"
+                  : "bg-[#0b1b3a] border-[#26467e] text-white"
+              }`}
+            >
                     <div className={`flex items-center justify-between pb-2 border-b ${
                       isWhite ? "border-slate-100" : isBlack ? "border-neutral-800" : "border-[#1c3566]"
                     }`}>
@@ -5827,11 +5846,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                       </button>
                     </div>
                   </div>
-                </>
-              )}
-            </div>
-          </div>
-        </header>
+          </>
+        )}
 
         {/* ── SINGLE GLOBAL UNIVERSAL SEARCH BAR (SEARCH EVERYTHING FROM ANYWHERE) ── */}
         {(() => {
@@ -6391,9 +6407,6 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   // ── 1. HOME DASHBOARD (7-DAY ATTENDANCE, FEES, ABSENTY & DUE LIST) ──────
   // ── 1. HOME DASHBOARD (COMPACT 2-3 COLUMN PROFESSIONAL LAYOUT) ──────
   const renderHomeDashboard = () => {
-    const getClassLabel = (clsId: string) =>
-      displayedClasses.find((c) => c.id === clsId)?.name || "Class";
-
     // Pending Face Enrollment List
     const pendingFaceStudents = displayedStudents.filter(
       (st) => !enrolledFaceIds[st.id]
