@@ -9,7 +9,8 @@ import { sanitizeIndianPhoneInput } from "../../utils/schoolReferralSiblingEngin
 import { isCoachingInstitute } from "../../utils/instituteMode";
 import {
   School as SchoolIcon, Lock, Unlock, ChevronRight, ChevronLeft,
-  Loader2, Search, CheckCircle, ArrowLeft, BookOpen, Link2, User, Phone, Hash, ShieldCheck, AlertCircle
+  Loader2, Search, CheckCircle, ArrowLeft, BookOpen, Link2, User, Phone, Hash, ShieldCheck, AlertCircle,
+  GraduationCap, Eye, EyeOff
 } from "lucide-react";
 
 interface Props {
@@ -39,6 +40,7 @@ export const SchoolJoinScreen: React.FC<Props> = ({ uid, displayName, email, onJ
   // Staff / Teacher Lock Code tab
   const [entryMode, setEntryMode] = useState<"student" | "staff_lock">("student");
   const [lockCode, setLockCode] = useState("");
+  const [showLockCode, setShowLockCode] = useState(false);
   const [lockError, setLockError] = useState("");
   const [verifyingLock, setVerifyingLock] = useState(false);
 
@@ -138,11 +140,12 @@ export const SchoolJoinScreen: React.FC<Props> = ({ uid, displayName, email, onJ
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-900 pb-16">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-16">
       {/* Top Navbar */}
-      <div className="bg-gradient-to-r from-blue-50 via-indigo-50 to-purple-50 dark:from-blue-900 dark:via-indigo-900 dark:to-purple-950 px-4 py-5 text-slate-900 dark:text-white shadow-sm sticky top-0 z-30 border-b-2 border-indigo-700 dark:border-indigo-500/50">
-        <div className="max-w-2xl mx-auto flex items-center justify-between">
+      <div className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-md px-4 py-3.5 text-slate-900 dark:text-white sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-2xl mx-auto flex items-center justify-between gap-2">
           <button
+            type="button"
             onClick={() => {
               if (selectedSchool) {
                 setSelectedSchool(null);
@@ -151,28 +154,38 @@ export const SchoolJoinScreen: React.FC<Props> = ({ uid, displayName, email, onJ
                 onBack();
               }
             }}
-            className="flex items-center gap-1.5 text-indigo-800 hover:text-indigo-950 dark:text-indigo-200 dark:hover:text-white text-sm font-black transition-colors"
+            className="flex items-center gap-1.5 text-emerald-700 hover:text-emerald-900 dark:text-emerald-300 dark:hover:text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer"
           >
             <ChevronLeft className="w-4 h-4" /> {selectedSchool ? "Schools List" : "Student Dashboard"}
           </button>
-          <span className="text-xs font-black uppercase tracking-widest text-amber-800 dark:text-amber-300">
-            IIC × NSTA SCHOOL ECOSYSTEM
+          <span className="text-[11px] font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">
+            SCHOOL+ PORTAL
           </span>
         </div>
       </div>
 
-      <div className="max-w-2xl mx-auto px-4 py-6">
+      <div className="max-w-2xl mx-auto px-4 py-5">
         {!selectedSchool ? (
           /* STEP 1: SELECT SCHOOL */
           <div className="space-y-4">
-            <div className="text-center space-y-1 mb-6">
-              <div className="w-16 h-16 rounded-2xl bg-indigo-600 text-white flex items-center justify-center mx-auto shadow-md mb-3">
-                <SchoolIcon className="w-9 h-9" />
+            {/* Deep Emerald Welcome Hero */}
+            <div className="rounded-3xl bg-gradient-to-br from-[#064e3b] via-[#065f46] to-[#0f766e] text-white p-6 shadow-lg border border-emerald-400/20 relative overflow-hidden">
+              <div className="flex items-center justify-between gap-4">
+                <div className="space-y-1.5 min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-emerald-200/90">
+                    LEARN · GROW · LEAD
+                  </p>
+                  <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                    Welcome to your school.
+                  </h1>
+                  <p className="text-xs sm:text-sm text-emerald-100/90 max-w-md">
+                    Apna school ya coaching chunein, aur apna naam, mobile number व roll number verify karke portal link karein.
+                  </p>
+                </div>
+                <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                  <GraduationCap className="w-8 h-8 text-emerald-100" />
+                </div>
               </div>
-              <h1 className="text-2xl font-black text-slate-900 dark:text-white">Apna School ya Coaching Chunein</h1>
-              <p className="text-xs text-slate-500">
-                School ya Coaching select karke apna Naam, Mobile Number aur Roll Number verify karein.
-              </p>
             </div>
 
             {/* Search Box */}
@@ -183,58 +196,65 @@ export const SchoolJoinScreen: React.FC<Props> = ({ uid, displayName, email, onJ
                 placeholder="School ya Coaching ka naam ya pata search karein..."
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                className="w-full pl-10 pr-4 py-3 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl text-sm font-bold text-slate-800 dark:text-white shadow-sm"
+                className="w-full pl-10 pr-4 py-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl text-sm font-semibold text-slate-800 dark:text-white shadow-xs focus:outline-none focus:ring-2 focus:ring-emerald-600"
               />
             </div>
 
             {loadingSchools ? (
               <div className="flex items-center justify-center py-16">
-                <Loader2 className="w-8 h-8 animate-spin text-indigo-600" />
+                <Loader2 className="w-8 h-8 animate-spin text-emerald-600" />
               </div>
             ) : filteredSchools.length === 0 ? (
-              <div className="bg-white dark:bg-slate-800 rounded-2xl p-12 text-center text-slate-400 space-y-2">
-                <SchoolIcon className="w-10 h-10 mx-auto opacity-30 text-indigo-600" />
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-12 text-center text-slate-400 space-y-2">
+                <SchoolIcon className="w-10 h-10 mx-auto opacity-30 text-emerald-600" />
                 <p className="text-sm font-bold text-slate-600 dark:text-slate-300">Koi school nahi mila</p>
-                <p className="text-xs">Super Admin ne abhi koi school create nahi kiya hai.</p>
+                <p className="text-xs">Abhi koi active school list me nahi hai.</p>
               </div>
             ) : (
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 {filteredSchools.map(school => (
                   <button
                     key={school.id}
+                    type="button"
                     onClick={() => handleSelectSchool(school)}
-                    className="w-full bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-sm border border-slate-100 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-500 hover:shadow-md transition-all flex items-center gap-3.5 text-left group"
+                    className="w-full bg-white dark:bg-slate-900 rounded-2xl p-4 shadow-xs border border-slate-200/90 dark:border-slate-800 hover:border-emerald-500 dark:hover:border-emerald-500 hover:shadow-md transition-all flex items-center gap-3.5 text-left group cursor-pointer"
                   >
                     <div
-                      className="w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 text-white font-black text-lg shadow-sm"
-                      style={{ background: school.bannerColor || "#4f46e5" }}
+                      className="w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0 text-white font-black text-lg shadow-xs overflow-hidden relative"
+                      style={{ background: school.bannerColor || "#065f46" }}
                     >
-                      {school.logoUrl ? (
-                        <img src={school.logoUrl} alt={school.name} className="w-full h-full object-cover rounded-xl" />
-                      ) : (
-                        school.name.slice(0, 1).toUpperCase()
+                      <span>{school.name.slice(0, 1).toUpperCase()}</span>
+                      {school.logoUrl && (
+                        <img
+                          src={school.logoUrl}
+                          alt={school.name}
+                          className="absolute inset-0 w-full h-full object-cover"
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).style.display = "none";
+                          }}
+                        />
                       )}
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <p className="font-black text-slate-900 dark:text-white text-base leading-tight truncate group-hover:text-indigo-600 transition-colors">
+                        <p className="font-extrabold text-slate-900 dark:text-white text-base leading-tight truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors">
                           {school.name}
                         </p>
                         {isCoachingInstitute(school) && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700/60 shrink-0">
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
                             Coaching
                           </span>
                         )}
                       </div>
                       {school.address && (
-                        <p className="text-xs text-slate-400 truncate mt-0.5">{school.address}</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">{school.address}</p>
                       )}
                       {school.tagline && (
-                        <p className="text-[11px] text-indigo-500 font-semibold truncate">{school.tagline}</p>
+                        <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold truncate">{school.tagline}</p>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5 flex-shrink-0 text-slate-400 group-hover:text-indigo-600 transition-colors">
-                      <span className="text-xs font-bold hidden sm:inline">Select</span>
+                    <div className="flex items-center gap-1 flex-shrink-0 text-slate-400 group-hover:text-emerald-600 transition-colors">
+                      <span className="text-xs font-bold hidden sm:inline">Enter</span>
                       <ChevronRight className="w-5 h-5" />
                     </div>
                   </button>
@@ -244,39 +264,55 @@ export const SchoolJoinScreen: React.FC<Props> = ({ uid, displayName, email, onJ
           </div>
         ) : (
           /* STEP 2: STUDENT DETAILS FORM (NAME + MOBILE + ROLL NO MATCHING) */
-          <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-xl border border-slate-100 dark:border-slate-700 overflow-hidden">
-            {/* School Header Banner */}
-            <div
-              className="p-5 text-white text-center relative"
-              style={{ background: selectedSchool.bannerColor || "linear-gradient(to right, #4338ca, #6366f1)" }}
-            >
-              <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center mx-auto mb-2 font-black text-xl shadow">
-                {selectedSchool.logoUrl ? (
-                  <img src={selectedSchool.logoUrl} alt="Logo" className="w-full h-full object-cover rounded-2xl" />
-                ) : (
-                  selectedSchool.name.slice(0, 1).toUpperCase()
-                )}
+          <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
+            {/* Deep Emerald School Header Hero */}
+            <div className="p-6 bg-gradient-to-br from-[#064e3b] via-[#065f46] to-[#0f766e] text-white relative">
+              <div className="flex items-center gap-3.5">
+                <div className="w-14 h-14 rounded-2xl bg-white/15 border border-white/25 backdrop-blur-sm flex items-center justify-center font-black text-xl shadow-xs shrink-0 overflow-hidden relative">
+                  <span>{selectedSchool.name.slice(0, 1).toUpperCase()}</span>
+                  {selectedSchool.logoUrl && (
+                    <img
+                      src={selectedSchool.logoUrl}
+                      alt="Logo"
+                      className="absolute inset-0 w-full h-full object-cover"
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).style.display = "none";
+                      }}
+                    />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-emerald-200/90">
+                    LEARN · GROW · LEAD
+                  </p>
+                  <h2 className="text-lg sm:text-xl font-extrabold truncate mt-0.5">{selectedSchool.name}</h2>
+                  {selectedSchool.address && (
+                    <p className="text-xs text-emerald-100/85 truncate">{selectedSchool.address}</p>
+                  )}
+                </div>
               </div>
-              <h2 className="text-xl font-black">{selectedSchool.name}</h2>
-              {selectedSchool.address && (
-                <p className="text-xs text-white/80 mt-0.5">{selectedSchool.address}</p>
-              )}
             </div>
 
             {/* Tab switch: Student Link vs Admin/Staff Lock */}
-            <div className="flex border-b border-slate-100 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 p-1">
+            <div className="flex border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-1.5 gap-1">
               <button
+                type="button"
                 onClick={() => setEntryMode("student")}
-                className={`flex-1 py-2.5 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
-                  entryMode === "student" ? "bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow" : "text-slate-500"
+                className={`flex-1 py-2.5 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  entryMode === "student"
+                    ? "bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 shadow-xs border border-slate-200/80 dark:border-slate-700"
+                    : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
                 }`}
               >
-                <User className="w-4 h-4" /> Student Link & Enter
+                <User className="w-4 h-4" /> Student &amp; Parent Portal
               </button>
               <button
+                type="button"
                 onClick={() => setEntryMode("staff_lock")}
-                className={`flex-1 py-2.5 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
-                  entryMode === "staff_lock" ? "bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow" : "text-slate-500"
+                className={`flex-1 py-2.5 rounded-xl text-xs font-extrabold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  entryMode === "staff_lock"
+                    ? "bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 shadow-xs border border-slate-200/80 dark:border-slate-700"
+                    : "text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
                 }`}
               >
                 <Lock className="w-4 h-4" /> Staff / Admin Passcode
@@ -284,71 +320,76 @@ export const SchoolJoinScreen: React.FC<Props> = ({ uid, displayName, email, onJ
             </div>
 
             {entryMode === "student" ? (
-              <div className="p-6 space-y-4">
-                <div className="bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-800/50 rounded-xl p-3 text-xs text-indigo-800 dark:text-indigo-200">
+              <div className="p-5 sm:p-6 space-y-4">
+                <div className="bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-2xl p-3.5 text-xs text-emerald-900 dark:text-emerald-200">
                   <p className="font-bold flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-indigo-600" />
-                    Student Verification System
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    First time here? Quick Student Verification
                   </p>
-                  <p className="mt-1 text-slate-600 dark:text-indigo-300">
-                    Apna <strong>Poora Naam</strong>, <strong>Mobile Number</strong> aur <strong>Roll Number</strong> daalein.
-                    System aapke school record se match karega. Match hone par hi aapka account link hoga.
+                  <p className="mt-1 text-slate-600 dark:text-emerald-200/80 leading-relaxed">
+                    Apna <strong>Poora Naam</strong>, <strong>10-digit Mobile Number</strong> aur <strong>Roll Number</strong> daalein.
+                    School record match hote hi aapka student account link ho jayega.
                   </p>
                 </div>
 
                 {/* Field 1: Student Name */}
                 <div>
-                  <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1 flex items-center gap-1">
-                    <User className="w-3.5 h-3.5 text-indigo-600" /> Aapka Poora Naam (Student Name) *
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1.5 flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Student Full Name *
                   </label>
                   <input
                     type="text"
                     placeholder="e.g. Rahul Sharma"
                     value={studentName}
                     onChange={e => setStudentName(e.target.value)}
-                    className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-bold focus:border-indigo-500 focus:outline-none"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-semibold focus:border-emerald-600 focus:outline-none"
                   />
                 </div>
 
-                {/* Field 2: Mobile Number */}
+                {/* Field 2: Mobile Number with +91 Prefix Badge */}
                 <div>
-                  <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1 flex items-center gap-1">
-                    <Phone className="w-3.5 h-3.5 text-indigo-600" /> Mobile Number (10 Digits) *
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1.5 flex items-center gap-1.5">
+                    <Phone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Registered Mobile Number *
                   </label>
-                  <input
-                    type="tel"
-                    maxLength={18}
-                    placeholder="e.g. 9876543210"
-                    value={mobileNumber}
-                    onChange={e => setMobileNumber(sanitizeIndianPhoneInput(e.target.value))}
-                    className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-bold focus:border-indigo-500 focus:outline-none"
-                  />
+                  <div className="flex items-stretch rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 overflow-hidden focus-within:border-emerald-600">
+                    <span className="px-3.5 flex items-center justify-center bg-slate-100 dark:bg-slate-800 border-r border-slate-200 dark:border-slate-700 text-xs font-extrabold text-slate-600 dark:text-slate-300 font-mono">
+                      +91
+                    </span>
+                    <input
+                      type="tel"
+                      maxLength={18}
+                      placeholder="10-digit mobile number"
+                      value={mobileNumber}
+                      onChange={e => setMobileNumber(sanitizeIndianPhoneInput(e.target.value))}
+                      className="flex-1 px-3.5 py-3 bg-transparent text-slate-900 dark:text-white text-sm font-semibold font-mono focus:outline-none"
+                    />
+                  </div>
                 </div>
 
                 {/* Field 3: Roll Number */}
                 <div>
-                  <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1 flex items-center gap-1">
-                    <Hash className="w-3.5 h-3.5 text-indigo-600" /> Roll Number *
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1.5 flex items-center gap-1.5">
+                    <Hash className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Roll Number *
                   </label>
                   <input
                     type="text"
                     placeholder="e.g. 12 ya 101"
                     value={rollNumber}
                     onChange={e => setRollNumber(e.target.value)}
-                    className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-bold focus:border-indigo-500 focus:outline-none"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-semibold font-mono focus:border-emerald-600 focus:outline-none"
                   />
                 </div>
 
                 {/* Optional Class / Batch Selector */}
                 {classes.length > 0 && (
                   <div>
-                    <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                      {isCoachingInstitute(selectedSchool) ? "Batch / Course:" : "Kaksha (Class):"}
+                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1.5">
+                      {isCoachingInstitute(selectedSchool) ? "Batch / Course:" : "Class (कक्षा):"}
                     </label>
                     <select
                       value={selectedClassId}
                       onChange={e => setSelectedClassId(e.target.value)}
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-bold"
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white text-sm font-semibold"
                     >
                       <option value="">
                         {isCoachingInstitute(selectedSchool) ? "Sabhi Batches mein khojein" : "Sabhi Classes mein khojein"}
@@ -381,50 +422,64 @@ export const SchoolJoinScreen: React.FC<Props> = ({ uid, displayName, email, onJ
                 )}
 
                 <button
+                  type="button"
                   onClick={handleVerifyStudentLink}
                   disabled={linking}
-                  className="w-full py-3.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-xl font-black text-sm flex items-center justify-center gap-2 shadow-lg active:scale-[0.98] transition-all"
+                  className="w-full py-3.5 bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 text-white rounded-xl font-extrabold text-sm flex items-center justify-center gap-2 shadow-md active:scale-[0.98] transition-all cursor-pointer"
                 >
                   {linking ? (
                     <>
-                      <Loader2 className="w-4 h-4 animate-spin" /> Data Match Kiya Ja Raha Hai...
+                      <Loader2 className="w-4 h-4 animate-spin" /> Verifying Student Record...
                     </>
                   ) : (
                     <>
-                      <ShieldCheck className="w-5 h-5" /> Verify & Link Student Account
+                      <ShieldCheck className="w-5 h-5" /> Verify &amp; Enter Student Portal
                     </>
                   )}
                 </button>
               </div>
             ) : (
               /* STAFF LOCK CODE VIEW */
-              <div className="p-6 space-y-4">
+              <div className="p-5 sm:p-6 space-y-4">
                 <div className="text-center space-y-1">
-                  <Lock className="w-8 h-8 text-amber-500 mx-auto" />
-                  <h3 className="font-black text-slate-800 dark:text-white text-sm">School Passcode Required</h3>
-                  <p className="text-xs text-slate-400">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+                    <Lock className="w-6 h-6" />
+                  </div>
+                  <h3 className="font-extrabold text-slate-900 dark:text-white text-sm pt-1">School Passcode Required</h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
                     Agar aap teacher ya admin hain to school ka lock code daalkar enter karein.
                   </p>
                 </div>
 
                 <div>
-                  <input
-                    type="password"
-                    placeholder="Enter school passcode..."
-                    value={lockCode}
-                    onChange={e => { setLockCode(e.target.value); setLockError(""); }}
-                    onKeyDown={e => e.key === "Enter" && handleStaffLockVerify()}
-                    className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-center text-lg font-black tracking-widest text-slate-900 dark:text-white"
-                  />
-                  {lockError && <p className="text-xs text-rose-500 font-bold mt-1 text-center">{lockError}</p>}
+                  <div className="relative">
+                    <input
+                      type={showLockCode ? "text" : "password"}
+                      placeholder="Enter school passcode..."
+                      value={lockCode}
+                      onChange={e => { setLockCode(e.target.value); setLockError(""); }}
+                      onKeyDown={e => e.key === "Enter" && handleStaffLockVerify()}
+                      className="w-full pl-4 pr-11 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-center text-lg font-black tracking-widest text-slate-900 dark:text-white focus:border-emerald-600 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowLockCode((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer p-1"
+                      aria-label={showLockCode ? "Hide passcode" : "Show passcode"}
+                    >
+                      {showLockCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  {lockError && <p className="text-xs text-rose-500 font-bold mt-1.5 text-center">{lockError}</p>}
                 </div>
 
                 <button
+                  type="button"
                   onClick={handleStaffLockVerify}
                   disabled={verifyingLock || !lockCode.trim()}
-                  className="w-full py-3.5 bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white rounded-xl font-black text-sm flex items-center justify-center gap-2 shadow-md"
+                  className="w-full py-3.5 bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 text-white rounded-xl font-extrabold text-sm flex items-center justify-center gap-2 shadow-md cursor-pointer"
                 >
-                  {verifyingLock ? <Loader2 className="w-4 h-4 animate-spin" /> : "Unlock & Enter"}
+                  {verifyingLock ? <Loader2 className="w-4 h-4 animate-spin" /> : "Unlock & Enter Portal"}
                 </button>
               </div>
             )}

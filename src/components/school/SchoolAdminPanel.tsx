@@ -40,7 +40,12 @@ import {
 import { loadMergedStoreSales } from "../../utils/schoolCloudSync";
 import { buildMergedFleetList, saveStudentStopLocationPin } from "../../utils/schoolTransportStore";
 import { StudentStopLocationFields } from "./StudentStopLocationFields";
-import { computePaymentBreakdown } from "../../utils/paymentBreakdown";
+import {
+  computePaymentBreakdown,
+  isFeePaidRecord,
+  getFeeCollectedAmount,
+  getFeePaidDateStr,
+} from "../../utils/paymentBreakdown";
 import { toUpperFormText, rememberOccupation } from "../../utils/schoolFormUtils";
 import { OccupationAutocomplete } from "./OccupationAutocomplete";
 import { COMMON_BOOK_PRESETS, PRESET_BOOK_BUNDLES } from "../../constants/bookPresets";
@@ -272,7 +277,7 @@ type AdminView =
   | "community"
   | "absentee"
   | "sessions" | "classes" | "subjects" | "teachers" | "students"
-  | "content" | "class_notes_manager" | "attendance" | "fees" | "fee_class" | "fee_all" | "fee_structure" | "term_scheduler" | "admission_kit" | "fee_tagada" | "bus_transport" | "live_bus_map" | "qr_pay" | "fee_alerts" | "receipt_header" | "discount_list" | "report_card" | "marks" | "coaching_test_series" | "results"
+  | "content" | "class_notes_manager" | "attendance" | "fees" | "fee_class" | "fee_all" | "session_fee_register" | "fee_structure" | "term_scheduler" | "admission_kit" | "fee_tagada" | "bus_transport" | "live_bus_map" | "qr_pay" | "fee_alerts" | "receipt_header" | "discount_list" | "report_card" | "marks" | "coaching_test_series" | "results"
   | "sibling_profiles"
   | "store" | "subscription"
   | "id_cards" | "admit_cards" | "certificates" | "marksheet_hub" | "readmission" | "notices" | "holidays" | "staff_hrm" | "reports_hub"
@@ -747,6 +752,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   const [expiryPopupExpired, setExpiryPopupExpired] = useState(false);
   const [studentSearchQuery, setStudentSearchQuery] = useState("");
   const [studentPage, setStudentPage] = useState(1);
+  const [studentPageSize, setStudentPageSize] = useState<number>(25);
   const [duesSettlementModal, setDuesSettlementModal] = useState<{
     student: SchoolStudent;
     type: "admission" | "advance";
@@ -1136,7 +1142,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   const isMenuItemActive = (itemId: string) => {
     if (view === itemId) return true;
     if (itemId === "classes" && (view === "classes" || view === "attendance")) return true;
-    if (itemId === "fees" && (view === "fees" || view === "fee_class" || view === "fee_all")) return true;
+    if (itemId === "fees" && (view === "fees" || view === "fee_class" || view === "fee_all" || view === "session_fee_register")) return true;
     if (itemId === "marksheet_hub" && (view === "marksheet_hub" || view === "results" || view === "report_card")) return true;
     return false;
   };
@@ -1269,19 +1275,19 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   const [collapsedCats, setCollapsedCats] = useState<Record<string, boolean>>({
     main: false,
     students: false,
-    teachers: false,
+    teachers: true,
     attendance_ai: false,
     fees_finance: false,
-    academics: false,
-    exams: false,
-    facilities: false,
-    communication: false,
+    academics: true,
+    exams: true,
+    facilities: true,
+    communication: true,
   });
 
-  const toggleCategoryCollapse = (_catId: string) => {
+  const toggleCategoryCollapse = (catId: string) => {
     setCollapsedCats((prev) => ({
       ...prev,
-      [_catId]: false,
+      [catId]: !prev[catId],
     }));
   };
   const [discountLedgerFilter, setDiscountLedgerFilter] = useState<string>("all");
@@ -3502,6 +3508,81 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     ? Math.min(100, Math.round((currentMonthCollection / monthlyExpectedTarget) * 100))
     : 0;
 
+  // ── SESSION APR–MAR MONTHLY FEE COLLECTION TREND & RECENT RECEIPTS ──────
+  const sessionAprMarTrend = React.useMemo(() => {
+    const rawSessionName = String(activeSession?.name || "");
+    const yearMatch = rawSessionName.match(/(20\d{2})/);
+    const now = new Date();
+    const fallbackStartYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    const startYear = yearMatch ? Number(yearMatch[1]) : fallbackStartYear;
+
+    const months = [
+      { idx: 4, label: "Apr", ym: `${startYear}-04` },
+      { idx: 5, label: "May", ym: `${startYear}-05` },
+      { idx: 6, label: "Jun", ym: `${startYear}-06` },
+      { idx: 7, label: "Jul", ym: `${startYear}-07` },
+      { idx: 8, label: "Aug", ym: `${startYear}-08` },
+      { idx: 9, label: "Sep", ym: `${startYear}-09` },
+      { idx: 10, label: "Oct", ym: `${startYear}-10` },
+      { idx: 11, label: "Nov", ym: `${startYear}-11` },
+      { idx: 12, label: "Dec", ym: `${startYear}-12` },
+      { idx: 1, label: "Jan", ym: `${startYear + 1}-01` },
+      { idx: 2, label: "Feb", ym: `${startYear + 1}-02` },
+      { idx: 3, label: "Mar", ym: `${startYear + 1}-03` },
+    ];
+
+    const buckets = new Map<string, number>();
+    months.forEach((m) => buckets.set(m.ym, 0));
+
+    mergedRealFees.forEach((f) => {
+      if (!isFeePaidRecord(f)) return;
+      const amt = getFeeCollectedAmount(f);
+      if (amt <= 0) return;
+      const paidYm = getFeePaidDateStr(f).slice(0, 7);
+      const recordYm = String(f?.month || "").slice(0, 7);
+      const targetYm = buckets.has(paidYm) ? paidYm : buckets.has(recordYm) ? recordYm : "";
+      if (targetYm) {
+        buckets.set(targetYm, (buckets.get(targetYm) || 0) + amt);
+      }
+    });
+
+    const items = months.map((m) => ({
+      ...m,
+      amount: buckets.get(m.ym) || 0,
+      isCurrent: m.ym === currentMonthPrefix,
+    }));
+    const maxAmount = Math.max(1, ...items.map((x) => x.amount));
+    const totalCollected = items.reduce((s, x) => s + x.amount, 0);
+    return { items, maxAmount, totalCollected };
+  }, [mergedRealFees, activeSession?.name, currentMonthPrefix]);
+
+  const recentFeeActivityList = React.useMemo(() => {
+    const studentById = new Map<string, SchoolStudent>();
+    displayedStudents.forEach((st) => {
+      if (st?.id) studentById.set(st.id, st);
+    });
+    return mergedRealFees
+      .filter((f) => isFeePaidRecord(f) && getFeeCollectedAmount(f) > 0)
+      .map((f) => {
+        const st = f?.studentId ? studentById.get(f.studentId) : undefined;
+        const paidDate = getFeePaidDateStr(f) || String(f?.month || "");
+        const sortTs = Number(f?.updatedAt || 0) || (paidDate ? new Date(paidDate).getTime() || 0 : 0);
+        return {
+          id: f?.id || `${f?.studentId || "s"}-${f?.month || "m"}-${f?.receiptNo || ""}`,
+          receiptNo: f?.receiptNo || "—",
+          studentName: f?.studentName || st?.name || "Student",
+          classLabel: f?.className || (st?.classId ? getClassLabel(st.classId) : ""),
+          paidDate: paidDate || "—",
+          amount: getFeeCollectedAmount(f),
+          mode: f?.paymentMode || "Cash",
+          sortTs,
+          student: st || null,
+        };
+      })
+      .sort((a, b) => b.sortTs - a.sortTs)
+      .slice(0, 5);
+  }, [mergedRealFees, displayedStudents, displayedClasses]);
+
   // ── ABSENTEE ACTION SUMMARY (1-Day & Consecutive Tracker — 100% REAL DATA) ──
   const absenteeTrackerData = React.useMemo(() => {
     const todayData = sevenDayAttendanceData[sevenDayAttendanceData.length - 1];
@@ -3856,6 +3937,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       },
       items: [
         { id: "fees" as AdminView, label: "Fee Collection & Ledger (फीस लेजर)", icon: IndianRupee, desc: isCoaching ? "बैच फीस / किस्त वसूली, चालान व छात्र लेजर" : "मासिक शुल्क वसूली, चालान व छात्र लेजर" },
+        { id: "session_fee_register" as AdminView, label: "Session Monthly List (सेशन फीस रजिस्टर)", icon: CalendarDays, desc: "सभी छात्रों का पूरे सेशन का महीने-वार जमा व बाकी रिकॉर्ड (Class-wise / All)" },
         { id: "fee_tagada" as AdminView, label: "Fee Tagada • Offline Caller", icon: PhoneCall, desc: "SIM कॉल रिकॉर्ड, Promise Date सेट करें व न जमा होने पर अगले दिन ऑटो लिस्ट" },
         { id: "fee_structure" as AdminView, label: isCoaching ? "Batch Fee & Course Heads" : "Fee Structure & Admission Heads", icon: Sparkles, desc: isCoaching ? "बैच-वार मासिक, लम्प-सम व कोर्स शुल्क सेट-अप" : "कक्षा-वार मासिक, वार्षिक व Online Admission शुल्क सेट-अप" },
         { id: "term_scheduler" as AdminView, label: "Exam & Event Term Fees (Monthly)", icon: CalendarClock, desc: "टेस्ट सीरीज शुल्क, किस्त व इवेंट शेड्यूल करें" },
@@ -4185,29 +4267,52 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             }))
             .filter((cat) => cat.items.length > 0)
             .map((cat, cIdx) => {
-              const isCollapsed = false;
-              void collapsedCats;
-              void toggleCategoryCollapse;
+              const hasActiveItem = cat.items.some((it) => isMenuItemActive(it.id));
+              const isCollapsed = menuSearchQuery.trim()
+                ? false
+                : hasActiveItem
+                ? false
+                : Boolean(collapsedCats[cat.id]);
               return (
                 <div key={`cat-${cIdx}`} className="space-y-1">
-                  <div
-                    className={`erp-menu-cat-pill w-full px-2 py-1.5 rounded-lg ${cat.theme.pillBg} flex items-center justify-between gap-1 text-left select-none`}
+                  <button
+                    type="button"
+                    onClick={() => toggleCategoryCollapse(cat.id)}
+                    aria-expanded={!isCollapsed}
+                    className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left select-none cursor-pointer transition ${
+                      isWhite
+                        ? "hover:bg-slate-100 text-slate-700"
+                        : isBlack
+                        ? "hover:bg-neutral-900 text-slate-300"
+                        : "hover:bg-[#112447] text-slate-200"
+                    }`}
                   >
-                    <div className="flex items-center gap-1.5 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
                       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${cat.theme.accentDot}`} />
-                      <span className={`erp-menu-cat-title text-[11px] font-semibold uppercase tracking-wider truncate ${cat.theme.titleColor}`}>
+                      <span className={`text-[11px] font-bold uppercase tracking-wider truncate ${
+                        isWhite ? "text-slate-700" : isBlack ? "text-slate-200" : "text-slate-200"
+                      }`}>
                         {cat.title}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <span className={`erp-menu-cat-badge text-[9px] font-bold px-1.5 py-0.5 rounded-full ${cat.theme.badgeColor}`}>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
+                        isWhite
+                          ? "bg-slate-100 text-slate-600"
+                          : "bg-white/10 text-slate-300"
+                      }`}>
                         {cat.items.length}
                       </span>
+                      {isCollapsed ? (
+                        <ChevronRight className="w-3.5 h-3.5 opacity-70" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                      )}
                     </div>
-                  </div>
+                  </button>
 
                   {!isCollapsed && (
-                    <div className="space-y-0.5">
+                    <div className="space-y-0.5 pl-1">
                       {cat.items.map(item => {
                         const Icon = item.icon;
                         const isActive = isMenuItemActive(item.id);
@@ -4481,28 +4586,53 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               }))
               .filter((cat) => cat.items.length > 0)
               .map((cat, cIdx) => {
-                const isCollapsed = false;
+                const hasActiveItem = cat.items.some((it) => isMenuItemActive(it.id));
+                const isCollapsed = menuSearchQuery.trim()
+                  ? false
+                  : hasActiveItem
+                  ? false
+                  : Boolean(collapsedCats[cat.id]);
                 return (
                   <div key={`m-cat-${cIdx}`} className="space-y-1">
-                    {/* Always-Open Category Header Pill (Old Signature Colors) */}
-                    <div
-                      className={`erp-menu-cat-pill w-full px-2 py-1.5 rounded-lg ${cat.theme.pillBg} flex items-center justify-between gap-1 text-left select-none`}
+                    {/* Interactive Accordion Category Header */}
+                    <button
+                      type="button"
+                      onClick={() => toggleCategoryCollapse(cat.id)}
+                      aria-expanded={!isCollapsed}
+                      className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left select-none cursor-pointer transition ${
+                        isWhite
+                          ? "hover:bg-slate-100 text-slate-700"
+                          : isBlack
+                          ? "hover:bg-neutral-900 text-slate-300"
+                          : "hover:bg-[#112447] text-slate-200"
+                      }`}
                     >
-                      <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${cat.theme.accentDot}`} />
-                        <span className={`erp-menu-cat-title text-[11px] font-semibold uppercase tracking-wider truncate ${cat.theme.titleColor}`}>
+                        <span className={`text-[11px] font-bold uppercase tracking-wider truncate ${
+                          isWhite ? "text-slate-700" : isBlack ? "text-slate-200" : "text-slate-200"
+                        }`}>
                           {cat.title}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <span className={`erp-menu-cat-badge text-[9px] font-bold px-1.5 py-0.5 rounded-full ${cat.theme.badgeColor}`}>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
+                          isWhite
+                            ? "bg-slate-100 text-slate-600"
+                            : "bg-white/10 text-slate-300"
+                        }`}>
                           {cat.items.length}
                         </span>
+                        {isCollapsed ? (
+                          <ChevronRight className="w-3.5 h-3.5 opacity-70" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+                        )}
                       </div>
-                    </div>
+                    </button>
 
                     {!isCollapsed && (
-                      <div className="space-y-0.5 animate-in fade-in duration-150">
+                      <div className="space-y-0.5 pl-1 animate-in fade-in duration-150">
                         {cat.items.map(item => {
                           const Icon = item.icon;
                           const isActive = isMenuItemActive(item.id);
@@ -4728,7 +4858,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         <header className={`nst-portal-header sticky top-0 z-20 print:hidden shadow-xs border-b ${
           isEffectiveLandscape
             ? "px-3 py-1.5 flex items-center justify-between gap-2 flex-nowrap overflow-x-auto no-scrollbar"
-            : "px-2 sm:px-6 py-2 sm:py-2.5 flex items-center justify-between gap-1 sm:gap-2.5 flex-wrap"
+            : "px-2.5 sm:px-6 py-2 sm:py-2.5 flex items-center justify-between gap-2 sm:gap-3 flex-nowrap"
         } ${
           isWhite
             ? "bg-white border-slate-200 text-slate-900"
@@ -4736,15 +4866,15 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             ? "bg-[#050505] border-neutral-800 text-white"
             : "bg-[#0b1b3a] border-[#1c3566] text-white"
         }`}>
-          {/* Left: Mobile Menu Trigger, Back Home & Academic Session (Overflow-Safe) */}
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {/* Left: Mobile Menu Trigger, Optional SuperAdmin Back & Compact Session */}
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
             {!isEffectiveLandscape && (
               <button
                 type="button"
                 onClick={() => setIsSidebarOpen(true)}
-                className={`md:hidden inline-flex items-center justify-center min-w-[32px] min-h-[32px] sm:min-w-[36px] sm:min-h-[36px] p-1 sm:p-1.5 rounded-xl border transition cursor-pointer shrink-0 ${
+                className={`md:hidden inline-flex items-center justify-center min-w-[36px] min-h-[36px] p-1.5 rounded-xl border transition cursor-pointer shrink-0 ${
                   isWhite
-                    ? "bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700"
+                    ? "bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700"
                     : "bg-white/10 hover:bg-white/15 border-white/15 text-slate-200"
                 }`}
                 aria-label="Open Navigation Menu"
@@ -4754,32 +4884,18 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               </button>
             )}
 
-            {view !== "dashboard" ? (
-              <button
-                type="button"
-                onClick={() => setView("dashboard")}
-                className={`inline-flex items-center justify-center gap-1 min-w-[32px] min-h-[32px] sm:min-w-[36px] sm:min-h-[36px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 ${
-                  isWhite
-                    ? "bg-slate-100 hover:bg-slate-200 text-slate-700"
-                    : "bg-slate-800 hover:bg-slate-700 text-slate-200"
-                }`}
-                aria-label="Back to Home"
-              >
-                <ChevronLeft className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline">Home</span>
-              </button>
-            ) : isSuperAdmin && onBack ? (
+            {isSuperAdmin && onBack ? (
               <button
                 type="button"
                 onClick={onBack}
-                className={`inline-flex items-center gap-1 min-w-[32px] min-h-[32px] sm:min-h-[36px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl text-xs font-black transition cursor-pointer shrink-0 border ${
+                className={`inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] px-2 sm:px-2.5 py-1.5 rounded-xl text-xs font-black transition cursor-pointer shrink-0 border ${
                   isWhite
                     ? "bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-300"
                     : "bg-indigo-600/25 hover:bg-indigo-600/40 text-indigo-200 border-indigo-400/40"
                 }`}
                 title="Super Admin Control Panel par wapas jayein"
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
+                <ChevronLeft className="w-4 h-4" />
                 <span className="hidden sm:inline">Super Admin</span>
               </button>
             ) : null}
@@ -4788,7 +4904,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setShowSessionModal(true)}
-              className={`inline-flex items-center gap-1 min-h-[32px] sm:min-h-[34px] px-1.5 sm:px-2 py-1 rounded-xl border text-[10.5px] sm:text-[11px] font-black transition cursor-pointer active:scale-95 shadow-xs shrink-0 ${
+              className={`inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 rounded-xl border text-xs font-black transition cursor-pointer active:scale-95 shadow-2xs shrink-0 ${
                 isWhite
                   ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300"
                   : "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border-emerald-500/35"
@@ -4873,44 +4989,24 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             </h1>
           </div>
 
-          {/* Right: Active Admin Chip + Search + Alerts + Walkie + Settings */}
-          <div className={`flex items-center gap-1 sm:gap-1.5 justify-end ${isEffectiveLandscape ? "flex-nowrap shrink-0" : "flex-wrap max-w-full"}`}>
-            {/* Active Admin Identity & Quick Switcher Icon Button */}
+          {/* Right: Compact Search + Alerts + Admin Chip + Settings */}
+          <div className="flex items-center gap-1.5 justify-end flex-nowrap shrink-0">
+            {/* Compact Universal Search Button */}
             <button
               type="button"
-              onClick={() => {
-                if (adminProfilesList.length > 0) {
-                  setAdminSwitchPinInput("");
-                  setAdminSwitchPinError("");
-                  setShowAdminSwitchModal(true);
-                } else {
-                  openAdminProfilesManager();
-                }
-              }}
-              className={`relative inline-flex items-center justify-center min-w-[32px] min-h-[32px] sm:min-w-[36px] sm:min-h-[36px] p-1 sm:p-1.5 rounded-xl border transition cursor-pointer active:scale-95 shrink-0 ${
-                activeAdminProfile
-                  ? isWhite
-                    ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300"
-                    : "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/35"
+              onClick={() => setShowCompactSearch((prev) => !prev)}
+              className={`flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] px-2 sm:px-2.5 py-1.5 rounded-xl font-semibold text-xs transition cursor-pointer active:scale-95 shrink-0 ${
+                showCompactSearch || universalSearchQuery.trim()
+                  ? "bg-blue-600 text-white"
                   : isWhite
-                  ? "bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-300"
-                  : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/35"
+                  ? "bg-slate-100 hover:bg-slate-200 text-slate-700"
+                  : "bg-white/10 hover:bg-white/15 text-slate-200"
               }`}
-              aria-label={
-                activeAdminProfile
-                  ? `Active Admin: ${activeAdminProfile.name} (${activeAdminRoleTitle})`
-                  : "Admin Profile जोड़ें"
-              }
-              title={
-                activeAdminProfile
-                  ? `सक्रिय एडमिन: ${activeAdminProfile.name} (${activeAdminRoleTitle}) — बदलने या पावर देखने के लिए क्लिक करें`
-                  : "Principal / Manager / Accountant Admin Profile जोड़ें"
-              }
+              title="यूनिवर्सल सर्च खोलें (छात्र, शिक्षक, फीस, छूट, टूल)"
+              aria-label="Universal Search"
             >
-              <Crown className={`w-4 h-4 shrink-0 ${activeAdminProfile ? "text-emerald-500" : "text-amber-400"}`} />
-              {activeAdminProfile && (
-                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900" />
-              )}
+              <Search className="w-4 h-4" />
+              <span className="hidden lg:inline">Search</span>
             </button>
 
             <QuickExamLauncherButton
@@ -4919,6 +5015,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               onVisitWebsite={onVisitWebsite}
               tone={appTheme}
               compact
+              className="hidden sm:inline-flex"
             />
 
             {/* Desktop/Tablet Routine Button */}
@@ -4938,22 +5035,35 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <span className="hidden lg:inline">Routine</span>
             </button>
 
-            {/* Compact Universal Search Button */}
+            {/* Active Admin Avatar Chip & Quick Switcher */}
             <button
               type="button"
-              onClick={() => setShowCompactSearch((prev) => !prev)}
-              className={`flex items-center justify-center gap-1 min-w-[32px] min-h-[32px] sm:min-w-[38px] sm:min-h-[38px] px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl font-semibold text-xs transition cursor-pointer active:scale-95 ${
-                showCompactSearch || universalSearchQuery.trim()
-                  ? "bg-blue-600 text-white"
-                  : isWhite
-                  ? "bg-slate-100 hover:bg-slate-200 text-slate-700"
-                  : "bg-white/10 hover:bg-white/15 text-slate-200"
-              }`}
-              title="यूनिवर्सल सर्च खोलें (छात्र, शिक्षक, फीस, छूट, टूल)"
-              aria-label="Universal Search"
+              onClick={() => {
+                if (adminProfilesList.length > 0) {
+                  setAdminSwitchPinInput("");
+                  setAdminSwitchPinError("");
+                  setShowAdminSwitchModal(true);
+                } else {
+                  openAdminProfilesManager();
+                }
+              }}
+              className="relative inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-extrabold text-xs transition cursor-pointer active:scale-95 shrink-0 shadow-2xs"
+              aria-label={
+                activeAdminProfile
+                  ? `Active Admin: ${activeAdminProfile.name} (${activeAdminRoleTitle})`
+                  : "Admin Profile जोड़ें"
+              }
+              title={
+                activeAdminProfile
+                  ? `सक्रिय एडमिन: ${activeAdminProfile.name} (${activeAdminRoleTitle}) — बदलने या पावर देखने के लिए क्लिक करें`
+                  : "Principal / Manager / Accountant Admin Profile जोड़ें"
+              }
             >
-              <Search className="w-4 h-4" />
-              <span className="hidden lg:inline">Search</span>
+              <span>{(activeAdminDisplayName || "A").trim().charAt(0).toUpperCase()}</span>
+              <ChevronDown className="w-3 h-3 opacity-85" />
+              {activeAdminProfile && (
+                <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-white dark:ring-slate-900" />
+              )}
             </button>
 
             {/* Desktop/Tablet Rotate Toggle (Also inside Settings Menu on mobile) */}
@@ -5047,7 +5157,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                       if (pendingSyncCount > 0) void handleSyncPendingFromDigest();
                     }
                   }}
-                  className={`relative shrink-0 inline-flex items-center justify-center min-w-[32px] min-h-[32px] sm:min-w-[36px] sm:min-h-[36px] p-1 sm:p-1.5 rounded-xl border transition cursor-pointer active:scale-95 ${
+                  className={`relative shrink-0 ${
+                    !isCloudOnline || hasFailed || cloudPendingTotal > 0 ? "inline-flex" : "hidden sm:inline-flex"
+                  } items-center justify-center min-w-[36px] min-h-[36px] p-1.5 rounded-xl border transition cursor-pointer active:scale-95 ${
                     isCloudSyncing
                       ? "bg-indigo-600 text-white border-indigo-500"
                       : !isCloudOnline
@@ -5106,7 +5218,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 setShowHeaderSettingsMenu(false);
                 setView((prev) => (prev === "fee_alerts" ? "dashboard" : "fee_alerts"));
               }}
-              className={`relative shrink-0 inline-flex items-center justify-center min-w-[32px] min-h-[32px] sm:min-w-[36px] sm:min-h-[36px] p-1 sm:p-1.5 rounded-xl transition cursor-pointer active:scale-95 ${
+              className={`relative shrink-0 inline-flex items-center justify-center min-w-[36px] min-h-[36px] p-1.5 rounded-xl transition cursor-pointer active:scale-95 ${
                 view === "fee_alerts"
                   ? "bg-amber-500 text-slate-950"
                   : isWhite
@@ -5142,7 +5254,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 onClick={() => {
                   setShowHeaderSettingsMenu((prev) => !prev);
                 }}
-                className={`inline-flex items-center justify-center min-w-[32px] min-h-[32px] sm:min-w-[36px] sm:min-h-[36px] p-1 sm:p-1.5 rounded-xl transition cursor-pointer active:scale-95 shadow-sm border ${
+                className={`inline-flex items-center justify-center min-w-[36px] min-h-[36px] p-1.5 rounded-xl transition cursor-pointer active:scale-95 shadow-2xs border ${
                   showHeaderSettingsMenu || view === "school_profile" || view === "receipt_header" || view === "razorpay_setup"
                     ? "bg-blue-600 text-white border-blue-500 ring-2 ring-blue-400/40"
                     : isWhite
@@ -5195,6 +5307,81 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
                     {/* Quick Utility Tools on Mobile (Prevents Top-Bar Icon Crowding) */}
                     <div className="grid grid-cols-2 gap-1.5 sm:hidden">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowHeaderSettingsMenu(false);
+                          setShowSyncDrawer(true);
+                          if (offlineSync.isOnline && isOnline && !offlineSync.isSyncing && !syncingPending) {
+                            if (offlineSync.failedCount > 0) offlineSync.retryFailed();
+                            void offlineSync.syncNow(true);
+                            if (pendingSyncCount > 0) void handleSyncPendingFromDigest();
+                          }
+                        }}
+                        className={`min-h-[40px] px-2.5 py-2 rounded-xl border text-left flex items-center gap-2 text-xs font-bold cursor-pointer ${
+                          isWhite
+                            ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                            : "bg-emerald-500/10 border-emerald-500/25 text-emerald-200"
+                        }`}
+                      >
+                        <Cloud className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        <span className="truncate">
+                          {offlineSync.pendingCount + pendingSyncCount > 0
+                            ? `Sync (${offlineSync.pendingCount + pendingSyncCount})`
+                            : "Cloud Synced"}
+                        </span>
+                      </button>
+                      {onOpenEntranceExam && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderSettingsMenu(false);
+                            onOpenEntranceExam();
+                          }}
+                          className={`min-h-[40px] px-2.5 py-2 rounded-xl border text-left flex items-center gap-2 text-xs font-bold cursor-pointer ${
+                            isWhite
+                              ? "bg-slate-50 border-slate-200 text-slate-800"
+                              : "bg-white/5 border-white/10 text-slate-100"
+                          }`}
+                        >
+                          <GraduationCap className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                          <span className="truncate">Entrance Exam</span>
+                        </button>
+                      )}
+                      {onOpenBoardTest && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderSettingsMenu(false);
+                            onOpenBoardTest();
+                          }}
+                          className={`min-h-[40px] px-2.5 py-2 rounded-xl border text-left flex items-center gap-2 text-xs font-bold cursor-pointer ${
+                            isWhite
+                              ? "bg-slate-50 border-slate-200 text-slate-800"
+                              : "bg-white/5 border-white/10 text-slate-100"
+                          }`}
+                        >
+                          <ClipboardList className="w-3.5 h-3.5 text-violet-500 shrink-0" />
+                          <span className="truncate">Board Test</span>
+                        </button>
+                      )}
+                      {onVisitWebsite && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderSettingsMenu(false);
+                            onVisitWebsite();
+                          }}
+                          className={`min-h-[40px] px-2.5 py-2 rounded-xl border text-left flex items-center gap-2 text-xs font-bold cursor-pointer ${
+                            isWhite
+                              ? "bg-slate-50 border-slate-200 text-slate-800"
+                              : "bg-white/5 border-white/10 text-slate-100"
+                          }`}
+                        >
+                          <Globe className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                          <span className="truncate">School Website</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -7252,6 +7439,203 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">बैनर, फोटो व गैलरी</p>
               </div>
             </button>
+          </div>
+        </div>
+
+        {/* ── CLASS-WISE ACTIVE STUDENTS & APR–MAR FEE COLLECTION TREND ── */}
+        <div className={`grid ${isEffectiveLandscape ? "grid-cols-2 gap-2.5" : "grid-cols-1 lg:grid-cols-2 gap-3.5"}`}>
+          {/* Left Card: Class-Wise Active Students Strength Grid */}
+          <div className={`bg-white dark:bg-slate-900 rounded-2xl ${isEffectiveLandscape ? "p-3 gap-2" : "p-4 sm:p-5 gap-3"} border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between`}>
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <div className="min-w-0">
+                <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                  {pickLang(lang, "कक्षा-वार सक्रिय छात्र (Class Strength)", "Class-Wise Active Students")}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                  {sortSchoolClasses(displayedClasses).length} classes · {displayedStudents.length} active students
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedClass(null);
+                  setSelectedSectionFilter("ALL");
+                  setStudentPage(1);
+                  setView("students");
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                {pickLang(lang, "सभी छात्र →", "All Students →")}
+              </button>
+            </div>
+
+            {displayedClasses.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-400">
+                कोई कक्षा नहीं मिली। पहले Classes जोड़ें।
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-56 overflow-y-auto pr-1">
+                {sortSchoolClasses(displayedClasses).map((cls) => {
+                  const count = displayedStudents.filter((s) => isStudentInClass(s, cls.id, cls.name)).length;
+                  return (
+                    <button
+                      key={`dash-cls-${cls.id}`}
+                      type="button"
+                      onClick={() => {
+                        setSelectedClass(cls);
+                        setSelectedSectionFilter("ALL");
+                        setStudentPage(1);
+                        setView("students");
+                      }}
+                      className="p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 hover:bg-blue-50/80 hover:border-blue-300 dark:bg-slate-950/60 dark:hover:bg-blue-950/35 dark:hover:border-blue-700 text-left transition cursor-pointer active:scale-[0.98]"
+                      title={`${cls.name} के ${count} छात्र देखें`}
+                    >
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 truncate">
+                        {cls.name}{cls.section ? ` (${cls.section})` : ""}
+                      </span>
+                      <span className="mt-1 block text-base sm:text-lg font-extrabold text-slate-900 dark:text-white font-mono tabular-nums leading-none">
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Daily Action Centre Compact Links */}
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-2">
+                {pickLang(lang, "दैनिक कार्य केंद्र (Daily Action Centre)", "Daily Action Centre")}
+              </p>
+              <div className="grid grid-cols-2 gap-1.5">
+                {[
+                  { label: pickLang(lang, "एडमिशन CRM", "Admission CRM"), viewId: "admission_crm", color: "text-blue-600 dark:text-blue-400" },
+                  { label: pickLang(lang, "आज की हाजिरी", "Mark Attendance"), viewId: "attendance", color: "text-emerald-600 dark:text-emerald-400" },
+                  { label: pickLang(lang, "सत्र मासिक फीस लिस्ट", "Session Monthly List"), viewId: "session_fee_register", color: "text-indigo-600 dark:text-indigo-400" },
+                  { label: pickLang(lang, "अंक प्रविष्टि", "Marks Entry"), viewId: "marks", color: "text-purple-600 dark:text-purple-400" },
+                  { label: pickLang(lang, "बकाया फीस फॉलो-अप", "Fee Follow-up"), viewId: "fee_alerts", color: "text-amber-600 dark:text-amber-400" },
+                  { label: pickLang(lang, "अभिभावक प्रश्न", "Parent Queries"), viewId: "parent_queries", color: "text-rose-600 dark:text-rose-400" },
+                ].map((item) => (
+                  <button
+                    key={item.viewId}
+                    type="button"
+                    onClick={() => setView(item.viewId as any)}
+                    className="flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 hover:bg-slate-100 dark:bg-slate-950/60 dark:hover:bg-slate-800 text-left text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                  >
+                    <span className={`truncate ${item.color}`}>{item.label}</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Right Card: Fee Collection Trend (Apr–Mar) + Recent Fee Activity */}
+          <div className={`bg-white dark:bg-slate-900 rounded-2xl ${isEffectiveLandscape ? "p-3 gap-2" : "p-4 sm:p-5 gap-3"} border border-slate-200/90 dark:border-slate-800 flex flex-col justify-between`}>
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+              <div className="min-w-0">
+                <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                  {pickLang(lang, "सत्र फीस संग्रह ट्रेंड (Apr–Mar)", "Fee Collection Trend (Apr–Mar)")}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                  {activeSession?.name || "Active Session"} · कुल जमा ₹{sessionAprMarTrend.totalCollected.toLocaleString("en-IN")}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setView("fees")}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-[11px] font-semibold cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                {pickLang(lang, "फीस डेस्क →", "Open Fees →")}
+              </button>
+            </div>
+
+            {/* Apr–Mar Clean Bar Chart */}
+            <div className="pt-2 pb-1">
+              <div className="grid grid-cols-12 gap-1 sm:gap-1.5 items-end h-28 px-1">
+                {sessionAprMarTrend.items.map((m) => {
+                  const pct = m.amount > 0 ? Math.max(10, Math.round((m.amount / sessionAprMarTrend.maxAmount) * 100)) : 4;
+                  return (
+                    <div
+                      key={`trend-${m.ym}`}
+                      className="flex flex-col items-center justify-end h-full gap-1 group"
+                      title={`${m.label} (${m.ym}): ₹${m.amount.toLocaleString("en-IN")}`}
+                    >
+                      <div className="w-full flex-1 flex items-end justify-center">
+                        <div
+                          className={`w-full max-w-[18px] rounded-t-md transition-all ${
+                            m.amount > 0
+                              ? m.isCurrent
+                                ? "bg-indigo-600 dark:bg-indigo-400"
+                                : "bg-blue-500/80 dark:bg-blue-500/70 group-hover:bg-blue-600"
+                              : "bg-slate-100 dark:bg-slate-800"
+                          }`}
+                          style={{ height: `${pct}%` }}
+                        />
+                      </div>
+                      <span className={`text-[9px] font-semibold leading-none ${
+                        m.isCurrent ? "text-indigo-600 dark:text-indigo-400 font-bold" : "text-slate-400"
+                      }`}>
+                        {m.label}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Recent Fee Activity */}
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {pickLang(lang, "हालिया फीस रसीदें (Recent Fee Activity)", "Recent Fee Activity")}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setView("session_fee_register")}
+                  className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                >
+                  {pickLang(lang, "12-माह लिस्ट देखें", "Session Register")}
+                </button>
+              </div>
+              {recentFeeActivityList.length === 0 ? (
+                <div className="py-4 text-center text-xs text-slate-400">
+                  इस सत्र में अभी तक कोई फीस रसीद दर्ज नहीं हुई है।
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-36 overflow-y-auto pr-1">
+                  {recentFeeActivityList.map((rec) => (
+                    <div
+                      key={`recent-fee-${rec.id}`}
+                      className="flex items-center justify-between gap-2 py-1.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (rec.student) {
+                              setQuickActionStudent(rec.student);
+                              setQuickActionInitialTab("fees");
+                            } else {
+                              setView("fees");
+                            }
+                          }}
+                          className="font-semibold text-slate-800 dark:text-slate-100 hover:text-indigo-600 dark:hover:text-indigo-400 truncate block text-left cursor-pointer"
+                        >
+                          {rec.studentName}
+                        </button>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
+                          {rec.receiptNo} · {rec.paidDate}{rec.classLabel ? ` · ${rec.classLabel}` : ""}
+                        </p>
+                      </div>
+                      <span className="font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums shrink-0">
+                        +₹{rec.amount.toLocaleString("en-IN")}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -12237,11 +12621,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     const isWhite = appTheme === "white";
     const isBlack = appTheme === "black";
     const navItems = [
-      { id: "dashboard", label: "Home", icon: Home, active: view === "dashboard" },
-      { id: "students", label: "Students", icon: Users, active: view === "students" },
-      { id: "fees", label: "Fees", icon: IndianRupee, active: view === "fees" || view === "fee_class" || view === "fee_all" },
-      { id: "attendance", label: "Attendance", icon: ClipboardList, active: view === "attendance" },
-      { id: "nsta_broadcast", label: "Messenger", icon: MessageSquare, active: view === "nsta_broadcast" },
+      { id: "dashboard", label: "Home", icon: Home, active: view === "dashboard" && !isSidebarOpen, action: () => { setIsSidebarOpen(false); setView("dashboard"); } },
+      { id: "fees", label: "Fees", icon: IndianRupee, active: (view === "fees" || view === "fee_class" || view === "fee_all" || view === "session_fee_register") && !isSidebarOpen, action: () => { setIsSidebarOpen(false); setView("fees"); } },
+      { id: "students", label: "Students", icon: Users, active: view === "students" && !isSidebarOpen, action: () => { setIsSidebarOpen(false); setView("students"); } },
+      { id: "results", label: "Results", icon: Award, active: (view === "results" || view === "marks" || view === "marksheet_hub") && !isSidebarOpen, action: () => { setIsSidebarOpen(false); setView("results"); } },
+      { id: "menu", label: "Menu", icon: Menu, active: isSidebarOpen, action: () => setIsSidebarOpen((p) => !p) },
     ] as const;
 
     return (
@@ -12262,17 +12646,20 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setView(item.id as any)}
-                className={`flex flex-col items-center justify-center gap-1 py-2 text-[11px] font-bold transition cursor-pointer ${
+                onClick={item.action}
+                className={`relative flex flex-col items-center justify-center gap-1 py-2 text-[11px] font-bold transition cursor-pointer ${
                   item.active
                     ? isWhite
-                      ? "text-indigo-600"
-                      : "text-indigo-400"
+                      ? "text-blue-600"
+                      : "text-blue-400"
                     : isWhite
                     ? "text-slate-500 hover:text-slate-800"
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
+                {item.active && (
+                  <span className={`absolute top-0 w-8 h-0.5 rounded-full ${isWhite ? "bg-blue-600" : "bg-blue-400"}`} />
+                )}
                 <IconComp className="w-5 h-5 shrink-0" />
                 <span className="truncate max-w-[68px]">{item.label}</span>
               </button>
@@ -12321,6 +12708,27 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         initialStudentId={feePreselectTarget?.studentId}
         initialStudentAction={feePreselectTarget?.action}
         onInitialStudentActionHandled={() => setFeePreselectTarget(null)}
+        onBack={() => setView("fees")}
+      />
+    );
+  }
+
+  if (view === "session_fee_register") {
+    return renderErpShell(
+      <FeeManager
+        key={view}
+        schoolId={schoolId}
+        className="All Classes"
+        schoolName={school?.name}
+        school={school || undefined}
+        sessionId={activeSession?.id || ""}
+        adminId={adminUid}
+        userRole={activeAdminProfile?.role === "accountant" ? "ACCOUNTANT" : "SCHOOL_ADMIN"}
+        actorName={activeAdminDisplayName}
+        allowDiscountOverride={activeAdminPermissions.canGrantDiscount}
+        maxDiscountLimitPct={activeAdminPermissions.maxDiscountLimitPct}
+        initialTool="session_register"
+        exitOnToolClose={true}
         onBack={() => setView("fees")}
       />
     );
@@ -13561,6 +13969,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     { label: isCoaching ? "Module & Book Store" : "School Store & Stock", subtitle: "Modules, Books & POS Bill", icon: <Package className="w-5 h-5 text-orange-500" />, view: "inventory_store", count: "Stock", locked: false },
     { label: instituteTerms.studentPlural, subtitle: isCoaching ? "Enrolments & Aspirant Profiles" : "Admissions & Profiles", icon: <Users className="w-5 h-5 text-orange-500" />, view: "students", count: displayedStudents.length, locked: false },
     { label: "Fee Collection", subtitle: isCoaching ? "Batch Fees, Installments & Receipts" : "Monthly Ledger & Receipts", icon: <IndianRupee className="w-5 h-5 text-emerald-500" />, view: "fees", count: "Live Sync", locked: false },
+    { label: "Session Monthly List", subtitle: "All Students · Paid & Unpaid Register", icon: <CalendarDays className="w-5 h-5 text-blue-600" />, view: "session_fee_register", count: "12-Mo 📊", locked: false, featured: true },
     { label: "Fee Tagada Caller", subtitle: "Offline SIM Call & Promise Date", icon: <PhoneCall className="w-5 h-5 text-emerald-600" />, view: "fee_tagada", count: hasEliteFeeTagadaAccess(school) ? "Tagada 📞" : "🔒 Elite Lock", locked: !hasEliteFeeTagadaAccess(school), featured: true },
     { label: "Scan QR to Pay", subtitle: "Instant ID Card Fee Collect", icon: <QrCode className="w-5 h-5 text-cyan-500" />, view: "qr_pay", count: "Fast Pay", locked: false, featured: true },
     { label: "QR ID Cards", subtitle: "Print & Scan Student ID", icon: <CreditCard className="w-5 h-5 text-indigo-500" />, view: "id_cards", count: "Live QR", locked: false },
@@ -16941,100 +17350,230 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         );
       });
 
-      const pageSize = 50;
+      const pageSize = studentPageSize;
       const totalPages = Math.max(1, Math.ceil(filteredStudents.length / pageSize));
       const currentStudentPage = Math.min(studentPage, totalPages);
+      const visibleStart = filteredStudents.length === 0 ? 0 : (currentStudentPage - 1) * pageSize + 1;
+      const visibleEnd = Math.min(filteredStudents.length, currentStudentPage * pageSize);
       const paginatedStudents = filteredStudents.slice((currentStudentPage - 1) * pageSize, currentStudentPage * pageSize);
+      const sortedStudentClasses = sortSchoolClasses(displayedClasses);
 
       return (
-        <div className="space-y-3 w-full max-w-5xl mx-auto">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm text-slate-500">
-              {selectedClass ? (
-                <>Students in <strong className="text-slate-700 dark:text-slate-200">{selectedClass.name}</strong> ({filteredStudents.length}{rawClassStudents.length !== filteredStudents.length ? ` of ${rawClassStudents.length}` : ""})</>
-              ) : (
-                <>Enrolled Students (<strong className="text-slate-700 dark:text-slate-200">{filteredStudents.length}</strong>{rawClassStudents.length !== filteredStudents.length ? ` of ${rawClassStudents.length}` : ""})</>
+        <div className="space-y-3.5 w-full max-w-5xl mx-auto">
+          {/* Student Management 360° Navy Banner */}
+          <div className="rounded-2xl bg-gradient-to-br from-[#0f3460] via-[#133b72] to-[#1d4ed8] text-white p-4 sm:p-5 border border-blue-400/25 shadow-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-blue-200/90">
+                  {activeSession?.name || "Active Session"} · Unified Records
+                </p>
+                <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-white mt-0.5">
+                  Student Management 360°
+                </h2>
+                <p className="text-xs text-blue-100/90 mt-0.5">
+                  One school database · Profile · Fee passbook · Session ledger · Quick actions
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingStudentId(null);
+                    if (isCoaching) setShowQuickAddStudentModal(true);
+                    else setShowDirectAdmissionModal(true);
+                  }}
+                  className="px-3 py-2 rounded-xl bg-white text-slate-900 hover:bg-blue-50 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition"
+                >
+                  <UserPlus className="w-3.5 h-3.5 text-blue-700" />
+                  <span>+ New Admission</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setView("session_fee_register")}
+                  className="px-3 py-2 rounded-xl bg-white/12 hover:bg-white/20 text-white border border-white/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Session Monthly List</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFaceStudioModal(true)}
+                  className="px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border border-emerald-300/30 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Face ID Studio</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Class-Wise Quick Filter Tiles */}
+          {sortedStudentClasses.length > 0 && (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl p-3 border border-slate-200 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  {isCoaching ? "Batch-Wise Strength" : "Class-Wise Quick Filter"}
+                </span>
+                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  Total {displayedStudents.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => { setSelectedClass(null); setSelectedSectionFilter("ALL"); setStudentPage(1); }}
+                  className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer ${
+                    !selectedClass
+                      ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                      : "bg-slate-50 dark:bg-slate-950/60 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-blue-400"
+                  }`}
+                >
+                  <span className={`block text-[10px] font-bold uppercase ${!selectedClass ? "text-blue-100" : "text-slate-400"}`}>
+                    All Classes
+                  </span>
+                  <span className="block text-sm font-extrabold font-mono tabular-nums mt-0.5">
+                    {displayedStudents.length}
+                  </span>
+                </button>
+                {sortedStudentClasses.map((cls) => {
+                  const cnt = displayedStudents.filter((st) => isStudentInClass(st, cls.id, cls.name)).length;
+                  const active = selectedClass?.id === cls.id;
+                  return (
+                    <button
+                      key={`stu-tile-${cls.id}`}
+                      type="button"
+                      onClick={() => { setSelectedClass(cls); setSelectedSectionFilter("ALL"); setStudentPage(1); }}
+                      className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer ${
+                        active
+                          ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                          : "bg-slate-50 dark:bg-slate-950/60 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-blue-400"
+                      }`}
+                    >
+                      <span className={`block text-[10px] font-bold uppercase truncate ${active ? "text-blue-100" : "text-slate-400"}`}>
+                        {cls.name}{cls.section ? ` (${cls.section})` : ""}
+                      </span>
+                      <span className="block text-sm font-extrabold font-mono tabular-nums mt-0.5">
+                        {cnt}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Directory Multi-Filter & Live Counter Card */}
+          <div className="bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                  Search Directory
+                </label>
+                <div className="relative">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={studentSearchQuery}
+                    onChange={e => {
+                      setStudentSearchQuery(e.target.value);
+                      setStudentPage(1);
+                    }}
+                    placeholder="Name, roll no, admission no, or phone..."
+                    className="w-full pl-9 pr-8 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  {studentSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => { setStudentSearchQuery(""); setStudentPage(1); }}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs font-bold cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                  {isCoaching ? "Batch" : "Class"}
+                </label>
+                <select
+                  value={selectedClass?.id || ""}
+                  onChange={(e) => {
+                    const cls = displayedClasses.find((c) => c.id === e.target.value) || null;
+                    setSelectedClass(cls);
+                    setSelectedSectionFilter("ALL");
+                    setStudentPage(1);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-bold text-slate-800 dark:text-white"
+                >
+                  <option value="">{isCoaching ? "सभी बैच (All Batches)" : "सभी कक्षाएं (All Classes)"}</option>
+                  {sortedStudentClasses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} {c.section ? `(${c.section})` : ""}{isCoaching && c.batchTiming ? ` · ${c.batchTiming}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    {isCoaching ? "Shift" : "Section"}
+                  </label>
+                  <select
+                    value={selectedSectionFilter}
+                    onChange={(e) => {
+                      setSelectedSectionFilter(e.target.value);
+                      setStudentPage(1);
+                    }}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-bold text-slate-800 dark:text-white"
+                  >
+                    <option value="ALL">All</option>
+                    {(availableSections.length > 0 ? availableSections : ["A", "B", "C"]).map((sec) => (
+                      <option key={sec} value={sec}>
+                        {sec}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Per Page
+                  </label>
+                  <select
+                    value={studentPageSize}
+                    onChange={(e) => {
+                      setStudentPageSize(Number(e.target.value) || 25);
+                      setStudentPage(1);
+                    }}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-bold text-slate-800 dark:text-white font-mono"
+                  >
+                    <option value={25}>25 / pg</option>
+                    <option value={50}>50 / pg</option>
+                    <option value={100}>100 / pg</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              <span>
+                Matching: <strong className="text-slate-900 dark:text-white">{filteredStudents.length}</strong> · Visible: <strong className="text-slate-900 dark:text-white">{visibleStart}–{visibleEnd}</strong>{selectedClass ? ` · ${selectedClass.name}` : ""}
+              </span>
+              {(selectedClass || selectedSectionFilter !== "ALL" || studentSearchQuery) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedClass(null);
+                    setSelectedSectionFilter("ALL");
+                    setStudentSearchQuery("");
+                    setStudentPage(1);
+                  }}
+                  className="font-sans text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  Clear Filters
+                </button>
               )}
-            </p>
-            {selectedClass && (
-              <button
-                type="button"
-                onClick={() => { setSelectedClass(null); setSelectedSectionFilter("ALL"); setStudentPage(1); }}
-                className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-              >
-                Show All Classes
-              </button>
-            )}
-          </div>
-
-          {/* Class / Batch & Section Filter Bar */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-white dark:bg-slate-800 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700">
-            <div>
-              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
-                {isCoaching ? "Batch चुनें (बैच)" : "Class चुनें (कक्षा)"}
-              </label>
-              <select
-                value={selectedClass?.id || ""}
-                onChange={(e) => {
-                  const cls = displayedClasses.find((c) => c.id === e.target.value) || null;
-                  setSelectedClass(cls);
-                  setSelectedSectionFilter("ALL");
-                  setStudentPage(1);
-                }}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-white"
-              >
-                <option value="">{isCoaching ? "सभी बैच (All Batches)" : "सभी कक्षाएं (All Classes)"}</option>
-                {displayedClasses.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} {c.section ? `(${c.section})` : ""}{isCoaching && c.batchTiming ? ` · ${c.batchTiming}` : ""}
-                  </option>
-                ))}
-              </select>
             </div>
-            <div>
-              <label className="block text-[10px] font-black uppercase text-slate-400 mb-1">
-                {isCoaching ? "Group / Shift (यदि हो)" : "Section चुनें (वर्ग)"}
-              </label>
-              <select
-                value={selectedSectionFilter}
-                onChange={(e) => {
-                  setSelectedSectionFilter(e.target.value);
-                  setStudentPage(1);
-                }}
-                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-white"
-              >
-                <option value="ALL">{isCoaching ? "All Batches / Shifts" : "सभी सेक्शन (All Sections)"}</option>
-                {(availableSections.length > 0 ? availableSections : ["A", "B", "C"]).map((sec) => (
-                  <option key={sec} value={sec}>
-                    Section {sec}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {/* Quick Search Bar */}
-          <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={studentSearchQuery}
-              onChange={e => {
-                setStudentSearchQuery(e.target.value);
-                setStudentPage(1);
-              }}
-              placeholder="Search by name, roll no, admission no, or phone..."
-              className="w-full pl-9 pr-8 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-sm"
-            />
-            {studentSearchQuery && (
-              <button
-                type="button"
-                onClick={() => { setStudentSearchQuery(""); setStudentPage(1); }}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-xs font-bold"
-              >
-                ✕
-              </button>
-            )}
           </div>
 
           <div className={`grid grid-cols-1 gap-2 ${isCoaching ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
@@ -17454,11 +17993,19 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 </div>
               ) : (
                 <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-full bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center font-bold text-orange-700 text-sm flex-shrink-0 overflow-hidden">
-                    {s.photoUrl ? (
-                      <img src={s.photoUrl} alt={s.name} className="w-full h-full object-cover" />
-                    ) : (
-                      s.rollNo || "?"
+                  <div className="w-10 h-10 rounded-full bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/70 dark:border-indigo-800/60 flex items-center justify-center font-bold text-indigo-700 dark:text-indigo-300 text-xs flex-shrink-0 overflow-hidden relative">
+                    <span>
+                      {(s.name || "?").trim().split(/\s+/).map((p: string) => p[0]).slice(0, 2).join("").toUpperCase() || s.rollNo || "?"}
+                    </span>
+                    {s.photoUrl && (
+                      <img
+                        src={s.photoUrl}
+                        alt={s.name}
+                        className="absolute inset-0 w-full h-full object-cover"
+                        onError={(e) => {
+                          (e.currentTarget as HTMLImageElement).style.display = "none";
+                        }}
+                      />
                     )}
                   </div>
                   <div className="flex-1 min-w-0">
@@ -17470,23 +18017,34 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                           setQuickActionInitialTab("profile");
                         }}
                         className="group text-left font-bold text-slate-800 dark:text-white text-sm hover:text-blue-600 dark:hover:text-blue-400 flex items-center gap-1.5 transition-colors cursor-pointer"
-                        title="Student Full View (👁️ बायो-डेटा, आईडी कार्ड, फीस, हाजिरी, रिजल्ट, तुरंत एडिट)"
+                        title="Student 360° Full View"
                       >
                         <span className="underline decoration-dotted decoration-slate-300 group-hover:decoration-blue-500">{s.name}</span>
-                        <span className="text-[10px] bg-blue-50 dark:bg-blue-900/40 text-blue-600 dark:text-blue-300 px-1.5 py-0.2 rounded font-semibold opacity-70 group-hover:opacity-100">
-                          Options
+                        <span className="text-[10px] bg-blue-50 dark:bg-blue-900/40 text-blue-600 dark:text-blue-300 px-1.5 py-0.2 rounded font-semibold opacity-80 group-hover:opacity-100">
+                          360°
                         </span>
                       </button>
                       {s.bloodGroup && (
                         <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900">
-                          🩸 {s.bloodGroup}
+                          {s.bloodGroup}
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-slate-400">
-                      {s.admissionNo || "No Adm No"} • Roll #{s.rollNo || "—"} • Fee: ₹{s.monthlyFee}/mo
+                    <p className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
+                      {getClassLabel(s.classId)}{s.section ? ` (${s.section})` : ""} · {s.admissionNo || "No Adm"} · Roll #{s.rollNo || "—"} · ₹{s.monthlyFee}/mo
                     </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickActionStudent(s);
+                      setQuickActionInitialTab("fees");
+                    }}
+                    className="p-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 cursor-pointer transition-colors"
+                    title="Collect Fee & Fee Account 360°"
+                  >
+                    <IndianRupee className="w-4 h-4" />
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -17781,7 +18339,18 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           </div>
 
           {/* Quick Fee Actions Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+            <button
+              type="button"
+              onClick={() => setView("session_fee_register")}
+              className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-xs transition cursor-pointer active:scale-[0.99]"
+            >
+              <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                <CalendarDays className="w-4 h-4 shrink-0" />
+                <span className="truncate">Session Monthly List</span>
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-white/20 text-[9px] font-black shrink-0">NEW</span>
+            </button>
             <button
               type="button"
               onClick={() => setView("fee_tagada")}

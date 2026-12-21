@@ -109,6 +109,12 @@ export const StudentQuickActionModal: React.FC<Props> = ({
   const [discountEdits, setDiscountEdits] = useState<Record<string, { amount: string; pct: string; saving?: boolean }>>({});
   const [quickAccountants, setQuickAccountants] = useState<SchoolAccountant[]>([]);
   const [quickCollectorRole, setQuickCollectorRole] = useState<"accountant" | "manager">("accountant");
+  const [feeStatusFilter, setFeeStatusFilter] = useState<"ALL" | "DUE" | "PAID">("ALL");
+  const [feeSubView, setFeeSubView] = useState<"passbook" | "receipts">("passbook");
+  const [receiptFromDate, setReceiptFromDate] = useState("");
+  const [receiptToDate, setReceiptToDate] = useState("");
+  const [receiptStatusFilter, setReceiptStatusFilter] = useState<"ALL" | "ACTIVE" | "CANCELLED">("ALL");
+  const [receiptPage, setReceiptPage] = useState(1);
 
   // Quick Inline Edit Form
   const [savingEdit, setSavingEdit] = useState(false);
@@ -679,6 +685,258 @@ export const StudentQuickActionModal: React.FC<Props> = ({
     .filter(f => f.paid)
     .reduce((sum, f) => sum + Number(f.monthlyAmount ?? f.amount ?? 0), 0);
 
+  const paidMonthsCount = feeRecords.filter(f => f.paid).length;
+  const dueMonthsCount = feeRecords.filter(f => !f.paid).length;
+  const perMonthBaseFee = Math.max(0, Number(cur.monthlyFee || 0) + (cur.usesBus ? Number(cur.busFee || 0) : 0));
+  const annualPlanTotal = Math.max(totalPaidFee + totalPendingFee, perMonthBaseFee * 12);
+  const fullSessionRemaining = Math.max(0, annualPlanTotal - totalPaidFee);
+  const filteredFeeRecords = feeRecords.filter((f) => {
+    if (feeStatusFilter === "PAID") return Boolean(f.paid);
+    if (feeStatusFilter === "DUE") return !f.paid;
+    return true;
+  });
+
+  const receiptHistoryRows = feeRecords
+    .filter((f) => Boolean(f.paid || f.receiptNo || (f as any).cancelled))
+    .map((f) => {
+      const isCancelled = Boolean((f as any).cancelled || String((f as any).status || "").toUpperCase() === "CANCELLED");
+      const paidDateStr = String((f as any).paidDate || (f as any).lastPaidDate || f.month || "").slice(0, 10);
+      const receivedAmt = Number((f as any).paidAmount ?? f.monthlyAmount ?? f.amount ?? 0);
+      const discountAmt = Number((f as any).earlyDiscount ?? (f as any).concession ?? 0);
+      const dueBal = Math.max(0, Number((f as any).balanceAtReceipt ?? (f as any).arrearsAmount ?? 0));
+      return {
+        raw: f,
+        receiptNo: f.receiptNo || "—",
+        dateStr: paidDateStr || "—",
+        monthStr: f.month || "—",
+        received: f.paid && !isCancelled ? receivedAmt : 0,
+        discount: f.paid && !isCancelled ? discountAmt : 0,
+        balanceAtReceipt: dueBal,
+        isCancelled,
+        mode: (f as any).paymentMode || "Cash",
+      };
+    })
+    .filter((row) => {
+      if (receiptStatusFilter === "ACTIVE" && row.isCancelled) return false;
+      if (receiptStatusFilter === "CANCELLED" && !row.isCancelled) return false;
+      if (receiptFromDate && row.dateStr !== "—" && row.dateStr < receiptFromDate) return false;
+      if (receiptToDate && row.dateStr !== "—" && row.dateStr > receiptToDate) return false;
+      return true;
+    })
+    .sort((a, b) => (b.dateStr > a.dateStr ? 1 : -1));
+
+  const receiptSummary = {
+    matchingCount: receiptHistoryRows.length,
+    activeReceivedTotal: receiptHistoryRows.filter((r) => !r.isCancelled).reduce((s, r) => s + r.received, 0),
+    activeDiscountTotal: receiptHistoryRows.filter((r) => !r.isCancelled).reduce((s, r) => s + r.discount, 0),
+  };
+
+  const receiptPageSize = 10;
+  const receiptTotalPages = Math.max(1, Math.ceil(receiptHistoryRows.length / receiptPageSize));
+  const currentReceiptPage = Math.min(receiptPage, receiptTotalPages);
+  const paginatedReceipts = receiptHistoryRows.slice(
+    (currentReceiptPage - 1) * receiptPageSize,
+    currentReceiptPage * receiptPageSize
+  );
+
+  const handleExportReceiptHistoryCsv = () => {
+    const header = ["Receipt No", "Date", "Month", "Mode", "Status", "Received", "Discount", "Balance at Receipt"];
+    const lines = [header.join(",")];
+    receiptHistoryRows.forEach((r) => {
+      lines.push(
+        [
+          `"${String(r.receiptNo).replace(/"/g, '""')}"`,
+          `"${r.dateStr}"`,
+          `"${r.monthStr}"`,
+          `"${String(r.mode).replace(/"/g, '""')}"`,
+          `"${r.isCancelled ? "CANCELLED" : "ACTIVE"}"`,
+          r.received,
+          r.discount,
+          r.balanceAtReceipt,
+        ].join(",")
+      );
+    });
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ReceiptHistory_${(cur.name || "student").replace(/\s+/g, "_")}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success("Receipt history CSV download ho gayi!");
+  };
+
+  const handlePrintStudentFeeCard = () => {
+    const rawSessionName = String(activeSession?.name || "");
+    const yrMatch = rawSessionName.match(/(20\d{2})/);
+    const now = new Date();
+    const startYr = yrMatch ? Number(yrMatch[1]) : (now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1);
+    const monthsPlan = [
+      { label: "April", short: "Apr", ym: `${startYr}-04` },
+      { label: "May", short: "May", ym: `${startYr}-05` },
+      { label: "June", short: "Jun", ym: `${startYr}-06` },
+      { label: "July", short: "Jul", ym: `${startYr}-07` },
+      { label: "August", short: "Aug", ym: `${startYr}-08` },
+      { label: "September", short: "Sep", ym: `${startYr}-09` },
+      { label: "October", short: "Oct", ym: `${startYr}-10` },
+      { label: "November", short: "Nov", ym: `${startYr}-11` },
+      { label: "December", short: "Dec", ym: `${startYr}-12` },
+      { label: "January", short: "Jan", ym: `${startYr + 1}-01` },
+      { label: "February", short: "Feb", ym: `${startYr + 1}-02` },
+      { label: "March", short: "Mar", ym: `${startYr + 1}-03` },
+    ];
+
+    const recordByYm = new Map<string, MonthlyFee>();
+    feeRecords.forEach((f) => {
+      if (f?.month) recordByYm.set(String(f.month).slice(0, 7), f);
+    });
+
+    const logoUrl = getSavedSchoolLogo(school?.id) || school?.logoUrl || "";
+    const monthRowsHtml = monthsPlan.map((m, idx) => {
+      const rec = recordByYm.get(m.ym);
+      const configured = rec ? Number(rec.monthlyAmount ?? rec.amount ?? perMonthBaseFee) : perMonthBaseFee;
+      const paidAmt = rec?.paid ? configured : 0;
+      const balance = Math.max(0, configured - paidAmt);
+      const statusText = rec?.paid ? "PAID" : "DUE";
+      const statusClass = rec?.paid ? "status-paid" : "status-due";
+      return `
+        <tr>
+          <td>${idx + 1}</td>
+          <td><strong>${escapeHtml(m.label)} (${escapeHtml(m.ym)})</strong></td>
+          <td class="num">₹${configured.toLocaleString("en-IN")}</td>
+          <td class="num">₹${paidAmt.toLocaleString("en-IN")}</td>
+          <td class="num">₹${balance.toLocaleString("en-IN")}</td>
+          <td><span class="${statusClass}">${statusText}</span></td>
+        </tr>
+      `;
+    }).join("");
+
+    const paidReceipts = feeRecords.filter((f) => f.paid);
+    const receiptsHtml = paidReceipts.length > 0
+      ? paidReceipts.map((f) => {
+          const amt = Number(f.monthlyAmount ?? f.amount ?? 0);
+          const dStr = f.paidDate ? String(f.paidDate).slice(0, 10) : String(f.month || "—");
+          return `
+            <tr>
+              <td>${escapeHtml(f.receiptNo || "—")}</td>
+              <td>${escapeHtml(dStr)}</td>
+              <td>${escapeHtml(f.month || "—")}</td>
+              <td>${escapeHtml((f as any).paymentMode || "Cash")}</td>
+              <td class="num">₹${amt.toLocaleString("en-IN")}</td>
+            </tr>
+          `;
+        }).join("")
+      : `<tr><td colspan="5" style="text-align:center;color:#64748b;padding:12px;">No payment receipts recorded in this session yet.</td></tr>`;
+
+    const html = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Fee Card - ${escapeHtml(cur.name)}</title>
+<style>
+  @page { size: A4 portrait; margin: 12mm; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 0; font-size: 12px; }
+  .card-wrap { border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 16px; }
+  .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 2px solid #0f3460; padding-bottom: 10px; margin-bottom: 12px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .logo { width: 48px; height: 48px; object-fit: cover; border-radius: 8px; border: 1px solid #e2e8f0; }
+  .school-name { font-size: 18px; font-weight: 800; color: #0f3460; margin: 0; }
+  .school-meta { font-size: 11px; color: #475569; margin: 2px 0 0; }
+  .doc-badge { text-align: right; }
+  .doc-title { font-size: 14px; font-weight: 800; color: #0f3460; letter-spacing: 0.04em; text-transform: uppercase; }
+  .doc-session { font-size: 11px; color: #475569; margin-top: 2px; }
+  .student-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; margin-bottom: 12px; }
+  .lbl { font-size: 10px; text-transform: uppercase; color: #64748b; font-weight: 700; }
+  .val { font-size: 12px; font-weight: 700; color: #0f172a; margin-top: 2px; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+  .kpi { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px; }
+  .kpi-due { background: #fff1f2; border-color: #fecdd3; }
+  .kpi-paid { background: #ecfdf5; border-color: #a7f3d0; }
+  .kpi-rem { background: #eff6ff; border-color: #bfdbfe; }
+  .kpi-val { font-size: 16px; font-weight: 800; margin-top: 3px; font-variant-numeric: tabular-nums; }
+  h4 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: #334155; margin: 12px 0 6px; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 10px; font-size: 11px; }
+  th, td { border: 1px solid #cbd5e1; padding: 5px 7px; text-align: left; }
+  th { background: #f1f5f9; font-weight: 700; color: #334155; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .status-paid { color: #047857; font-weight: 800; }
+  .status-due { color: #be123c; font-weight: 800; }
+  .footer { display: flex; justify-content: space-between; margin-top: 22px; padding-top: 10px; border-top: 1px dashed #cbd5e1; font-size: 11px; color: #475569; }
+</style>
+</head>
+<body>
+  <div class="card-wrap">
+    <div class="header">
+      <div class="brand">
+        ${logoUrl ? `<img src="${escapeHtml(logoUrl)}" class="logo" alt="Logo" onerror="this.style.display='none'" />` : ""}
+        <div>
+          <p class="school-name">${escapeHtml(schoolName)}</p>
+          <p class="school-meta">${escapeHtml(school?.address || "")}${schoolPhone ? ` · Phone: ${escapeHtml(schoolPhone)}` : ""}</p>
+        </div>
+      </div>
+      <div class="doc-badge">
+        <div class="doc-title">Student Fee Card</div>
+        <div class="doc-session">Session: ${escapeHtml(activeSession?.name || `${startYr}-${String(startYr + 1).slice(-2)}`)}</div>
+      </div>
+    </div>
+
+    <div class="student-grid">
+      <div><div class="lbl">Student Name</div><div class="val">${escapeHtml(cur.name)}</div></div>
+      <div><div class="lbl">Class / Section</div><div class="val">${escapeHtml(className)}${cur.section ? ` (${escapeHtml(cur.section)})` : ""}</div></div>
+      <div><div class="lbl">Roll / Admission No</div><div class="val">Roll #${escapeHtml(cur.rollNo || "—")} · ${escapeHtml(cur.admissionNo || "—")}</div></div>
+      <div><div class="lbl">Father Name</div><div class="val">${escapeHtml(cur.fatherName || "—")}</div></div>
+      <div><div class="lbl">Parent Phone</div><div class="val">${escapeHtml(cur.phone || "—")}</div></div>
+      <div><div class="lbl">Monthly Plan</div><div class="val">₹${perMonthBaseFee.toLocaleString("en-IN")} / month</div></div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi kpi-due"><div class="lbl">Due Till Today</div><div class="kpi-val">₹${totalPendingFee.toLocaleString("en-IN")}</div></div>
+      <div class="kpi kpi-paid"><div class="lbl">Paid This Session</div><div class="kpi-val">₹${totalPaidFee.toLocaleString("en-IN")}</div></div>
+      <div class="kpi kpi-rem"><div class="lbl">Full Session Remaining</div><div class="kpi-val">₹${fullSessionRemaining.toLocaleString("en-IN")}</div></div>
+    </div>
+
+    <h4>12-Month Session Fee Schedule (Apr–Mar)</h4>
+    <table>
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Month</th>
+          <th class="num">Configured Fee</th>
+          <th class="num">Paid</th>
+          <th class="num">Balance</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>${monthRowsHtml}</tbody>
+    </table>
+
+    <h4>Recorded Payment Receipts</h4>
+    <table>
+      <thead>
+        <tr>
+          <th>Receipt No</th>
+          <th>Paid Date</th>
+          <th>Month</th>
+          <th>Mode</th>
+          <th class="num">Amount</th>
+        </tr>
+      </thead>
+      <tbody>${receiptsHtml}</tbody>
+    </table>
+
+    <div class="footer">
+      <div>Printed on: ${escapeHtml(new Date().toLocaleDateString("en-IN"))}</div>
+      <div>Accountant / Authorized Signature</div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    printHtmlInIframe(html);
+  };
+
   const currentMonthFee = feeRecords.find(f => f.month === selectedMonth);
   const isCurrentMonthPaid = Boolean(currentMonthFee?.paid);
   const schoolSlabs = getSchoolFeeDiscountSlabs(school?.id, school);
@@ -1196,10 +1454,16 @@ export const StudentQuickActionModal: React.FC<Props> = ({
         <div className="p-4 bg-gradient-to-r from-blue-50 via-indigo-50 to-sky-50 dark:from-slate-900 dark:via-indigo-950 dark:to-slate-900 text-slate-900 dark:text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-2 border-indigo-700 dark:border-indigo-500 shadow-sm">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-14 h-14 rounded-xl bg-white dark:bg-white/10 border-2 border-indigo-700 dark:border-white/20 flex items-center justify-center font-black text-xl text-indigo-800 dark:text-white overflow-hidden shadow-inner shrink-0 relative">
-              {cur.photoUrl ? (
-                <img src={cur.photoUrl} alt={cur.name} className="w-full h-full object-cover" />
-              ) : (
-                <span>{cur.name.charAt(0).toUpperCase()}</span>
+              <span>{cur.name.charAt(0).toUpperCase()}</span>
+              {cur.photoUrl && (
+                <img
+                  src={cur.photoUrl}
+                  alt={cur.name}
+                  className="absolute inset-0 w-full h-full object-cover"
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).style.display = "none";
+                  }}
+                />
               )}
             </div>
             <div className="min-w-0">
@@ -1678,40 +1942,308 @@ export const StudentQuickActionModal: React.FC<Props> = ({
           {/* TAB 2: FEES & ACCOUNTS PASSBOOK */}
           {activeTab === "fees" && (
             <div className="space-y-4">
-              {/* Live Status Cards */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <div className="p-3 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl text-center">
-                  <span className="text-[10px] font-bold text-red-600 dark:text-red-400">Total Due (कुल बकाया)</span>
-                  <p className="text-xl font-black text-red-700 dark:text-red-200">
+              {/* Student Fee Account 360° Pastel KPI Cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="p-3 bg-rose-50/90 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/70 rounded-xl">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300 block">
+                    Due Till Today
+                  </span>
+                  <p className="text-lg sm:text-xl font-black text-rose-800 dark:text-rose-200 font-mono tabular-nums mt-0.5">
                     ₹{totalPendingFee.toLocaleString("en-IN")}
                   </p>
-                  <span className="text-[10px] text-red-500 font-bold">{totalPendingFee > 0 ? "Pending" : "Cleared"}</span>
+                  <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400 font-mono tabular-nums">
+                    {totalPendingFee > 0 ? `${dueMonthsCount} Months Due` : "All Clear"}
+                  </span>
                 </div>
 
-                <div className="p-3 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl text-center">
-                  <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">Total Paid (कुल जमा)</span>
-                  <p className="text-xl font-black text-emerald-700 dark:text-emerald-200">
+                <div className="p-3 bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 rounded-xl">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 block">
+                    Paid This Session
+                  </span>
+                  <p className="text-lg sm:text-xl font-black text-emerald-800 dark:text-emerald-200 font-mono tabular-nums mt-0.5">
                     ₹{totalPaidFee.toLocaleString("en-IN")}
                   </p>
-                  <span className="text-[10px] text-emerald-500 font-bold">{feeRecords.filter(f => f.paid).length} Months</span>
+                  <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+                    {paidMonthsCount} Months Paid
+                  </span>
                 </div>
 
-                <div className="p-3 bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-xl text-center">
-                  <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">Monthly Fee</span>
-                  <p className="text-xl font-black text-blue-700 dark:text-blue-200">
-                    ₹{(cur.monthlyFee || 0).toLocaleString("en-IN")}
+                <div className="p-3 bg-sky-50/90 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70 rounded-xl">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300 block">
+                    Full Session Remaining
+                  </span>
+                  <p className="text-lg sm:text-xl font-black text-sky-800 dark:text-sky-200 font-mono tabular-nums mt-0.5">
+                    ₹{fullSessionRemaining.toLocaleString("en-IN")}
                   </p>
-                  <span className="text-[10px] text-slate-400">प्रति माह</span>
+                  <span className="text-[10px] font-semibold text-sky-600 dark:text-sky-400 font-mono tabular-nums">
+                    Annual Plan ₹{annualPlanTotal.toLocaleString("en-IN")}
+                  </span>
                 </div>
 
-                <div className="p-3 bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 rounded-xl text-center">
-                  <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400">Current Month</span>
-                  <p className={`text-base font-black mt-1 ${isCurrentMonthPaid ? "text-emerald-600" : "text-amber-600"}`}>
-                    {isCurrentMonthPaid ? "PAID ✓" : "DUE (अदत्त)"}
+                <div className="p-3 bg-indigo-50/90 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/70 rounded-xl">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300 block">
+                    Monthly Fee Rate
+                  </span>
+                  <p className="text-lg sm:text-xl font-black text-indigo-800 dark:text-indigo-200 font-mono tabular-nums mt-0.5">
+                    ₹{perMonthBaseFee.toLocaleString("en-IN")}
                   </p>
-                  <span className="text-[10px] text-slate-400">{selectedMonth}</span>
+                  <span className={`text-[10px] font-bold ${isCurrentMonthPaid ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}>
+                    {selectedMonth} · {isCurrentMonthPaid ? "PAID" : "DUE"}
+                  </span>
                 </div>
               </div>
+
+              {/* Sub-View Switcher + Action Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-700">
+                    <button
+                      type="button"
+                      onClick={() => setFeeSubView("passbook")}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition ${
+                        feeSubView === "passbook"
+                          ? "bg-blue-600 text-white"
+                          : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      }`}
+                    >
+                      Passbook (Apr–Mar)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setFeeSubView("receipts"); setReceiptPage(1); }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition ${
+                        feeSubView === "receipts"
+                          ? "bg-blue-600 text-white"
+                          : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      }`}
+                    >
+                      Receipt History ({receiptHistoryRows.length})
+                    </button>
+                  </div>
+
+                  {feeSubView === "passbook" && (
+                    <div className="flex items-center gap-1 bg-white dark:bg-slate-900 p-1 rounded-lg border border-slate-200 dark:border-slate-700">
+                      {([
+                        { id: "ALL", label: `All (${feeRecords.length})` },
+                        { id: "DUE", label: `Due (${dueMonthsCount})` },
+                        { id: "PAID", label: `Paid (${paidMonthsCount})` },
+                      ] as const).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setFeeStatusFilter(tab.id)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition font-mono tabular-nums ${
+                            feeStatusFilter === tab.id
+                              ? "bg-slate-900 dark:bg-indigo-600 text-white"
+                              : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handlePrintStudentFeeCard}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer shadow-xs transition"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print Fee Card (Apr–Mar)</span>
+                </button>
+              </div>
+
+              {feeSubView === "receipts" ? (
+                /* STUDENT PAYMENT & RECEIPT HISTORY VIEW */
+                <div className="space-y-3.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl p-3.5 sm:p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                        Student payment &amp; receipt history
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {activeSession?.name || "Selected session"} · receipt history
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleExportReceiptHistoryCsv}
+                      disabled={receiptHistoryRows.length === 0}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export CSV</span>
+                    </button>
+                  </div>
+
+                  {/* Filter Controls */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        From date
+                      </label>
+                      <input
+                        type="date"
+                        value={receiptFromDate}
+                        onChange={(e) => { setReceiptFromDate(e.target.value); setReceiptPage(1); }}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        To date
+                      </label>
+                      <input
+                        type="date"
+                        value={receiptToDate}
+                        onChange={(e) => { setReceiptToDate(e.target.value); setReceiptPage(1); }}
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                        Receipt status
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={receiptStatusFilter}
+                          onChange={(e) => { setReceiptStatusFilter(e.target.value as any); setReceiptPage(1); }}
+                          className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-white"
+                        >
+                          <option value="ALL">All receipts</option>
+                          <option value="ACTIVE">Active only</option>
+                          <option value="CANCELLED">Cancelled only</option>
+                        </select>
+                        {(receiptFromDate || receiptToDate || receiptStatusFilter !== "ALL") && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReceiptFromDate("");
+                              setReceiptToDate("");
+                              setReceiptStatusFilter("ALL");
+                              setReceiptPage(1);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Summary Metrics */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60">
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
+                        Matching receipts
+                      </span>
+                      <p className="text-lg font-extrabold text-slate-900 dark:text-white font-mono tabular-nums mt-0.5">
+                        {receiptSummary.matchingCount}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/60 dark:bg-emerald-950/30">
+                      <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 block">
+                        Received (active only)
+                      </span>
+                      <p className="text-lg font-extrabold text-emerald-800 dark:text-emerald-200 font-mono tabular-nums mt-0.5">
+                        ₹{receiptSummary.activeReceivedTotal.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-violet-200 dark:border-violet-800/70 bg-violet-50/60 dark:bg-violet-950/30">
+                      <span className="text-[11px] font-semibold text-violet-700 dark:text-violet-300 block">
+                        Discount (active only)
+                      </span>
+                      <p className="text-lg font-extrabold text-violet-800 dark:text-violet-200 font-mono tabular-nums mt-0.5">
+                        ₹{receiptSummary.activeDiscountTotal.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Receipt totals only, not the student&apos;s outstanding fee. Cancelled receipts are excluded from monetary totals.
+                  </p>
+
+                  {/* Receipts Table */}
+                  {paginatedReceipts.length === 0 ? (
+                    <div className="p-6 rounded-xl border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-400">
+                      चुने गए फ़िल्टर के अनुसार कोई रसीद नहीं मिली।
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto border border-slate-200 dark:border-slate-700 rounded-xl">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#5b116d] text-white font-bold">
+                          <tr>
+                            <th className="p-2.5">Receipt</th>
+                            <th className="p-2.5">Date</th>
+                            <th className="p-2.5 text-right">Received</th>
+                            <th className="p-2.5 text-right">Discount</th>
+                            <th className="p-2.5 text-right">Balance at receipt</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {paginatedReceipts.map((row, idx) => (
+                            <tr
+                              key={`rcpt-${row.receiptNo}-${row.monthStr}-${idx}`}
+                              onClick={() => setDpsReceiptFee(row.raw)}
+                              className="hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer transition-colors"
+                              title="Click to open Official Receipt"
+                            >
+                              <td className="p-2.5 font-bold text-slate-900 dark:text-white font-mono">
+                                {row.receiptNo}
+                                {row.isCancelled && (
+                                  <span className="ml-1.5 text-[10px] font-bold text-rose-600 dark:text-rose-400">CANCELLED</span>
+                                )}
+                              </td>
+                              <td className="p-2.5 font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                                {row.dateStr}
+                              </td>
+                              <td className="p-2.5 text-right font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                                ₹{row.received.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </td>
+                              <td className="p-2.5 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                                ₹{row.discount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </td>
+                              <td className="p-2.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                ₹{row.balanceAtReceipt.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {receiptHistoryRows.length > 0 && (
+                    <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 pt-1">
+                      <span className="font-mono tabular-nums">Page {currentReceiptPage} / {receiptTotalPages}</span>
+                      {receiptTotalPages > 1 && (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={currentReceiptPage <= 1}
+                            onClick={() => setReceiptPage((p) => Math.max(1, p - 1))}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 font-bold disabled:opacity-40 cursor-pointer"
+                          >
+                            Prev
+                          </button>
+                          <button
+                            type="button"
+                            disabled={currentReceiptPage >= receiptTotalPages}
+                            onClick={() => setReceiptPage((p) => Math.min(receiptTotalPages, p + 1))}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 font-bold disabled:opacity-40 cursor-pointer"
+                          >
+                            Next
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
 
               {/* Date-Limited Offer Banner */}
               <div className="p-3 bg-gradient-to-r from-amber-50 to-emerald-50 dark:from-amber-950/30 dark:to-emerald-950/30 border border-amber-300 dark:border-amber-800 rounded-xl flex items-center justify-between gap-3 text-xs">
@@ -1720,8 +2252,8 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                   <div>
                     <span className="font-extrabold text-amber-900 dark:text-amber-200">
                       {schoolSlabs.length > 0
-                        ? `⚡ Date-Limited Fee Offer (${slabsHeadlineText}):`
-                        : "📌 Fee Payment Policy:"}
+                        ? `Date-Limited Fee Offer (${slabsHeadlineText}):`
+                        : "Fee Payment Policy:"}
                     </span>
                     <p className="text-slate-600 dark:text-slate-300 text-[11px]">
                       {schoolSlabs.length > 0 ? (
@@ -1746,12 +2278,12 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                       handleWhatsAppMessage(
                         `Fee Reminder — ${schoolName}\nStudent: ${cur.name} (${className}, Roll: ${cur.rollNo || "—"})\nTotal Due Amount (Full): ₹${totalPendingFee.toLocaleString("en-IN")}${
                           schoolSlabs.length > 0
-                            ? `\n⚡ Date-Limited Offer: ${slabsHeadlineText}\n(नियम: तय तिथि के बाद स्लिप पर लिखा पूरा पेमेंट करना होगा)`
+                            ? `\nDate-Limited Offer: ${slabsHeadlineText}\n(नियम: तय तिथि के बाद स्लिप पर लिखा पूरा पेमेंट करना होगा)`
                             : ""
                         }`
                       )
                     }
-                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-lg font-bold text-[11px] shrink-0"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-green-600 hover:bg-green-700 text-white rounded-lg font-bold text-[11px] shrink-0 cursor-pointer"
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
                     <span>Send Slip on WhatsApp</span>
@@ -1776,7 +2308,7 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                           : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600"
                       }`}
                     >
-                      🧾 Accountant
+                      Accountant
                     </button>
                     <button
                       type="button"
@@ -1787,16 +2319,16 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                           : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600"
                       }`}
                     >
-                      🛡️ Manager
+                      Manager
                     </button>
                   </div>
                 </div>
 
                 {loadingFees ? (
                   <div className="text-center py-8 text-slate-400 text-xs">Loading fee records...</div>
-                ) : feeRecords.length === 0 ? (
+                ) : filteredFeeRecords.length === 0 ? (
                   <div className="p-6 bg-slate-50 dark:bg-slate-800 rounded-xl text-center text-slate-400 text-xs">
-                    कोई फीस रिकॉर्ड नहीं मिला।
+                    {feeRecords.length === 0 ? "कोई फीस रिकॉर्ड नहीं मिला।" : "चुने गए फ़िल्टर में कोई महीना नहीं मिला।"}
                   </div>
                 ) : (
                   <div className="overflow-x-auto border border-slate-200 dark:border-slate-700 rounded-xl">
@@ -1804,16 +2336,16 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                       <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700">
                         <tr>
                           <th className="p-2.5">Month</th>
-                          <th className="p-2.5">Tuition</th>
-                          <th className="p-2.5">Bus</th>
-                          <th className="p-2.5">Disc.</th>
-                          <th className="p-2.5">Paid Amt</th>
+                          <th className="p-2.5 text-right">Tuition</th>
+                          <th className="p-2.5 text-right">Bus</th>
+                          <th className="p-2.5 text-right">Disc.</th>
+                          <th className="p-2.5 text-right">Paid Amt</th>
                           <th className="p-2.5">Status</th>
                           <th className="p-2.5 text-right">Action / Receipt</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {feeRecords.map((fee, idx) => {
+                        {filteredFeeRecords.map((fee, idx) => {
                           const monthName = new Date(`${fee.month}-01T00:00:00`).toLocaleDateString("en-IN", {
                             month: "short",
                             year: "numeric",
@@ -1827,16 +2359,16 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                           return (
                             <tr
                               key={`fee-rec-${fee.id || ""}-${fee.month || "mo"}-${fee.receiptNo || ""}-${idx}`}
-                              className={fee.paid ? "bg-emerald-50/30 dark:bg-emerald-950/10" : "bg-orange-50/30 dark:bg-orange-950/10"}
+                              className={fee.paid ? "bg-emerald-50/30 dark:bg-emerald-950/10" : "bg-orange-50/20 dark:bg-orange-950/10"}
                             >
                               <td className="p-2.5 font-bold text-slate-800 dark:text-white">
                                 {monthName}
                                 {fee.receiptNo && <span className="block text-[10px] text-slate-400 font-mono">{fee.receiptNo}</span>}
                               </td>
-                              <td className="p-2.5">₹{tFee.toLocaleString("en-IN")}</td>
-                              <td className="p-2.5">{bFee > 0 ? `₹${bFee}` : "—"}</td>
-                              <td className="p-2.5 text-emerald-600 font-bold">₹{disc}</td>
-                              <td className="p-2.5 font-extrabold text-slate-800 dark:text-white">
+                              <td className="p-2.5 text-right font-mono tabular-nums">₹{tFee.toLocaleString("en-IN")}</td>
+                              <td className="p-2.5 text-right font-mono tabular-nums">{bFee > 0 ? `₹${bFee}` : "—"}</td>
+                              <td className="p-2.5 text-right text-emerald-600 dark:text-emerald-400 font-bold font-mono tabular-nums">₹{disc}</td>
+                              <td className="p-2.5 text-right font-extrabold text-slate-800 dark:text-white font-mono tabular-nums">
                                 ₹{fee.paid ? tFee.toLocaleString("en-IN") : "0"}
                               </td>
                               <td className="p-2.5">
@@ -1844,20 +2376,20 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                                   className={`px-2 py-0.5 rounded text-[10px] font-black ${
                                     fee.paid
                                       ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300"
-                                      : "bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-300"
+                                      : "bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-300"
                                   }`}
                                 >
-                                  {fee.paid ? "PAID ✓" : "UNPAID"}
+                                  {fee.paid ? "PAID" : "DUE"}
                                 </span>
                               </td>
-                              <td className="p-2.5 text-right space-x-1">
+                              <td className="p-2.5 text-right space-x-1 whitespace-nowrap">
                                 <button
                                   type="button"
                                   onClick={() => handleToggleFeePaid(fee)}
                                   disabled={updatingFeeId === fee.month}
                                   className={`px-2 py-1 rounded text-[11px] font-bold cursor-pointer transition ${
                                     fee.paid
-                                      ? "bg-slate-200 hover:bg-slate-300 text-slate-700"
+                                      ? "bg-slate-200 hover:bg-slate-300 text-slate-700 dark:bg-slate-700 dark:text-slate-200"
                                       : "bg-emerald-600 hover:bg-emerald-700 text-white"
                                   }`}
                                 >
@@ -1880,6 +2412,8 @@ export const StudentQuickActionModal: React.FC<Props> = ({
                   </div>
                 )}
               </div>
+                </>
+              )}
             </div>
           )}
 

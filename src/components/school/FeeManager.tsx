@@ -11,7 +11,7 @@ import {
   mapFeeSlipRoutingToSignatoryMode,
   mapFeeReceiptRoutingToSignatoryMode,
 } from "../../school-types";
-import { CheckCircle, Clock, Download, ChevronLeft, ChevronRight, ChevronDown, IndianRupee, Users, TrendingUp, AlertCircle, Printer, MessageCircle, MessageSquare, ReceiptText, Building2, Sparkles, X, Check, RotateCcw, CheckCircle2, ShieldCheck, ToggleLeft, ToggleRight, Bus, QrCode, Search, Filter, Loader2, Bell, FileSpreadsheet, FileText, Plus, Trash2, CreditCard, Palette, CalendarClock, PhoneCall, Lock, Package } from "lucide-react";
+import { CheckCircle, Clock, Download, ChevronLeft, ChevronRight, ChevronDown, IndianRupee, Users, TrendingUp, AlertCircle, Printer, MessageCircle, MessageSquare, ReceiptText, Building2, Sparkles, X, Check, RotateCcw, CheckCircle2, ShieldCheck, ToggleLeft, ToggleRight, Bus, QrCode, Search, Filter, Loader2, Bell, FileSpreadsheet, FileText, Plus, Trash2, CreditCard, Palette, CalendarClock, CalendarRange, PhoneCall, Lock, Package } from "lucide-react";
 import { buildFamilyTagadaGroups, getLocalTodayYmd, getPendingActiveTagadaCall, type TagadaStudentFeeRow } from "../../utils/feeTagadaHelpers";
 import { lazyWithRetry, LazyPanelBoundary } from "../../utils/lazyWithRetry";
 import { PremiumLoadingState } from "./PremiumLoadingState";
@@ -45,6 +45,7 @@ const ClassFeeAlertBroadcastModal = lazyWithRetry(() => import("./ClassFeeAlertB
 const ReceiptCancellationModal = lazyWithRetry(() => import("./ReceiptCancellationModal").then(m => ({ default: m.ReceiptCancellationModal })), "Receipt Cancellation");
 const RazorpaySettingsModal = lazyWithRetry(() => import("./RazorpaySettingsModal").then(m => ({ default: m.RazorpaySettingsModal })), "Razorpay Settings");
 const PendingUpiApprovalsPanel = lazyWithRetry(() => import("./PendingUpiApprovalsPanel").then(m => ({ default: m.PendingUpiApprovalsPanel })), "UPI Approvals");
+const SessionMonthlyFeeRegister = lazyWithRetry(() => import("./SessionMonthlyFeeRegister").then(m => ({ default: m.SessionMonthlyFeeRegister })), "Session Monthly Register");
 import {
   generateDpsReceiptHtml,
   generateSingleA6SlipHtml,
@@ -116,7 +117,7 @@ interface Props {
   allowDiscountOverride?: boolean;
   maxDiscountLimitPct?: number;
   onBack?: () => void;
-  initialTool?: "qr_scanner" | "bus" | "admission_receipt" | "class_rates" | "fee_alert" | "header" | "razorpay" | "cancel_receipt" | "term_scheduler" | "fee_tagada";
+  initialTool?: "qr_scanner" | "bus" | "admission_receipt" | "class_rates" | "fee_alert" | "header" | "razorpay" | "cancel_receipt" | "term_scheduler" | "fee_tagada" | "session_register";
   exitOnToolClose?: boolean;
   initialStudentId?: string;
   initialStudentAction?: "collect_fee" | "fee_update";
@@ -246,6 +247,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
   const [showAdmissionKitModal, setShowAdmissionKitModal] = useState<boolean>(false);
   const [admissionKitInitialStudentId, setAdmissionKitInitialStudentId] = useState<string>("");
   const [showFeeTagadaModal, setShowFeeTagadaModal] = useState<boolean>(false);
+  const [showSessionRegisterModal, setShowSessionRegisterModal] = useState<boolean>(false);
   const [showUpiApprovals, setShowUpiApprovals] = useState<boolean>(false);
   const [upiProofs, setUpiProofs] = useState<UpiPaymentProofRecord[]>([]);
   const [feeCallFollowUps, setFeeCallFollowUps] = useState<FeeCallFollowUpRecord[]>([]);
@@ -433,6 +435,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     else if (initialTool === "cancel_receipt") setShowReceiptCancellationModal(true);
     else if (initialTool === "term_scheduler") setShowTermSchedulerModal(true);
     else if (initialTool === "fee_tagada") setShowFeeTagadaModal(true);
+    else if (initialTool === "session_register") setShowSessionRegisterModal(true);
     else if (getPendingActiveTagadaCall(schoolId)) setShowFeeTagadaModal(true);
 
     const handleOpenTool = (e: any) => {
@@ -447,6 +450,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       else if (tool === "cancel_receipt") setShowReceiptCancellationModal(true);
       else if (tool === "term_scheduler") setShowTermSchedulerModal(true);
       else if (tool === "fee_tagada") setShowFeeTagadaModal(true);
+      else if (tool === "session_register") setShowSessionRegisterModal(true);
     };
     window.addEventListener("open-fee-tool", handleOpenTool);
     return () => window.removeEventListener("open-fee-tool", handleOpenTool);
@@ -1070,10 +1074,10 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     }
   };
 
-  const handleOpenPaymentModal = (fee: MonthlyFee, options?: { startFamilyMode?: boolean; selectedSiblingIds?: string[] }) => {
+  const handleOpenPaymentModal = (fee: MonthlyFee, options?: { startFamilyMode?: boolean; selectedSiblingIds?: string[]; studentOverride?: SchoolStudent }) => {
     const targetClass = rawClasses.find(c => c.id === fee.classId);
     const struct = targetClass?.feeStructure;
-    const student = students.find(s => s.id === fee.studentId);
+    const student = students.find(s => s.id === fee.studentId) || options?.studentOverride;
 
     // Initialize sibling family selection state
     setFamilyDisabledDiscountIds([]);
@@ -3677,6 +3681,52 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
     );
   }
 
+  if (showSessionRegisterModal) {
+    return (
+      <LazyPanelBoundary title="Session Monthly Fee Register">
+        <SessionMonthlyFeeRegister
+          schoolId={schoolId}
+          sessionId={sessionId}
+          sessionName={(liveSchool || school)?.session}
+          school={liveSchool || school}
+          schoolName={schoolDetails.schoolName || schoolName || school?.name}
+          initialClassId={classId}
+          onBack={() => {
+            setShowSessionRegisterModal(false);
+            if (exitOnToolClose && initialTool === "session_register" && onBack) onBack();
+          }}
+          onCollectStudentFee={(targetStudent, targetMonth) => {
+            const matchedFee = fees.find((f) => f.studentId === targetStudent.id);
+            if (matchedFee && (!targetMonth || targetMonth === month)) {
+              setShowSessionRegisterModal(false);
+              handleOpenPaymentModal(matchedFee, { studentOverride: targetStudent });
+              return;
+            }
+            if (targetMonth && targetMonth !== month) {
+              setMonth(targetMonth);
+            }
+            const fallbackFee = {
+              schoolId,
+              sessionId,
+              studentId: targetStudent.id,
+              studentName: targetStudent.name,
+              rollNo: targetStudent.rollNo,
+              classId: targetStudent.classId,
+              month: targetMonth || month,
+              monthlyAmount: targetStudent.monthlyFee || 2000,
+              amount: targetStudent.monthlyFee || 2000,
+              paid: false,
+              paidAmount: 0,
+              balanceDue: targetStudent.monthlyFee || 2000,
+            } as MonthlyFee;
+            setShowSessionRegisterModal(false);
+            handleOpenPaymentModal(fallbackFee, { studentOverride: targetStudent });
+          }}
+        />
+      </LazyPanelBoundary>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <div className="sticky top-0 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-4 py-3 flex flex-wrap sm:flex-nowrap items-center gap-2.5 sm:gap-3">
@@ -3787,6 +3837,17 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
           >
             <Package className="w-3.5 h-3.5 shrink-0" />
             <span className="whitespace-nowrap">Admission Kit</span>
+          </button>
+
+          {/* Session Monthly Fee Register (All Students + Class Filter) */}
+          <button
+            type="button"
+            onClick={() => setShowSessionRegisterModal(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors active:scale-95 cursor-pointer whitespace-nowrap shadow-xs"
+            title="सभी छात्रों का पूरे सेशन का महीने-वार फीस रिकॉर्ड (जमा व बाकी) क्लास-वार या बिना फ़िल्टर के देखें"
+          >
+            <CalendarRange className="w-3.5 h-3.5 shrink-0" />
+            <span className="whitespace-nowrap">Session List</span>
           </button>
 
           {/* Quick Fee Slip Templates Studio */}

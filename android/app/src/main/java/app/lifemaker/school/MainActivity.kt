@@ -1754,7 +1754,7 @@ class MainActivity : AppCompatActivity() {
             FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
                 if (!token.isNullOrBlank()) {
                     AppPrefs.setFcmToken(applicationContext, token)
-                    LifeMakerMessagingService.syncStoredTokenIfReady(applicationContext, token)
+                    LifeMakerMessagingService.syncStoredTokenIfReady(applicationContext)
                     pushFcmTokenToWebView(token)
                 }
             }

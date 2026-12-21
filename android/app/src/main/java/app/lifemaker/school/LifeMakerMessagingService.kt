@@ -298,8 +298,9 @@ class LifeMakerMessagingService : FirebaseMessagingService() {
         const val EXTRA_FCM_TOKEN = "extra_fcm_token"
         private val sharedSyncExecutor = Executors.newSingleThreadExecutor()
 
-        fun syncStoredTokenIfReady(context: android.content.Context) {
-            val token = AppPrefs.getFcmToken(context)
+        @JvmOverloads
+        fun syncStoredTokenIfReady(context: android.content.Context, explicitToken: String? = null) {
+            val token = explicitToken?.takeIf { it.isNotBlank() } ?: AppPrefs.getFcmToken(context)
             if (token.isNotBlank()) {
                 syncTokenForContext(context.applicationContext, token, sharedSyncExecutor)
             }
