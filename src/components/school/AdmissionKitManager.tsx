@@ -62,6 +62,7 @@ import {
   stripUndefinedDeep,
   type StorePendingFeeHead,
 } from "../../utils/feeTermScheduler";
+import { resolveActiveSchoolSession } from "../../utils/reAdmissionUtils";
 import { formatMonthLabel } from "../../utils/feeFifoAllocation";
 import { printElementInIframe } from "./AdmissionFormPrintModal";
 import {
@@ -154,6 +155,16 @@ export const AdmissionKitManager: React.FC<Props> = ({
 }) => {
   const sortedClasses = useMemo(() => sortSchoolClasses(classes || []), [classes]);
   const classMap = useMemo(() => new Map(sortedClasses.map((c) => [c.id, c])), [sortedClasses]);
+  const [sessionTick, setSessionTick] = useState(0);
+  useEffect(() => {
+    const onSessionsUpdated = () => setSessionTick((t) => t + 1);
+    window.addEventListener("sessions-updated", onSessionsUpdated);
+    return () => window.removeEventListener("sessions-updated", onSessionsUpdated);
+  }, []);
+  const activeSessionObj = useMemo(
+    () => resolveActiveSchoolSession(school?.id || "", sessionId),
+    [school?.id, sessionId, sessionTick]
+  );
 
   const [activeTab, setActiveTab] = useState<KitWorkspaceTab>(initialTab || "one_time");
   const [feeHistory, setFeeHistory] = useState<MonthlyFee[]>(() => {
@@ -1077,6 +1088,7 @@ export const AdmissionKitManager: React.FC<Props> = ({
         exportCurrentPlansToJson({
           plans: existing,
           classes: sortedClasses,
+          session: activeSessionObj,
           school: liveSchool,
         }),
         null,
@@ -1084,7 +1096,7 @@ export const AdmissionKitManager: React.FC<Props> = ({
       );
     }
     return JSON.stringify(
-      buildRecommended12MonthSchoolJson({ classes: sortedClasses, school: liveSchool }),
+      buildRecommended12MonthSchoolJson({ classes: sortedClasses, session: activeSessionObj, school: liveSchool }),
       null,
       2
     );
@@ -1097,17 +1109,19 @@ export const AdmissionKitManager: React.FC<Props> = ({
       schoolId: liveSchool?.id || "",
       classes: sortedClasses,
       sessionId,
+      session: activeSessionObj,
       actorName,
       existingPlans: liveSchool?.feeTypeSchedulePlans || {},
       existingCampaigns: liveSchool?.feeTermCampaigns || [],
       existingKitRates: liveSchool?.admissionKitRates || {},
       mergeWithExisting: true,
     });
-  }, [jsonInput, liveSchool, sortedClasses, sessionId, actorName]);
+  }, [jsonInput, liveSchool, sortedClasses, sessionId, activeSessionObj, actorName]);
 
   const handleLoad12MonthPreset = () => {
     const preset = buildRecommended12MonthSchoolJson({
       classes: sortedClasses,
+      session: activeSessionObj,
       school: liveSchool,
     });
     setJsonInput(JSON.stringify(preset, null, 2));
@@ -1118,6 +1132,7 @@ export const AdmissionKitManager: React.FC<Props> = ({
     const doc = exportCurrentPlansToJson({
       plans: liveSchool?.feeTypeSchedulePlans || {},
       classes: sortedClasses,
+      session: activeSessionObj,
       school: liveSchool,
     });
     setJsonInput(JSON.stringify(doc, null, 2));

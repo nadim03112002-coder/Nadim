@@ -26,6 +26,7 @@ import { loadSchoolSubcollection, syncSchoolSubcollection } from "../../utils/sc
 import { deleteVehicleRecord, saveVehicleRecord } from "../../utils/schoolTransportStore";
 import { rtdb } from "../../firebase";
 import { ref as dbRef, set as rtdbSet } from "firebase/database";
+import { sbRtdbSet } from "../../services/supabaseDbAdapter";
 import { DriverIdCardModal, type DriverIdCardData } from "./DriverIdCardModal";
 
 interface Props {
@@ -181,8 +182,11 @@ export const BusFleetLogbookModal: React.FC<Props> = ({ school, onClose, asPage 
     const sid = school?.id;
     if (!sid) return;
     const suffix = sid || "demo";
-    loadSchoolSubcollection<VehicleFitnessRecord>(sid, "bus_fitness", `bus_fitness_${suffix}`).then((data) => {
-      if (active && data.length > 0) setFitnessRecords(data);
+    loadSchoolSubcollection<VehicleFitnessRecord>(sid, "bus_fitness", `bus_fitness_${suffix}`, true).then((data) => {
+      if (active && data.length > 0) {
+        setFitnessRecords(data);
+        syncBusFleetToRtdb(data);
+      }
     });
     loadSchoolSubcollection<VehicleFuelLog>(sid, "bus_fuel", `bus_fuel_${suffix}`).then((data) => {
       if (active && data.length > 0) setFuelLogs(data);
@@ -191,22 +195,28 @@ export const BusFleetLogbookModal: React.FC<Props> = ({ school, onClose, asPage 
   }, [school?.id]);
 
   const syncBusFleetToRtdb = (records: VehicleFitnessRecord[]) => {
-    if (!rtdb || !school?.id) return;
+    if (!school?.id || school.id === "demo_school" || school.id.startsWith("demo_")) return;
     try {
       const fleetObj: Record<string, any> = {};
       records.forEach((r: any) => {
         if (!r?.id) return;
-        fleetObj[r.id] = {
+        const item = {
           id: r.id,
-          vehicleNumber: r.vehicleNumber || "",
+          busId: r.id,
+          busNumber: r.vehicleNumber || r.busNumber || "",
+          vehicleNumber: r.vehicleNumber || r.busNumber || "",
           model: r.model || "",
           route: r.route || r.model || "School Bus Route",
           stops: Array.isArray(r.stops) ? r.stops : [],
           driverName: r.driverName || "",
           driverPhone: r.driverPhone || "",
         };
+        fleetObj[r.id] = item;
+        void sbRtdbSet(`schools/${school.id}/bus_fleet/${r.id}`, item).catch(() => {});
       });
-      rtdbSet(dbRef(rtdb, `schools/${school.id}/bus_fleet`), fleetObj).catch(() => {});
+      if (rtdb) {
+        rtdbSet(dbRef(rtdb, `schools/${school.id}/bus_fleet`), fleetObj).catch(() => {});
+      }
     } catch {}
   };
 
@@ -219,6 +229,9 @@ export const BusFleetLogbookModal: React.FC<Props> = ({ school, onClose, asPage 
     }
     syncSchoolSubcollection(school?.id, "bus_fitness", updated);
     syncBusFleetToRtdb(updated);
+    try {
+      window.dispatchEvent(new CustomEvent("school-transport-updated", { detail: { schoolId: school?.id } }));
+    } catch {}
   };
 
   const handleAddBus = (e: React.FormEvent) => {

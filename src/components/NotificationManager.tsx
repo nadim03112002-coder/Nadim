@@ -9,6 +9,7 @@ import {
 import { getOrCreatePushDeviceId } from '../utils/schoolPushClient';
 import { sbUpsertFcmToken } from '../services/supabaseDbAdapter';
 import { authFetch } from '../utils/authFetch';
+import { markStudentAppActivated } from '../services/studentPresenceService';
 
 export const NOTIFICATION_CATEGORY_DEFINITIONS = [
   { key: 'DAILY_ROUTINE', label: 'Today’s routine', description: 'Subah ka daily study target' },
@@ -362,6 +363,15 @@ export const saveFcmToken = async (
       token,
       deviceId,
     }).catch(() => {});
+
+    if (schoolId && allStudentIds.length > 0) {
+      void markStudentAppActivated({
+        schoolId,
+        studentIds: allStudentIds,
+        platform,
+        hasFcmToken: true,
+      }).catch(() => {});
+    }
 
     // Mirror directly through backend API so verified alias keys & device-scoped keys stay synced in RTDB + Supabase
     if (typeof fetch === 'function') {

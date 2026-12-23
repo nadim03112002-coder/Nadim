@@ -528,6 +528,26 @@ export const NstaCallModal: React.FC = () => {
                     : "Voice Call Active"}
                 </p>
               </div>
+              {call.agentMetadata && (
+                <div className="max-w-md w-full rounded-xl border border-emerald-500/30 bg-slate-900/90 p-3.5 text-left space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                    <span className="text-emerald-400">
+                      {call.agentMetadata.triggerTitle}
+                    </span>
+                    <span className="text-rose-400 font-mono">
+                      {call.phase === "connected" && call.isAgentRecording
+                        ? "Recording Active"
+                        : "Auto-Record Ready"}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-200 leading-relaxed">
+                    {call.agentMetadata.scriptText}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Call katte hi recording automatic Admin inbox me bhej di jayegi.
+                  </p>
+                </div>
+              )}
             </div>
           )}
 

@@ -20,6 +20,7 @@ import {
 import {
   getStudents,
   getClasses,
+  getSessions,
   getSchoolFeeHistory,
   getLocalStudents,
   getLocalClasses,
@@ -32,6 +33,7 @@ import {
   sortSchoolClasses,
   type School,
   type SchoolClass,
+  type SchoolSession,
   type SchoolStudent,
   type MonthlyFee,
   type FeeTermCampaign,
@@ -39,6 +41,7 @@ import {
 import { resolveScheduledFeesForStudentMonth } from "../../utils/feeTermScheduler";
 import { getMonthlyFeeFromStructure } from "../../utils/feeStructureUtils";
 import { computePermanentSiblingDiscount } from "../../utils/familyFeeEngine";
+import { getSessionMonthCodes, inferSessionStartYear, resolveActiveSchoolSession } from "../../utils/reAdmissionUtils";
 import { formatAcademicSession, printReceiptHtmlInIframe } from "./feeReceiptUtils";
 import { useBackHandler } from "../../utils/backNavigation";
 import { toast } from "sonner";
@@ -47,6 +50,7 @@ export interface SessionMonthlyFeeRegisterProps {
   schoolId: string;
   sessionId: string;
   sessionName?: string;
+  activeSession?: SchoolSession | null;
   school?: School;
   schoolName?: string;
   initialClassId?: string;
@@ -142,6 +146,7 @@ export const SessionMonthlyFeeRegister: React.FC<SessionMonthlyFeeRegisterProps>
   schoolId,
   sessionId,
   sessionName,
+  activeSession: activeSessionProp,
   school,
   schoolName,
   initialClassId,
@@ -149,6 +154,31 @@ export const SessionMonthlyFeeRegister: React.FC<SessionMonthlyFeeRegisterProps>
   onCollectStudentFee,
 }) => {
   useBackHandler(true, onBack);
+  const [resolvedSession, setResolvedSession] = useState<SchoolSession | null>(() =>
+    resolveActiveSchoolSession(schoolId, sessionId, activeSessionProp)
+  );
+
+  useEffect(() => {
+    setResolvedSession(resolveActiveSchoolSession(schoolId, sessionId, activeSessionProp));
+    if (!schoolId) return;
+    getSessions(schoolId)
+      .then((list) => {
+        if (!Array.isArray(list) || list.length === 0) return;
+        const found =
+          (sessionId && list.find((s) => s.id === sessionId)) ||
+          list.find((s) => s.active) ||
+          list[0];
+        if (found) setResolvedSession(found);
+      })
+      .catch(() => {});
+    const onSessionsUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.schoolId && detail.schoolId !== schoolId) return;
+      setResolvedSession(resolveActiveSchoolSession(schoolId, sessionId, activeSessionProp));
+    };
+    window.addEventListener("sessions-updated", onSessionsUpdated);
+    return () => window.removeEventListener("sessions-updated", onSessionsUpdated);
+  }, [schoolId, sessionId, activeSessionProp]);
 
   const isDemoSession = Boolean(
     sessionId &&
@@ -240,26 +270,48 @@ export const SessionMonthlyFeeRegister: React.FC<SessionMonthlyFeeRegisterProps>
   const currentYm = currentMonthStr();
 
   const sessionInfo = useMemo(() => {
-    const label = formatAcademicSession(sessionName || school?.session || sessionId);
-    const yrMatch = label.match(/(\d{4})/);
-    let startYear = yrMatch ? parseInt(yrMatch[1], 10) : 0;
+    const sess = resolvedSession || resolveActiveSchoolSession(schoolId, sessionId, activeSessionProp);
+    const label = formatAcademicSession(sess?.name || sessionName || school?.session || sessionId);
+    let startYear = sess?.startDate ? inferSessionStartYear(sess) : 0;
+    if (!startYear) {
+      const yrMatch = label.match(/(20\d{2})/);
+      startYear = yrMatch ? parseInt(yrMatch[1], 10) : 0;
+    }
     if (!startYear) {
       const [cy, cm] = currentYm.split("-").map(Number);
       startYear = cm >= 4 ? cy : cy - 1;
     }
-    const months: string[] = [];
-    for (let m = 4; m <= 12; m++) {
-      months.push(`${startYear}-${String(m).padStart(2, "0")}`);
-    }
-    for (let m = 1; m <= 3; m++) {
-      months.push(`${startYear + 1}-${String(m).padStart(2, "0")}`);
-    }
+    const effectiveSess: Pick<SchoolSession, "startDate" | "endDate" | "name"> =
+      sess?.startDate
+        ? sess
+        : {
+            startDate: `${startYear}-04-01`,
+            endDate: `${startYear + 1}-03-31`,
+            name: label || `${startYear}-${String((startYear + 1) % 100).padStart(2, "0")}`,
+          };
+    const monthCodes = getSessionMonthCodes(effectiveSess);
+    const months =
+      monthCodes.length > 0
+        ? monthCodes.map((m) => m.code)
+        : Array.from({ length: 12 }, (_, idx) => {
+            const totalM = 4 + idx;
+            const y = totalM > 12 ? startYear + 1 : startYear;
+            const m = ((totalM - 1) % 12) + 1;
+            return `${y}-${String(m).padStart(2, "0")}`;
+          });
+    const firstCode = months[0] || `${startYear}-04`;
+    const lastCode = months[months.length - 1] || `${startYear + 1}-03`;
+    const derivedLabel = sess?.name
+      ? formatAcademicSession(sess.name)
+      : firstCode.slice(5, 7) === "04" && lastCode.slice(5, 7) === "03"
+        ? `${startYear}-${String((startYear + 1) % 100).padStart(2, "0")}`
+        : `${formatMonthShortLabel(firstCode)} – ${formatMonthShortLabel(lastCode)}`;
     return {
-      label: `${startYear}-${String((startYear + 1) % 100).padStart(2, "0")}`,
+      label: derivedLabel,
       startYear,
       months,
     };
-  }, [sessionName, school?.session, sessionId, currentYm]);
+  }, [resolvedSession, activeSessionProp, schoolId, sessionName, school?.session, sessionId, currentYm]);
 
   const activeCampaigns: FeeTermCampaign[] = useMemo(
     () => (Array.isArray(school?.feeTermCampaigns) ? school.feeTermCampaigns : []),

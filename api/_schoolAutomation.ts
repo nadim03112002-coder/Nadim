@@ -121,6 +121,7 @@ async function saveServerNstaMessage(params: {
   classId?: string;
   className?: string;
   threadType?: "SCHOOL_DESK" | "STAFF_NOTICE";
+  adminOnly?: boolean;
   senderName: string;
   text: string;
 }) {
@@ -135,6 +136,7 @@ async function saveServerNstaMessage(params: {
     ...(params.studentName ? { studentName: params.studentName } : {}),
     ...(params.classId ? { classId: params.classId } : {}),
     ...(params.className ? { className: params.className } : {}),
+    ...(params.adminOnly ? { adminOnly: true } : {}),
     senderId: "admin",
     senderName: params.senderName,
     senderRole: "ADMIN",
@@ -633,10 +635,12 @@ export async function executeRuleForSchool(params: {
     });
     await saveServerNstaMessage({
       schoolId: cleanSchoolId,
-      threadType: "STAFF_NOTICE",
-      senderName: `${schoolName} Daily Report`,
+      threadType: "SCHOOL_DESK",
+      studentId: "__ADMIN_ONLY__",
+      adminOnly: true,
+      senderName: `${schoolName} Principal Night Summary`,
       text:
-        `🌙 **प्रधानाचार्य रात्रि सारांश (${ist.todayYmd})**\n\n` +
+        `🌙 **प्रधानाचार्य रात्रि रिपोर्ट (${ist.todayYmd})**\n\n` +
         `✅ **कुल उपस्थिति**: ${attPct}% (${presentToday} / ${totalMarkedToday || students.length} छात्र)\n` +
         `💰 **आज की फीस वसूली**: ₹${todayCollection.toLocaleString("en-IN")}\n` +
         `🧾 **पेंडिंग UPI अप्रूवल**: ${pendingUpi}`,

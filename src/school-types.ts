@@ -1320,6 +1320,7 @@ export interface SchoolStudent {
   usesBus?: boolean; // whether student avails school bus / transport
   busRoute?: string; // bus route or stop name
   busStop?: string; // boarding / drop stop
+  busShift?: '1' | '2' | 'auto'; // automatic or explicit bus shift (Shift 1 / Shift 2)
   busFee?: number; // custom bus fee if set individually
   homeLat?: number; // saved student home GPS latitude (for free bus proximity)
   homeLng?: number; // saved student home GPS longitude (for free bus proximity)
@@ -2855,6 +2856,7 @@ export interface NstaMessage {
   peerStudentName?: string;
   teacherId?: string;     // For TEACHER_CHAT
   teacherName?: string;
+  adminOnly?: boolean;
   senderId: string;
   senderName: string;
   senderRole: "ADMIN" | "TEACHER" | "STUDENT";

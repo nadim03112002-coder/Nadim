@@ -12,16 +12,24 @@ import { shouldUseDemoForSchool } from "../../school-firebase";
 import { speakNotification } from "../../utils/voiceNotifyEngine";
 import { rtdb, auth, ensureFirebaseAuthSession } from "../../firebase";
 import { ref as dbRef, set, onValue } from "firebase/database";
-import { sbRtdbSubscribe } from "../../services/supabaseDbAdapter";
+import { sbRtdbGet, sbRtdbSubscribe } from "../../services/supabaseDbAdapter";
 import { decryptSchoolCollectionMapClient } from "../../utils/schoolEncryption";
 import { setErrorLoggerContext, setErrorLoggerModule } from "../../utils/errorLogger";
 import { toast } from "sonner";
 import {
   getLocalRoutes,
   getLocalFitnessVehicles,
+  loadTransportData,
   updateRouteStopCoordinate,
   getBusLiveShareUrl,
   saveBusLiveShareUrl,
+  getLocalTransportShiftConfig,
+  loadTransportShiftConfig,
+  normalizeTransportShiftConfig,
+  resolveAutoTripType,
+  resolveActiveBusShift,
+  resolveStudentEffectiveShift,
+  type TransportShiftConfig,
 } from "../../utils/schoolTransportStore";
 import {
   LiveBusGoogleMap,
@@ -33,6 +41,7 @@ import {
   extractGoogleMapsUrl,
   isGoogleMapsLiveShareLink,
   haversineMeters,
+  isBusApproachingTarget,
   formatDistanceShort,
   getProximityStatus,
   type StudentHomePin,
@@ -130,38 +139,107 @@ const DEFAULT_BUSES = [
   }
 ];
 
-function loadConfiguredFleetForDriver(sid: string, initialBusId?: string, initialBusMeta?: Partial<DriverBusConfig>, isDemo?: boolean): DriverBusConfig[] {
-  const byId = new Map<string, DriverBusConfig>();
-  if (sid) {
-    getLocalFitnessVehicles(sid).forEach((v: any, idx: number) => {
-      const id = v.id || `bus_${idx + 1}`;
-      byId.set(id, {
-        id,
-        busNumber: v.vehicleNumber || `Bus #${idx + 1}`,
-        route: v.route || v.model || "Campus Route",
-        driverName: v.driverName || "Driver",
-        driverPhone: v.driverPhone || "",
-        stops: Array.isArray(v.stops) && v.stops.length > 0 ? v.stops : ["Start Point", "Main Chowk", "School Main Gate"],
-      });
-    });
+const normPhone10 = (v?: string | null): string =>
+  String(v || "").replace(/\D/g, "").slice(-10);
 
-    getLocalRoutes(sid).forEach((r) => {
-      const id = r.busId || r.id;
-      const stopNames = r.stops.map((s) => s.stopName).filter(Boolean);
-      byId.set(id, {
-        id,
-        busNumber: r.busNumber || byId.get(id)?.busNumber || r.routeName,
-        route: r.routeName,
-        driverName: r.driverName || byId.get(id)?.driverName || "Driver",
-        driverPhone: r.driverPhone || byId.get(id)?.driverPhone || "",
-        stops: stopNames.length > 0 ? stopNames : ["Start Point", "Main Chowk", "School Main Gate"],
-      });
-    });
+function findPreferredDriverBusId(
+  buses: DriverBusConfig[],
+  initialBusId?: string,
+  initialBusMeta?: Partial<DriverBusConfig>
+): string {
+  if (buses.length === 0) return initialBusId || "";
+  const cleanInitId = String(initialBusId || "").trim();
+  if (cleanInitId && cleanInitId !== "bus_driver" && cleanInitId !== "bus_unconfigured") {
+    const byExactId = buses.find((b) => b.id === cleanInitId);
+    if (byExactId) return byExactId.id;
   }
+  const initPhone = normPhone10(initialBusMeta?.driverPhone);
+  if (initPhone.length >= 10) {
+    const byPhone = buses.find((b) => normPhone10(b.driverPhone) === initPhone);
+    if (byPhone) return byPhone.id;
+  }
+  const initBusNum = String(initialBusMeta?.busNumber || "").trim().toLowerCase();
+  if (initBusNum && initBusNum !== "school bus" && initBusNum !== "no bus added yet") {
+    const byNum = buses.find((b) => (b.busNumber || "").trim().toLowerCase() === initBusNum);
+    if (byNum) return byNum.id;
+  }
+  const initDrvName = String(initialBusMeta?.driverName || "").trim().toLowerCase();
+  if (initDrvName && initDrvName !== "driver" && initDrvName !== "bus driver") {
+    const byName = buses.find((b) => (b.driverName || "").trim().toLowerCase() === initDrvName);
+    if (byName) return byName.id;
+  }
+  if (cleanInitId) {
+    const fallbackById = buses.find((b) => b.id === cleanInitId);
+    if (fallbackById) return fallbackById.id;
+  }
+  return buses[0].id;
+}
+
+function loadConfiguredFleetForDriver(
+  sid: string,
+  initialBusId?: string,
+  initialBusMeta?: Partial<DriverBusConfig>,
+  isDemo?: boolean,
+  extraRoutes?: any[],
+  extraVehicles?: any[]
+): DriverBusConfig[] {
+  const byId = new Map<string, DriverBusConfig>();
+  const vehiclesList = Array.isArray(extraVehicles) && extraVehicles.length > 0
+    ? extraVehicles
+    : sid
+      ? getLocalFitnessVehicles(sid)
+      : [];
+  const routesList = Array.isArray(extraRoutes) && extraRoutes.length > 0
+    ? extraRoutes
+    : sid
+      ? getLocalRoutes(sid)
+      : [];
+
+  vehiclesList.forEach((v: any, idx: number) => {
+    const id = v.id || v.busId || `bus_${idx + 1}`;
+    byId.set(id, {
+      id,
+      busNumber: v.vehicleNumber || v.busNumber || `Bus #${idx + 1}`,
+      route: v.route || v.model || "Campus Route",
+      driverName: v.driverName || "Driver",
+      driverPhone: v.driverPhone || "",
+      stops: Array.isArray(v.stops) && v.stops.length > 0 ? v.stops : ["Start Point", "Main Chowk", "School Main Gate"],
+    });
+  });
+
+  routesList.forEach((r: any) => {
+    const id = r.busId || r.id;
+    if (!id) return;
+    const stopNames = Array.isArray(r.stops)
+      ? r.stops.map((s: any) => (typeof s === "string" ? s : s?.stopName || "")).filter(Boolean)
+      : [];
+    byId.set(id, {
+      id,
+      busNumber: r.busNumber || byId.get(id)?.busNumber || r.routeName,
+      route: r.routeName || byId.get(id)?.route || "Campus Route",
+      driverName: r.driverName || byId.get(id)?.driverName || "Driver",
+      driverPhone: r.driverPhone || byId.get(id)?.driverPhone || "",
+      stops: stopNames.length > 0 ? stopNames : byId.get(id)?.stops || ["Start Point", "Main Chowk", "School Main Gate"],
+    });
+  });
 
   if (initialBusMeta?.id || initialBusId) {
     const targetId = initialBusMeta?.id || initialBusId || "bus_direct";
-    if (!byId.has(targetId) && (initialBusMeta?.busNumber || initialBusMeta?.route)) {
+    const initPhone = normPhone10(initialBusMeta?.driverPhone);
+    const initNum = String(initialBusMeta?.busNumber || "").trim().toLowerCase();
+    const isGenericMeta =
+      (targetId === "bus_driver" || targetId === "driver_active") &&
+      (!initNum || initNum === "school bus") &&
+      byId.size > 0;
+    const alreadyRepresented =
+      byId.has(targetId) ||
+      Array.from(byId.values()).some(
+        (b) =>
+          (initPhone.length >= 10 && normPhone10(b.driverPhone) === initPhone) ||
+          (initNum && initNum !== "school bus" && (b.busNumber || "").trim().toLowerCase() === initNum)
+      );
+
+    if (!alreadyRepresented && !isGenericMeta && (initialBusMeta?.busNumber || initialBusMeta?.route)) {
       byId.set(targetId, {
         id: targetId,
         busNumber: initialBusMeta.busNumber || "School Bus",
@@ -193,6 +271,87 @@ export const DriverTripConsole: React.FC<Props> = ({
   const [fleetBuses, setFleetBuses] = useState<DriverBusConfig[]>(() =>
     loadConfiguredFleetForDriver(school?.id || "", initialBusId, initialBusMeta, isDemo)
   );
+  const [loadingFleet, setLoadingFleet] = useState<boolean>(false);
+  const userManuallyPickedBusRef = useRef<boolean>(false);
+
+  const syncFleetFromCloud = React.useCallback(
+    async (showFeedback = false) => {
+      const sid = school?.id || "";
+      if (!sid) return;
+      setLoadingFleet(true);
+      try {
+        const [{ routes, vehicles, drivers }, sbFleet] = await Promise.all([
+          loadTransportData(sid, true),
+          sbRtdbGet<Record<string, any>>(`schools/${sid}/bus_fleet`).catch(() => null),
+        ]);
+
+        const driverById = new Map<string, any>(drivers.map((d: any) => [d.id, d]));
+        const driverByBusId = new Map<string, any>();
+        drivers.forEach((d: any) => {
+          if (d?.assignedBusId) driverByBusId.set(d.assignedBusId, d);
+        });
+
+        const enrichedRoutes = (routes || []).map((r: any) => {
+          const drv = (r.driverId && driverById.get(r.driverId)) || (r.busId && driverByBusId.get(r.busId));
+          return {
+            ...r,
+            driverName: r.driverName || drv?.name || "",
+            driverPhone: r.driverPhone || drv?.phone || "",
+          };
+        });
+
+        const merged = loadConfiguredFleetForDriver(
+          sid,
+          initialBusId,
+          initialBusMeta,
+          isDemo,
+          enrichedRoutes,
+          vehicles
+        );
+
+        const byId = new Map<string, DriverBusConfig>(merged.map((b) => [b.id, b]));
+        if (sbFleet && typeof sbFleet === "object") {
+          Object.entries(sbFleet).forEach(([key, v]: [string, any]) => {
+            if (!v || typeof v !== "object") return;
+            const bid = String(v.busId || v.id || key).trim();
+            if (!bid) return;
+            const prev = byId.get(bid);
+            const stopNames = Array.isArray(v.stops)
+              ? v.stops.map((s: any) => (typeof s === "string" ? s : s?.stopName || "")).filter(Boolean)
+              : prev?.stops;
+            byId.set(bid, {
+              id: bid,
+              busNumber: v.vehicleNumber || v.busNumber || prev?.busNumber || `Bus ${bid.slice(-4)}`,
+              route: v.route || v.model || prev?.route || "Campus Route",
+              driverName: v.driverName || prev?.driverName || "Driver",
+              driverPhone: v.driverPhone || prev?.driverPhone || "",
+              stops:
+                Array.isArray(stopNames) && stopNames.length > 0
+                  ? stopNames
+                  : ["Start Point", "Main Chowk", "School Main Gate"],
+            });
+          });
+        }
+
+        const finalList = Array.from(byId.values());
+        setFleetBuses(finalList);
+        setRoutesVersion((v) => v + 1);
+        if (showFeedback) {
+          if (finalList.length > 0) {
+            toast.success(`${finalList.length} बस व रूट सिंक हो गए!`);
+          } else {
+            toast.info("स्कूल की कोई बस क्लाउड पर नहीं मिली।");
+          }
+        }
+      } catch (err) {
+        console.warn("[DriverTripConsole] Fleet cloud sync notice:", err);
+        if (showFeedback) toast.error("बसों की लिस्ट लोड नहीं हो सकी, इंटरनेट जांचें।");
+      } finally {
+        setLoadingFleet(false);
+      }
+    },
+    [school?.id, initialBusId, initialBusMeta, isDemo]
+  );
 
   useEffect(() => {
     const sid = school?.id || "";
@@ -204,25 +363,28 @@ export const DriverTripConsole: React.FC<Props> = ({
     return () => window.removeEventListener("school-transport-updated", refreshFleet);
   }, [school?.id, initialBusId, isDemo]);
 
-  // Hydrate school's configured bus fleet from Supabase Realtime & RTDB
+  // Hydrate school's configured bus fleet from Cloud (Supabase subcollections + Realtime & RTDB)
   useEffect(() => {
     const sid = school?.id;
     if (!sid) return;
+
+    void syncFleetFromCloud(false);
+
     const applyFleetVal = (val: any) => {
       if (!val || typeof val !== "object") return;
-      const arr = Object.values(val) as any[];
+      const arr = Object.entries(val) as [string, any][];
       if (arr.length === 0) return;
       const mapped: DriverBusConfig[] = arr
-        .filter((v: any) => v && v.id)
-        .map((v: any, idx: number) => ({
-          id: v.id || `bus_${idx + 1}`,
+        .filter(([, v]) => v && typeof v === "object" && (v.id || v.busId || v.vehicleNumber || v.busNumber))
+        .map(([key, v], idx: number) => ({
+          id: v.busId || v.id || key || `bus_${idx + 1}`,
           busNumber: v.vehicleNumber || v.busNumber || `Bus #${idx + 1}`,
           route: v.route || v.model || "Campus Route",
           driverName: v.driverName || "Driver",
           driverPhone: v.driverPhone || "",
           stops:
             Array.isArray(v.stops) && v.stops.length > 0
-              ? v.stops
+              ? v.stops.map((s: any) => (typeof s === "string" ? s : s?.stopName || "")).filter(Boolean)
               : ["Start Point", "Main Chowk", "School Main Gate"],
         }));
       if (mapped.length > 0) {
@@ -231,32 +393,51 @@ export const DriverTripConsole: React.FC<Props> = ({
           mapped.forEach((b) => byId.set(b.id, b));
           return Array.from(byId.values());
         });
+        setRoutesVersion((v) => v + 1);
       }
     };
 
-    const unsubSb = sbRtdbSubscribe(`schools/${sid}/bus_fleet`, applyFleetVal);
-    let unsub: any = null;
+    const unsubSbFleet = sbRtdbSubscribe(`schools/${sid}/bus_fleet`, applyFleetVal);
+    const unsubSbRoutes = sbRtdbSubscribe(`schools/${sid}/bus_routes`, () => {
+      void syncFleetFromCloud(false);
+    });
+    let unsubRtdbFleet: any = null;
+    let unsubRtdbRoutes: any = null;
     if (rtdb) {
       try {
-        unsub = onValue(dbRef(rtdb, `schools/${sid}/bus_fleet`), (snap) => {
+        unsubRtdbFleet = onValue(dbRef(rtdb, `schools/${sid}/bus_fleet`), (snap) => {
           if (snap.exists()) applyFleetVal(snap.val());
+        });
+      } catch {}
+      try {
+        unsubRtdbRoutes = onValue(dbRef(rtdb, `schools/${sid}/bus_routes`), (snap) => {
+          if (snap.exists()) void syncFleetFromCloud(false);
         });
       } catch {}
     }
     return () => {
-      unsubSb();
-      if (typeof unsub === "function") unsub();
+      unsubSbFleet();
+      unsubSbRoutes();
+      if (typeof unsubRtdbFleet === "function") unsubRtdbFleet();
+      if (typeof unsubRtdbRoutes === "function") unsubRtdbRoutes();
     };
   }, [school?.id]);
 
   const [selectedBusId, setSelectedBusId] = useState(
-    initialBusId || fleetBuses[0]?.id || DEFAULT_BUSES[0].id
+    () => findPreferredDriverBusId(fleetBuses, initialBusId, initialBusMeta) || DEFAULT_BUSES[0].id
   );
   useEffect(() => {
-    if (fleetBuses.length > 0 && !fleetBuses.some((b) => b.id === selectedBusId)) {
-      setSelectedBusId(initialBusId && fleetBuses.some((b) => b.id === initialBusId) ? initialBusId : fleetBuses[0].id);
+    if (fleetBuses.length === 0) return;
+    if (
+      !userManuallyPickedBusRef.current ||
+      !fleetBuses.some((b) => b.id === selectedBusId)
+    ) {
+      const preferred = findPreferredDriverBusId(fleetBuses, initialBusId, initialBusMeta);
+      if (preferred && preferred !== selectedBusId) {
+        setSelectedBusId(preferred);
+      }
     }
-  }, [fleetBuses, initialBusId, selectedBusId]);
+  }, [fleetBuses, initialBusId, initialBusMeta, selectedBusId]);
 
   const selectedBus: DriverBusConfig =
     fleetBuses.find((b) => b.id === selectedBusId) ||
@@ -310,7 +491,18 @@ export const DriverTripConsole: React.FC<Props> = ({
     applyDriverTheme(next, true);
   };
 
-  const [tripType, setTripType] = useState<"morning_pickup" | "afternoon_drop">("morning_pickup");
+  const [shiftConfig, setShiftConfig] = useState<TransportShiftConfig>(() =>
+    getLocalTransportShiftConfig(school?.id || "")
+  );
+  const [shiftOverride, setShiftOverride] = useState<"auto" | "1" | "2" | "all">("auto");
+  const userManuallyPickedTripTypeRef = useRef<boolean>(false);
+  const [clockTick, setClockTick] = useState<number>(() => Date.now());
+  const pinPrevDistRef = useRef<Map<string, number>>(new Map());
+
+  const [tripType, setTripType] = useState<"morning_pickup" | "afternoon_drop">(() => {
+    const cfg = getLocalTransportShiftConfig(school?.id || "");
+    return cfg.autoTripModeEnabled ? resolveAutoTripType(cfg) : "morning_pickup";
+  });
   const [isTripActive, setIsTripActive] = useState(false);
   const [currentSpeed, setCurrentSpeed] = useState(0);
   const [currentHeading, setCurrentHeading] = useState(0);
@@ -439,6 +631,67 @@ export const DriverTripConsole: React.FC<Props> = ({
     };
   }, [school?.id]);
 
+  // Subscribe & hydrate School Time Limit + Auto Shift 1/2 rules
+  useEffect(() => {
+    const sid = school?.id || "";
+    if (!sid) return;
+    let active = true;
+
+    const applyCfg = (val: any) => {
+      if (!active || !val || typeof val !== "object") return;
+      const normalized = normalizeTransportShiftConfig(val);
+      setShiftConfig(normalized);
+      try {
+        localStorage.setItem(`nst_transport_shift_config_${sid}`, JSON.stringify(normalized));
+      } catch {}
+    };
+
+    void loadTransportShiftConfig(sid).then((cfg) => {
+      if (active) setShiftConfig(cfg);
+    });
+
+    const onLocalTransportUpdate = () => {
+      if (active) setShiftConfig(getLocalTransportShiftConfig(sid));
+    };
+    window.addEventListener("school-transport-updated", onLocalTransportUpdate);
+
+    const unsubSbCfg = sbRtdbSubscribe(`schools/${sid}/transport_shift_config`, applyCfg);
+    let unsubRtdbCfg: any = null;
+    if (rtdb) {
+      try {
+        unsubRtdbCfg = onValue(dbRef(rtdb, `schools/${sid}/transport_shift_config`), (snap) => {
+          if (snap.exists()) applyCfg(snap.val());
+        });
+      } catch {}
+    }
+
+    const clockInterval = setInterval(() => {
+      if (active) setClockTick(Date.now());
+    }, 60_000);
+
+    return () => {
+      active = false;
+      window.removeEventListener("school-transport-updated", onLocalTransportUpdate);
+      unsubSbCfg();
+      if (typeof unsubRtdbCfg === "function") unsubRtdbCfg();
+      clearInterval(clockInterval);
+    };
+  }, [school?.id]);
+
+  const activeBusShift: "1" | "2" | "all" = React.useMemo(() => {
+    if (shiftOverride !== "auto") return shiftOverride;
+    return resolveActiveBusShift(shiftConfig, tripType, new Date(clockTick));
+  }, [shiftOverride, shiftConfig, tripType, clockTick]);
+
+  // Automatically flip Morning Pickup / Afternoon Drop when school cutoff time passes (unless trip active or user manually toggled)
+  useEffect(() => {
+    if (isTripActive || userManuallyPickedTripTypeRef.current || !shiftConfig.autoTripModeEnabled) return;
+    const targetMode = resolveAutoTripType(shiftConfig, new Date(clockTick));
+    if (targetMode !== tripType) {
+      setTripType(targetMode);
+    }
+  }, [isTripActive, shiftConfig, clockTick, tripType]);
+
   useEffect(() => {
     const sid = school?.id || "";
     const localUrl = getBusLiveShareUrl(sid, selectedBus.id);
@@ -500,26 +753,34 @@ export const DriverTripConsole: React.FC<Props> = ({
     return studentHomePins.filter((p) => {
       const pRoute = (p.busRoute || "").trim().toLowerCase();
       const pBusNum = (p.busNumber || "").trim().toLowerCase();
-      if (!pRoute && !pBusNum) return true;
-      if (fleetBuses.length <= 1) return true;
-      if (pBusNum && busNumLow && (busNumLow.includes(pBusNum) || pBusNum.includes(busNumLow))) {
-        return true;
-      }
-      if (
+      let matchesBus = false;
+      if (!pRoute && !pBusNum) matchesBus = true;
+      else if (fleetBuses.length <= 1) matchesBus = true;
+      else if (pBusNum && busNumLow && (busNumLow.includes(pBusNum) || pBusNum.includes(busNumLow))) {
+        matchesBus = true;
+      } else if (
         pRoute &&
         (busRouteLow.includes(pRoute) ||
           pRoute.includes(busRouteLow) ||
           busNumLow.includes(pRoute) ||
           pRoute.includes(busNumLow))
       ) {
-        return true;
+        matchesBus = true;
       }
-      return false;
+      if (!matchesBus) return false;
+
+      if (activeBusShift === "1" || activeBusShift === "2") {
+        const pinShift = resolveStudentEffectiveShift(p, shiftConfig);
+        if (pinShift && pinShift !== activeBusShift) {
+          return false;
+        }
+      }
+      return true;
     });
-  }, [studentHomePins, selectedBus.busNumber, selectedBus.route, fleetBuses.length]);
+  }, [studentHomePins, selectedBus.busNumber, selectedBus.route, fleetBuses.length, activeBusShift, shiftConfig]);
 
   const nearestHomes = React.useMemo(() => {
-    const base = busFilteredPins.length > 0 ? busFilteredPins : studentHomePins;
+    const base = busFilteredPins;
     const visitedSet = new Set(visitedStudentIds);
     const pending = base.filter((p) => !visitedSet.has(p.studentId));
     if (!coords) {
@@ -532,15 +793,31 @@ export const DriverTripConsole: React.FC<Props> = ({
     return pending
       .map((p) => {
         const meters = haversineMeters(coords.lat, coords.lng, p.homeLat, p.homeLng);
+        const approach = shiftConfig.directionAlertEnabled
+          ? isBusApproachingTarget({
+              busLat: coords.lat,
+              busLng: coords.lng,
+              busHeadingDeg: currentHeading,
+              busSpeedKmh: currentSpeed,
+              targetLat: p.homeLat,
+              targetLng: p.homeLng,
+              distMeters: meters,
+              prevDistMeters: pinPrevDistRef.current.get(p.studentId) ?? null,
+            })
+          : { approaching: true, reason: "heading_and_dist" as const };
         return {
           ...p,
           distanceMeters: meters,
+          isApproaching: approach.approaching,
           status: getProximityStatus(meters),
         };
       })
-      .sort((a, b) => a.distanceMeters - b.distanceMeters)
+      .sort((a, b) => {
+        if (a.isApproaching !== b.isApproaching) return a.isApproaching ? -1 : 1;
+        return a.distanceMeters - b.distanceMeters;
+      })
       .slice(0, 6);
-  }, [coords, busFilteredPins, studentHomePins, visitedStudentIds]);
+  }, [coords, busFilteredPins, visitedStudentIds, currentHeading, currentSpeed, shiftConfig.directionAlertEnabled]);
 
   const nextUpcomingStudent = nearestHomes[0] || null;
   const driverVoiceNotifiedRef = useRef<Set<string>>(new Set());
@@ -857,6 +1134,12 @@ export const DriverTripConsole: React.FC<Props> = ({
 
         studentHomePins.forEach((pin) => {
           if (!pin?.studentId || !Number.isFinite(pin.homeLat) || !Number.isFinite(pin.homeLng)) return;
+          // Respect Shift 1 / Shift 2 so Shift 1 students aren't alerted during Shift 2 trips
+          if (activeBusShift === "1" || activeBusShift === "2") {
+            const pinShift = resolveStudentEffectiveShift(pin, shiftConfig);
+            if (pinShift && pinShift !== activeBusShift) return;
+          }
+
           // If pin specifies a bus/route that clearly names a different bus number, skip only when other bus specified
           const pinRouteLow = (pin.busRoute || "").trim().toLowerCase();
           if (
@@ -871,7 +1154,26 @@ export const DriverTripConsole: React.FC<Props> = ({
           }
 
           const distM = haversineMeters(payload.latitude, payload.longitude, pin.homeLat, pin.homeLng);
+          const prevDistM = pinPrevDistRef.current.get(pin.studentId) ?? null;
+          pinPrevDistRef.current.set(pin.studentId, distM);
           if (distM > 1000) return;
+
+          if (shiftConfig.directionAlertEnabled !== false) {
+            const dirCheck = isBusApproachingTarget({
+              busLat: payload.latitude,
+              busLng: payload.longitude,
+              busHeadingDeg: payload.heading,
+              busSpeedKmh: payload.speed,
+              targetLat: pin.homeLat,
+              targetLng: pin.homeLng,
+              distMeters: distM,
+              prevDistMeters: prevDistM,
+              maxConeDeg: 75,
+            });
+            if (!dirCheck.approaching) {
+              return;
+            }
+          }
 
           const stage = distM <= 200 ? "gate" : "under_1km";
           const alertKey = `${selectedBus.id}__${pin.studentId}__${stage}`;
@@ -1190,6 +1492,7 @@ export const DriverTripConsole: React.FC<Props> = ({
     completedStopsRef.current = [];
     autoCompletedStopsRef.current.clear();
     notifiedProximityRef.current.clear();
+    pinPrevDistRef.current.clear();
     setVisitedStudentIds([]);
     driverVoiceNotifiedRef.current.clear();
 
@@ -1980,9 +2283,25 @@ export const DriverTripConsole: React.FC<Props> = ({
                 >
                   वाहन व रूट चुनें (Bus &amp; Route)
                 </label>
-                {isTripActive && (
-                  <span className={`text-[11px] ${mutedTextCls}`}>Locked during trip</span>
-                )}
+                <div className="flex items-center gap-2">
+                  {isTripActive ? (
+                    <span className={`text-[11px] ${mutedTextCls}`}>Locked during trip</span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void syncFleetFromCloud(true)}
+                      disabled={loadingFleet}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer disabled:opacity-50 ${
+                        isWhite
+                          ? "bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700"
+                          : "bg-white/5 hover:bg-white/10 border-white/10 text-slate-300"
+                      }`}
+                    >
+                      <RefreshCw size={11} className={loadingFleet ? "animate-spin" : ""} />
+                      <span>{loadingFleet ? "Loading..." : "Refresh"}</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {fleetBuses.length === 0 && (
@@ -1993,7 +2312,9 @@ export const DriverTripConsole: React.FC<Props> = ({
                       : "bg-amber-500/10 border-amber-500/30 text-amber-200"
                   }`}
                 >
-                  Abhi is school me koi bus add nahi hui hai. School Admin se <strong>Bus Radar → Add Bus &amp; Driver</strong> me bus add karne ko kahein.
+                  {loadingFleet
+                    ? "स्कूल की बसें और रूट क्लाउड से लोड हो रहे हैं..."
+                    : <>Abhi is school me koi bus add nahi hui hai. School Admin se <strong>Bus Radar → Add Bus &amp; Driver</strong> me bus add karne ko kahein ya Refresh dabayein.</>}
                 </div>
               )}
 
@@ -2001,7 +2322,10 @@ export const DriverTripConsole: React.FC<Props> = ({
                 id="driver-bus-selector"
                 value={selectedBusId}
                 disabled={isTripActive || fleetBuses.length === 0}
-                onChange={(e) => setSelectedBusId(e.target.value)}
+                onChange={(e) => {
+                  userManuallyPickedBusRef.current = true;
+                  setSelectedBusId(e.target.value);
+                }}
                 style={{ colorScheme: isWhite ? "light" : "dark" }}
                 className={`w-full min-h-[46px] rounded-xl px-3.5 py-2.5 text-sm font-semibold focus:outline-none focus:border-emerald-500 disabled:opacity-65 cursor-pointer border ${
                   isWhite
@@ -2025,42 +2349,97 @@ export const DriverTripConsole: React.FC<Props> = ({
                 <span className="leading-relaxed">{selectedBus.route}</span>
               </div>
 
-              {/* Clean Segmented Shift Selector */}
-              <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl border ${subSurfaceCls}`}>
-                <button
-                  type="button"
-                  disabled={isTripActive}
-                  onClick={() => setTripType("morning_pickup")}
-                  className={`min-h-[42px] py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed ${
-                    tripType === "morning_pickup"
-                      ? isWhite
-                        ? "bg-amber-50 border border-amber-300 text-amber-800 shadow-2xs"
-                        : "bg-amber-500/15 border border-amber-400/35 text-amber-300"
-                      : isWhite
-                        ? "text-slate-600 hover:text-slate-900 border border-transparent"
-                        : "text-slate-400 hover:text-slate-200 border border-transparent"
-                  }`}
-                >
-                  <Sun size={15} className="shrink-0" />
-                  <span className="whitespace-nowrap">सुबह पिकअप</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isTripActive}
-                  onClick={() => setTripType("afternoon_drop")}
-                  className={`min-h-[42px] py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed ${
-                    tripType === "afternoon_drop"
-                      ? isWhite
-                        ? "bg-sky-50 border border-sky-300 text-sky-800 shadow-2xs"
-                        : "bg-sky-500/15 border border-sky-400/35 text-sky-300"
-                      : isWhite
-                        ? "text-slate-600 hover:text-slate-900 border border-transparent"
-                        : "text-slate-400 hover:text-slate-200 border border-transparent"
-                  }`}
-                >
-                  <Sunset size={15} className="shrink-0" />
-                  <span className="whitespace-nowrap">दोपहर ड्रॉप</span>
-                </button>
+              {/* Clean Segmented Trip Mode Selector (Auto by School Time Limit) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className={`font-semibold ${mutedTextCls}`}>
+                    {shiftConfig.autoTripModeEnabled
+                      ? `Auto Switch (${shiftConfig.pickupDropCutoffTime} cutoff)`
+                      : "Trip Mode"}
+                  </span>
+                  {shiftConfig.directionAlertEnabled && (
+                    <span className={`font-semibold ${isWhite ? "text-emerald-700" : "text-emerald-400"}`}>
+                      Direction Alert ON
+                    </span>
+                  )}
+                </div>
+
+                <div className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl border ${subSurfaceCls}`}>
+                  <button
+                    type="button"
+                    disabled={isTripActive}
+                    onClick={() => {
+                      userManuallyPickedTripTypeRef.current = true;
+                      setTripType("morning_pickup");
+                    }}
+                    className={`min-h-[42px] py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed ${
+                      tripType === "morning_pickup"
+                        ? isWhite
+                          ? "bg-amber-50 border border-amber-300 text-amber-800 shadow-2xs"
+                          : "bg-amber-500/15 border border-amber-400/35 text-amber-300"
+                        : isWhite
+                          ? "text-slate-600 hover:text-slate-900 border border-transparent"
+                          : "text-slate-400 hover:text-slate-200 border border-transparent"
+                    }`}
+                  >
+                    <Sun size={15} className="shrink-0" />
+                    <span className="whitespace-nowrap">सुबह पिकअप</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isTripActive}
+                    onClick={() => {
+                      userManuallyPickedTripTypeRef.current = true;
+                      setTripType("afternoon_drop");
+                    }}
+                    className={`min-h-[42px] py-2 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed ${
+                      tripType === "afternoon_drop"
+                        ? isWhite
+                          ? "bg-sky-50 border border-sky-300 text-sky-800 shadow-2xs"
+                          : "bg-sky-500/15 border border-sky-400/35 text-sky-300"
+                        : isWhite
+                          ? "text-slate-600 hover:text-slate-900 border border-transparent"
+                          : "text-slate-400 hover:text-slate-200 border border-transparent"
+                    }`}
+                  >
+                    <Sunset size={15} className="shrink-0" />
+                    <span className="whitespace-nowrap">दोपहर ड्रॉप</span>
+                  </button>
+                </div>
+
+                {/* Shift 1 / Shift 2 Auto Indicator & Quick Override */}
+                <div className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border text-[11px] ${subSurfaceCls}`}>
+                  <span className={`font-semibold truncate ${bodyTextCls}`}>
+                    Student Shift:{" "}
+                    <strong className={isWhite ? "text-indigo-700" : "text-indigo-300"}>
+                      {activeBusShift === "1"
+                        ? "Shift 1"
+                        : activeBusShift === "2"
+                          ? "Shift 2"
+                          : "All Shifts"}
+                    </strong>
+                    {shiftOverride === "auto" ? " (Auto)" : ""}
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {(["auto", "1", "2", "all"] as const).map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        disabled={isTripActive}
+                        onClick={() => setShiftOverride(opt)}
+                        className={`px-2 py-0.5 rounded-md font-bold transition cursor-pointer disabled:opacity-50 ${
+                          shiftOverride === opt
+                            ? "bg-indigo-600 text-white"
+                            : isWhite
+                              ? "bg-white border border-slate-200 text-slate-600 hover:text-slate-900"
+                              : "bg-white/5 text-slate-400 hover:text-white"
+                        }`}
+                      >
+                        {opt === "auto" ? "Auto" : opt === "all" ? "All" : `S${opt}`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </section>
 

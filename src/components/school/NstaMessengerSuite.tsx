@@ -67,7 +67,8 @@ import {
   PhoneMissed,
   PhoneIncoming,
   PhoneOutgoing,
-  Eye
+  Eye,
+  Bot
 } from "lucide-react";
 import type {
   School,
@@ -124,6 +125,7 @@ import { getSavedSchoolLogo } from "./feeReceiptUtils";
 import { SchoolBirthdayModal } from "./SchoolBirthdayModal";
 import { StudentIdCardModal } from "./StudentIdCardModal";
 import { NstaStatusStudio } from "./NstaStatusStudio";
+import { NstaCallAgentHub } from "./NstaCallAgentHub";
 import { NstaCallPortalHost } from "./NstaCallModal";
 import { triggerTelegramDeleteAnimation } from "./TelegramDeleteEffect";
 import {
@@ -399,7 +401,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
   const [requestedOpenStatusId, setRequestedOpenStatusId] = useState<string | null>(null);
   const homeSearchInputRef = useRef<HTMLInputElement>(null);
   const [homeSearchQuery, setHomeSearchQuery] = useState("");
-  const [homeFilter, setHomeFilter] = useState<"ALL" | "STATUS" | "UNREAD" | "GROUPS" | "TEACHERS" | "FRIENDS" | "MONITOR" | "CALLS">("ALL");
+  const [homeFilter, setHomeFilter] = useState<"ALL" | "STATUS" | "UNREAD" | "GROUPS" | "TEACHERS" | "FRIENDS" | "MONITOR" | "CALLS" | "CALL_AGENT">("ALL");
   const [callHistoryFilter, setCallHistoryFilter] = useState<"ALL" | "OUTGOING" | "INCOMING" | "MISSED">("ALL");
   const [callRoleFilter, setCallRoleFilter] = useState<"ALL" | "PARENT" | "TEACHER" | "STAFF">("ALL");
   const [recentCallSessions, setRecentCallSessions] = useState<StoredCallSessionRecord[]>([]);
@@ -411,7 +413,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
   const [selectedMonitorPairKey, setSelectedMonitorPairKey] = useState<string>("");
 
   useEffect(() => {
-    if (currentUserRole !== "ADMIN" && homeFilter === "MONITOR") {
+    if (currentUserRole !== "ADMIN" && (homeFilter === "MONITOR" || homeFilter === "CALL_AGENT")) {
       setHomeFilter("ALL");
     }
   }, [currentUserRole, homeFilter]);
@@ -801,7 +803,9 @@ export const NstaMessengerSuite: React.FC<Props> = ({
         }
       }
     }
-    return Array.from(visitorMap.values()).sort((a, b) => b.lastAt.localeCompare(a.lastAt));
+    return Array.from(visitorMap.values()).sort((a, b) =>
+      String(b?.lastAt || "").localeCompare(String(a?.lastAt || ""))
+    );
   }, [allSchoolMsgs, currentUserRole]);
 
   // Message Tracking Refs for Auto-Voice Readout (prevent speaking historical cache/snapshot on open)
@@ -809,10 +813,11 @@ export const NstaMessengerSuite: React.FC<Props> = ({
   const mountedAtMsRef = useRef<number>(Date.now());
   const hasHydratedVoiceBaselineRef = useRef<boolean>(false);
 
-  // Refs for Long Press (1.5s) & Touch Gestures
+  // Refs for Long Press (1s) & Touch Gestures
   const longPressTimerRef = useRef<any>(null);
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
   const isLongPressTriggeredRef = useRef<boolean>(false);
+  const lastTouchTimeRef = useRef<number>(0);
 
   // Listen for Notification Deep Link navigation events & consume pending mount thread
   useEffect(() => {
@@ -1032,10 +1037,18 @@ export const NstaMessengerSuite: React.FC<Props> = ({
     }
   };
 
-  // Touch Start: track start coords & initiate 1.5s long-press timer
+  // Touch Start: track start coords & initiate ~1s long-press timer to select message
   const handleMessageTouchStart = (msg: NstaMessage, e: React.TouchEvent | React.MouseEvent) => {
-    const clientX = "touches" in e ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
-    const clientY = "touches" in e ? e.touches[0].clientY : (e as React.MouseEvent).clientY;
+    const isTouch = "touches" in e;
+    if (isTouch) {
+      lastTouchTimeRef.current = Date.now();
+    } else if (Date.now() - lastTouchTimeRef.current < 800) {
+      // Ignore synthetic mouseDown right after touchStart
+      return;
+    }
+
+    const clientX = isTouch ? e.touches[0].clientX : (e as React.MouseEvent).clientX;
+    const clientY = isTouch ? e.touches[0].clientY : (e as React.MouseEvent).clientY;
     touchStartPosRef.current = { x: clientX, y: clientY };
     isLongPressTriggeredRef.current = false;
 
@@ -1049,7 +1062,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       } catch (_) {}
       setSelectedMessageIds([msg.id]);
       setFloatingReactionMsgId(msg.id);
-    }, 1400); // 1.4-1.5 seconds long-press as requested
+    }, 950); // ~1 second press & hold to open select & reaction options
   };
 
   // Touch Move: cancel long press if moving & handle Swipe Left or Right to Reply
@@ -1076,32 +1089,35 @@ export const NstaMessengerSuite: React.FC<Props> = ({
     }
   };
 
-  // Touch End: detect swipe reply trigger (Left or Right) and clear timers
-  const handleMessageTouchEnd = (msg: NstaMessage) => {
+  // Touch End / Mouse Up / Leave: detect swipe reply trigger and clear long-press timer
+  const handleMessageTouchEnd = (msg: NstaMessage, isCancelOrLeave = false) => {
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
 
-    const currentSwipe = swipeOffsets[msg.id] || 0;
-    // Trigger reply if swiped Right (>= 35) OR Left (<= -35)
-    if (Math.abs(currentSwipe) >= 35) {
-      try {
-        if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(35);
-      } catch (_) {}
-      setReplyingToMessage(msg);
-      setToastNotification(`↩️ Replying to ${msg.senderName}`);
-      setTimeout(() => setToastNotification(null), 2500);
+    if (!isCancelOrLeave) {
+      const currentSwipe = swipeOffsets[msg.id] || 0;
+      // Trigger reply if swiped Right (>= 35) OR Left (<= -35)
+      if (Math.abs(currentSwipe) >= 35) {
+        try {
+          if (typeof navigator !== "undefined" && navigator.vibrate) navigator.vibrate(35);
+        } catch (_) {}
+        setReplyingToMessage(msg);
+        setToastNotification(`↩️ Replying to ${msg.senderName}`);
+        setTimeout(() => setToastNotification(null), 2500);
+      }
     }
 
     setSwipeOffsets((prev) => {
+      if (!(msg.id in prev)) return prev;
       const next = { ...prev };
       delete next[msg.id];
       return next;
     });
   };
 
-  // Click on message bubble: 1 tap shows emoji options, multiple select hides emoji popup
+  // Click on message bubble: 1 tap NEVER selects a message; only ~1s hold starts selection, then taps toggle selection
   const handleMessageClick = (msg: NstaMessage, e: React.MouseEvent) => {
     if (isLongPressTriggeredRef.current) {
       e.preventDefault();
@@ -1109,14 +1125,15 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       return;
     }
 
-    // 1. Ek message pe tap karne par emoji popup aur selection aayega
+    // 1 tap par message select nahi hoga (sirf 1s hold karke select hoga)
     if (selectedMessageIds.length === 0) {
-      setSelectedMessageIds([msg.id]);
-      setFloatingReactionMsgId(msg.id);
+      if (floatingReactionMsgId) {
+        setFloatingReactionMsgId(null);
+      }
       return;
     }
 
-    // 2. Already selection mode me hone par:
+    // Already selection mode me hone par 1 tap se multi-select toggle hoga:
     setSelectedMessageIds((prev) => {
       const isAlreadySelected = prev.includes(msg.id);
       let next: string[];
@@ -1126,14 +1143,11 @@ export const NstaMessengerSuite: React.FC<Props> = ({
         next = [...prev, msg.id];
       }
 
-      // Jaise hi multiple select use karega user (2 ya usse zyada messages), emoji popup gayab ho jayega
       if (next.length > 1) {
         setFloatingReactionMsgId(null);
       } else if (next.length === 1) {
-        // Agar sirf 1 message bacha hai toh emoji option dikhega
         setFloatingReactionMsgId(next[0]);
       } else {
-        // Koi message select nahi toh emoji popup gayab
         setFloatingReactionMsgId(null);
       }
 
@@ -2070,7 +2084,26 @@ export const NstaMessengerSuite: React.FC<Props> = ({
     return String(m.studentId || m.welcomeData?.studentId || "").trim();
   };
 
+  const isAdminOnlyDeskMessage = (m?: NstaMessage | null): boolean => {
+    if (!m) return false;
+    const sid = getSchoolDeskTargetStudentId(m);
+    if (m.adminOnly === true || sid === "__ADMIN_ONLY__") return true;
+    const msgId = String(m.id || "");
+    const sender = String(m.senderName || "");
+    const txt = String(m.text || "");
+    if (
+      msgId.startsWith("night_rep_") ||
+      sender.includes("Principal Night Summary") ||
+      txt.includes("प्रधानाचार्य रात्रि रिपोर्ट") ||
+      txt.includes("प्रधानाचार्य रात्रि सारांश")
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   const isGeneralSchoolDeskMessage = (m?: NstaMessage | null): boolean => {
+    if (isAdminOnlyDeskMessage(m)) return false;
     const sid = getSchoolDeskTargetStudentId(m);
     return !sid || sid === "all" || sid === "general";
   };
@@ -2090,6 +2123,11 @@ export const NstaMessengerSuite: React.FC<Props> = ({
   const isMessageForCurrentUser = (m?: NstaMessage | null): boolean => {
     if (!m || !m.threadType) return false;
     if (Array.isArray(m.deletedFor) && m.deletedFor.includes(currentUserId)) return false;
+
+    // Admin-only reports (e.g. Principal Night Summary) are strictly hidden from Teachers & Students
+    if (isAdminOnlyDeskMessage(m)) {
+      return currentUserRole === "ADMIN";
+    }
 
     if (currentUserRole === "ADMIN") return true;
 
@@ -2178,7 +2216,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
         }
       } else if (targetThreadType === "SCHOOL_DESK") {
         if (isAdminSchoolDeskAll) {
-          return isGeneralSchoolDeskMessage(m);
+          return isGeneralSchoolDeskMessage(m) || isAdminOnlyDeskMessage(m);
         }
         const msgTargetStudent = getSchoolDeskTargetStudentId(m);
         if (filterStudentId && msgTargetStudent && msgTargetStudent !== filterStudentId && msgTargetStudent !== "all" && msgTargetStudent !== "general") {
@@ -2454,8 +2492,15 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       if (!m || !isMessageForCurrentUser(m)) continue;
       if (m.threadType === "SCHOOL_DESK") {
         const targetStuId = getSchoolDeskTargetStudentId(m);
-        if (!targetStuId || targetStuId === "all" || targetStuId === "general") {
-          schoolDeskBroadcastBucket.push(m);
+        if (
+          isAdminOnlyDeskMessage(m) ||
+          !targetStuId ||
+          targetStuId === "all" ||
+          targetStuId === "general"
+        ) {
+          if (!isAdminOnlyDeskMessage(m) || currentUserRole === "ADMIN") {
+            schoolDeskBroadcastBucket.push(m);
+          }
         } else {
           pushMap(schoolDeskByStudent, targetStuId, m);
         }
@@ -2513,7 +2558,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       const ownDeskMsgs = [
         ...schoolDeskBroadcastBucket,
         ...(ownStudentId ? schoolDeskByStudent.get(ownStudentId) || [] : []),
-      ].sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
+      ].sort((a, b) => String(a?.createdAt || "").localeCompare(String(b?.createdAt || "")));
       const deskSummary = summarize(ownDeskMsgs, "Attendance, Fee Slips & School Notices");
       items.push({
         key: "school_desk_student",
@@ -2568,7 +2613,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
         items.push({
           key: `teacher_${t.id}`,
           tab: "teacher",
-          title: t.name,
+          title: t.name || "Teacher",
           subtitle: `${rolePrefix}${subjLabel}`,
           avatarText: t.name?.slice(0, 2).toUpperCase() || "TC",
           avatarUrl: t.photoUrl,
@@ -2592,7 +2637,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
         items.push({
           key: `friend_${mate.id}`,
           tab: "friend",
-          title: mate.name,
+          title: mate.name || "Classmate",
           subtitle: `${mate.className || activeClass.name}${mate.rollNo ? ` · Roll #${mate.rollNo}` : ""} · Classmate`,
           avatarText: mate.name?.slice(0, 2).toUpperCase() || "FR",
           avatarUrl: mate.photoUrl,
@@ -2663,7 +2708,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
         items.push({
           key: `teacher_${t.id}`,
           tab: "teacher",
-          title: t.name,
+          title: t.name || "Teacher",
           subtitle: `${t.designation || "Teacher"} · Staff Chat`,
           avatarText: t.name?.slice(0, 2).toUpperCase() || "TC",
           avatarUrl: t.photoUrl,
@@ -2783,7 +2828,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
         items.push({
           key: `student_${st.id}`,
           tab: "teacher",
-          title: st.name,
+          title: st.name || "Student",
           subtitle: `${st.className || "Student"}${st.rollNo ? ` · Roll #${st.rollNo}` : ""}`,
           avatarText: st.name?.slice(0, 2).toUpperCase() || "ST",
           avatarUrl: st.photoUrl,
@@ -2799,10 +2844,12 @@ export const NstaMessengerSuite: React.FC<Props> = ({
     return items.sort((a, b) => {
       if (a.pinned && !b.pinned) return -1;
       if (!a.pinned && b.pinned) return 1;
-      if (a.lastTimestamp && b.lastTimestamp) return b.lastTimestamp.localeCompare(a.lastTimestamp);
+      if (a.lastTimestamp && b.lastTimestamp) {
+        return String(b.lastTimestamp).localeCompare(String(a.lastTimestamp));
+      }
       if (a.lastTimestamp) return -1;
       if (b.lastTimestamp) return 1;
-      return a.title.localeCompare(b.title);
+      return String(a.title || "").localeCompare(String(b.title || ""));
     });
   }, [
     allSchoolMsgs,
@@ -3468,7 +3515,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
     }
 
     return Array.from(byCallId.values()).sort((a, b) =>
-      (b.createdAt || "").localeCompare(a.createdAt || "")
+      String(b?.createdAt || "").localeCompare(String(a?.createdAt || ""))
     );
   }, [
     allSchoolMsgs,
@@ -4916,7 +4963,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
         const isAdminAll =
           currentUserRole === "ADMIN" && (!selectedStudentId || selectedStudentId === "all");
         if (isAdminAll) {
-          if (!isGeneralSchoolDeskMessage(m)) return false;
+          if (!isGeneralSchoolDeskMessage(m) && !isAdminOnlyDeskMessage(m)) return false;
         } else {
           const sId = activeStudent?.id || (currentUserRole === "STUDENT" ? student?.id || currentUserId : undefined);
           const msgTargetStudent = getSchoolDeskTargetStudentId(m);
@@ -5125,6 +5172,10 @@ export const NstaMessengerSuite: React.FC<Props> = ({
                 ...(currentUserRole === "ADMIN"
                   ? ([
                       {
+                        id: "CALL_AGENT",
+                        label: "Call Agent",
+                      },
+                      {
                         id: "MONITOR",
                         label:
                           monitorPairsCount > 0
@@ -5152,6 +5203,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
                 }`}
               >
                 {f.id === "STATUS" && <Sparkles className="w-3.5 h-3.5 shrink-0" />}
+                {f.id === "CALL_AGENT" && <Bot className="w-3.5 h-3.5 shrink-0" />}
                 {f.id === "CALLS" && <PhoneCall className="w-3.5 h-3.5 shrink-0" />}
                 {f.id === "MONITOR" && <Eye className="w-3.5 h-3.5 shrink-0" />}
                 {f.id === "FRIENDS" && <Users className="w-3.5 h-3.5 shrink-0" />}
@@ -5161,8 +5213,34 @@ export const NstaMessengerSuite: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Unified Chat List OR Status Page OR Call History View */}
-        {homeFilter === "STATUS" ? (
+        {/* Unified Chat List OR Status Page OR Call Agent Hub OR Call History View */}
+        {homeFilter === "CALL_AGENT" && currentUserRole === "ADMIN" ? (
+          <NstaCallAgentHub
+            school={school}
+            students={safeStudents}
+            classes={safeClasses}
+            fees={Array.isArray(fees) ? fees : []}
+            currentUserId={currentUserId}
+            currentUserName={currentUserName}
+            onStartDirectNstaCall={(targetStudent) => {
+              void startDirectCall({
+                callType: "voice",
+                targetIds: [targetStudent.id],
+                targetName: targetStudent.name,
+                targetSubtitle: `${targetStudent.className || "Student"} · School Desk`,
+                targetAvatar: targetStudent.photoUrl,
+                threadContext: {
+                  threadType: "SCHOOL_DESK",
+                  studentId: targetStudent.id,
+                  studentName: targetStudent.name,
+                  className: targetStudent.className,
+                },
+              }).catch((err: any) => {
+                toast.error(err?.message || "Call start karne me samasya aayi.");
+              });
+            }}
+          />
+        ) : homeFilter === "STATUS" ? (
           <NstaStatusStudio
             school={school}
             statuses={statuses}
@@ -6356,8 +6434,10 @@ export const NstaMessengerSuite: React.FC<Props> = ({
                 onTouchStart={(e) => handleMessageTouchStart(msg, e)}
                 onTouchMove={(e) => handleMessageTouchMove(msg, e)}
                 onTouchEnd={() => handleMessageTouchEnd(msg)}
+                onTouchCancel={() => handleMessageTouchEnd(msg, true)}
                 onMouseDown={(e) => handleMessageTouchStart(msg, e)}
                 onMouseUp={() => handleMessageTouchEnd(msg)}
+                onMouseLeave={() => handleMessageTouchEnd(msg, true)}
                 onClick={(e) => handleMessageClick(msg, e)}
                 onContextMenu={(e) => {
                   e.preventDefault();

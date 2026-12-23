@@ -6,6 +6,7 @@ import type {
   MonthlyFee,
   School,
   SchoolClass,
+  SchoolSession,
   SchoolStudent,
   SettledFeeHeadRecord,
   WaivedFeeHeadRecord,
@@ -20,6 +21,13 @@ import {
 } from "./schoolFeeChart2027";
 import { computeClassAdmissionOfferBreakdown } from "./admissionOfferUtils";
 import { getGroupNetItems, inferLegacyKeyFromFeeHeadName } from "./feeStructureUtils";
+import {
+  formatMonthCodeLabel,
+  getSessionMonthByCalendarNum,
+  getSessionMonthOffsetCode,
+  getSessionStartMonthNum,
+  inferSessionStartYear,
+} from "./reAdmissionUtils";
 
 export const stripUndefinedDeep = <T,>(value: T): T => {
   if (Array.isArray(value)) {
@@ -1899,26 +1907,28 @@ const MONTH_NAME_MAP: Record<string, number> = {
 
 export const normalizeJsonMonthToYYYYMM = (
   rawMonth: string | number | undefined,
-  sessionStartYear: number
+  sessionStartYear: number,
+  sessionStartMonth = 4
 ): string => {
   const s = String(rawMonth || "").trim();
   if (/^\d{4}-\d{2}$/.test(s)) return s;
   const numVal = Number(s);
   if (!Number.isNaN(numVal) && numVal >= 1 && numVal <= 12) {
-    const yr = numVal >= 4 ? sessionStartYear : sessionStartYear + 1;
+    const yr = sessionStartMonth <= 1 ? sessionStartYear : (numVal >= sessionStartMonth ? sessionStartYear : sessionStartYear + 1);
     return `${yr}-${String(numVal).padStart(2, "0")}`;
   }
   const lower = s.toLowerCase();
   const mappedMonth = MONTH_NAME_MAP[lower];
   if (mappedMonth) {
-    const yr = mappedMonth >= 4 ? sessionStartYear : sessionStartYear + 1;
+    const yr = sessionStartMonth <= 1 ? sessionStartYear : (mappedMonth >= sessionStartMonth ? sessionStartYear : sessionStartYear + 1);
     return `${yr}-${String(mappedMonth).padStart(2, "0")}`;
   }
-  return `${sessionStartYear}-04`;
+  return `${sessionStartYear}-${String(Math.max(1, Math.min(12, sessionStartMonth))).padStart(2, "0")}`;
 };
 
 export interface JsonSchoolScheduleDoc {
   sessionStartYear?: number;
+  sessionStartMonth?: number;
   oneTimeKitPrices?: Record<string, Record<string, number>>;
   feePlans?: Array<{
     head: string;
@@ -1939,12 +1949,34 @@ export interface JsonSchoolScheduleDoc {
 export const buildRecommended12MonthSchoolJson = (params: {
   classes: SchoolClass[];
   sessionStartYear?: number;
+  sessionStartMonth?: number;
+  session?: SchoolSession | null;
   school?: Pick<School, "admissionKitRates"> | null;
 }): JsonSchoolScheduleDoc => {
-  const { classes, school } = params;
+  const { classes, school, session } = params;
+  const startMonth =
+    params.sessionStartMonth ||
+    (session?.startDate ? getSessionStartMonthNum(session) : 4);
   const startYr =
     params.sessionStartYear ||
-    (new Date().getMonth() + 1 >= 4 ? new Date().getFullYear() : new Date().getFullYear() - 1);
+    (session?.startDate || session?.name
+      ? inferSessionStartYear(session)
+      : (new Date().getMonth() + 1 >= startMonth ? new Date().getFullYear() : new Date().getFullYear() - 1));
+
+  const mOffset = (offset: number) => getSessionMonthOffsetCode(session, offset, startYr);
+  const mCal = (calMonthNum: number) => getSessionMonthByCalendarNum(session, calMonthNum, startYr);
+  const mName = (ym: string) => formatMonthCodeLabel(ym).split(" ")[0];
+
+  const m0 = mOffset(0);
+  const m1 = mOffset(1);
+  const m2 = mOffset(2);
+  const m3 = mOffset(3);
+  const m5 = mOffset(5);
+  const m6 = mOffset(6);
+  const m7 = mOffset(7);
+  const m8 = mOffset(8);
+  const m9 = mOffset(9);
+  const m11 = mOffset(11);
 
   const buildAmountsMap = (headKey: string, fraction = 1): Record<string, number> => {
     const map: Record<string, number> = {};
@@ -1999,6 +2031,7 @@ export const buildRecommended12MonthSchoolJson = (params: {
 
   return {
     sessionStartYear: startYr,
+    sessionStartMonth: startMonth,
     oneTimeKitPrices: {
       smart_id_card: buildAmountsMap("smart_id_card", 1),
       school_diary: buildAmountsMap("school_diary", 1),
@@ -2013,12 +2046,12 @@ export const buildRecommended12MonthSchoolJson = (params: {
         targetMode: "all_except_full_paid",
         respectHeadCap: true,
         terms: [
-          { title: "Exam Fee (Term 1 — May Test)", month: `${startYr}-05`, amounts: buildExamTermMap(0, 6) },
-          { title: "Exam Fee (Term 2 — July Test)", month: `${startYr}-07`, amounts: buildExamTermMap(1, 6) },
-          { title: "Exam Fee (Term 3 — Half-Yearly)", month: `${startYr}-09`, amounts: buildExamTermMap(2, 6) },
-          { title: "Exam Fee (Term 4 — Nov Test)", month: `${startYr}-11`, amounts: buildExamTermMap(3, 6) },
-          { title: "Exam Fee (Term 5 — Jan Pre-Annual)", month: `${startYr + 1}-01`, amounts: buildExamTermMap(4, 6) },
-          { title: "Exam Fee (Term 6 — Annual Exam)", month: `${startYr + 1}-03`, amounts: buildExamTermMap(5, 6) },
+          { title: `Exam Fee (Term 1 — ${mName(m1)} Test)`, month: m1, amounts: buildExamTermMap(0, 6) },
+          { title: `Exam Fee (Term 2 — ${mName(m3)} Test)`, month: m3, amounts: buildExamTermMap(1, 6) },
+          { title: `Exam Fee (Term 3 — ${mName(m5)} Half-Yearly)`, month: m5, amounts: buildExamTermMap(2, 6) },
+          { title: `Exam Fee (Term 4 — ${mName(m7)} Test)`, month: m7, amounts: buildExamTermMap(3, 6) },
+          { title: `Exam Fee (Term 5 — ${mName(m9)} Pre-Annual)`, month: m9, amounts: buildExamTermMap(4, 6) },
+          { title: `Exam Fee (Term 6 — ${mName(m11)} Annual Exam)`, month: m11, amounts: buildExamTermMap(5, 6) },
         ],
       },
       {
@@ -2028,7 +2061,7 @@ export const buildRecommended12MonthSchoolJson = (params: {
         targetMode: "reg_only_or_unpaid",
         respectHeadCap: true,
         terms: [
-          { title: "1st Month Tuition Fee (April)", month: `${startYr}-04`, amounts: buildAmountsMap("tuition_first_month", 1) },
+          { title: `1st Month Tuition Fee (${mName(m0)})`, month: m0, amounts: buildAmountsMap("tuition_first_month", 1) },
         ],
       },
       {
@@ -2038,7 +2071,7 @@ export const buildRecommended12MonthSchoolJson = (params: {
         targetMode: "reg_only_or_unpaid",
         respectHeadCap: true,
         terms: [
-          { title: "School Diary (April)", month: `${startYr}-04`, amounts: buildAmountsMap("school_diary", 1) },
+          { title: `School Diary (${mName(m0)})`, month: m0, amounts: buildAmountsMap("school_diary", 1) },
         ],
       },
       {
@@ -2048,7 +2081,7 @@ export const buildRecommended12MonthSchoolJson = (params: {
         targetMode: "reg_only_or_unpaid",
         respectHeadCap: true,
         terms: [
-          { title: "Tie & Belt Set (April)", month: `${startYr}-04`, amounts: buildAmountsMap("tie_belt_set", 1) },
+          { title: `Tie & Belt Set (${mName(m0)})`, month: m0, amounts: buildAmountsMap("tie_belt_set", 1) },
         ],
       },
       {
@@ -2058,7 +2091,7 @@ export const buildRecommended12MonthSchoolJson = (params: {
         targetMode: "reg_only_or_unpaid",
         respectHeadCap: true,
         terms: [
-          { title: "Smart QR ID Card (May)", month: `${startYr}-05`, amounts: buildAmountsMap("smart_id_card", 1) },
+          { title: `Smart QR ID Card (${mName(m1)})`, month: m1, amounts: buildAmountsMap("smart_id_card", 1) },
         ],
       },
       {
@@ -2068,7 +2101,7 @@ export const buildRecommended12MonthSchoolJson = (params: {
         targetMode: "reg_only_or_unpaid",
         respectHeadCap: true,
         terms: [
-          { title: "Report Card, Badge & Folder (June)", month: `${startYr}-06`, amounts: buildAmountsMap("progress_folder", 1) },
+          { title: `Report Card, Badge & Folder (${mName(m2)})`, month: m2, amounts: buildAmountsMap("progress_folder", 1) },
         ],
       },
       {
@@ -2078,8 +2111,8 @@ export const buildRecommended12MonthSchoolJson = (params: {
         targetMode: "all_except_full_paid",
         respectHeadCap: true,
         terms: [
-          { title: "Campus Maintenance & Smart Facility (Term 1 - June)", month: `${startYr}-06`, amounts: buildCampusTermMap(0) },
-          { title: "Campus Maintenance & Smart Facility (Term 2 - Oct)", month: `${startYr}-10`, amounts: buildCampusTermMap(1) },
+          { title: `Campus Maintenance & Smart Facility (Term 1 - ${mName(m2)})`, month: m2, amounts: buildCampusTermMap(0) },
+          { title: `Campus Maintenance & Smart Facility (Term 2 - ${mName(m6)})`, month: m6, amounts: buildCampusTermMap(1) },
         ],
       },
       {
@@ -2089,7 +2122,7 @@ export const buildRecommended12MonthSchoolJson = (params: {
         targetMode: "all_except_full_paid",
         respectHeadCap: true,
         terms: [
-          { title: "Independence Day (15 Aug) Celebration", month: `${startYr}-08`, amounts: buildAmountsMap("independence_day", 1) },
+          { title: "Independence Day (15 Aug) Celebration", month: mCal(8), amounts: buildAmountsMap("independence_day", 1) },
         ],
       },
       {
@@ -2099,7 +2132,7 @@ export const buildRecommended12MonthSchoolJson = (params: {
         targetMode: "all_except_full_paid",
         respectHeadCap: true,
         terms: [
-          { title: "Annual Sports, Cultural & Activity Events", month: `${startYr}-12`, amounts: buildAmountsMap("sports_cultural", 1) },
+          { title: `Annual Sports, Cultural & Activity Events (${mName(m8)})`, month: m8, amounts: buildAmountsMap("sports_cultural", 1) },
         ],
       },
       {
@@ -2109,7 +2142,7 @@ export const buildRecommended12MonthSchoolJson = (params: {
         targetMode: "all_except_full_paid",
         respectHeadCap: true,
         terms: [
-          { title: "Republic Day (26 Jan) Celebration", month: `${startYr + 1}-01`, amounts: buildAmountsMap("republic_day", 1) },
+          { title: "Republic Day (26 Jan) Celebration", month: mCal(1), amounts: buildAmountsMap("republic_day", 1) },
         ],
       },
     ],
@@ -2119,9 +2152,10 @@ export const buildRecommended12MonthSchoolJson = (params: {
 export const exportCurrentPlansToJson = (params: {
   plans: Record<string, FeeTypeSchedulePlan>;
   classes: SchoolClass[];
+  session?: SchoolSession | null;
   school?: Pick<School, "admissionKitRates"> | null;
 }): JsonSchoolScheduleDoc => {
-  const { plans, classes, school } = params;
+  const { plans, classes, school, session } = params;
   const classNameMap = new Map(classes.map((c) => [c.id, c.name]));
 
   const oneTimeKitPrices: Record<string, Record<string, number>> = {};
@@ -2153,8 +2187,15 @@ export const exportCurrentPlansToJson = (params: {
     }),
   }));
 
+  const startMonth = session?.startDate ? getSessionStartMonthNum(session) : 4;
+  const startYr =
+    session?.startDate || session?.name
+      ? inferSessionStartYear(session)
+      : (new Date().getMonth() + 1 >= startMonth ? new Date().getFullYear() : new Date().getFullYear() - 1);
+
   return {
-    sessionStartYear: new Date().getMonth() + 1 >= 4 ? new Date().getFullYear() : new Date().getFullYear() - 1,
+    sessionStartYear: startYr,
+    sessionStartMonth: startMonth,
     oneTimeKitPrices,
     feePlans,
   };
@@ -2180,6 +2221,7 @@ export const parseScheduleJsonInput = (params: {
   schoolId: string;
   classes: SchoolClass[];
   sessionId?: string;
+  session?: SchoolSession | null;
   actorName?: string;
   existingPlans?: Record<string, FeeTypeSchedulePlan>;
   existingCampaigns?: FeeTermCampaign[];
@@ -2191,6 +2233,7 @@ export const parseScheduleJsonInput = (params: {
     schoolId,
     classes,
     sessionId,
+    session,
     actorName,
     existingPlans = {},
     existingCampaigns = [],
@@ -2224,9 +2267,14 @@ export const parseScheduleJsonInput = (params: {
     };
   }
 
+  const startMonth =
+    Number(parsed?.sessionStartMonth) ||
+    (session?.startDate ? getSessionStartMonthNum(session) : 4);
   const startYear =
     Number(parsed?.sessionStartYear) ||
-    (new Date().getMonth() + 1 >= 4 ? new Date().getFullYear() : new Date().getFullYear() - 1);
+    (session?.startDate || session?.name
+      ? inferSessionStartYear(session)
+      : (new Date().getMonth() + 1 >= startMonth ? new Date().getFullYear() : new Date().getFullYear() - 1));
   const warnings: string[] = [];
   const matchedClassIds = new Set<string>();
 
@@ -2296,7 +2344,7 @@ export const parseScheduleJsonInput = (params: {
     }
 
     const builtTerms = rawTerms.map((rt: any, idx: number) => {
-      const targetMonth = normalizeJsonMonthToYYYYMM(rt.month || rt.targetMonth, startYear);
+      const targetMonth = normalizeJsonMonthToYYYYMM(rt.month || rt.targetMonth, startYear, startMonth);
       const classAmounts: Record<string, number> = {};
       const defaultFallback = Math.max(0, Math.round(Number(rt.defaultAmount ?? rt.amount ?? 0) || 0));
 

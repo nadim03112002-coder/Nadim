@@ -21,9 +21,11 @@ import {
   ANNUAL_CATEGORY_META,
   ANNUAL_WING_META,
   buildStandardAnnualActivityTemplate,
+  getOrderedAcademicMonths,
   resolveAnnualActivityPlan,
   sortAnnualActivities,
 } from "../../utils/annualActivityMaster";
+import { getSessionStartMonthNum } from "../../utils/reAdmissionUtils";
 import {
   darkenHex,
   getContrastInk,
@@ -683,22 +685,33 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
       ? "#09090B"
       : darkenHex(webTheme.primaryColor, 0.55);
 
+  const orderedPublicMonths = useMemo(() => {
+    const valid = sessionsList.filter(
+      (s) => shouldUseDemoForSchool(school?.id) || (!isDemoRecord(s) && !String(s?.id || "").toLowerCase().startsWith("demo_"))
+    );
+    const active = valid.find((s) => s.active) || sessionsList.find((s) => s.active) || valid[0] || sessionsList[0] || null;
+    return getOrderedAcademicMonths(active);
+  }, [sessionsList, school?.id]);
+
+  const publicSessionStartMonth = orderedPublicMonths[0]?.monthIndex || 4;
+  const publicCycleSpanLabel = `${orderedPublicMonths[0]?.name || "April"} – ${orderedPublicMonths[orderedPublicMonths.length - 1]?.name || "March"}`;
+
   const publicAnnualPlanState = useMemo(() => {
     const resolved = resolveAnnualActivityPlan(effectiveThemedSchool);
     const showOnWeb = resolved.publishedToWebsite !== false;
     const rawItems =
       resolved.items.length > 0
         ? resolved.items.filter((i) => i.showOnWebsite !== false)
-        : buildStandardAnnualActivityTemplate(resolved.sessionLabel || undefined).filter(
+        : buildStandardAnnualActivityTemplate(resolved.sessionLabel || undefined, publicSessionStartMonth).filter(
             (i) => i.showOnWebsite !== false
           );
     return {
       visible: showOnWeb,
       isCustomSaved: resolved.items.length > 0,
       sessionLabel: resolved.sessionLabel || "",
-      items: sortAnnualActivities(rawItems),
+      items: sortAnnualActivities(rawItems, publicSessionStartMonth),
     };
-  }, [effectiveThemedSchool]);
+  }, [effectiveThemedSchool, publicSessionStartMonth]);
 
   // Measure fixed top bar height so page content starts right below it with zero overlap
   useLayoutEffect(() => {
@@ -5270,7 +5283,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                       className="text-xl sm:text-2xl font-bold text-slate-950 dark:text-white mt-0.5"
                       style={{ fontFamily: webFonts.display }}
                     >
-                      Annual Activity Calendar (April – March)
+                      Annual Activity Calendar ({publicCycleSpanLabel})
                     </h3>
                     <p className="text-xs text-slate-500 mt-1">
                       Structured Saturday clubs, competitions, science exhibitions, PTMs &amp; annual celebrations ({publicAnnualPlanState.items.length} planned activities).
@@ -5311,7 +5324,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                   >
                     Full Year ({publicAnnualPlanState.items.length})
                   </button>
-                  {ACADEMIC_MONTHS.map((m) => {
+                  {orderedPublicMonths.map((m) => {
                     const count = publicAnnualPlanState.items.filter((x) => x.monthIndex === m.monthIndex).length;
                     const active = publicActivityMonth === m.monthIndex;
                     return (

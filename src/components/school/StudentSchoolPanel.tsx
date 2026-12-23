@@ -201,11 +201,16 @@ import {
   sendSchoolPushNotification,
 } from "../../utils/schoolPushClient";
 import { subscribeUserToPush, syncNativeAndroidIdentity } from "../NotificationManager";
+import { startStudentPresenceHeartbeat } from "../../services/studentPresenceService";
 import { hasEliteCallAccess, type School, type SchoolStudent, type SchoolTeacher, type NstaWelcomeData, type NstaBirthdayData } from "../../school-types";
 const ParentLeaveManager = lazyWithRetry(() => import("./ParentLeaveManager").then(m => ({ default: m.ParentLeaveManager })), "Leave Desk");
+const ParentGatePassManager = lazyWithRetry(() => import("./ParentGatePassManager").then(m => ({ default: m.ParentGatePassManager })), "Gate Pass Desk");
+const TeacherDailyRemarkManager = lazyWithRetry(() => import("./TeacherDailyRemarkManager").then(m => ({ default: m.TeacherDailyRemarkManager })), "Teacher Remarks");
+const ParentTeacherQueryManager = lazyWithRetry(() => import("./ParentTeacherQueryManager").then(m => ({ default: m.ParentTeacherQueryManager })), "Parent Helpdesk");
 const PtmSchedulerModal = lazyWithRetry(() => import("./PtmSchedulerModal").then(m => ({ default: m.PtmSchedulerModal })), "PTM Scheduler");
 const AdminBusFleetRadar = lazyWithRetry(() => import("./AdminBusFleetRadar").then(m => ({ default: m.AdminBusFleetRadar })), "Bus Radar");
 import { ParentTrustDashboardCard } from "./ParentTrustDashboardCard";
+import { loadSchoolSubcollection } from "../../utils/schoolCloudSync";
 const StudentGrowthAndPortfolioView = lazyWithRetry(() => import("./StudentGrowthAndPortfolioView").then(m => ({ default: m.StudentGrowthAndPortfolioView })), "Growth & Portfolio");
 const StudentHealthAndSafetyView = lazyWithRetry(() => import("./StudentHealthAndSafetyView").then(m => ({ default: m.StudentHealthAndSafetyView })), "Health & Safety");
 import { playBusArrivalAlarmChime, checkAndTriggerBusProximity } from "../../utils/busProximityAlarm";
@@ -280,6 +285,9 @@ type TabType =
   | "health_safety"
   | "ptm"
   | "annual_activity_plan"
+  | "gate_pass"
+  | "teacher_remarks"
+  | "helpdesk"
   | "store"
   | "question_bank"
   | "advance"
@@ -345,6 +353,9 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     if (t === "feed" || t === "community" || t === "notices") return "overview";
     if (t === "memories" || t === "events" || t === "events_memories") return "overview";
     if (t === "explore" || t === "explore_plus") return "overview";
+    if (t === "gate_pass" || t === "gatepass" || t === "early_pickup") return "gate_pass";
+    if (t === "teacher_remarks" || t === "remarks" || t === "behaviour_diary") return "teacher_remarks";
+    if (t === "helpdesk" || t === "complaint" || t === "complaints" || t === "parent_queries") return "helpdesk";
     if (t === "store" || t === "shop" || t === "school_store") return "store";
     if (t === "question_bank" || t === "questionbank" || t === "papers") return "question_bank";
     if (t === "advance" || t === "classwork" || t === "class_work") return "advance";
@@ -352,7 +363,8 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     if ([
       "overview", "channel", "attendance", "fees", "exams", "homework",
       "idcard", "teachers", "videos", "holidays",
-      "growth_hub", "health_safety", "ptm", "annual_activity_plan", "store", "question_bank", "advance", "profile"
+      "growth_hub", "health_safety", "ptm", "annual_activity_plan", "gate_pass", "teacher_remarks", "helpdesk",
+      "store", "question_bank", "advance", "profile"
     ].includes(t)) {
       return t as TabType;
     }
@@ -580,6 +592,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     schoolId ? getLocalStudents(schoolId) : []
   );
   const [selectedSessionStudentId, setSelectedSessionStudentId] = useState<string | null>(null);
+  const [quickSwitchStudent, setQuickSwitchStudent] = useState<SchoolStudent | null>(null);
   const [confirmRemoveStudentKey, setConfirmRemoveStudentKey] = useState<string | null>(null);
   const [confirmLogoutOpen, setConfirmLogoutOpen] = useState<boolean>(false);
   const [selectedFeeForReceipt, setSelectedFeeForReceipt] = useState<any | null>(null);
@@ -797,6 +810,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
 
   useEffect(() => {
     setSelectedSessionStudentId(null);
+    setQuickSwitchStudent(null);
   }, [studentId, linkedStudent?.id, linkedStudent?.admissionNo]);
 
   // Build complete multi-session lineage chain for the logged-in student (old + re-admitted sessions)
@@ -889,6 +903,9 @@ export const StudentSchoolPanel: React.FC<Props> = ({
 
   // Find this student record from lineage, local school database, session cache, or dataset
   const currentStudent: SchoolStudent = useMemo(() => {
+    if (quickSwitchStudent && (quickSwitchStudent.id || quickSwitchStudent.admissionNo)) {
+      return quickSwitchStudent;
+    }
     // 0. Check cached logged in user from localStorage
     let sessionUser: any = null;
     try {
@@ -1080,7 +1097,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         createdAt: new Date().toISOString(),
       }
     );
-  }, [studentId, studentName, classId, sessionId, schoolId, linkedStudent, dataset, studentLineageRecords, selectedSessionStudentId]);
+  }, [studentId, studentName, classId, sessionId, schoolId, linkedStudent, dataset, studentLineageRecords, selectedSessionStudentId, quickSwitchStudent]);
 
   // Synchronize background details from remote Firestore or Admissions
   const [enrichedData, setEnrichedData] = useState<any>(null);
@@ -1147,6 +1164,150 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       ...(liveStudentData || {})
     };
   }, [currentStudent, enrichedData, liveStudentData]);
+
+  // ── Feature #5: Auto-Discover Same-School Siblings + Merge Linked Children ──
+  const effectiveLinkedStudents = useMemo(() => {
+    const merged: any[] = [];
+    const seen = new Set<string>();
+    const addUnique = (st: any) => {
+      if (!st || st.active === false || st.isDeleted) return;
+      const key = String(st.id || st.admissionNo || st.name || "").trim().toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      merged.push(st);
+    };
+
+    if (Array.isArray(allLinkedStudents)) {
+      allLinkedStudents.forEach(addUnique);
+    }
+    addUnique(activeStudent);
+
+    const activePhones = new Set(
+      [
+        activeStudent?.phone,
+        (activeStudent as any)?.parentPhone,
+        (activeStudent as any)?.mobile,
+        (activeStudent as any)?.guardianPhone,
+      ]
+        .map((p) => normalizePhoneLast10(p || ""))
+        .filter((p) => p.length === 10)
+    );
+    const activeSibGroup = String((activeStudent as any)?.siblingGroupId || "").trim().toLowerCase();
+    const activeFather = String(activeStudent?.fatherName || "").trim().toLowerCase();
+    const activeMother = String(activeStudent?.motherName || "").trim().toLowerCase();
+
+    const pool = [...(allSchoolStudents || []), ...(schoolId ? getLocalStudents(schoolId) : [])];
+    pool.forEach((cand: any) => {
+      if (!cand || cand.active === false || cand.isDeleted) return;
+      if (cand.schoolId && schoolId && cand.schoolId !== schoolId) return;
+      if (cand.id === activeStudent?.id) return;
+
+      const candSibGroup = String(cand.siblingGroupId || "").trim().toLowerCase();
+      const candPhones = [cand.phone, cand.parentPhone, cand.mobile, cand.guardianPhone]
+        .map((p) => normalizePhoneLast10(p || ""))
+        .filter((p) => p.length === 10);
+      const phoneMatch = candPhones.some((p) => activePhones.has(p));
+      const groupMatch = Boolean(activeSibGroup && candSibGroup && activeSibGroup === candSibGroup);
+      const candFather = String(cand.fatherName || "").trim().toLowerCase();
+      const candMother = String(cand.motherName || "").trim().toLowerCase();
+      const parentNamesMatch =
+        activeFather.length > 2 &&
+        activeMother.length > 2 &&
+        candFather === activeFather &&
+        candMother === activeMother;
+
+      if (groupMatch || phoneMatch || parentNamesMatch) {
+        addUnique(cand);
+      }
+    });
+
+    return merged;
+  }, [allLinkedStudents, activeStudent, allSchoolStudents, schoolId]);
+
+  const handleQuickSwitchChild = (st: any) => {
+    if (!st) return;
+    const isSame = st.id === activeStudent?.id || (st.admissionNo && st.admissionNo === activeStudent?.admissionNo);
+    if (isSame) return;
+
+    const compKey = getLinkedCompositeKey(st);
+    const inExternalLinked =
+      Array.isArray(allLinkedStudents) &&
+      allLinkedStudents.some(
+        (x: any) => x.id === st.id || (x.admissionNo && x.admissionNo === st.admissionNo)
+      );
+
+    if (inExternalLinked && onSwitchStudent) {
+      onSwitchStudent(compKey);
+      return;
+    }
+
+    setQuickSwitchStudent(st);
+    setSelectedSessionStudentId(null);
+    toast.success(`Switched to ${st.name}`);
+  };
+
+  // Live overview counters for Gate Pass & Teacher Remarks
+  const [careSummaryCounts, setCareSummaryCounts] = useState<{
+    approvedOtp?: string;
+    pendingGatePass: number;
+    unseenRemarks: number;
+  }>({ pendingGatePass: 0, unseenRemarks: 0 });
+
+  useEffect(() => {
+    if (!schoolId || !activeStudent?.id) return;
+    let cancelled = false;
+    const refreshCareSummary = () => {
+      Promise.all([
+        loadSchoolSubcollection<any>(schoolId, "gate_passes", `school_gate_passes_${schoolId}`).catch(() => []),
+        loadSchoolSubcollection<any>(schoolId, "teacher_remarks", `school_teacher_remarks_${schoolId}`).catch(() => []),
+      ]).then(([gps, rems]) => {
+        if (cancelled) return;
+        const myPasses = (gps || []).filter((p: any) => p.studentId === activeStudent.id);
+        const approved = myPasses.find((p: any) => p.status === "APPROVED" && p.otpCode);
+        const pending = myPasses.filter((p: any) => p.status === "PENDING").length;
+        const unseen = (rems || []).filter(
+          (r: any) => r.studentId === activeStudent.id && !r.parentAcknowledged
+        ).length;
+        setCareSummaryCounts({
+          approvedOtp: approved?.otpCode,
+          pendingGatePass: pending,
+          unseenRemarks: unseen,
+        });
+      });
+    };
+    refreshCareSummary();
+    window.addEventListener("school-gate-passes-updated", refreshCareSummary);
+    window.addEventListener("school-teacher-remarks-updated", refreshCareSummary);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("school-gate-passes-updated", refreshCareSummary);
+      window.removeEventListener("school-teacher-remarks-updated", refreshCareSummary);
+    };
+  }, [schoolId, activeStudent?.id, activeTab]);
+
+  useEffect(() => {
+    const sid = String(activeStudent?.id || studentId || "").trim();
+    if (!schoolId || !sid || sid === "student_guest") return;
+    return startStudentPresenceHeartbeat({
+      schoolId,
+      studentId: sid,
+      studentName: activeStudent?.name || studentName,
+      classId: activeStudent?.classId || classId,
+      className: activeStudent?.className,
+      userId: uid,
+      activeSurface: activeTab,
+    });
+  }, [
+    schoolId,
+    activeStudent?.id,
+    activeStudent?.name,
+    activeStudent?.classId,
+    activeStudent?.className,
+    studentId,
+    studentName,
+    classId,
+    uid,
+  ]);
 
   const schoolDisplayName = useMemo(() => {
     // 1. Loaded school profile for THIS schoolId takes highest priority for multi-school accuracy
@@ -2586,20 +2747,23 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       // Infer academic year from activeSessionDisplayName or student joinDate instead of hardcoding 2026-27
       const mSess = String(activeSessionDisplayName || "").match(/(\d{4})\s*[-–/]\s*(\d{2,4})/);
       const joinYrMatch = String((activeStudent as any)?.joinDate || (activeStudent as any)?.admissionDate || "").match(/^(\d{4})-(\d{2})/);
-      let startYear = new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1;
+      const startMon = activeStudentSessionObj?.startDate && /^\d{4}-\d{2}/.test(activeStudentSessionObj.startDate)
+        ? parseInt(activeStudentSessionObj.startDate.slice(5, 7), 10)
+        : 4;
+      let startYear = new Date().getMonth() + 1 >= startMon ? new Date().getFullYear() : new Date().getFullYear() - 1;
       if (mSess) {
         startYear = Number(mSess[1]);
       } else if (joinYrMatch) {
         const jy = Number(joinYrMatch[1]);
         const jm = Number(joinYrMatch[2]);
-        startYear = jm >= 4 ? jy : jy - 1;
+        startYear = startMon <= 1 ? jy : (jm >= startMon ? jy : jy - 1);
       }
       return getSessionMonthCodes({
         id: activeStudent?.sessionId || `session_${startYear}`,
         schoolId,
         name: `${startYear}-${String((startYear + 1) % 100).padStart(2, "0")}`,
-        startDate: `${startYear}-04-01`,
-        endDate: `${startYear + 1}-03-31`,
+        startDate: `${startYear}-${String(startMon).padStart(2, "0")}-01`,
+        endDate: activeStudentSessionObj?.endDate || `${startMon === 1 ? startYear : startYear + 1}-${String(startMon === 1 ? 12 : startMon - 1).padStart(2, "0")}-28`,
         active: true,
       } as any).map((m) => ({ code: m.code, name: m.label }));
     };
@@ -4154,6 +4318,65 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                 </button>
               </div>
             </div>
+
+            {/* Sibling Quick-Switch Pill Strip (Auto-Discovered + Linked Children) */}
+            {effectiveLinkedStudents.length > 1 && (
+              <div className={`flex items-center gap-2 overflow-x-auto pb-0.5 pt-1.5 border-t ${
+                studentTheme === "white"
+                  ? "border-slate-200"
+                  : studentTheme === "black"
+                  ? "border-neutral-800"
+                  : "border-[#1d396b]"
+              }`}>
+                <span className={`text-[10px] font-black uppercase tracking-wider shrink-0 flex items-center gap-1 ${
+                  studentTheme === "white" ? "text-slate-500" : "text-slate-300"
+                }`}>
+                  <Users className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{pickLang(lang, "बच्चे बदलें:", "Children:")}</span>
+                </span>
+                {effectiveLinkedStudents.map((sib: any) => {
+                  const isSel =
+                    sib.id === activeStudent.id ||
+                    (sib.admissionNo && sib.admissionNo === activeStudent.admissionNo);
+                  const sibCls = sib.className || formatClassLabel(sib.classId || "") || "";
+                  return (
+                    <button
+                      key={sib.id || sib.admissionNo || sib.name}
+                      type="button"
+                      onClick={() => handleQuickSwitchChild(sib)}
+                      className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                        isSel
+                          ? studentTheme === "white"
+                            ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                            : "bg-emerald-500/25 text-emerald-200 border-emerald-400/50 shadow-xs"
+                          : studentTheme === "white"
+                          ? "bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200"
+                          : "bg-white/5 hover:bg-white/10 text-slate-300 border-white/10"
+                      }`}
+                    >
+                      <span className="truncate max-w-[120px]">{sib.name}</span>
+                      {sibCls && (
+                        <span className="opacity-75 text-[10px]">({sibCls})</span>
+                      )}
+                    </button>
+                  );
+                })}
+                {onAddAnotherStudentQr && (
+                  <button
+                    type="button"
+                    onClick={onAddAnotherStudentQr}
+                    className={`px-2 py-1 rounded-xl text-[10px] font-bold border shrink-0 flex items-center gap-1 cursor-pointer transition ${
+                      studentTheme === "white"
+                        ? "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200"
+                        : "bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 border-indigo-400/35"
+                    }`}
+                  >
+                    <UserPlus className="w-3 h-3" />
+                    <span>+ QR</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -4718,6 +4941,75 @@ export const StudentSchoolPanel: React.FC<Props> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("gate_pass")}
+                  className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-800 hover:border-amber-300 dark:hover:border-amber-500/40 text-left transition cursor-pointer flex items-center justify-between gap-3 group shadow-xs"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
+                      <ShieldCheck className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                        <span>Digital Gate Pass</span>
+                        {careSummaryCounts.approvedOtp ? (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-500 text-[9px] font-black font-mono">
+                            OTP {careSummaryCounts.approvedOtp}
+                          </span>
+                        ) : careSummaryCounts.pendingGatePass > 0 ? (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-500 text-[9px] font-black">
+                            Pending
+                          </span>
+                        ) : null}
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">Early Pickup · 4-Digit OTP</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-amber-500 shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("teacher_remarks")}
+                  className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-800 hover:border-purple-300 dark:hover:border-purple-500/40 text-left transition cursor-pointer flex items-center justify-between gap-3 group shadow-xs"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-purple-50 dark:bg-purple-500/15 border border-purple-200 dark:border-purple-500/30 flex items-center justify-center text-purple-600 dark:text-purple-400 shrink-0">
+                      <Sparkles className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                        <span>Teacher Remarks</span>
+                        {careSummaryCounts.unseenRemarks > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-500 text-[9px] font-black">
+                            {careSummaryCounts.unseenRemarks} New
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">HW · Uniform · Behaviour ⭐</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-purple-500 shrink-0" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("helpdesk")}
+                  className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-800 hover:border-rose-300 dark:hover:border-rose-500/40 text-left transition cursor-pointer flex items-center justify-between gap-3 group shadow-xs"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 flex items-center justify-center text-rose-600 dark:text-rose-400 shrink-0">
+                      <MessageCircle className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">Helpdesk &amp; Complaint</p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">शिकायत · सुझाव · Admin Reply</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-rose-500 shrink-0" />
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setActiveTab("store")}
@@ -7118,11 +7410,56 @@ export const StudentSchoolPanel: React.FC<Props> = ({
           />
         )}
 
+        {/* TAB: DIGITAL GATE PASS & EARLY PICKUP OTP ─────────────────────────── */}
+        {activeTab === "gate_pass" && (
+          <LazyPanelBoundary title="Digital Gate Pass">
+            <ParentGatePassManager
+              school={school}
+              mode="PARENT_STUDENT"
+              currentStudent={activeStudent}
+            />
+          </LazyPanelBoundary>
+        )}
+
+        {/* TAB: DAILY TEACHER REMARKS & BEHAVIOUR DIARY ──────────────────────── */}
+        {activeTab === "teacher_remarks" && (
+          <LazyPanelBoundary title="Daily Teacher Remarks">
+            <TeacherDailyRemarkManager
+              school={school}
+              mode="PARENT_STUDENT"
+              currentStudent={activeStudent}
+              classes={classesList}
+            />
+          </LazyPanelBoundary>
+        )}
+
+        {/* TAB: PARENT HELPDESK / COMPLAINT & SUGGESTION BOX ─────────────────── */}
+        {activeTab === "helpdesk" && (
+          <LazyPanelBoundary title="Parent Helpdesk">
+            <ParentTeacherQueryManager
+              school={{
+                ...(school || {}),
+                id: schoolId,
+                name: schoolDisplayName,
+                logoUrl: resolvedSchoolLogo,
+              } as any}
+              classes={classesList}
+              teachers={schoolTeachers}
+              currentUserRole="STUDENT"
+              currentStudent={activeStudent}
+              currentUserId={activeStudent.id}
+              currentUserName={activeStudent.name}
+              onBack={() => setActiveTab("overview")}
+            />
+          </LazyPanelBoundary>
+        )}
+
         {/* TAB: ANNUAL ACTIVITY PLAN (APRIL - MARCH YEARLY CALENDAR) ───────────── */}
         {activeTab === "annual_activity_plan" && school && (
           <Suspense fallback={null}>
             <AnnualActivityPlanManager
               school={school}
+              activeSession={activeStudentSessionObj}
               mode="student"
               studentClassName={formatClassLabel(studentClassLabel)}
               onBack={() => setActiveTab("overview")}
@@ -8083,13 +8420,13 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                 </div>
 
                 {(() => {
-                  const list = Array.isArray(allLinkedStudents) && allLinkedStudents.length > 0
-                    ? allLinkedStudents
+                  const list = effectiveLinkedStudents.length > 0
+                    ? effectiveLinkedStudents
                     : [activeStudent];
                   return (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       {list.map((st: any) => {
-                        const isSelected = st.id === activeStudent.id || st.admissionNo === activeStudent.admissionNo;
+                        const isSelected = st.id === activeStudent.id || (st.admissionNo && st.admissionNo === activeStudent.admissionNo);
                         const chipClass = st.className
                           ? (/^(Nursery|LKG|UKG|Class)/i.test(st.className) ? st.className : `Class ${st.className}`)
                           : (formatClassLabel(studentClassLabel) || "");
@@ -8116,14 +8453,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                               type="button"
                               onClick={() => {
                                 if (!isSelected) {
-                                  if (onSwitchStudent) {
-                                    onSwitchStudent(stCompositeKey);
-                                  } else {
-                                    try {
-                                      localStorage.setItem("nst_current_user", JSON.stringify(st));
-                                      window.location.reload();
-                                    } catch {}
-                                  }
+                                  handleQuickSwitchChild(st);
                                 }
                               }}
                               className="flex-1 flex items-center gap-2.5 text-left min-w-0 cursor-pointer"

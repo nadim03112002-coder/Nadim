@@ -13,6 +13,7 @@ import {
   isFirebaseVaultMediaUrl,
 } from '../utils/loadingVideoCache';
 import { TypewriterSchoolTitle, acquireLoadingOverlayLock } from './school/PremiumLoadingState';
+import { isAndroidNativeWebView } from '../utils/schoolApkUtils';
 
 export type SplashTransitionMode = 'boot' | 'to_app' | 'to_website';
 
@@ -42,7 +43,7 @@ interface AppLoadingScreenProps {
   schoolAddress?: string;
 }
 
-const BOOT_TOTAL_MS = 650;
+const BOOT_TOTAL_MS = 950;
 const SWITCH_TOTAL_MS = 280;
 const BLACK_POSTER_DATA_URI =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -153,6 +154,9 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
   }, [schoolId, schoolName, schoolLogoUrl, schoolTagline, developerName, loadingScreenVideoUrl, isPreview]);
 
   const resolvedVideoUrl = (() => {
+    if (!isPreview && !isAndroidNativeWebView()) {
+      return '';
+    }
     if (loadingScreenVideoUrl !== undefined) {
       return loadingScreenVideoUrl.trim();
     }
@@ -515,6 +519,15 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     }
   };
 
+  const devNameParts = useMemo(() => {
+    const raw = (resolvedSchool.developerName || developerName || 'NADIM ANWAR').trim();
+    const parts = raw.split(/\s+/).filter(Boolean);
+    return {
+      lead: parts.length > 1 ? parts.slice(0, -1).join(' ') : '',
+      tail: parts.length > 0 ? parts[parts.length - 1] : 'ANWAR',
+    };
+  }, [resolvedSchool.developerName, developerName]);
+
   if (isUnmounted && !isPreview) {
     return null;
   }
@@ -685,15 +698,6 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
     !logoImgFailed;
 
   const displayTitle = resolvedSchool.name || 'SCHOOL+';
-
-  const devNameParts = useMemo(() => {
-    const raw = (resolvedSchool.developerName || developerName || 'NADIM ANWAR').trim();
-    const parts = raw.split(/\s+/).filter(Boolean);
-    return {
-      lead: parts.length > 1 ? parts.slice(0, -1).join(' ') : '',
-      tail: parts.length > 0 ? parts[parts.length - 1] : 'ANWAR',
-    };
-  }, [resolvedSchool.developerName, developerName]);
 
   const toggleOledTheme = () => {
     setUseOledBlack((prev) => {

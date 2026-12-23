@@ -125,6 +125,7 @@ import {
 import { handleSchoolKvSync, handleSchoolKvQuery } from "./api/_schoolSync.js";
 import { handleGetSchoolCryptoKey } from "./api/_schoolCrypto.js";
 import { handleGetObjectiveBook, handleExpandObjectiveBook } from "./api/_boardObjectiveBook.js";
+import { handleAnalyzeNstaAgentRecording } from "./api/_nstaAgentAnalyze.js";
 
 function sanitizePushUrl(raw?: unknown): string {
   const s = String(raw || "/").trim();
@@ -173,7 +174,15 @@ function resolvePort(): number {
     const parsed = Number(equalFlag.split("=")[1]);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return Number(process.env.PORT || 3000);
+  const envPort = Number(process.env.PORT || 0);
+  const nginxPort = Number(process.env.NGINX_PORT || 0);
+  const defaultAppPort = Number(process.env.DEFAULT_APP_PORT || 3000);
+  // In container dev environments PORT is often set to NGINX_PORT (8080) while the app must bind port 3000
+  if (process.env.NODE_ENV !== "production" && envPort && nginxPort && envPort === nginxPort) {
+    return Number.isFinite(defaultAppPort) && defaultAppPort > 0 ? defaultAppPort : 3000;
+  }
+  if (Number.isFinite(envPort) && envPort > 0) return envPort;
+  return Number.isFinite(defaultAppPort) && defaultAppPort > 0 ? defaultAppPort : 3000;
 }
 
 const PORT = resolvePort();
@@ -3649,6 +3658,10 @@ async function startServer() {
     }
   });
 
+  app.post("/api/nsta-agent/analyze-recording", async (req, res) => {
+    return await handleAnalyzeNstaAgentRecording(req, res);
+  });
+
   const isSpaHtmlNavigationRequest = (req: express.Request): boolean => {
     if (req.method !== "GET") return false;
     const p = req.path || "/";
@@ -3671,11 +3684,12 @@ async function startServer() {
   };
 
   if (!isProduction) {
-    const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
-      appType: "spa",
-    });
+    const vitePromise = import("vite").then(({ createServer: createViteServer }) =>
+      createViteServer({
+        server: { middlewareMode: true, hmr: false, ws: false },
+        appType: "spa",
+      })
+    );
 
     const devIndexPath = path.join(ROOT_DIR, "index.html");
     let cachedDevTemplate = "";
@@ -3697,6 +3711,7 @@ async function startServer() {
     app.use(async (req, res, next) => {
       if (!isSpaHtmlNavigationRequest(req)) return next();
       try {
+        const vite = await vitePromise;
         const origin = getServerRequestOrigin(req);
         const schoolQuery = String(req.query?.school || req.query?.schoolId || req.query?.s || "").trim();
         const template = readDevTemplate();
@@ -3707,18 +3722,30 @@ async function startServer() {
         const brandedHtml = injectSchoolBrandingIntoHtml(transformed, branding);
         res.status(200).set({ "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }).end(brandedHtml);
       } catch (e: any) {
-        if (vite?.ssrFixStacktrace) vite.ssrFixStacktrace(e);
+        try {
+          const vite = await vitePromise;
+          if (vite?.ssrFixStacktrace) vite.ssrFixStacktrace(e);
+        } catch {}
         next(e);
       }
     });
 
-    app.use(vite.middlewares);
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (e) {
+        next(e);
+      }
+    });
+
     // Dev SPA fallback so any route or query loads index.html seamlessly
     app.use(async (req, res, next) => {
       if (req.method !== "GET" || req.path.startsWith("/api/") || req.path.includes(".")) {
         return next();
       }
       try {
+        const vite = await vitePromise;
         const origin = getServerRequestOrigin(req);
         const schoolQuery = String(req.query?.school || req.query?.schoolId || req.query?.s || "").trim();
         const template = readDevTemplate();
@@ -3729,7 +3756,10 @@ async function startServer() {
         const brandedHtml = injectSchoolBrandingIntoHtml(transformed, branding);
         res.status(200).set({ "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }).end(brandedHtml);
       } catch (e: any) {
-        if (vite?.ssrFixStacktrace) vite.ssrFixStacktrace(e);
+        try {
+          const vite = await vitePromise;
+          if (vite?.ssrFixStacktrace) vite.ssrFixStacktrace(e);
+        } catch {}
         next(e);
       }
     });

@@ -21,6 +21,7 @@ import {
   shouldUseDemoForSchool,
 } from "../../school-firebase";
 import { sendSchoolPushNotification } from "../../utils/schoolPushClient";
+import { getSessionMonthCodes, resolveActiveSchoolSession } from "../../utils/reAdmissionUtils";
 
 interface Props {
   schoolId: string;
@@ -37,6 +38,28 @@ export const HolidayManager: React.FC<Props> = ({ schoolId, adminUid, schoolName
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [showAddModal, setShowAddModal] = useState(false);
   const [notification, setNotification] = useState<string | null>(null);
+  const [sessionTick, setSessionTick] = useState(0);
+
+  useEffect(() => {
+    const onSessionsUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.schoolId && detail.schoolId !== schoolId) return;
+      setSessionTick((t) => t + 1);
+    };
+    window.addEventListener("sessions-updated", onSessionsUpdated);
+    return () => window.removeEventListener("sessions-updated", onSessionsUpdated);
+  }, [schoolId]);
+
+  const sessionMonthPills = React.useMemo(() => {
+    const sess = resolveActiveSchoolSession(schoolId);
+    if (sess?.startDate) {
+      return getSessionMonthCodes(sess).map((m) => ({
+        code: m.code,
+        short: m.label.split(" ")[0],
+      }));
+    }
+    return ACADEMIC_MONTHS;
+  }, [schoolId, sessionTick]);
 
   // Form State for Adding Festival Holiday
   const [form, setForm] = useState({
@@ -330,7 +353,7 @@ export const HolidayManager: React.FC<Props> = ({ schoolId, adminUid, schoolName
             >
               All 12 Months
             </button>
-            {ACADEMIC_MONTHS.map(m => (
+            {sessionMonthPills.map(m => (
               <button
                 key={m.code}
                 onClick={() => setSelectedMonth(m.code)}

@@ -19,6 +19,7 @@ import {
   deleteVehicleRecord,
   saveDriverRecord,
   saveRouteRecord,
+  loadTransportData,
   buildMergedFleetList,
   getLocalRoutes,
   updateRouteStopCoordinate,
@@ -439,6 +440,9 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
     };
 
     loadLocalBuses();
+    if (sid) {
+      void loadTransportData(sid, true).then(() => loadLocalBuses()).catch(() => {});
+    }
     window.addEventListener("school-transport-updated", loadLocalBuses);
 
     // 2. Window event listener for instant local sync

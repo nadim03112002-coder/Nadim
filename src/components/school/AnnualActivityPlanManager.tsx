@@ -32,6 +32,7 @@ import type {
   AnnualActivityWing,
   School,
   SchoolEventType,
+  SchoolSession,
   SchoolTeacher,
 } from "../../school-types";
 import { saveNotice, saveSchoolEvent, updateSchool } from "../../school-firebase";
@@ -49,6 +50,7 @@ import {
   EXTRA_CURRICULAR_PRESETS,
   buildPresetAnnualActivityItem,
   buildStandardAnnualActivityTemplate,
+  getOrderedAcademicMonths,
   isExamScheduleActivity,
   matchesStudentClassToWing,
   persistAnnualActivityCache,
@@ -56,9 +58,11 @@ import {
   sortAnnualActivities,
   type CuratedActivityPreset,
 } from "../../utils/annualActivityMaster";
+import { getSessionStartMonthNum, resolveActiveSchoolSession } from "../../utils/reAdmissionUtils";
 
 interface Props {
   school: School;
+  activeSession?: SchoolSession | null;
   mode: "admin" | "teacher" | "student";
   teachers?: SchoolTeacher[];
   currentTeacherId?: string;
@@ -102,6 +106,7 @@ function mapCategoryToEventType(cat: AnnualActivityCategory): SchoolEventType {
 
 export const AnnualActivityPlanManager: React.FC<Props> = ({
   school,
+  activeSession: activeSessionProp,
   mode,
   teachers = [],
   currentTeacherId = "",
@@ -111,7 +116,33 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
   onSchoolUpdated,
   onBack,
 }) => {
-  const sessionLabelDefault = getDynamicAcademicSessionLabel();
+  const [sessionTick, setSessionTick] = useState(0);
+  useEffect(() => {
+    const onSessionsUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.schoolId && detail.schoolId !== school.id) return;
+      setSessionTick((t) => t + 1);
+    };
+    window.addEventListener("sessions-updated", onSessionsUpdated);
+    return () => window.removeEventListener("sessions-updated", onSessionsUpdated);
+  }, [school.id]);
+
+  const effectiveSession = useMemo(
+    () => activeSessionProp || resolveActiveSchoolSession(school.id, school.activeSessionId),
+    [activeSessionProp, school.id, school.activeSessionId, sessionTick]
+  );
+  const sessionStartMonth = getSessionStartMonthNum(effectiveSession);
+  const orderedAcademicMonths = useMemo(
+    () => getOrderedAcademicMonths(effectiveSession),
+    [effectiveSession]
+  );
+  const cycleSpanLabel = useMemo(() => {
+    const first = orderedAcademicMonths[0]?.name || "April";
+    const last = orderedAcademicMonths[orderedAcademicMonths.length - 1]?.name || "March";
+    return `${first} – ${last}`;
+  }, [orderedAcademicMonths]);
+
+  const sessionLabelDefault = effectiveSession?.name || getDynamicAcademicSessionLabel();
   const initialPlan = useMemo(() => resolveAnnualActivityPlan(school), [school]);
 
   const [plan, setPlan] = useState<AnnualActivityPlanConfig>(() => ({
@@ -139,7 +170,7 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
   // Modal Form
   const [isEditorOpen, setIsEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [formState, setFormState] = useState<Partial<AnnualActivityItem>>(() => EMPTY_FORM(4, "activities"));
+  const [formState, setFormState] = useState<Partial<AnnualActivityItem>>(() => EMPTY_FORM(sessionStartMonth, "activities"));
 
   useEffect(() => {
     if (!hasUnsavedChanges) {
@@ -167,7 +198,10 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
   const isTeacher = mode === "teacher";
   const isStudent = mode === "student";
 
-  const sortedItems = useMemo(() => sortAnnualActivities(plan.items || []), [plan.items]);
+  const sortedItems = useMemo(
+    () => sortAnnualActivities(plan.items || [], sessionStartMonth),
+    [plan.items, sessionStartMonth]
+  );
 
   const coCurricularItems = useMemo(
     () => sortedItems.filter((item) => !isExamScheduleActivity(item)),
@@ -276,10 +310,10 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
     searchQuery,
   ]);
 
-  // Group filtered items by month (for clean April -> March display)
+  // Group filtered items by session-ordered months
   const groupedByMonth = useMemo(() => {
     const groups: { month: (typeof ACADEMIC_MONTHS)[number]; items: AnnualActivityItem[] }[] = [];
-    for (const m of ACADEMIC_MONTHS) {
+    for (const m of orderedAcademicMonths) {
       if (selectedMonth !== "ALL" && m.monthIndex !== selectedMonth) continue;
       const monthItems = filteredItems.filter((it) => it.monthIndex === m.monthIndex);
       if (monthItems.length > 0 || selectedMonth === m.monthIndex) {
@@ -287,7 +321,7 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
       }
     }
     return groups;
-  }, [filteredItems, selectedMonth]);
+  }, [filteredItems, selectedMonth, orderedAcademicMonths]);
 
   const persistPlanToCloud = async (nextPlan: AnnualActivityPlanConfig, toastMsg?: string) => {
     setSaving(true);
@@ -319,7 +353,10 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
   };
 
   const handleLoadMasterTemplate = async (replaceAll: boolean) => {
-    const templateItems = buildStandardAnnualActivityTemplate(plan.sessionLabel || sessionLabelDefault);
+    const templateItems = buildStandardAnnualActivityTemplate(
+      plan.sessionLabel || sessionLabelDefault,
+      sessionStartMonth
+    );
     let mergedItems: AnnualActivityItem[];
     if (replaceAll || (plan.items || []).length === 0) {
       mergedItems = templateItems;
@@ -342,14 +379,14 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
     };
     await persistPlanToCloud(
       nextPlan,
-      `${mergedItems.length} April–March Master Activities load aur save ho gayin!`
+      `${mergedItems.length} ${cycleSpanLabel} Master Activities load aur save ho gayin!`
     );
   };
 
   const handleOpenAdd = (sectionOverride?: "activities" | "exams") => {
     const targetSection = sectionOverride || activeSection;
     setEditingId(null);
-    setFormState(EMPTY_FORM(selectedMonth === "ALL" ? 4 : selectedMonth, targetSection));
+    setFormState(EMPTY_FORM(selectedMonth === "ALL" ? sessionStartMonth : selectedMonth, targetSection));
     setIsEditorOpen(true);
   };
 
@@ -369,7 +406,11 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
       toast.info("Yeh activity aapke calendar me pehle se maujood hai.");
       return;
     }
-    const newItem = buildPresetAnnualActivityItem(preset, plan.sessionLabel || sessionLabelDefault);
+    const newItem = buildPresetAnnualActivityItem(
+      preset,
+      plan.sessionLabel || sessionLabelDefault,
+      sessionStartMonth
+    );
     const nextPlan: AnnualActivityPlanConfig = {
       ...plan,
       items: [...(plan.items || []), newItem],
@@ -386,7 +427,11 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
       return;
     }
     const created = missing.map((p) =>
-      buildPresetAnnualActivityItem(p, plan.sessionLabel || sessionLabelDefault)
+      buildPresetAnnualActivityItem(
+        p,
+        plan.sessionLabel || sessionLabelDefault,
+        sessionStartMonth
+      )
     );
     const nextPlan: AnnualActivityPlanConfig = {
       ...plan,
@@ -590,7 +635,7 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
               )}
               <div className="min-w-0 flex-1">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 break-words">
-                  Session {plan.sessionLabel || sessionLabelDefault} · April – March
+                  Session {plan.sessionLabel || sessionLabelDefault} · {cycleSpanLabel}
                 </p>
                 <h2 className="text-[15px] sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight leading-snug break-words">
                   {activeSection === "exams"
@@ -953,7 +998,7 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
                     ? "1-Click me Unit Tests (PA-1/2/3), Half-Yearly, Pre-Board, Admit Card aur Annual Result Day load karein ya khud add karein."
                     : "Jab School Admin Exam aur Result schedule publish karenge, tab saari dates yahan alag dikhai dengi."
                   : isAdmin
-                    ? "1 click me April se March tak 90+ Balanced School Activities load karein, ya Extra Activity Presets se nayi activities add karein."
+                    ? `1 click me ${cycleSpanLabel} tak 90+ Balanced School Activities load karein, ya Extra Activity Presets se nayi activities add karein.`
                     : "Jab School Admin Annual Activity Plan publish karenge, tab poore saal ka calendar yahan dikhai dega."}
               </p>
             </div>
@@ -1005,7 +1050,7 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
                 >
                   All Year ({activeSectionItems.length})
                 </button>
-                {ACADEMIC_MONTHS.map((m) => {
+                {orderedAcademicMonths.map((m) => {
                   const cnt = monthCounts.get(m.monthIndex) || 0;
                   const active = selectedMonth === m.monthIndex;
                   return (
@@ -1325,7 +1370,7 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
         </div>
 
         <div className="space-y-4">
-          {ACADEMIC_MONTHS.map((m) => {
+          {orderedAcademicMonths.map((m) => {
             const items = activeSectionItems.filter((it) => it.monthIndex === m.monthIndex);
             if (items.length === 0) return null;
             return (
@@ -1437,11 +1482,11 @@ export const AnnualActivityPlanManager: React.FC<Props> = ({
                     Academic Month
                   </label>
                   <select
-                    value={formState.monthIndex || 4}
+                    value={formState.monthIndex || sessionStartMonth}
                     onChange={(e) => setFormState((s) => ({ ...s, monthIndex: Number(e.target.value) }))}
                     className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                   >
-                    {ACADEMIC_MONTHS.map((m) => (
+                    {orderedAcademicMonths.map((m) => (
                       <option key={m.monthIndex} value={m.monthIndex}>
                         {m.name} ({m.nameHi})
                       </option>

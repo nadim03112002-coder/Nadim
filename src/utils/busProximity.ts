@@ -2,10 +2,12 @@ export interface StudentHomePin {
   studentId: string;
   studentName: string;
   rollNo?: string;
+  classId?: string;
   className?: string;
   busRoute?: string;
   busNumber?: string;
   busStop?: string;
+  busShift?: "1" | "2" | "auto";
   homeLat: number;
   homeLng: number;
   homeAddress?: string;
@@ -184,6 +186,59 @@ export function computeBearingDeg(
     Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
     Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(toRad(lng2 - lng1));
   return (toDeg(Math.atan2(y, x)) + 360) % 360;
+}
+
+export function angleDiffDeg(aDeg: number, bDeg: number): number {
+  const diff = Math.abs((((aDeg - bDeg) % 360) + 540) % 360 - 180);
+  return diff;
+}
+
+/**
+ * Checks whether the moving bus is heading towards (approaching) a target home/stop pin,
+ * filtering out already-passed stops and opposite-direction false alerts.
+ */
+export function isBusApproachingTarget(params: {
+  busLat: number;
+  busLng: number;
+  busHeadingDeg: number;
+  busSpeedKmh: number;
+  targetLat: number;
+  targetLng: number;
+  distMeters: number;
+  prevDistMeters?: number | null;
+  maxConeDeg?: number;
+}): { approaching: boolean; reason: "gate" | "heading_and_dist" | "moving_away" | "wrong_direction" } {
+  const {
+    busLat,
+    busLng,
+    busHeadingDeg,
+    busSpeedKmh,
+    targetLat,
+    targetLng,
+    distMeters,
+    prevDistMeters,
+    maxConeDeg = 75,
+  } = params;
+
+  if (distMeters <= 180) {
+    return { approaching: true, reason: "gate" };
+  }
+
+  // If previous distance exists and distance has clearly increased by >60m, bus passed or is going away
+  if (prevDistMeters !== null && prevDistMeters !== undefined && distMeters > prevDistMeters + 60) {
+    return { approaching: false, reason: "moving_away" };
+  }
+
+  // When bus is moving (>= 6 km/h) and outside immediate stop radius (>220m), check heading cone
+  if (busSpeedKmh >= 6 && distMeters > 220 && Number.isFinite(busHeadingDeg)) {
+    const bearingToTarget = computeBearingDeg(busLat, busLng, targetLat, targetLng);
+    const diff = angleDiffDeg(busHeadingDeg, bearingToTarget);
+    if (diff > maxConeDeg) {
+      return { approaching: false, reason: "wrong_direction" };
+    }
+  }
+
+  return { approaching: true, reason: "heading_and_dist" };
 }
 
 export function formatDistanceShort(meters: number): string {

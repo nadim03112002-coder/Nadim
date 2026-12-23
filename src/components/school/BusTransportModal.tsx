@@ -33,6 +33,11 @@ import {
   saveRouteRecord,
   deleteRouteRecord,
   saveStudentStopLocationPin,
+  getLocalTransportShiftConfig,
+  loadTransportShiftConfig,
+  saveTransportShiftConfig,
+  resolveStudentEffectiveShift,
+  type TransportShiftConfig,
 } from "../../utils/schoolTransportStore";
 
 interface Props {
@@ -90,6 +95,7 @@ export const BusTransportModal: React.FC<Props> = ({
         usesBus: boolean;
         busRoute: string;
         busStop?: string;
+        busShift?: "1" | "2" | "auto";
         busFee: number;
         busNumber?: string;
         driverName?: string;
@@ -103,6 +109,11 @@ export const BusTransportModal: React.FC<Props> = ({
       }
     >
   >({});
+  const [shiftConfig, setShiftConfig] = useState<TransportShiftConfig>(() =>
+    getLocalTransportShiftConfig(schoolId)
+  );
+  const [showShiftConfigPanel, setShowShiftConfigPanel] = useState<boolean>(false);
+  const [savingShiftConfig, setSavingShiftConfig] = useState<boolean>(false);
   const [editingPinStudentId, setEditingPinStudentId] = useState<string | null>(null);
   const [pinInputText, setPinInputText] = useState<string>("");
   const [activeViewTab, setActiveViewTab] = useState<
@@ -157,6 +168,10 @@ export const BusTransportModal: React.FC<Props> = ({
         setRoutes(res.routes);
         setDrivers(res.drivers);
       });
+      loadTransportShiftConfig(schoolId).then((cfg) => {
+        if (!active) return;
+        setShiftConfig(cfg);
+      });
     };
     refresh();
     window.addEventListener("school-transport-updated", refresh);
@@ -186,6 +201,7 @@ export const BusTransportModal: React.FC<Props> = ({
         usesBus: Boolean(st.usesBus),
         busRoute: st.busRoute || defaultRouteName,
         busStop: (st as any).busStop || "",
+        busShift: ((st as any).busShift === "1" || (st as any).busShift === "2" ? (st as any).busShift : pinFallback?.busShift || "auto") as "1" | "2" | "auto",
         busFee: st.busFee !== undefined ? Number(st.busFee) : initialFee,
         busNumber: st.busNumber || "",
         driverName: st.driverName || "",
@@ -280,6 +296,30 @@ export const BusTransportModal: React.FC<Props> = ({
     });
   };
 
+  const updateStudentShift = (studentId: string, busShift: "1" | "2" | "auto") => {
+    setStudentBusMap(prev => {
+      const cur = prev[studentId] || { usesBus: true, busRoute: "", busFee: classBusFee };
+      return {
+        ...prev,
+        [studentId]: { ...cur, busShift },
+      };
+    });
+  };
+
+  const handleSaveShiftConfig = async () => {
+    if (!schoolId) return;
+    setSavingShiftConfig(true);
+    try {
+      const saved = await saveTransportShiftConfig(schoolId, shiftConfig);
+      setShiftConfig(saved);
+      toast.success("Time Limit, Shift 1/2 aur Direction Alert rules save & sync ho gaye!");
+    } catch {
+      toast.error("Shift rules save nahi ho sake.");
+    } finally {
+      setSavingShiftConfig(false);
+    }
+  };
+
   const handleClassBusFeeChange = (newFee: number) => {
     setClassBusFee(newFee);
     setStudentBusMap(prev => {
@@ -359,9 +399,11 @@ export const BusTransportModal: React.FC<Props> = ({
       studentId: student.id,
       studentName: student.name,
       rollNo: student.rollNo,
+      classId: student.classId || currentClass?.id || "",
       className: currentClass?.name || student.className || "",
       busRoute: resolvedRouteName,
       busStop: resolvedStopName,
+      busShift: (curBus?.busShift || (student as any).busShift || "auto") as "1" | "2" | "auto",
       busNumber: resolvedBusNumber,
       homeLat: lat,
       homeLng: lng,
@@ -431,6 +473,7 @@ export const BusTransportModal: React.FC<Props> = ({
             usesBus: Boolean(busState.usesBus),
             busRoute: busState.busRoute || matchedRoute?.routeName || "",
             busStop: busState.busStop || "",
+            busShift: busState.busShift === "1" || busState.busShift === "2" ? busState.busShift : "auto",
             busFee: Number(busState.busFee || classBusFee),
             busNumber: busState.busNumber || matchedRoute?.busNumber || st.busNumber || "",
             driverName: busState.driverName || matchedRoute?.driverName || st.driverName || "",
@@ -447,9 +490,11 @@ export const BusTransportModal: React.FC<Props> = ({
               studentId: st.id,
               studentName: st.name,
               rollNo: st.rollNo,
+              classId: st.classId || currentClass?.id || "",
               className: currentClass?.name || st.className || "",
               busRoute: updatePayload.busRoute,
               busStop: updatePayload.busStop || `${(st.name || "Student").split(" ")[0]} Stop`,
+              busShift: updatePayload.busShift,
               busNumber: updatePayload.busNumber,
               homeLat: busState.homeLat,
               homeLng: busState.homeLng,
@@ -1327,6 +1372,173 @@ export const BusTransportModal: React.FC<Props> = ({
               </div>
             </div>
 
+            {/* Section 1B: School Time Limit, Auto Shift 1/2 & Direction Alert Rules */}
+            <div className="p-3.5 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-800 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="min-w-0">
+                  <span className="text-[11px] font-black uppercase text-indigo-800 dark:text-indigo-300 tracking-wider flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-indigo-600" />
+                    Auto Time Limit, Shift 1/2 &amp; Direction Alert Settings
+                  </span>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                    Cutoff se pehle Subah Pickup &amp; baad me Dopahar Drop auto-select hoga · Shift 1/2 automatic badlega
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowShiftConfigPanel((prev) => !prev)}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                >
+                  {showShiftConfigPanel ? "Hide Timings" : "Set Time Limits & Shifts"}
+                </button>
+              </div>
+
+              {showShiftConfigPanel && (
+                <div className="space-y-3 pt-2 border-t border-indigo-200/70 dark:border-indigo-800/60 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                      <label className="flex items-center justify-between gap-2 font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
+                        <span>Subah / Dopahar Cutoff</span>
+                        <input
+                          type="checkbox"
+                          checked={shiftConfig.autoTripModeEnabled}
+                          onChange={(e) =>
+                            setShiftConfig((prev) => ({ ...prev, autoTripModeEnabled: e.target.checked }))
+                          }
+                          className="accent-indigo-600 w-4 h-4"
+                        />
+                      </label>
+                      <input
+                        type="time"
+                        value={shiftConfig.pickupDropCutoffTime}
+                        onChange={(e) =>
+                          setShiftConfig((prev) => ({ ...prev, pickupDropCutoffTime: e.target.value }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono font-bold"
+                      />
+                      <p className="text-[10px] text-slate-500">
+                        Is time se pehle Pickup, iske baad Drop auto-select
+                      </p>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                      <label className="flex items-center justify-between gap-2 font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
+                        <span>Shift 1 Pickup End</span>
+                        <input
+                          type="checkbox"
+                          checked={shiftConfig.dualShiftEnabled}
+                          onChange={(e) =>
+                            setShiftConfig((prev) => ({ ...prev, dualShiftEnabled: e.target.checked }))
+                          }
+                          className="accent-indigo-600 w-4 h-4"
+                        />
+                      </label>
+                      <input
+                        type="time"
+                        disabled={!shiftConfig.dualShiftEnabled}
+                        value={shiftConfig.shift1PickupCutoffTime}
+                        onChange={(e) =>
+                          setShiftConfig((prev) => ({ ...prev, shift1PickupCutoffTime: e.target.value }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono font-bold disabled:opacity-50"
+                      />
+                      <p className="text-[10px] text-slate-500">
+                        Subah is time tak Shift 1, baad me Shift 2 auto
+                      </p>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                      <span className="font-bold text-slate-800 dark:text-slate-200 block">
+                        Shift 1 Drop End
+                      </span>
+                      <input
+                        type="time"
+                        disabled={!shiftConfig.dualShiftEnabled}
+                        value={shiftConfig.shift1DropCutoffTime}
+                        onChange={(e) =>
+                          setShiftConfig((prev) => ({ ...prev, shift1DropCutoffTime: e.target.value }))
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono font-bold disabled:opacity-50"
+                      />
+                      <p className="text-[10px] text-slate-500">
+                        Dopahar is time tak Shift 1, baad me Shift 2 auto
+                      </p>
+                    </div>
+                  </div>
+
+                  {classes.length > 0 && (
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-bold text-slate-800 dark:text-slate-200">
+                          Class-Wise Shift Auto-Rule (Auto Students Is Class Rule Ko Follow Karenge):
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {classes.map((cls) => {
+                          const assigned =
+                            shiftConfig.classShiftOverrides?.[cls.id] ||
+                            shiftConfig.classShiftOverrides?.[cls.name] ||
+                            "auto";
+                          return (
+                            <div
+                              key={cls.id}
+                              className="flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px]"
+                            >
+                              <span className="font-bold text-slate-700 dark:text-slate-200">{cls.name}</span>
+                              <select
+                                value={assigned}
+                                onChange={(e) => {
+                                  const val = e.target.value as "auto" | "1" | "2";
+                                  setShiftConfig((prev) => {
+                                    const nextMap = { ...(prev.classShiftOverrides || {}) };
+                                    if (val === "auto") {
+                                      delete nextMap[cls.id];
+                                      delete nextMap[cls.name];
+                                    } else {
+                                      nextMap[cls.id] = val;
+                                    }
+                                    return { ...prev, classShiftOverrides: nextMap };
+                                  });
+                                }}
+                                className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 dark:text-indigo-300"
+                              >
+                                <option value="auto">Both</option>
+                                <option value="1">Shift 1</option>
+                                <option value="2">Shift 2</option>
+                              </select>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={shiftConfig.directionAlertEnabled}
+                        onChange={(e) =>
+                          setShiftConfig((prev) => ({ ...prev, directionAlertEnabled: e.target.checked }))
+                        }
+                        className="accent-emerald-600 w-4 h-4"
+                      />
+                      <span>Direction-Based Smart Alert (Jis side bus jayegi sirf us side ke aage ke stops ko 1 KM alert)</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveShiftConfig()}
+                      disabled={savingShiftConfig}
+                      className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Save size={13} />
+                      <span>{savingShiftConfig ? "Saving..." : "Save Time Limit & Shift Rules"}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Section 2: Student Bus Roster */}
             <div className="space-y-3">
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
@@ -1485,6 +1697,27 @@ export const BusTransportModal: React.FC<Props> = ({
                                 className="w-28 px-2 py-1 text-xs font-semibold rounded border border-teal-300 dark:border-teal-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-white"
                               />
                             )}
+
+                            <select
+                              value={busInfo.busShift || "auto"}
+                              onChange={(e) =>
+                                updateStudentShift(st.id, e.target.value as "1" | "2" | "auto")
+                              }
+                              title="Student Shift (Auto mode Class Rule follow karega)"
+                              className="px-2 py-1 text-xs font-bold rounded border border-indigo-300 dark:border-indigo-700 bg-indigo-50/70 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200"
+                            >
+                              <option value="auto">
+                                Auto ({(() => {
+                                  const eff = resolveStudentEffectiveShift(
+                                    { busShift: "auto", classId: st.classId || currentClass?.id, className: st.className || currentClass?.name },
+                                    shiftConfig
+                                  );
+                                  return eff === "1" ? "S1" : eff === "2" ? "S2" : "All";
+                                })()})
+                              </option>
+                              <option value="1">Shift 1</option>
+                              <option value="2">Shift 2</option>
+                            </select>
 
                             <div className="w-20">
                               <div className="relative">

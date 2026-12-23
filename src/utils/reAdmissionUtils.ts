@@ -4,7 +4,7 @@ import type {
   SchoolSession,
   SchoolStudent,
 } from "../school-types";
-import { currentMonthStr, isDemoRecord } from "../school-firebase";
+import { currentMonthStr, getLocalSessions, isDemoRecord } from "../school-firebase";
 import { getMonthlyFeeFromStructure } from "./feeStructureUtils";
 
 export interface BackMonthAuditItem {
@@ -40,7 +40,20 @@ export function formatMonthCodeLabel(code: string): string {
   return `${name} ${y}`;
 }
 
-export function inferSessionStartYear(session?: SchoolSession | null): number {
+export function computeTwelveMonthEndDate(startDateStr: string): string {
+  const m = String(startDateStr || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return "";
+  const y = Number(m[1]);
+  const mon = Number(m[2]);
+  const d = Number(m[3]);
+  if (!y || mon < 1 || mon > 12 || d < 1 || d > 31) return "";
+  // Exact 12-month cycle minus 1 day (e.g. 2026-02-01 -> 2027-01-31, 2026-04-01 -> 2027-03-31)
+  const dt = new Date(Date.UTC(y + 1, mon - 1, d - 1));
+  if (Number.isNaN(dt.getTime())) return "";
+  return dt.toISOString().slice(0, 10);
+}
+
+export function inferSessionStartYear(session?: Pick<SchoolSession, "startDate" | "name"> | null): number {
   if (session?.startDate && /^\d{4}-\d{2}/.test(session.startDate)) {
     const y = parseInt(session.startDate.slice(0, 4), 10);
     if (y >= 2000 && y <= 2100) return y;
@@ -51,23 +64,43 @@ export function inferSessionStartYear(session?: SchoolSession | null): number {
   return now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
 }
 
-export function getSessionStartDateDefault(session?: SchoolSession | null): string {
+export function getSessionStartMonthNum(session?: Pick<SchoolSession, "startDate"> | null): number {
+  if (session?.startDate && /^\d{4}-\d{2}/.test(session.startDate)) {
+    const m = parseInt(session.startDate.slice(5, 7), 10);
+    if (m >= 1 && m <= 12) return m;
+  }
+  return 4;
+}
+
+export function getSessionStartDateDefault(session?: Pick<SchoolSession, "startDate" | "name"> | null): string {
   if (session?.startDate && /^\d{4}-\d{2}-\d{2}/.test(session.startDate)) {
     return session.startDate.slice(0, 10);
+  }
+  if (session?.startDate && /^\d{4}-\d{2}$/.test(session.startDate)) {
+    return `${session.startDate}-01`;
   }
   const sy = inferSessionStartYear(session);
   return `${sy}-04-01`;
 }
 
-export function getSessionMonthCodes(session?: SchoolSession | null): { code: string; label: string }[] {
+export function getSessionEndMonthCode(session?: Pick<SchoolSession, "startDate" | "endDate" | "name"> | null): string {
+  if (session?.endDate && /^\d{4}-\d{2}/.test(session.endDate)) {
+    return session.endDate.slice(0, 7);
+  }
+  if (session?.startDate && /^\d{4}-\d{2}/.test(session.startDate)) {
+    const fullStart = session.startDate.length >= 10 ? session.startDate.slice(0, 10) : `${session.startDate.slice(0, 7)}-01`;
+    const derivedEnd = computeTwelveMonthEndDate(fullStart);
+    if (/^\d{4}-\d{2}/.test(derivedEnd)) return derivedEnd.slice(0, 7);
+  }
+  return `${inferSessionStartYear(session) + 1}-03`;
+}
+
+export function getSessionMonthCodes(session?: Pick<SchoolSession, "startDate" | "endDate" | "name"> | null): { code: string; label: string }[] {
   const startStr =
     session?.startDate && /^\d{4}-\d{2}/.test(session.startDate)
       ? session.startDate.slice(0, 7)
       : `${inferSessionStartYear(session)}-04`;
-  const endStr =
-    session?.endDate && /^\d{4}-\d{2}/.test(session.endDate)
-      ? session.endDate.slice(0, 7)
-      : `${inferSessionStartYear(session) + 1}-03`;
+  const endStr = getSessionEndMonthCode(session);
 
   const [sy, sm] = startStr.split("-").map(Number);
   const [ey, em] = endStr.split("-").map(Number);
@@ -87,6 +120,76 @@ export function getSessionMonthCodes(session?: SchoolSession | null): { code: st
     }
   }
   return result;
+}
+
+export function getSessionMonthOffsetCode(
+  session?: Pick<SchoolSession, "startDate" | "endDate" | "name"> | null,
+  offsetMonths = 0,
+  fallbackStartYear?: number
+): string {
+  const effective: Pick<SchoolSession, "startDate" | "endDate" | "name"> =
+    session && (session.startDate || session.endDate)
+      ? session
+      : {
+          startDate: `${fallbackStartYear ?? inferSessionStartYear(session)}-04-01`,
+          endDate: `${(fallbackStartYear ?? inferSessionStartYear(session)) + 1}-03-31`,
+          name: session?.name || "",
+        };
+  const codes = getSessionMonthCodes(effective);
+  if (codes.length === 0) {
+    const sy = fallbackStartYear ?? inferSessionStartYear(session);
+    return `${sy}-04`;
+  }
+  const idx = Math.max(0, Math.min(codes.length - 1, offsetMonths));
+  return codes[idx].code;
+}
+
+export function getSessionMonthByCalendarNum(
+  session?: Pick<SchoolSession, "startDate" | "endDate" | "name"> | null,
+  calMonthNum = 4,
+  fallbackStartYear?: number
+): string {
+  const sy = session?.startDate ? inferSessionStartYear(session) : (fallbackStartYear ?? inferSessionStartYear(session));
+  const sm = getSessionStartMonthNum(session);
+  const codes = getSessionMonthCodes(
+    session && (session.startDate || session.endDate)
+      ? session
+      : { startDate: `${sy}-04-01`, endDate: `${sy + 1}-03-31`, name: session?.name || "" }
+  );
+  const hit = codes.find((c) => Number(c.code.slice(5, 7)) === calMonthNum);
+  if (hit) return hit.code;
+  const yr = sm === 1 ? sy : calMonthNum >= sm ? sy : sy + 1;
+  return `${yr}-${String(Math.max(1, Math.min(12, calMonthNum))).padStart(2, "0")}`;
+}
+
+export function formatSessionDateRangeLabel(session?: Pick<SchoolSession, "startDate" | "endDate" | "name"> | null): string {
+  const codes = getSessionMonthCodes(session);
+  if (codes.length === 0) return "";
+  if (codes.length === 1) return codes[0].label;
+  return `${codes[0].label} – ${codes[codes.length - 1].label} (${codes.length} Months)`;
+}
+
+export function resolveActiveSchoolSession(
+  schoolId: string,
+  sessionId?: string,
+  explicitSession?: SchoolSession | null
+): SchoolSession | null {
+  if (explicitSession && explicitSession.startDate && (!sessionId || explicitSession.id === sessionId)) {
+    return explicitSession;
+  }
+  if (schoolId) {
+    try {
+      const localList = getLocalSessions(schoolId) || [];
+      if (sessionId) {
+        const byId = localList.find((s) => s?.id === sessionId);
+        if (byId) return byId;
+      }
+      const activeOne = localList.find((s) => s?.active && !String(s.id || "").includes("demo"));
+      if (activeOne) return activeOne;
+      if (localList[0]) return localList[0];
+    } catch {}
+  }
+  return explicitSession || null;
 }
 
 export function resolveTargetClassRates(

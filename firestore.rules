@@ -488,6 +488,32 @@ service cloud.firestore {
         allow create, update, delete: if isValidId(docId) && isSchoolStaff(schoolId);
       }
 
+      // Parent-Student & Staff Shared Subcollections (Gate Passes, Teacher Remarks, Helpdesk Queries, Leave Requests)
+      match /gate_passes/{passId} {
+        allow read: if belongsToSchool(schoolId);
+        allow create, update: if isValidId(passId) && belongsToSchool(schoolId) && isReasonableDoc(incoming());
+        allow delete: if isValidId(passId) && isSchoolStaff(schoolId);
+      }
+
+      match /teacher_remarks/{remarkId} {
+        allow read: if belongsToSchool(schoolId);
+        allow create: if isValidId(remarkId) && isSchoolStaff(schoolId);
+        allow update: if isValidId(remarkId) && belongsToSchool(schoolId) && isReasonableDoc(incoming());
+        allow delete: if isValidId(remarkId) && isSchoolStaff(schoolId);
+      }
+
+      match /pt_queries/{queryId} {
+        allow read: if belongsToSchool(schoolId);
+        allow create, update: if isValidId(queryId) && belongsToSchool(schoolId) && isReasonableDoc(incoming());
+        allow delete: if isValidId(queryId) && isSchoolStaff(schoolId);
+      }
+
+      match /student_leaves/{leaveId} {
+        allow read: if belongsToSchool(schoolId);
+        allow create, update: if isValidId(leaveId) && belongsToSchool(schoolId) && isReasonableDoc(incoming());
+        allow delete: if isValidId(leaveId) && isSchoolStaff(schoolId);
+      }
+
       // Any other school ERP subcollection (subjects, lessons, expenses, parent_queries, timetables, etc.)
       match /{subCol}/{docId} {
         allow read: if belongsToSchool(schoolId);

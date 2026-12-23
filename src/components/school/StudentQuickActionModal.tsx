@@ -34,6 +34,7 @@ import { EasyScanQrPanel } from "./EasyScanQrPanel";
 import { resolveGoogleMapsLocationInput, type StudentHomePin } from "../../utils/busProximity";
 import { saveStudentStopLocationPin, getLocalRoutes } from "../../utils/schoolTransportStore";
 import { captureLiveGpsSmart } from "../../utils/geoUtils";
+import { getSessionMonthCodes, resolveActiveSchoolSession } from "../../utils/reAdmissionUtils";
 
 export type StudentQuickActionTab =
   | "profile"
@@ -771,24 +772,33 @@ export const StudentQuickActionModal: React.FC<Props> = ({
   };
 
   const handlePrintStudentFeeCard = () => {
-    const rawSessionName = String(activeSession?.name || "");
+    const resolvedSess =
+      activeSession ||
+      inlineSessions.find((s) => s.id === (activeStudent?.sessionId || student?.sessionId)) ||
+      resolveActiveSchoolSession(school?.id || "", activeStudent?.sessionId || student?.sessionId);
+    const rawSessionName = String(resolvedSess?.name || activeSession?.name || "");
     const yrMatch = rawSessionName.match(/(20\d{2})/);
     const now = new Date();
     const startYr = yrMatch ? Number(yrMatch[1]) : (now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1);
-    const monthsPlan = [
-      { label: "April", short: "Apr", ym: `${startYr}-04` },
-      { label: "May", short: "May", ym: `${startYr}-05` },
-      { label: "June", short: "Jun", ym: `${startYr}-06` },
-      { label: "July", short: "Jul", ym: `${startYr}-07` },
-      { label: "August", short: "Aug", ym: `${startYr}-08` },
-      { label: "September", short: "Sep", ym: `${startYr}-09` },
-      { label: "October", short: "Oct", ym: `${startYr}-10` },
-      { label: "November", short: "Nov", ym: `${startYr}-11` },
-      { label: "December", short: "Dec", ym: `${startYr}-12` },
-      { label: "January", short: "Jan", ym: `${startYr + 1}-01` },
-      { label: "February", short: "Feb", ym: `${startYr + 1}-02` },
-      { label: "March", short: "Mar", ym: `${startYr + 1}-03` },
-    ];
+    const fullMonthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const dynamicCodes = getSessionMonthCodes(
+      resolvedSess?.startDate
+        ? resolvedSess
+        : {
+            startDate: `${startYr}-04-01`,
+            endDate: `${startYr + 1}-03-31`,
+            name: rawSessionName,
+          }
+    );
+    const monthsPlan = dynamicCodes.map((mc) => {
+      const mNum = Math.max(1, Math.min(12, Number(mc.code.slice(5, 7)) || 4));
+      const fullName = fullMonthNames[mNum - 1] || mc.label;
+      return {
+        label: fullName,
+        short: fullName.slice(0, 3),
+        ym: mc.code,
+      };
+    });
 
     const recordByYm = new Map<string, MonthlyFee>();
     feeRecords.forEach((f) => {

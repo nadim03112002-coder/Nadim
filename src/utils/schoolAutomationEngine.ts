@@ -464,6 +464,8 @@ export async function runSchoolAutomationRuleClient(params: {
       id: `night_rep_${Date.now()}`,
       schoolId,
       threadType: "SCHOOL_DESK",
+      studentId: "__ADMIN_ONLY__",
+      adminOnly: true,
       senderId: "admin",
       senderName: `${schoolName} Principal Night Summary`,
       senderRole: "ADMIN",

@@ -5,7 +5,8 @@ import {
   isStudentBirthdayToday, dispatchOfficialSchoolBirthdayWish, getTeachers, getLocalTeachers,
   markStudentQrAttendance, calculateStayDuration, getSchool
 } from "../../school-firebase";
-import { hasFaceAttendanceAccess, type School, type SchoolStudent, type AttendanceRecord } from "../../school-types";
+import { hasFaceAttendanceAccess, type School, type SchoolSession, type SchoolStudent, type AttendanceRecord } from "../../school-types";
+import { getSessionMonthCodes, getSessionStartMonthNum, resolveActiveSchoolSession } from "../../utils/reAdmissionUtils";
 import {
   CheckCircle, XCircle, Download, Calendar, Users, ChevronLeft, ChevronRight,
   Camera, QrCode, Phone, PhoneCall, Bell, Send, AlertTriangle, AlertCircle,
@@ -45,11 +46,12 @@ interface Props {
   className: string;
   teacherId: string;
   school?: School | null;
+  activeSession?: SchoolSession | null;
   onOpenPlanStore?: () => void;
   onBack?: () => void;
 }
 
-export const AttendanceManager: React.FC<Props> = ({ schoolId, classId, className, teacherId, school, onOpenPlanStore, onBack }) => {
+export const AttendanceManager: React.FC<Props> = ({ schoolId, classId, className, teacherId, school, activeSession, onOpenPlanStore, onBack }) => {
   const [students, setStudents] = useState<SchoolStudent[]>([]);
   const [fetchedSchool, setFetchedSchool] = useState<School | null>(null);
   const matrixWrapRef = useRef<HTMLDivElement>(null);
@@ -926,8 +928,12 @@ export const AttendanceManager: React.FC<Props> = ({ schoolId, classId, classNam
         if (/^\d{4}-\d{2}$/.test(m)) recordedMonths.add(m);
       });
 
+      const resolvedSess = activeSession || resolveActiveSchoolSession(schoolId, activeSchool?.activeSessionId);
+      const sessionStartMonth = getSessionStartMonthNum(resolvedSess);
       const [selYr, selMn] = selectedMonth.split("-").map(Number);
-      const sessionStartYear = selMn >= 4 ? selYr : selYr - 1;
+      const sessionStartYear = resolvedSess?.startDate
+        ? Number(resolvedSess.startDate.slice(0, 4))
+        : (sessionStartMonth <= 1 ? selYr : (selMn >= sessionStartMonth ? selYr : selYr - 1));
       const curStr = currentMonthStr();
       let maxMonth = selectedMonth > curStr ? selectedMonth : curStr;
       recordedMonths.forEach((m) => {
@@ -935,15 +941,29 @@ export const AttendanceManager: React.FC<Props> = ({ schoolId, classId, classNam
       });
 
       const allMonthsSet = new Set<string>(recordedMonths);
-      let cursorY = sessionStartYear;
-      let cursorM = 4;
-      for (let i = 0; i < 12; i++) {
-        const ym = `${cursorY}-${String(cursorM).padStart(2, "0")}`;
-        if (ym <= maxMonth) allMonthsSet.add(ym);
-        cursorM++;
-        if (cursorM > 12) {
-          cursorM = 1;
-          cursorY++;
+      const sessionMonthCodes = getSessionMonthCodes(
+        resolvedSess?.startDate
+          ? resolvedSess
+          : ({
+              startDate: `${sessionStartYear}-${String(sessionStartMonth).padStart(2, "0")}-01`,
+              endDate: `${sessionStartYear + 1}-03-31`,
+            } as SchoolSession)
+      );
+      if (sessionMonthCodes.length > 0) {
+        sessionMonthCodes.forEach((mc) => {
+          if (mc.code <= maxMonth) allMonthsSet.add(mc.code);
+        });
+      } else {
+        let cursorY = sessionStartYear;
+        let cursorM = sessionStartMonth;
+        for (let i = 0; i < 12; i++) {
+          const ym = `${cursorY}-${String(cursorM).padStart(2, "0")}`;
+          if (ym <= maxMonth) allMonthsSet.add(ym);
+          cursorM++;
+          if (cursorM > 12) {
+            cursorM = 1;
+            cursorY++;
+          }
         }
       }
       allMonthsSet.add(selectedMonth);

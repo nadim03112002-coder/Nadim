@@ -505,6 +505,60 @@ const STUDENT_GUIDES: Record<string, BilingualGuide> = {
       ],
     },
   },
+  gate_pass: {
+    HI: {
+      title: "डिजिटल गेट पास व अर्ली पिकअप OTP",
+      subtitle: "स्कूल से समय से पहले बच्चे को लेने के लिए डिजिटल पास मांगें और 4-अंकीय OTP प्राप्त करें।",
+      items: [
+        { name: "ऑनलाइन गेट पास आवेदन", desc: "लेने आने वाले व्यक्ति का नाम, मोबाइल, कारण व समय भरकर अनुरोध भेजें।" },
+        { name: "4-अंकीय सुरक्षा OTP", desc: "स्कूल द्वारा स्वीकृत होते ही यहाँ 4-अंकीय OTP दिखेगा जिसे गेट पर दिखाना होगा।" },
+      ],
+    },
+    EN: {
+      title: "Digital Gate Pass & Early Pickup OTP",
+      subtitle: "Request early student pickup from school and receive a verified 4-digit gate OTP.",
+      items: [
+        { name: "Pickup Request Form", desc: "Enter pickup person details, relation, reason, and requested time." },
+        { name: "4-Digit Security OTP", desc: "Once approved by school staff, show the 4-digit OTP at the gate for secure handover." },
+      ],
+    },
+  },
+  teacher_remarks: {
+    HI: {
+      title: "दैनिक शिक्षक टिप्पणी व व्यवहार डायरी",
+      subtitle: "बच्चे के रोज़ाना होमवर्क, यूनिफॉर्म और अनुशासन की स्टार रेटिंग व शिक्षक टिप्पणी देखें।",
+      items: [
+        { name: "3-श्रेणी स्टार रेटिंग", desc: "होमवर्क, यूनिफॉर्म व अनुशासन पर हर दिन 1 से 5 स्टार रेटिंग देखें।" },
+        { name: "Seen / Acknowledge ✓", desc: "टिप्पणी पढ़ने के बाद Seen बटन दबाएं ताकि शिक्षक को पुष्टि मिल जाए।" },
+      ],
+    },
+    EN: {
+      title: "Daily Teacher Remarks & Behaviour Diary",
+      subtitle: "View daily star ratings for homework, uniform, and discipline plus teacher notes.",
+      items: [
+        { name: "Daily Star Ratings", desc: "Check daily 1-5 star ratings across Homework, Uniform, and Discipline." },
+        { name: "Seen Acknowledgement", desc: "Tap Seen / Acknowledge to confirm you reviewed the teacher's daily feedback." },
+      ],
+    },
+  },
+  helpdesk: {
+    HI: {
+      title: "अभिभावक हेल्पडेस्क, शिकायत व सुझाव बॉक्स",
+      subtitle: "बस, फीस, पढ़ाई, शिक्षक या स्कूल सुविधा संबंधी शिकायत व सुझाव सीधे एडमिन तक भेजें।",
+      items: [
+        { name: "नया टिकट / सुझाव भेजें", desc: "श्रेणी व प्राथमिकता चुनकर विवरण लिखें और आधिकारिक जवाब ट्रैक करें।" },
+        { name: "लाइव स्टेटस ट्रैकिंग", desc: "देखें आपका मामला Open, In Progress या Resolved स्थिति में है।" },
+      ],
+    },
+    EN: {
+      title: "Parent Helpdesk, Complaint & Suggestion Box",
+      subtitle: "Submit transport, fee, academic, facility, or general suggestions directly to school staff.",
+      items: [
+        { name: "Raise Ticket / Suggestion", desc: "Choose a category and priority to message teachers or school administration." },
+        { name: "Two-Way Reply Thread", desc: "Track Open, In Progress, and Resolved status with official school replies." },
+      ],
+    },
+  },
 };
 
 const SPECIAL_GUIDES: Record<string, BilingualGuide> = {

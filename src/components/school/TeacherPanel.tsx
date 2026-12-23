@@ -92,6 +92,8 @@ import {
 } from "../../school-types";
 const GroupStudyModal = lazyWithRetry(loadGroupStudyModal, "Study Room");
 const ParentLeaveManager = lazyWithRetry(() => import("./ParentLeaveManager").then(m => ({ default: m.ParentLeaveManager })), "Parent Leaves");
+const ParentGatePassManager = lazyWithRetry(() => import("./ParentGatePassManager").then(m => ({ default: m.ParentGatePassManager })), "Gate Pass Desk");
+const TeacherDailyRemarkManager = lazyWithRetry(() => import("./TeacherDailyRemarkManager").then(m => ({ default: m.TeacherDailyRemarkManager })), "Teacher Remarks");
 const PtmSchedulerModal = lazyWithRetry(() => import("./PtmSchedulerModal").then(m => ({ default: m.PtmSchedulerModal })), "PTM Scheduler");
 const UniversalFaceIdStudioModal = lazyWithRetry(loadUniversalFaceIdStudioModal, "Face ID Studio");
 const QuestionPaperBuilder = lazyWithRetry(loadQuestionPaperBuilder, "Question Paper Builder");
@@ -159,6 +161,8 @@ type TeacherView =
   | "online_admission"
   | "school_study_room"
   | "leaves_desk"
+  | "gate_pass_desk"
+  | "teacher_remarks"
   | "question_paper_builder"
   | "ptm_scheduler"
   | "growth_diary"
@@ -1174,6 +1178,7 @@ export const TeacherPanel: React.FC<Props> = ({
       case "attendance":
         return Boolean(teacherPerms.canMarkAttendance);
       case "leaves_desk":
+      case "gate_pass_desk":
         return Boolean(teacherPerms.canApproveLeaves);
       case "marks":
       case "coaching_test_series":
@@ -1182,6 +1187,7 @@ export const TeacherPanel: React.FC<Props> = ({
         return Boolean(teacherPerms.canBuildQuestionPapers);
       case "homework":
       case "growth_diary":
+      case "teacher_remarks":
         return Boolean(teacherPerms.canManageHomeworkAndDiary);
       case "school_study_room":
         return Boolean(
@@ -1249,6 +1255,7 @@ export const TeacherPanel: React.FC<Props> = ({
         { id: "all_students" as TeacherView, label: "Students Directory", icon: Users, desc: teacherPerms.canViewAllStudents ? "पूरा संस्थान छात्र डायरेक्टरी" : `आवंटित ${instituteTerms.classLabel} के छात्र` },
         { id: "attendance" as TeacherView, label: "Daily Attendance", icon: ClipboardList, desc: "दैनिक रोल-कॉल व उपस्थिति" },
         { id: "leaves_desk" as TeacherView, label: "Student Leaves Desk", icon: Calendar, desc: "छुट्टी आवेदन व 1-टैप अप्रूवल" },
+        { id: "gate_pass_desk" as TeacherView, label: "Digital Gate Pass (OTP)", icon: ShieldCheck, desc: "अर्ली पिकअप पास व 4-अंकीय OTP जांच" },
         ...(isCoaching
           ? [{ id: "coaching_test_series" as TeacherView, label: "Test Series & Rank (+4/-1)", icon: BarChart3, desc: "मॉक टेस्ट, निगेटिव मार्किंग व बैच रैंक" }]
           : []),
@@ -1256,6 +1263,7 @@ export const TeacherPanel: React.FC<Props> = ({
         { id: "question_paper_builder" as TeacherView, label: "Question Paper Builder", icon: FileText, desc: "परीक्षा व टेस्ट पेपर बनाएं" },
         { id: "school_study_room" as TeacherView, label: "Online Test (Study Room)", icon: Radio, desc: "लाइव ऑनलाइन परीक्षा बनाएं, प्रश्न सेट करें व टेस्ट स्टार्ट करें" },
         { id: "homework" as TeacherView, label: isCoaching ? "Daily DPP & Homework" : "Daily Homework & Diary", icon: BookOpen, desc: "दैनिक गृहकार्य, DPP व डायरी" },
+        { id: "teacher_remarks" as TeacherView, label: "Daily Teacher Remarks ⭐", icon: Sparkles, desc: "1-टैप होमवर्क, ड्रेस व व्यवहार स्टार रेटिंग" },
         { id: "growth_diary" as TeacherView, label: "Student Growth & 6-Skills", icon: Sparkles, desc: "दैनिक डायरी, 6-स्किल्स व हेल्थ" },
         { id: "annual_activity_plan" as TeacherView, label: "Annual Activity Plan", icon: CalendarDays, desc: "पूरे साल का गतिविधि कैलेंडर व ड्यूटी" },
       ]
@@ -1814,6 +1822,8 @@ export const TeacherPanel: React.FC<Props> = ({
       marks: "Marks & Exam Entry",
       coaching_test_series: "Test Series & Rank Engine (+4/-1)",
       leaves_desk: "Student Leaves Desk",
+      gate_pass_desk: "Digital Gate Pass (OTP)",
+      teacher_remarks: "Daily Teacher Remarks",
       question_paper_builder: "Question Paper Generator",
       online_admission: "Online Student Admission",
       upi_verification: "UPI Receipt Verification",
@@ -1929,6 +1939,10 @@ export const TeacherPanel: React.FC<Props> = ({
                 ? "Parent Helpdesk & Queries"
                 : view === "leaves_desk"
                 ? "Student Leaves Desk"
+                : view === "gate_pass_desk"
+                ? "Digital Gate Pass (OTP)"
+                : view === "teacher_remarks"
+                ? "Daily Teacher Remarks & Behaviour"
                 : view === "question_paper_builder"
                 ? "Question Paper Generator"
                 : view === "ptm_scheduler"
@@ -2729,6 +2743,35 @@ export const TeacherPanel: React.FC<Props> = ({
       );
     }
 
+    // 12.5 Digital Gate Pass & Early Pickup OTP Desk
+    if (view === "gate_pass_desk") {
+      return (
+        <div className="max-w-5xl mx-auto">
+          <ParentGatePassManager
+            school={school}
+            mode="TEACHER_ADMIN"
+            students={allStudents}
+            actorName={teacherName || "Class Teacher"}
+          />
+        </div>
+      );
+    }
+
+    // 12.6 Daily Teacher Remarks & Behaviour Diary
+    if (view === "teacher_remarks") {
+      return (
+        <div className="max-w-5xl mx-auto">
+          <TeacherDailyRemarkManager
+            school={school}
+            mode="TEACHER_ADMIN"
+            classes={classes}
+            students={allStudents}
+            actorName={teacherName || "Class Teacher"}
+          />
+        </div>
+      );
+    }
+
     // 13. Question Paper & Blueprint Builder
     if (view === "question_paper_builder") {
       return (
@@ -2774,6 +2817,7 @@ export const TeacherPanel: React.FC<Props> = ({
         <LazyPanelBoundary title="Annual Activity Plan">
           <AnnualActivityPlanManager
             school={school}
+            activeSession={activeSession}
             mode="teacher"
             currentTeacherId={teacherId}
             currentTeacherName={teacherName}

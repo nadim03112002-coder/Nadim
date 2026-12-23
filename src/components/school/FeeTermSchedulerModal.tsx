@@ -47,6 +47,7 @@ import {
   stripUndefinedDeep,
   syncCampaignsWithPlan,
 } from "../../utils/feeTermScheduler";
+import { resolveActiveSchoolSession } from "../../utils/reAdmissionUtils";
 import { formatMonthLabel } from "../../utils/feeFifoAllocation";
 
 interface Props {
@@ -189,6 +190,16 @@ export const FeeTermSchedulerModal: React.FC<Props> = ({
   onStudentDeferredUpdated,
 }) => {
   const sortedClasses = useMemo(() => sortSchoolClasses(classes || []), [classes]);
+  const [sessionTick, setSessionTick] = useState(0);
+  useEffect(() => {
+    const onSessionsUpdated = () => setSessionTick((t) => t + 1);
+    window.addEventListener("sessions-updated", onSessionsUpdated);
+    return () => window.removeEventListener("sessions-updated", onSessionsUpdated);
+  }, []);
+  const activeSessionObj = useMemo(
+    () => resolveActiveSchoolSession(schoolId, sessionId),
+    [schoolId, sessionId, sessionTick]
+  );
 
   const [savedPlans, setSavedPlans] = useState<Record<string, FeeTypeSchedulePlan>>(
     () => school?.feeTypeSchedulePlans || {}
@@ -588,13 +599,14 @@ export const FeeTermSchedulerModal: React.FC<Props> = ({
       schoolId,
       classes: sortedClasses,
       sessionId,
+      session: activeSessionObj,
       actorName,
       existingPlans: savedPlans,
       existingCampaigns: campaigns,
       existingKitRates: school?.admissionKitRates || {},
       mergeWithExisting: true,
     });
-  }, [showJsonPanel, jsonText, schoolId, sortedClasses, sessionId, actorName, savedPlans, campaigns, school?.admissionKitRates]);
+  }, [showJsonPanel, jsonText, schoolId, sortedClasses, sessionId, activeSessionObj, actorName, savedPlans, campaigns, school?.admissionKitRates]);
 
   const handleOpenJsonPanel = () => {
     setShowJsonPanel((prev) => {
@@ -602,8 +614,8 @@ export const FeeTermSchedulerModal: React.FC<Props> = ({
       if (nextOpen && !jsonText.trim()) {
         const doc =
           Object.keys(savedPlans).length > 0
-            ? exportCurrentPlansToJson({ plans: savedPlans, classes: sortedClasses, school })
-            : buildRecommended12MonthSchoolJson({ classes: sortedClasses, school });
+            ? exportCurrentPlansToJson({ plans: savedPlans, classes: sortedClasses, session: activeSessionObj, school })
+            : buildRecommended12MonthSchoolJson({ classes: sortedClasses, session: activeSessionObj, school });
         setJsonText(JSON.stringify(doc, null, 2));
       }
       return nextOpen;
@@ -618,6 +630,7 @@ export const FeeTermSchedulerModal: React.FC<Props> = ({
       schoolId,
       classes: sortedClasses,
       sessionId,
+      session: activeSessionObj,
       actorName,
       existingPlans: savedPlans,
       existingCampaigns: campaigns,
@@ -975,7 +988,7 @@ export const FeeTermSchedulerModal: React.FC<Props> = ({
                   onClick={() =>
                     setJsonText(
                       JSON.stringify(
-                        buildRecommended12MonthSchoolJson({ classes: sortedClasses, school }),
+                        buildRecommended12MonthSchoolJson({ classes: sortedClasses, session: activeSessionObj, school }),
                         null,
                         2
                       )
@@ -990,7 +1003,7 @@ export const FeeTermSchedulerModal: React.FC<Props> = ({
                   onClick={() =>
                     setJsonText(
                       JSON.stringify(
-                        exportCurrentPlansToJson({ plans: savedPlans, classes: sortedClasses, school }),
+                        exportCurrentPlansToJson({ plans: savedPlans, classes: sortedClasses, session: activeSessionObj, school }),
                         null,
                         2
                       )

@@ -704,6 +704,7 @@ export function isAdminViewAllowedForProfile(
     viewId === "attendance" ||
     viewId === "absentee" ||
     viewId === "leaves_desk" ||
+    viewId === "gate_pass_desk" ||
     viewId === "face_kiosk" ||
     viewId === "visitor_security"
   ) {
@@ -750,6 +751,7 @@ export function isAdminViewAllowedForProfile(
   if (
     viewId === "classes" ||
     viewId === "homework" ||
+    viewId === "teacher_remarks" ||
     viewId === "student_growth_safety" ||
     viewId === "class_notes_manager" ||
     viewId === "video_lectures" ||

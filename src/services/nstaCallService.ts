@@ -11,6 +11,11 @@ import {
   stopIncomingVoiceCallerSpeech,
 } from "../utils/schoolCallerId";
 import type { NstaMessage, NstaThreadType } from "../school-types";
+import { speakNotification, stopVoiceNotification } from "../utils/voiceNotifyEngine";
+import {
+  finalizeAndSendAgentRecordingToAdmin,
+  type NstaAgentCallMetadata,
+} from "./nstaCallAgentService";
 
 export type CallType = "voice" | "video";
 export type CallMode = "direct" | "group";
@@ -103,6 +108,8 @@ export interface NstaCallState {
   errorNote: string | null;
   activeGroupCalls: Record<string, ActiveGroupCallInfo>;
   threadContext: CallThreadContext | null;
+  agentMetadata?: NstaAgentCallMetadata | null;
+  isAgentRecording?: boolean;
   lastCallBanner?: {
     id: string;
     title: string;
@@ -311,6 +318,8 @@ const INITIAL_STATE: NstaCallState = {
   errorNote: null,
   activeGroupCalls: {},
   threadContext: null,
+  agentMetadata: null,
+  isAgentRecording: false,
   lastCallBanner: null,
 };
 
@@ -501,10 +510,214 @@ function sendDirectCallControlPush(
   }).catch(() => {});
 }
 
+function dispatchCallStatusEvent(detail: {
+  callId: string;
+  status: "ringing_ack" | "connected" | "ended" | "missed" | "rejected" | "cancelled" | "busy";
+  durationSec?: number;
+  ringAckReceived?: boolean;
+}) {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new CustomEvent("nsta-call-status-event", { detail }));
+  } catch {}
+}
+
+let agentRecorder: MediaRecorder | null = null;
+let agentAudioCtx: AudioContext | null = null;
+let agentRecordChunks: Blob[] = [];
+let agentRecordStartedAt = 0;
+let agentRecordCallId = "";
+let agentRecordStartedForCallId = "";
+let agentSpokenCallId = "";
+let agentAckedCallIds = new Set<string>();
+
+function pickRecordingMimeType(): string {
+  if (typeof MediaRecorder === "undefined") return "";
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"];
+  for (const c of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(c)) return c;
+    } catch {}
+  }
+  return "";
+}
+
+function startAgentCallRecordingIfNeeded() {
+  const meta = state.agentMetadata;
+  const callId = state.callId;
+  if (!meta || !callId || state.phase !== "connected") return;
+
+  // Parent side: speak the School Agent message aloud on pickup
+  if (!state.isCaller && meta.scriptText && agentSpokenCallId !== callId) {
+    agentSpokenCallId = callId;
+    try {
+      speakNotification(
+        meta.triggerTitle || "School Call Agent",
+        meta.scriptText,
+        { force: true, dedupeKey: `agent_${callId}` }
+      );
+    } catch {}
+  }
+
+  if (!meta.autoRecord || agentRecordStartedForCallId === callId) return;
+  if (typeof MediaRecorder === "undefined") return;
+
+  try {
+    let recordStream: MediaStream | null = null;
+
+    if (state.isCaller) {
+      // Admin/Agent side: mix parent's remote audio + admin local audio when available
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      const remoteAudioTracks = state.remoteStream?.getAudioTracks() || [];
+      const localAudioTracks = state.localStream?.getAudioTracks() || [];
+      if (AudioCtx && (remoteAudioTracks.length > 0 || localAudioTracks.length > 0)) {
+        const ctx = new AudioCtx();
+        const dest = ctx.createMediaStreamDestination();
+        if (remoteAudioTracks.length > 0) {
+          const rs = new MediaStream(remoteAudioTracks);
+          ctx.createMediaStreamSource(rs).connect(dest);
+        }
+        if (localAudioTracks.length > 0) {
+          const ls = new MediaStream(localAudioTracks);
+          ctx.createMediaStreamSource(ls).connect(dest);
+        }
+        agentAudioCtx = ctx;
+        recordStream = dest.stream;
+      } else if (remoteAudioTracks.length > 0) {
+        recordStream = new MediaStream(remoteAudioTracks);
+      } else if (localAudioTracks.length > 0) {
+        recordStream = new MediaStream(localAudioTracks);
+      }
+    } else {
+      // Parent side backup recording of local microphone
+      const localAudioTracks = state.localStream?.getAudioTracks() || [];
+      if (localAudioTracks.length > 0) {
+        recordStream = new MediaStream(localAudioTracks);
+      }
+    }
+
+    if (!recordStream || recordStream.getAudioTracks().length === 0) return;
+
+    const mimeType = pickRecordingMimeType();
+    const rec = mimeType ? new MediaRecorder(recordStream, { mimeType }) : new MediaRecorder(recordStream);
+    agentRecordChunks = [];
+    agentRecordCallId = callId;
+    agentRecordStartedForCallId = callId;
+    agentRecordStartedAt = Date.now();
+    agentRecorder = rec;
+
+    rec.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        agentRecordChunks.push(ev.data);
+      }
+    };
+    rec.start(1000);
+    if (!state.isAgentRecording) {
+      state = { ...state, isAgentRecording: true };
+    }
+  } catch (err) {
+    console.warn("[NstaCallAgent] Could not start call recording:", err);
+  }
+}
+
+async function stopAndFinalizeAgentRecording(
+  callId: string,
+  agentMetaSnapshot: NstaAgentCallMetadata | null | undefined,
+  wasConnected: boolean,
+  callDurationSec: number,
+  isCallerSnapshot: boolean
+) {
+  if (!state.isCaller) {
+    try {
+      stopVoiceNotification();
+    } catch {}
+  }
+
+  const schoolId = currentIdentity?.schoolId || "";
+  const rec = agentRecorder;
+  const shouldFinalize = Boolean(agentMetaSnapshot && schoolId && callId);
+  const chunks = agentRecordChunks;
+  const recStartedAt = agentRecordStartedAt;
+  const ctxToClose = agentAudioCtx;
+
+  agentRecorder = null;
+  agentAudioCtx = null;
+  agentRecordChunks = [];
+  agentRecordCallId = "";
+
+  let finalBlob: Blob | null = null;
+  if (rec && rec.state !== "inactive") {
+    finalBlob = await new Promise<Blob | null>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        try {
+          const mime = rec.mimeType || "audio/webm";
+          resolve(chunks.length > 0 ? new Blob(chunks, { type: mime }) : null);
+        } catch {
+          resolve(null);
+        }
+      };
+      const timer = setTimeout(finish, 1400);
+      rec.onstop = () => {
+        clearTimeout(timer);
+        finish();
+      };
+      try {
+        rec.stop();
+      } catch {
+        clearTimeout(timer);
+        finish();
+      }
+    });
+  } else if (chunks.length > 0) {
+    try {
+      finalBlob = new Blob(chunks, { type: "audio/webm" });
+    } catch {}
+  }
+
+  if (ctxToClose) {
+    try {
+      void ctxToClose.close().catch(() => {});
+    } catch {}
+  }
+
+  if (!shouldFinalize || !agentMetaSnapshot) return;
+  if (!wasConnected && !finalBlob) return;
+
+  const recDurSec = recStartedAt
+    ? Math.max(1, Math.round((Date.now() - recStartedAt) / 1000))
+    : callDurationSec;
+
+  // Admin side delivers recording + Gemini summary + Admin Inbox bubble.
+  // Parent side only uploads backup if Admin didn't record or as non-duplicating backup.
+  const metaToUpload: NstaAgentCallMetadata = isCallerSnapshot
+    ? agentMetaSnapshot
+    : { ...agentMetaSnapshot, sendRecordingToAdmin: false, geminiAnalyze: false };
+
+  void finalizeAndSendAgentRecordingToAdmin({
+    schoolId,
+    callId,
+    agentMeta: metaToUpload,
+    audioBlob: finalBlob,
+    recordingDurationSec: recDurSec,
+    callDurationSec,
+    recorderSide: isCallerSnapshot ? "admin" : "parent",
+    wasConnected,
+  }).catch(() => {});
+}
+
 function emitState(patch: Partial<NstaCallState>) {
   const prevPhase = state.phase;
   const prevMinimized = state.isMinimized;
   state = { ...state, ...patch };
+  if (state.phase === "connected" && state.agentMetadata) {
+    startAgentCallRecordingIfNeeded();
+    if (prevPhase !== "connected" && state.callId) {
+      dispatchCallStatusEvent({ callId: state.callId, status: "connected" });
+    }
+  }
   if (
     state.phase !== "idle" &&
     (state.phase !== prevPhase || state.isMinimized !== prevMinimized)
@@ -930,6 +1143,16 @@ export function registerCallIdentity(identity: CallIdentity | null) {
     ).trim();
     const resolvedCallType: CallType = payload.callType === "video" ? "video" : "voice";
     const resolvedRoleLabel = formatCallerRoleLabel(payload.callerRole, payload.callerRoleLabel);
+    const resolvedAgentMeta = (payload.agentMetadata as NstaAgentCallMetadata | undefined) || null;
+
+    // Immediately acknowledge ring delivery back to caller so 5-min data-off queue knows phone is online
+    if (inboxChannel) {
+      void inboxChannel.send({
+        type: "broadcast",
+        event: "callee_ringing_ack",
+        payload: { callId: payload.callId, userId: currentIdentity?.userId },
+      });
+    }
 
     emitState({
       phase: "ringing_incoming",
@@ -940,16 +1163,24 @@ export function registerCallIdentity(identity: CallIdentity | null) {
       isCaller: false,
       isHost: false,
       isMinimized: false,
-      remoteName: payload.callerName || "Incoming Call",
+      remoteName: resolvedAgentMeta ? `${resolvedAgentMeta.triggerTitle}` : (payload.callerName || "Incoming Call"),
       remoteSubtitle:
-        payload.subtitle ||
-        (resolvedCallType === "video" ? "Incoming Video Call" : "Incoming Voice Call"),
+        resolvedAgentMeta
+          ? `${resolvedSchoolName} · School Call Agent`
+          : payload.subtitle ||
+            (resolvedCallType === "video" ? "Incoming Video Call" : "Incoming Voice Call"),
       remoteSchoolName: resolvedSchoolName,
-      remoteRoleLabel: resolvedRoleLabel,
+      remoteRoleLabel: resolvedAgentMeta ? "Automated School Agent" : resolvedRoleLabel,
       remoteAvatar: payload.callerAvatar || "",
-      statusNote: resolvedCallType === "video" ? "Incoming Video Call..." : "Incoming Voice Call...",
+      statusNote: resolvedAgentMeta
+        ? "School Agent Call · Uthate hi message aur recording shuru hogi"
+        : resolvedCallType === "video"
+        ? "Incoming Video Call..."
+        : "Incoming Voice Call...",
       errorNote: null,
       threadContext: payload.threadContext || null,
+      agentMetadata: resolvedAgentMeta,
+      isAgentRecording: false,
     });
     startRingtoneLoop({
       callId: payload.callId,
@@ -960,6 +1191,19 @@ export function registerCallIdentity(identity: CallIdentity | null) {
     });
     // Pre-warm TURN/STUN config while ringing so 1-tap Accept has zero ICE delay
     void fetchIceServers(1500).catch(() => {});
+  });
+
+  ch.on("broadcast", { event: "callee_ringing_ack" }, ({ payload }) => {
+    if (!payload?.callId) return;
+    agentAckedCallIds.add(String(payload.callId));
+    if (state.callId === payload.callId && state.phase === "ringing_outgoing") {
+      emitState({ statusNote: "Ringing on parent device..." });
+    }
+    dispatchCallStatusEvent({
+      callId: String(payload.callId),
+      status: "ringing_ack",
+      ringAckReceived: true,
+    });
   });
 
   ch.on("broadcast", { event: "direct_cancel" }, ({ payload }) => {
@@ -1277,6 +1521,11 @@ function attachDirectSignalingHandlers(
     });
     cleanupDirectCallResources();
     void sbSetDocument(`call_sessions/${callId}`, { status: "rejected", endedAt: new Date().toISOString() }, true);
+    dispatchCallStatusEvent({
+      callId,
+      status: "rejected",
+      ringAckReceived: agentAckedCallIds.has(callId),
+    });
     if (shouldLog) {
       void logCallHistoryMessage({
         status: "rejected",
@@ -1320,6 +1569,11 @@ function attachDirectSignalingHandlers(
     });
     cleanupDirectCallResources();
     void sbSetDocument(`call_sessions/${callId}`, { status: "missed", endedAt: new Date().toISOString() }, true);
+    dispatchCallStatusEvent({
+      callId,
+      status: "busy",
+      ringAckReceived: true,
+    });
     if (shouldLog) {
       void logCallHistoryMessage({
         status: "missed",
@@ -1354,6 +1608,8 @@ function attachDirectSignalingHandlers(
     const cName = state.remoteName || "Caller";
     const cSchool = state.remoteSchoolName || "School";
     const metaSnap = currentDirectMeta;
+    const agentMetaSnap = state.agentMetadata;
+    const isCallerSnap = state.isCaller;
     dismissIncomingCallAlerts(callId);
     syncNativeNstaOverlay({
       callId,
@@ -1363,8 +1619,15 @@ function attachDirectSignalingHandlers(
       callType: cType,
       statusText: wasConnected ? `Call Ended (${dur}s)` : "Call Cancelled",
     });
+    void stopAndFinalizeAgentRecording(callId, agentMetaSnap, wasConnected, dur, isCallerSnap);
     cleanupDirectCallResources();
     void sbSetDocument(`call_sessions/${callId}`, { status: "ended", durationSec: dur, endedAt: new Date().toISOString() }, true);
+    dispatchCallStatusEvent({
+      callId,
+      status: "ended",
+      durationSec: dur,
+      ringAckReceived: wasConnected || agentAckedCallIds.has(callId),
+    });
     if (shouldLog) {
       void logCallHistoryMessage({
         status: "completed",
@@ -1468,7 +1731,9 @@ export async function startDirectCall(params: {
   targetSubtitle?: string;
   targetAvatar?: string;
   threadContext: CallThreadContext;
-}) {
+  agentMetadata?: NstaAgentCallMetadata | null;
+  customRingTimeoutMs?: number;
+}): Promise<string> {
   if (!currentIdentity) {
     throw new Error("Call karne ke liye user login active hona chahiye.");
   }
@@ -1515,7 +1780,9 @@ export async function startDirectCall(params: {
     isHost: true,
     isMinimized: false,
     remoteName: params.targetName,
-    remoteSubtitle: params.targetSubtitle || (effectiveCallType === "video" ? "Video Call" : "Voice Call"),
+    remoteSubtitle: params.agentMetadata
+      ? `${params.agentMetadata.triggerTitle} · Call Agent`
+      : params.targetSubtitle || (effectiveCallType === "video" ? "Video Call" : "Voice Call"),
     remoteAvatar: params.targetAvatar || "",
     localStream: stream,
     remoteStream: null,
@@ -1525,9 +1792,11 @@ export async function startDirectCall(params: {
     remoteVideoOff: effectiveCallType === "voice",
     cameraFacing: "user",
     connectedAtMs: null,
-    statusNote: "Ringing...",
+    statusNote: params.agentMetadata ? "Checking parent data & ringing..." : "Ringing...",
     errorNote: videoFallback ? "Camera access nahi mila, Voice Call par switch kiya gaya." : null,
     threadContext: params.threadContext,
+    agentMetadata: params.agentMetadata || null,
+    isAgentRecording: false,
   });
 
   startDialtoneLoop();
@@ -1554,6 +1823,7 @@ export async function startDirectCall(params: {
       targetName: params.targetName,
       targetAvatar: params.targetAvatar || "",
       threadContext: params.threadContext,
+      agentMetadata: params.agentMetadata || null,
       createdAt: new Date().toISOString(),
     },
     false
@@ -1576,6 +1846,7 @@ export async function startDirectCall(params: {
         subtitle,
         targetIds: currentDirectMeta?.targetIds || [],
         threadContext: params.threadContext,
+        agentMetadata: params.agentMetadata || null,
       },
     });
   };
@@ -1607,8 +1878,12 @@ export async function startDirectCall(params: {
     ...(isStudentTarget ? { studentIds: pushTargets } : { userId: pushTargets[0] }),
     senderId: currentIdentity.userId,
     senderName: currentIdentity.userName,
-    title: `${effectiveCallType === "video" ? "📹 Video Call" : "📞 Voice Call"} • ${callerSchoolLabel}`,
-    body: `${callerSchoolLabel} से ${currentIdentity.userName}${callerRoleLabel ? ` (${callerRoleLabel})` : ""} आपको ${effectiveCallType === "video" ? "वीडियो कॉल" : "वॉइस कॉल"} कर रहे हैं।`,
+    title: params.agentMetadata
+      ? `🤖 ${params.agentMetadata.triggerTitle} • ${callerSchoolLabel}`
+      : `${effectiveCallType === "video" ? "📹 Video Call" : "📞 Voice Call"} • ${callerSchoolLabel}`,
+    body: params.agentMetadata
+      ? `${callerSchoolLabel} से जरूरी स्कूल कॉल आ रही है (${params.agentMetadata.triggerTitle})।`
+      : `${callerSchoolLabel} से ${currentIdentity.userName}${callerRoleLabel ? ` (${callerRoleLabel})` : ""} आपको ${effectiveCallType === "video" ? "वीडियो कॉल" : "वॉइस कॉल"} कर रहे हैं।`,
     type: "CALL_INCOMING",
     threadType: params.threadContext.threadType,
     voiceSpeak: true,
@@ -1625,7 +1900,7 @@ export async function startDirectCall(params: {
     },
   }).catch(() => {});
 
-  // 45-second unanswered timeout
+  const ringTimeoutMs = Math.max(15_000, Math.min(60_000, params.customRingTimeoutMs || 45_000));
   directRingTimeout = setTimeout(() => {
     if (state.callId === callId && state.phase === "ringing_outgoing") {
       if (inboxChannel) {
@@ -1639,6 +1914,7 @@ export async function startDirectCall(params: {
       const cType = state.callType;
       const metaSnap = currentDirectMeta;
       const cName = state.remoteName || params.targetName;
+      const hadRingAck = agentAckedCallIds.has(callId);
       sendDirectCallControlPush("CALL_CANCELLED", callId, "missed", ctx, metaSnap, cType);
       dismissIncomingCallAlerts(callId);
       syncNativeNstaOverlay({
@@ -1647,10 +1923,15 @@ export async function startDirectCall(params: {
         callerName: cName,
         schoolName: callerSchoolLabel,
         callType: cType,
-        statusText: "Call uthayi nahi gayi (No Answer)",
+        statusText: hadRingAck ? "Call uthayi nahi gayi (No Answer)" : "Parent offline / data off",
       });
       cleanupDirectCallResources();
       void sbSetDocument(`call_sessions/${callId}`, { status: "missed", endedAt: new Date().toISOString() }, true);
+      dispatchCallStatusEvent({
+        callId,
+        status: "missed",
+        ringAckReceived: hadRingAck,
+      });
       void logCallHistoryMessage({
         status: "missed",
         callType: cType,
@@ -1664,15 +1945,19 @@ export async function startDirectCall(params: {
       emitState({
         ...INITIAL_STATE,
         activeGroupCalls: state.activeGroupCalls,
-        errorNote: "Call uthayi nahi gayi (No Answer).",
+        errorNote: hadRingAck
+          ? "Call uthayi nahi gayi (No Answer)."
+          : "Parent ka mobile data OFF hai ya reachable nahi hai.",
       });
       showTransientCallStatusBanner({
         kind: "missed",
         title: `${cName} (${callerSchoolLabel})`,
-        subtitle: "Call uthayi nahi gayi (No Answer)",
+        subtitle: hadRingAck ? "Call uthayi nahi gayi (No Answer)" : "Data OFF / Offline",
       });
     }
-  }, 45_000);
+  }, ringTimeoutMs);
+
+  return callId;
 }
 
 // ── Accept Incoming 1-on-1 Call ──────────────────────────────────────────────
@@ -2333,8 +2618,11 @@ export async function endCurrentCall(endRoomForAll = false) {
       });
     }
     const dur = connectedAtMs ? Math.max(1, Math.round((Date.now() - connectedAtMs) / 1000)) : 0;
+    const wasConnected = state.phase === "connected" || dur > 0;
     const status: "completed" | "missed" | "ended" = dur > 0 ? "completed" : wasOutgoingRinging ? "missed" : "ended";
     const metaSnap = currentDirectMeta;
+    const agentMetaSnap = state.agentMetadata;
+    const isCallerSnap = isCaller;
     sendDirectCallControlPush(
       wasOutgoingRinging ? "CALL_CANCELLED" : "CALL_ENDED",
       callId,
@@ -2351,6 +2639,7 @@ export async function endCurrentCall(endRoomForAll = false) {
       callType,
       statusText: dur > 0 ? `Call Ended (${dur}s)` : wasOutgoingRinging ? "Call Cancelled" : "Call Ended",
     });
+    void stopAndFinalizeAgentRecording(callId, agentMetaSnap, wasConnected, dur, isCallerSnap);
     if (isCaller) {
       void logCallHistoryMessage({
         status,
@@ -2365,6 +2654,12 @@ export async function endCurrentCall(endRoomForAll = false) {
       });
     }
     void sbSetDocument(`call_sessions/${callId}`, { status, durationSec: dur, endedAt: new Date().toISOString() }, true);
+    dispatchCallStatusEvent({
+      callId,
+      status: wasOutgoingRinging ? "cancelled" : "ended",
+      durationSec: dur,
+      ringAckReceived: wasConnected || agentAckedCallIds.has(callId),
+    });
     cleanupDirectCallResources();
     emitState({ ...INITIAL_STATE, activeGroupCalls: state.activeGroupCalls });
     showTransientCallStatusBanner({

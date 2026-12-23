@@ -28,9 +28,12 @@ interface Props {
 const CATEGORIES = [
   { id: "academic", label: "Academic / Studies (पढ़ाई व मार्क्स)" },
   { id: "fee", label: "Fee & Billing (फीस व रसीद)" },
-  { id: "leave", label: "Leave Application (छुट्टी का आवेदन)" },
   { id: "transport", label: "Bus & Transport (बस व वैन रूट)" },
-  { id: "general", label: "General Feedback (सुझाव व पूछताछ)" }
+  { id: "teacher", label: "Teacher / Teaching (शिक्षक संबंधित)" },
+  { id: "discipline", label: "Discipline & Safety (अनुशासन व सुरक्षा)" },
+  { id: "facility", label: "Facility & Cleanliness (स्कूल सुविधा व स्वच्छता)" },
+  { id: "leave", label: "Leave Application (छुट्टी का आवेदन)" },
+  { id: "general", label: "Suggestion Box / Feedback (सुझाव व पूछताछ)" }
 ];
 
 export const ParentTeacherQueryManager: React.FC<Props> = ({
@@ -130,7 +133,8 @@ export const ParentTeacherQueryManager: React.FC<Props> = ({
   const [searchQuery, setSearchQuery] = useState("");
 
   // New Query Form State
-  const [newCategory, setNewCategory] = useState<ParentTeacherQuery["category"]>("academic");
+  const [newCategory, setNewCategory] = useState<string>("academic");
+  const [newPriority, setNewPriority] = useState<"NORMAL" | "HIGH" | "URGENT">("NORMAL");
   const [newSubject, setNewSubject] = useState("");
   const [newMessage, setNewMessage] = useState("");
   const [newSelectedStudentId, setNewSelectedStudentId] = useState(currentStudent?.id || students[0]?.id || "");
@@ -220,7 +224,7 @@ export const ParentTeacherQueryManager: React.FC<Props> = ({
       stdClass = c?.name || "Class";
     }
 
-    const created: ParentTeacherQuery = {
+    const created: any = {
       id: `query-${Date.now()}`,
       schoolId: school.id,
       studentId: currentStudent?.id || newSelectedStudentId || "std-1",
@@ -228,6 +232,7 @@ export const ParentTeacherQueryManager: React.FC<Props> = ({
       rollNo: stdRoll,
       className: stdClass,
       category: newCategory,
+      priority: newPriority,
       subject: newSubject.trim(),
       message: newMessage.trim(),
       status: "open",
@@ -243,7 +248,8 @@ export const ParentTeacherQueryManager: React.FC<Props> = ({
     setShowNewQueryModal(false);
     setNewSubject("");
     setNewMessage("");
-    toast.success("Query safaltapoorvak bhej di gayi!");
+    setNewPriority("NORMAL");
+    toast.success("आपकी शिकायत / सुझाव सफलतापूर्वक भेज दिया गया!");
   };
 
   return (
@@ -366,9 +372,20 @@ export const ParentTeacherQueryManager: React.FC<Props> = ({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
-                        {q.category.toUpperCase()}
-                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                          {q.category.toUpperCase()}
+                        </span>
+                        {(q as any).priority && (q as any).priority !== "NORMAL" && (
+                          <span className={`text-[9px] font-black px-1.5 py-0.5 rounded ${
+                            (q as any).priority === "URGENT"
+                              ? "bg-rose-500/20 text-rose-500"
+                              : "bg-amber-500/20 text-amber-500"
+                          }`}>
+                            {(q as any).priority}
+                          </span>
+                        )}
+                      </div>
                       <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
                         q.status === "resolved"
                           ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
@@ -578,19 +595,35 @@ export const ParentTeacherQueryManager: React.FC<Props> = ({
               </div>
             )}
 
-            <div>
-              <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                Category (श्रेणी) *
-              </label>
-              <select
-                value={newCategory}
-                onChange={e => setNewCategory(e.target.value as any)}
-                className="w-full px-3 py-2 border rounded-xl dark:border-slate-600 dark:bg-slate-700 text-xs font-bold"
-              >
-                {CATEGORIES.map(cat => (
-                  <option key={cat.id} value={cat.id}>{cat.label}</option>
-                ))}
-              </select>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                  Category (श्रेणी) *
+                </label>
+                <select
+                  value={newCategory}
+                  onChange={e => setNewCategory(e.target.value)}
+                  className="w-full px-3 py-2 border rounded-xl dark:border-slate-600 dark:bg-slate-700 text-xs font-bold"
+                >
+                  {CATEGORIES.map(cat => (
+                    <option key={cat.id} value={cat.id}>{cat.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                  Priority (प्राथमिकता)
+                </label>
+                <select
+                  value={newPriority}
+                  onChange={e => setNewPriority(e.target.value as any)}
+                  className="w-full px-3 py-2 border rounded-xl dark:border-slate-600 dark:bg-slate-700 text-xs font-bold"
+                >
+                  <option value="NORMAL">Normal (सामान्य)</option>
+                  <option value="HIGH">High (ज़रूरी)</option>
+                  <option value="URGENT">Urgent (अति आवश्यक)</option>
+                </select>
+              </div>
             </div>
 
             <div>

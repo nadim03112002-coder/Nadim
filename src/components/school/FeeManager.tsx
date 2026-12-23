@@ -1,10 +1,10 @@
 // @ts-nocheck
 import React, { Suspense, useState, useEffect } from "react";
 import {
-  getStudents, getMonthlyFees, getClasses, saveFee, markFeePaid, currentMonthStr, getSchoolFeeHistory, isStudentInClass, updateStudent, getLocalFees, getLocalStudents, getLocalClasses, getLocalAccountants, isDemoRecord, getAccountants, autoSendFeeSlipToSchoolDesk, getSchool, subscribeToFeeCallFollowUps, autoSettleFeeCallFollowUp, subscribeSchoolUpiProofs
+  getStudents, getMonthlyFees, getClasses, saveFee, markFeePaid, currentMonthStr, getSchoolFeeHistory, isStudentInClass, updateStudent, getLocalFees, getLocalStudents, getLocalClasses, getLocalAccountants, isDemoRecord, getAccountants, autoSendFeeSlipToSchoolDesk, getSchool, getSessions, subscribeToFeeCallFollowUps, autoSettleFeeCallFollowUp, subscribeSchoolUpiProofs
 } from "../../school-firebase";
 import { toast } from "sonner";
-import type { SchoolStudent, SchoolClass, MonthlyFee, School, SchoolDocumentPrintFields, SchoolAccountant, FeeTermCampaign, AppliedTermFeeItem, FeeCallFollowUpRecord, UpiPaymentProofRecord } from "../../school-types";
+import type { SchoolStudent, SchoolClass, MonthlyFee, School, SchoolSession, SchoolDocumentPrintFields, SchoolAccountant, FeeTermCampaign, AppliedTermFeeItem, FeeCallFollowUpRecord, UpiPaymentProofRecord } from "../../school-types";
 import {
   schoolPrintFieldEnabled,
   hasEliteFeeTagadaAccess,
@@ -17,6 +17,7 @@ import { lazyWithRetry, LazyPanelBoundary } from "../../utils/lazyWithRetry";
 import { PremiumLoadingState } from "./PremiumLoadingState";
 import { EliteFeatureLockCard } from "./EliteFeatureLockCard";
 import { resolveScheduledFeesForStudentMonth, mergeSettlementAfterPayment } from "../../utils/feeTermScheduler";
+import { getSessionMonthCodes, inferSessionStartYear, resolveActiveSchoolSession } from "../../utils/reAdmissionUtils";
 import { DOCUMENT_TEMPLATE_EVENT } from "../../utils/schoolDocumentTemplates";
 import { downloadFeeDocument, shareFeeReceiptOnWhatsApp, generateFeeDocumentPdfBlob, buildWhatsAppReceiptMessage } from "./feeDocument";
 import {
@@ -252,9 +253,35 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
   const [upiProofs, setUpiProofs] = useState<UpiPaymentProofRecord[]>([]);
   const [feeCallFollowUps, setFeeCallFollowUps] = useState<FeeCallFollowUpRecord[]>([]);
   const [liveSchool, setLiveSchool] = useState<School | undefined>(school);
+  const [activeSessionObj, setActiveSessionObj] = useState<SchoolSession | null>(() =>
+    resolveActiveSchoolSession(schoolId, sessionId)
+  );
   const canUseFeeTagada = hasEliteFeeTagadaAccess(liveSchool || school);
   const [termCampaigns, setTermCampaigns] = useState<FeeTermCampaign[]>(() => school?.feeTermCampaigns || []);
   const [templateTick, setTemplateTick] = useState<number>(0);
+
+  React.useEffect(() => {
+    const syncLocal = () => setActiveSessionObj(resolveActiveSchoolSession(schoolId, sessionId));
+    syncLocal();
+    if (!schoolId) return;
+    getSessions(schoolId)
+      .then((list) => {
+        if (!Array.isArray(list) || list.length === 0) return;
+        const matched =
+          (sessionId && list.find((s) => s.id === sessionId)) ||
+          list.find((s) => s.active) ||
+          list[0];
+        if (matched) setActiveSessionObj(matched);
+      })
+      .catch(() => {});
+    const onSessionsUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.schoolId && detail.schoolId !== schoolId) return;
+      syncLocal();
+    };
+    window.addEventListener("sessions-updated", onSessionsUpdated);
+    return () => window.removeEventListener("sessions-updated", onSessionsUpdated);
+  }, [schoolId, sessionId]);
 
   React.useEffect(() => {
     if (!schoolId) return;
@@ -653,16 +680,31 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       const monthlyBaseRate = defaultTuition + studentBusRate;
 
       // ── SESSION-WIDE AUTOMATIC ARREARS ACCUMULATION ──
-      // Indian school academic session runs from April (YYYY-04) to March
-      let sessionStartYear = 2026;
-      if (sessionId) {
-        const ym = sessionId.match(/(\d{4})/);
-        if (ym) sessionStartYear = parseInt(ym[1], 10);
-      } else if (month) {
-        const ym = month.match(/(\d{4})/);
-        if (ym) sessionStartYear = parseInt(ym[1], 10);
+      // Follow active session's configured startDate / endDate dynamically (e.g. Feb->Jan or Apr->Mar)
+      const resolvedSess = activeSessionObj || resolveActiveSchoolSession(schoolId, sessionId);
+      let sessionStartYear = inferSessionStartYear(resolvedSess);
+      if (!resolvedSess?.startDate) {
+        if (sessionId) {
+          const ym = sessionId.match(/(20\d{2})/);
+          if (ym) sessionStartYear = parseInt(ym[1], 10);
+        } else if (month) {
+          const ym = month.match(/(20\d{2})/);
+          if (ym) sessionStartYear = parseInt(ym[1], 10);
+        }
       }
-      let studentStartMonth = `${sessionStartYear}-04`;
+      const sessionMonthCodes = getSessionMonthCodes(
+        resolvedSess?.startDate
+          ? resolvedSess
+          : ({
+              id: sessionId || "session",
+              schoolId,
+              name: `${sessionStartYear}-${String((sessionStartYear + 1) % 100).padStart(2, "0")}`,
+              startDate: `${sessionStartYear}-04-01`,
+              endDate: `${sessionStartYear + 1}-03-31`,
+              active: true,
+            } as SchoolSession)
+      );
+      let studentStartMonth = sessionMonthCodes[0]?.code || `${sessionStartYear}-04`;
       if (student.joinDate && student.joinDate.length >= 7) {
         const jm = student.joinDate.slice(0, 7);
         if (jm > studentStartMonth && jm <= month) {
@@ -3687,7 +3729,8 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
         <SessionMonthlyFeeRegister
           schoolId={schoolId}
           sessionId={sessionId}
-          sessionName={(liveSchool || school)?.session}
+          sessionName={activeSessionObj?.name || (liveSchool || school)?.session}
+          activeSession={activeSessionObj}
           school={liveSchool || school}
           schoolName={schoolDetails.schoolName || schoolName || school?.name}
           initialClassId={classId}
@@ -4910,8 +4953,9 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
             isOpen={Boolean(selectedStudentForModal)}
             onClose={() => setSelectedStudentForModal(null)}
             student={selectedStudentForModal}
-            school={school}
-            classes={[]}
+            school={liveSchool || school}
+            activeSession={activeSessionObj}
+            classes={rawClasses}
             currentMonth={month}
             adminUid={adminId}
             initialTab={modalInitialTab}
@@ -6517,8 +6561,8 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
           {/* ── RECEIPT CANCELLATION & REFUND VOUCHER MODAL ── */}
           {showReceiptCancellationModal && (
             <ReceiptCancellationModal
-              school={school || { id: schoolId, name: schoolName || "School" }}
-              activeSession={null}
+              school={liveSchool || school || { id: schoolId, name: schoolName || "School" }}
+              activeSession={activeSessionObj}
               isOpen={showReceiptCancellationModal}
               onClose={() => {
                 setShowReceiptCancellationModal(false);

@@ -114,17 +114,38 @@ export const ANNUAL_WING_META: Record<
   SENIOR: { label: "Senior Wing", shortLabel: "Class 9 - 12", classesHint: "Class 9 to 12" },
 };
 
-export function inferSessionStartYear(sessionLabel?: string): number {
+export function inferSessionStartYear(sessionLabel?: string, startMonthFallback = 4): number {
   const match = String(sessionLabel || "").match(/(20\d{2})/);
   if (match) return Number(match[1]);
   const now = new Date();
   const y = now.getFullYear();
   const m = now.getMonth() + 1;
-  return m >= 4 ? y : y - 1;
+  return m >= startMonthFallback ? y : y - 1;
 }
 
-export function getCalendarYearForAcademicMonth(monthIndex: number, startYear: number): number {
-  return monthIndex >= 4 ? startYear : startYear + 1;
+export function getCalendarYearForAcademicMonth(monthIndex: number, startYear: number, startMonth = 4): number {
+  if (startMonth <= 1) return startYear;
+  return monthIndex >= startMonth ? startYear : startYear + 1;
+}
+
+export function getOrderedAcademicMonths(startMonthOrSession?: number | { startDate?: string | null; endDate?: string | null } | null): AcademicMonthMeta[] {
+  let startMonth = 4;
+  if (typeof startMonthOrSession === "number" && startMonthOrSession >= 1 && startMonthOrSession <= 12) {
+    startMonth = startMonthOrSession;
+  } else if (startMonthOrSession && typeof startMonthOrSession === "object" && startMonthOrSession.startDate && /^\d{4}-\d{2}/.test(startMonthOrSession.startDate)) {
+    const parsed = parseInt(startMonthOrSession.startDate.slice(5, 7), 10);
+    if (parsed >= 1 && parsed <= 12) startMonth = parsed;
+  }
+  if (startMonth === 4) return ACADEMIC_MONTHS;
+  const byMonthNum = new Map<number, AcademicMonthMeta>();
+  ACADEMIC_MONTHS.forEach((m) => byMonthNum.set(m.monthIndex, m));
+  const ordered: AcademicMonthMeta[] = [];
+  for (let i = 0; i < 12; i++) {
+    const idx = ((startMonth - 1 + i) % 12) + 1;
+    const meta = byMonthNum.get(idx);
+    if (meta) ordered.push(meta);
+  }
+  return ordered;
 }
 
 function getNthWeekdayYmd(year: number, monthIndex: number, weekday: number, nth: number): string {
@@ -1172,13 +1193,14 @@ const MASTER_YEARLY_TEMPLATE_ENTRIES: RawTemplateEntry[] = [
 ];
 
 export function buildStandardAnnualActivityTemplate(
-  sessionLabel?: string
+  sessionLabel?: string,
+  startMonth = 4
 ): AnnualActivityItem[] {
-  const startYear = inferSessionStartYear(sessionLabel);
+  const startYear = inferSessionStartYear(sessionLabel, startMonth);
   const nowIso = new Date().toISOString();
 
   return MASTER_YEARLY_TEMPLATE_ENTRIES.map((entry, idx) => {
-    const calYear = getCalendarYearForAcademicMonth(entry.monthIndex, startYear);
+    const calYear = getCalendarYearForAcademicMonth(entry.monthIndex, startYear, startMonth);
     const date = entry.day
       ? fixedYmd(calYear, entry.monthIndex, entry.day)
       : entry.nthSaturday
@@ -1269,9 +1291,9 @@ export function resolveAnnualActivityPlan(
   };
 }
 
-export function sortAnnualActivities(items: AnnualActivityItem[]): AnnualActivityItem[] {
+export function sortAnnualActivities(items: AnnualActivityItem[], startMonth = 4): AnnualActivityItem[] {
   const orderMap = new Map<number, number>();
-  ACADEMIC_MONTHS.forEach((m, idx) => orderMap.set(m.monthIndex, idx));
+  getOrderedAcademicMonths(startMonth).forEach((m, idx) => orderMap.set(m.monthIndex, idx));
   return [...items].sort((a, b) => {
     const mA = orderMap.get(a.monthIndex) ?? 99;
     const mB = orderMap.get(b.monthIndex) ?? 99;
@@ -1634,10 +1656,11 @@ export const EXAM_RESULT_PRESETS: CuratedActivityPreset[] = [
 
 export function buildPresetAnnualActivityItem(
   preset: CuratedActivityPreset,
-  sessionLabel?: string
+  sessionLabel?: string,
+  startMonth = 4
 ): AnnualActivityItem {
-  const startYear = inferSessionStartYear(sessionLabel);
-  const calYear = getCalendarYearForAcademicMonth(preset.monthIndex, startYear);
+  const startYear = inferSessionStartYear(sessionLabel, startMonth);
+  const calYear = getCalendarYearForAcademicMonth(preset.monthIndex, startYear, startMonth);
   const date = preset.day
     ? fixedYmd(calYear, preset.monthIndex, preset.day)
     : preset.nthSaturday

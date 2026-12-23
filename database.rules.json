@@ -245,6 +245,8 @@
         "events": { ".read": true },
         "class_seat_configs": { ".read": true },
         "bus_routes": { ".read": true },
+        "bus_fleet": { ".read": true },
+        "transport_shift_config": { ".read": true },
         "certificates": { ".read": true },
         "admit_cards": { ".read": true },
         "media_vault": { ".read": true },

@@ -13,8 +13,8 @@ export type {
 import type { StudentHomePin } from "./busProximity";
 import { shouldUseDemoForSchool, isDemoSchoolId } from "../school-firebase";
 import { rtdb } from "../firebase";
-import { ref as rtdbRef, set as rtdbSet, remove as rtdbRemove } from "firebase/database";
-import { sbRtdbSet, sbRtdbRemove } from "../services/supabaseDbAdapter";
+import { ref as rtdbRef, set as rtdbSet, remove as rtdbRemove, get as rtdbGet } from "firebase/database";
+import { sbRtdbGet, sbRtdbSet, sbRtdbRemove } from "../services/supabaseDbAdapter";
 import { encryptSchoolDoc } from "./schoolEncryption";
 import {
   loadSchoolSubcollection,
@@ -299,21 +299,112 @@ export function getLocalFitnessVehicles(schoolId: string): (VehicleFitnessRecord
   return readJsonArray<any>(FITNESS_LOCAL_KEY(schoolId));
 }
 
-export async function loadTransportData(schoolId: string): Promise<{
+export async function loadTransportData(
+  schoolId: string,
+  forceRefresh = false
+): Promise<{
   drivers: SchoolBusDriver[];
   routes: SchoolBusRoute[];
   vehicles: any[];
 }> {
   ensureDemoSeeded(schoolId);
-  const [drivers, routes] = await Promise.all([
-    loadSchoolSubcollection<SchoolBusDriver>(schoolId, "bus_drivers", DRIVERS_LOCAL_KEY(schoolId)),
-    loadSchoolSubcollection<SchoolBusRoute>(schoolId, "bus_routes", ROUTES_LOCAL_KEY(schoolId)),
+  const [drivers, routes, fitnessVehicles, sbFleet, rtdbFleet] = await Promise.all([
+    loadSchoolSubcollection<SchoolBusDriver>(schoolId, "bus_drivers", DRIVERS_LOCAL_KEY(schoolId), forceRefresh),
+    loadSchoolSubcollection<SchoolBusRoute>(schoolId, "bus_routes", ROUTES_LOCAL_KEY(schoolId), forceRefresh),
+    loadSchoolSubcollection<any>(schoolId, "bus_fitness", FITNESS_LOCAL_KEY(schoolId), forceRefresh),
+    !isDemoSchoolId(schoolId) ? sbRtdbGet<Record<string, any>>(`schools/${schoolId}/bus_fleet`).catch(() => null) : Promise.resolve(null),
+    !isDemoSchoolId(schoolId) && rtdb
+      ? rtdbGet(rtdbRef(rtdb, `schools/${schoolId}/bus_fleet`))
+          .then((snap) => (snap.exists() ? snap.val() : null))
+          .catch(() => null)
+      : Promise.resolve(null),
   ]);
-  const vehicles = getLocalFitnessVehicles(schoolId);
+
+  const localVehicles = getLocalFitnessVehicles(schoolId);
+  const vehicleById = new Map<string, any>();
+  localVehicles.forEach((v: any) => {
+    if (v?.id) vehicleById.set(String(v.id), v);
+  });
+  fitnessVehicles.forEach((v: any) => {
+    if (v?.id) vehicleById.set(String(v.id), { ...(vehicleById.get(String(v.id)) || {}), ...v });
+  });
+
+  // Merge cloud bus_fleet entries (created via AdminBusFleetRadar / BusFleetLogbookModal / Route Master)
+  const mergeFleetMap = (mapVal: any) => {
+    if (!mapVal || typeof mapVal !== "object") return;
+    Object.entries(mapVal).forEach(([key, entry]: [string, any]) => {
+      if (!entry || typeof entry !== "object") return;
+      const vid = String(entry.busId || entry.id || key).trim();
+      if (!vid) return;
+      const prev = vehicleById.get(vid) || {};
+      const stopNames = Array.isArray(entry.stops)
+        ? entry.stops.map((s: any) => (typeof s === "string" ? s : s?.stopName || "")).filter(Boolean)
+        : prev.stops;
+      vehicleById.set(vid, {
+        ...prev,
+        id: vid,
+        schoolId,
+        vehicleNumber: entry.vehicleNumber || entry.busNumber || prev.vehicleNumber || `Bus ${vid.slice(-4)}`,
+        model: entry.model || prev.model || "School Bus",
+        route: entry.route || prev.route || "Configured Route",
+        driverName: entry.driverName || prev.driverName || "",
+        driverPhone: entry.driverPhone || prev.driverPhone || "",
+        conductorName: entry.conductorName || prev.conductorName || "",
+        conductorPhone: entry.conductorPhone || prev.conductorPhone || "",
+        stops: Array.isArray(stopNames) && stopNames.length > 0 ? stopNames : prev.stops || ["Start Point", "Main Chowk", "School Main Gate"],
+      });
+    });
+  };
+  mergeFleetMap(rtdbFleet);
+  mergeFleetMap(sbFleet);
+
+  const mergedVehicles = Array.from(vehicleById.values());
+  if (mergedVehicles.length > 0 && !isDemoSchoolId(schoolId)) {
+    writeJsonArray(FITNESS_LOCAL_KEY(schoolId), mergedVehicles);
+    // Backfill Supabase bus_fleet if missing on cloud (e.g. legacy local/RTDB-only entries)
+    if (!sbFleet || Object.keys(sbFleet).length === 0) {
+      mergedVehicles.forEach((v: any) => {
+        if (!v?.id) return;
+        const fleetDoc = {
+          busId: v.id,
+          id: v.id,
+          busNumber: v.vehicleNumber || v.busNumber || "School Bus",
+          vehicleNumber: v.vehicleNumber || v.busNumber || "School Bus",
+          route: v.route || "Configured Route",
+          driverName: v.driverName || "Driver",
+          driverPhone: v.driverPhone || "",
+          stops: Array.isArray(v.stops) ? v.stops : [],
+          lastUpdated: new Date().toISOString(),
+        };
+        void sbRtdbSet(`schools/${schoolId}/bus_fleet/${v.id}`, fleetDoc).catch(() => {});
+      });
+    }
+  }
+
+  const finalRoutes = routes.length > 0 ? routes : getLocalRoutes(schoolId);
+  if (finalRoutes.length > 0 && !isDemoSchoolId(schoolId) && (!sbFleet || Object.keys(sbFleet).length === 0)) {
+    finalRoutes.forEach((r) => {
+      const bid = r.busId || r.id;
+      if (!bid) return;
+      const fleetDoc = {
+        busId: bid,
+        id: bid,
+        busNumber: r.busNumber || r.routeName,
+        vehicleNumber: r.busNumber || r.routeName,
+        route: r.routeName,
+        driverName: r.driverName || "Driver",
+        driverPhone: r.driverPhone || "",
+        stops: Array.isArray(r.stops) ? r.stops.map((s) => s.stopName).filter(Boolean) : [],
+        lastUpdated: new Date().toISOString(),
+      };
+      void sbRtdbSet(`schools/${schoolId}/bus_fleet/${bid}`, fleetDoc).catch(() => {});
+    });
+  }
+
   return {
     drivers: drivers.length > 0 ? drivers : getLocalDrivers(schoolId),
-    routes: routes.length > 0 ? routes : getLocalRoutes(schoolId),
-    vehicles,
+    routes: finalRoutes,
+    vehicles: mergedVehicles,
   };
 }
 
@@ -365,6 +456,9 @@ export async function saveRouteRecord(schoolId: string, route: SchoolBusRoute): 
     updatedFit,
     ...fitnessList.filter((v) => v.id !== updatedFit.id),
   ]);
+  if (!isDemoSchoolId(schoolId)) {
+    void saveSchoolSubdoc(schoolId, "bus_fitness", updatedFit as any).catch(() => {});
+  }
 
   try {
     const liveKey = `nst_live_bus_${schoolId}_${updatedFit.id}`;
@@ -502,6 +596,8 @@ export async function saveStudentStopLocationPin(
     ...pin,
     homeLat: lat,
     homeLng: lng,
+    classId: (pin.classId || "").trim() || undefined,
+    busShift: pin.busShift === "1" || pin.busShift === "2" ? pin.busShift : "auto",
     busStop: (pin.busStop || "").trim(),
     busRoute: (pin.busRoute || "").trim(),
     busNumber: (pin.busNumber || "").trim(),
@@ -583,6 +679,10 @@ export async function saveVehicleRecord(schoolId: string, vehicle: any): Promise
   const next = [entry, ...list.filter((v) => v.id !== id)];
   writeJsonArray(FITNESS_LOCAL_KEY(schoolId), next);
 
+  if (!isDemoSchoolId(schoolId)) {
+    void saveSchoolSubdoc(schoolId, "bus_fitness", entry as any).catch(() => {});
+  }
+
   try {
     const liveKey = `nst_live_bus_${schoolId}_${id}`;
     const prevLive = JSON.parse(localStorage.getItem(liveKey) || "null") || {};
@@ -607,6 +707,8 @@ export async function saveVehicleRecord(schoolId: string, vehicle: any): Promise
     if (!isDemoSchoolId(schoolId)) {
       const fleetDoc = {
         ...liveEntry,
+        id,
+        vehicleNumber: entry.vehicleNumber,
         stops: Array.isArray(entry.stops) ? entry.stops : [],
       };
       void sbRtdbSet(`schools/${schoolId}/bus_fleet/${id}`, fleetDoc).catch(() => {});
@@ -624,6 +726,9 @@ export async function deleteVehicleRecord(schoolId: string, busId: string): Prom
   const list = getLocalFitnessVehicles(schoolId);
   const next = list.filter((v) => v.id !== busId);
   writeJsonArray(FITNESS_LOCAL_KEY(schoolId), next);
+  if (!isDemoSchoolId(schoolId)) {
+    void deleteSchoolSubdoc(schoolId, "bus_fitness", busId).catch(() => {});
+  }
   try {
     localStorage.removeItem(`nst_live_bus_${schoolId}_${busId}`);
     if (!isDemoSchoolId(schoolId)) {
@@ -735,4 +840,179 @@ export async function syncAllDriversAndRoutes(
     syncSchoolSubcollection(schoolId, "bus_drivers", drivers),
     syncSchoolSubcollection(schoolId, "bus_routes", routes),
   ]);
+}
+
+// ── AUTOMATIC SCHOOL SHIFT & TIME-LIMIT ENGINE ───────────────────────────────
+
+export interface TransportShiftConfig {
+  autoTripModeEnabled: boolean;
+  /** Time limit (HH:MM 24h) before which Morning Pickup auto-selects and from/after which Afternoon Drop auto-selects */
+  pickupDropCutoffTime: string;
+  dualShiftEnabled: boolean;
+  /** Morning Pickup cutoff (HH:MM): before this -> Shift 1, at/after (until pickupDropCutoffTime) -> Shift 2 */
+  shift1PickupCutoffTime: string;
+  /** Afternoon Drop cutoff (HH:MM): before this -> Shift 1, at/after -> Shift 2 */
+  shift1DropCutoffTime: string;
+  /** Optional classId/className -> "1" | "2" automatic mapping for students set to "auto" */
+  classShiftOverrides: Record<string, "1" | "2">;
+  /** Only alert students ahead / moving towards on active side of bus */
+  directionAlertEnabled: boolean;
+  updatedAt?: string;
+}
+
+export const TRANSPORT_SHIFT_CONFIG_KEY = (sid: string) =>
+  `nst_transport_shift_config_${sid || "demo"}`;
+
+export function getDefaultTransportShiftConfig(): TransportShiftConfig {
+  return {
+    autoTripModeEnabled: true,
+    pickupDropCutoffTime: "11:30",
+    dualShiftEnabled: true,
+    shift1PickupCutoffTime: "08:30",
+    shift1DropCutoffTime: "13:30",
+    classShiftOverrides: {},
+    directionAlertEnabled: true,
+  };
+}
+
+export function normalizeTransportShiftConfig(raw?: Partial<TransportShiftConfig> | null): TransportShiftConfig {
+  const def = getDefaultTransportShiftConfig();
+  if (!raw || typeof raw !== "object") return def;
+  const validHHMM = (v: any, fb: string) =>
+    typeof v === "string" && /^\d{1,2}:\d{2}$/.test(v.trim()) ? v.trim().padStart(5, "0") : fb;
+  const rawMap =
+    raw.classShiftOverrides && typeof raw.classShiftOverrides === "object"
+      ? raw.classShiftOverrides
+      : {};
+  const cleanMap: Record<string, "1" | "2"> = {};
+  Object.entries(rawMap).forEach(([k, v]) => {
+    if (v === "1" || v === "2") cleanMap[String(k)] = v;
+  });
+
+  return {
+    autoTripModeEnabled: raw.autoTripModeEnabled !== false,
+    pickupDropCutoffTime: validHHMM(raw.pickupDropCutoffTime, def.pickupDropCutoffTime),
+    dualShiftEnabled: raw.dualShiftEnabled !== false,
+    shift1PickupCutoffTime: validHHMM(raw.shift1PickupCutoffTime, def.shift1PickupCutoffTime),
+    shift1DropCutoffTime: validHHMM(raw.shift1DropCutoffTime, def.shift1DropCutoffTime),
+    classShiftOverrides: cleanMap,
+    directionAlertEnabled: raw.directionAlertEnabled !== false,
+    updatedAt: raw.updatedAt,
+  };
+}
+
+export function getLocalTransportShiftConfig(schoolId: string): TransportShiftConfig {
+  try {
+    const raw = localStorage.getItem(TRANSPORT_SHIFT_CONFIG_KEY(schoolId));
+    if (raw) return normalizeTransportShiftConfig(JSON.parse(raw));
+  } catch {}
+  return getDefaultTransportShiftConfig();
+}
+
+export async function loadTransportShiftConfig(schoolId: string): Promise<TransportShiftConfig> {
+  const localCfg = getLocalTransportShiftConfig(schoolId);
+  if (!schoolId || isDemoSchoolId(schoolId)) return localCfg;
+  try {
+    const sbCfg = await sbRtdbGet<any>(`schools/${schoolId}/transport_shift_config`).catch(() => null);
+    if (sbCfg && typeof sbCfg === "object") {
+      const normalized = normalizeTransportShiftConfig(sbCfg);
+      try {
+        localStorage.setItem(TRANSPORT_SHIFT_CONFIG_KEY(schoolId), JSON.stringify(normalized));
+      } catch {}
+      return normalized;
+    }
+    if (rtdb) {
+      const snap = await rtdbGet(rtdbRef(rtdb, `schools/${schoolId}/transport_shift_config`)).catch(() => null);
+      if (snap?.exists?.()) {
+        const normalized = normalizeTransportShiftConfig(snap.val());
+        try {
+          localStorage.setItem(TRANSPORT_SHIFT_CONFIG_KEY(schoolId), JSON.stringify(normalized));
+        } catch {}
+        return normalized;
+      }
+    }
+  } catch {}
+  return localCfg;
+}
+
+export async function saveTransportShiftConfig(
+  schoolId: string,
+  config: Partial<TransportShiftConfig>
+): Promise<TransportShiftConfig> {
+  const normalized = normalizeTransportShiftConfig({
+    ...getLocalTransportShiftConfig(schoolId),
+    ...config,
+    updatedAt: new Date().toISOString(),
+  });
+  try {
+    localStorage.setItem(TRANSPORT_SHIFT_CONFIG_KEY(schoolId), JSON.stringify(normalized));
+  } catch {}
+  if (schoolId && !isDemoSchoolId(schoolId)) {
+    void sbRtdbSet(`schools/${schoolId}/transport_shift_config`, normalized).catch(() => {});
+    if (rtdb) {
+      void rtdbSet(rtdbRef(rtdb, `schools/${schoolId}/transport_shift_config`), normalized).catch(() => {});
+    }
+  }
+  try {
+    window.dispatchEvent(new CustomEvent("school-transport-updated", { detail: { schoolId } }));
+  } catch {}
+  return normalized;
+}
+
+function parseMinutesOfDay(hhmm: string, fallbackMin: number): number {
+  const m = String(hhmm || "").match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return fallbackMin;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(min)) return fallbackMin;
+  return h * 60 + min;
+}
+
+export function resolveAutoTripType(
+  config: TransportShiftConfig,
+  now: Date = new Date()
+): "morning_pickup" | "afternoon_drop" {
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const cutoffMin = parseMinutesOfDay(config.pickupDropCutoffTime, 11 * 60 + 30);
+  return nowMin < cutoffMin ? "morning_pickup" : "afternoon_drop";
+}
+
+export function resolveActiveBusShift(
+  config: TransportShiftConfig,
+  tripType: "morning_pickup" | "afternoon_drop",
+  now: Date = new Date()
+): "1" | "2" | "all" {
+  if (!config.dualShiftEnabled) return "all";
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  if (tripType === "morning_pickup") {
+    const s1Cut = parseMinutesOfDay(config.shift1PickupCutoffTime, 8 * 60 + 30);
+    return nowMin < s1Cut ? "1" : "2";
+  }
+  const s1DropCut = parseMinutesOfDay(config.shift1DropCutoffTime, 13 * 60 + 30);
+  return nowMin < s1DropCut ? "1" : "2";
+}
+
+/**
+ * Resolves a student's or pin's effective bus shift ("1" | "2" | null for all-shifts).
+ * Uses explicit busShift first, then Class shift override mapping.
+ */
+export function resolveStudentEffectiveShift(
+  item: { busShift?: string; classId?: string; className?: string } | null | undefined,
+  config: TransportShiftConfig
+): "1" | "2" | null {
+  if (!item) return null;
+  if (item.busShift === "1" || item.busShift === "2") return item.busShift;
+  const overrides = config.classShiftOverrides || {};
+  if (item.classId && overrides[item.classId]) return overrides[item.classId];
+  const clsName = String(item.className || "").trim();
+  if (clsName && overrides[clsName]) return overrides[clsName];
+  const clsNameLow = clsName.toLowerCase();
+  if (clsNameLow) {
+    const matchedEntry = Object.entries(overrides).find(([k]) => {
+      const kl = k.toLowerCase();
+      return kl === clsNameLow || (kl.length >= 2 && (clsNameLow.includes(kl) || kl.includes(clsNameLow)));
+    });
+    if (matchedEntry) return matchedEntry[1];
+  }
+  return null;
 }

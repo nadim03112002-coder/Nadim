@@ -593,6 +593,7 @@ export function App() {
   const [publicAdmClasses, setPublicAdmClasses] = useState<SchoolClass[]>([]);
   const [publicAdmSessions, setPublicAdmSessions] = useState<SchoolSession[]>([]);
   const [bootVideoUrl, setBootVideoUrl] = useState<string>(() => {
+    if (!isAndroidNativeWebView()) return '';
     const b = resolveActiveSchoolBrand();
     return selectLaunchBootVideo({
       schoolId: b.schoolId,
@@ -613,6 +614,11 @@ export function App() {
         return false;
       }
     } catch {}
+    if (!isAndroidNativeWebView()) {
+      // On web browsers: skip video and show the animated Loading Screen once per cold tab session
+      try { sessionStorage.setItem(COLD_BOOT_VIDEO_SESSION_KEY, '1'); } catch {}
+      return true;
+    }
     const b = resolveActiveSchoolBrand();
     const chosenUrl = selectLaunchBootVideo({
       schoolId: b.schoolId,
@@ -1064,13 +1070,15 @@ export function App() {
         }
       } catch {}
 
-      if (targetFirstVideo) void cacheLoadingVideo(targetFirstVideo, targetSchool.id, null, 'first');
-      if (targetRepeatVideo) void cacheLoadingVideo(targetRepeatVideo, targetSchool.id, null, 'repeat');
+      if (isAndroidNativeWebView()) {
+        if (targetFirstVideo) void cacheLoadingVideo(targetFirstVideo, targetSchool.id, null, 'first');
+        if (targetRepeatVideo) void cacheLoadingVideo(targetRepeatVideo, targetSchool.id, null, 'repeat');
+      }
 
       if (!options?.skipSplash) {
         bootVideoCompletedRef.current = false;
-        bootVideoSlotRef.current = chosenForTarget.slot;
-        setBootVideoUrl(chosenForTarget.url || '');
+        bootVideoSlotRef.current = isAndroidNativeWebView() ? chosenForTarget.slot : 'none';
+        setBootVideoUrl(isAndroidNativeWebView() ? (chosenForTarget.url || '') : '');
         setBootSplashSchoolOverride(targetSchool);
         setShowBootSplash(true);
       }
@@ -1250,6 +1258,7 @@ export function App() {
         Boolean((window as any)?.LifeMakerAndroid?.wasNativeBootSplashPlayed?.());
     } catch {}
     if (
+      isAndroidNativeWebView() &&
       chosenBoot.url &&
       !bootVideoCompletedRef.current &&
       !bootSplashTriggeredRef.current &&
@@ -2499,19 +2508,19 @@ export function App() {
     const activeName = isWebsiteContext
       ? splashSchool?.name || user?.schoolName
       : user?.schoolName || splashSchool?.name;
-    const hasVideo = Boolean(bootVideoUrl);
+    const hasVideo = isAndroidNativeWebView() && Boolean(bootVideoUrl);
     const splashCfg = splashSchool?.websiteConfig;
     const altVideoUrl =
-      splashCfg?.loadingScreenVideoEnabled !== false
+      hasVideo && splashCfg?.loadingScreenVideoEnabled !== false
         ? [splashCfg?.loadingScreenVideoUrl, splashCfg?.loadingScreenRepeatVideoUrl]
             .map((u) => String(u || '').trim())
             .find((u) => u && u !== bootVideoUrl) || ''
         : '';
     return (
       <AppLoadingScreen
-        key={`${activeSid || 'default'}:${bootVideoSlotRef.current}:${bootVideoUrl || 'default_splash'}`}
-        transitionMode={hasVideo ? 'boot' : 'to_website'}
-        loadingScreenVideoUrl={bootVideoUrl}
+        key={`${activeSid || 'default'}:${bootVideoSlotRef.current}:${hasVideo ? bootVideoUrl : 'default_splash'}`}
+        transitionMode={hasVideo || !isAndroidNativeWebView() ? 'boot' : 'to_website'}
+        loadingScreenVideoUrl={hasVideo ? bootVideoUrl : ''}
         fallbackVideoUrl={altVideoUrl}
         schoolId={activeSid}
         schoolName={activeName}

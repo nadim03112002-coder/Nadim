@@ -80,7 +80,7 @@
         try {
           var path = (window.location && window.location.pathname) || '/';
           var qs = (window.location && window.location.search) || '';
-          if (path.indexOf('/verify') === 0 || path.indexOf('/admission') === 0 || qs.indexOf('driverConsole=1') !== -1 || qs.indexOf('driver=1') !== -1) {
+          if (!window.LifeMakerAndroid || path.indexOf('/verify') === 0 || path.indexOf('/admission') === 0 || qs.indexOf('driverConsole=1') !== -1 || qs.indexOf('driver=1') !== -1) {
             return;
           }
 

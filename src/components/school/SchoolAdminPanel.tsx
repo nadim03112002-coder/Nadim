@@ -59,6 +59,7 @@ import {
 } from "../../school-types";
 import { DEMO_SESSION_ID, seedDemoSchoolData } from "./demoSchoolData";
 import { getDemoSchoolDataset, isDemoDataEnabled, setDemoDataEnabled } from "./demoDataStore";
+import { computeTwelveMonthEndDate, formatSessionDateRangeLabel } from "../../utils/reAdmissionUtils";
 import { lazyWithRetry, LazyPanelBoundary, scheduleIdlePreload } from "../../utils/lazyWithRetry";
 const ContentManager = lazyWithRetry(() => import("./ContentManager").then(m => ({ default: m.ContentManager })), "Content Manager");
 const SmartClass = lazyWithRetry(() => import("./SmartClass").then(m => ({ default: m.SmartClass })), "Smart Class");
@@ -139,7 +140,16 @@ const TeacherSignatureModal = lazyWithRetry(() => import("./TeacherSignatureModa
 const AppointmentLetterModal = lazyWithRetry(() => import("./AppointmentLetterModal").then(m => ({ default: m.AppointmentLetterModal })), "Appointment Letter");
 import { AccountRecoveryCard } from "./AccountRecoveryCard";
 const AdminAccountsDirectory = lazyWithRetry(loadAdminAccountsDirectory, "Accounts Directory");
+const StudentOnlineDirectory = lazyWithRetry(
+  () => import("./StudentOnlineDirectory").then((m) => ({ default: m.StudentOnlineDirectory })),
+  "Student Online Status"
+);
 import { NstaCallPortalHost } from "./NstaCallModal";
+import { startDirectCall } from "../../services/nstaCallService";
+import {
+  subscribeToSchoolStudentPresence,
+  type StudentPresenceSnapshot,
+} from "../../services/studentPresenceService";
 import { CallerIdSettingsCard } from "./CallerIdSettingsCard";
 import { CallSetupChecklistBanner } from "./CallSetupChecklistBanner";
 import { ApkUpdateBanner } from "./ApkUpdateBanner";
@@ -166,7 +176,7 @@ import {
   Sun, Moon, Palette,
   Cake, Gift,
   Smartphone, Laptop, Monitor, Compass, CalendarClock, CalendarDays, PhoneCall, Radio, Receipt,
-  Cloud, CloudUpload, CloudOff
+  Cloud, CloudUpload, CloudOff, Wifi
 } from "lucide-react";
 import { useOfflineSync } from "../../hooks/useOfflineSync";
 import { OfflineSyncDrawerModal } from "../GlobalOfflineSyncBar";
@@ -202,6 +212,8 @@ const SchoolExpenseManager = lazyWithRetry(() => import("./SchoolExpenseManager"
 const ReceiptCancellationModal = lazyWithRetry(() => import("./ReceiptCancellationModal").then(m => ({ default: m.ReceiptCancellationModal })), "Receipt Cancellation");
 const RazorpaySettingsModal = lazyWithRetry(() => import("./RazorpaySettingsModal").then(m => ({ default: m.RazorpaySettingsModal })), "Razorpay Setup");
 const ParentLeaveManager = lazyWithRetry(() => import("./ParentLeaveManager").then(m => ({ default: m.ParentLeaveManager })), "Parent Leaves");
+const ParentGatePassManager = lazyWithRetry(() => import("./ParentGatePassManager").then(m => ({ default: m.ParentGatePassManager })), "Gate Pass Desk");
+const TeacherDailyRemarkManager = lazyWithRetry(() => import("./TeacherDailyRemarkManager").then(m => ({ default: m.TeacherDailyRemarkManager })), "Teacher Remarks");
 const PtmSchedulerModal = lazyWithRetry(() => import("./PtmSchedulerModal").then(m => ({ default: m.PtmSchedulerModal })), "PTM Scheduler");
 const StaffPayrollManager = lazyWithRetry(() => import("./StaffPayrollManager").then(m => ({ default: m.StaffPayrollManager })), "Staff Payroll");
 const QuestionPaperBuilder = lazyWithRetry(loadQuestionPaperBuilder, "Question Paper Builder");
@@ -287,6 +299,8 @@ type AdminView =
   | "backup_recovery"
   | "expenses"
   | "leaves_desk"
+  | "gate_pass_desk"
+  | "teacher_remarks"
   | "ptm_scheduler"
   | "staff_payroll"
   | "question_paper_builder"
@@ -308,6 +322,7 @@ type AdminView =
   | "roles_permissions"
   | "document_templates"
   | "accounts_directory"
+  | "student_app_status"
   | "crash_reports";
 
 
@@ -731,6 +746,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       if (t === "holidays" || t === "notices") return "holidays";
       if (t === "absentee") return "absentee";
       if (t === "leaves" || t === "leaves_desk") return "leaves_desk";
+      if (t === "gate_pass" || t === "gate_pass_desk" || t === "early_pickup") return "gate_pass_desk";
+      if (t === "teacher_remarks" || t === "remarks") return "teacher_remarks";
       if (t === "online_admissions" || t === "admission") return "online_admissions";
       return null;
     };
@@ -1634,6 +1651,20 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     return realStudents;
   }, [students, schoolDemoActive, activeSession]);
 
+  const [studentPresenceMap, setStudentPresenceMap] = useState<
+    Record<string, StudentPresenceSnapshot>
+  >({});
+
+  useEffect(() => {
+    const activeSid = school?.id || schoolId;
+    if (!activeSid) return;
+    return subscribeToSchoolStudentPresence(
+      activeSid,
+      displayedStudents,
+      setStudentPresenceMap
+    );
+  }, [school?.id, schoolId, displayedStudents]);
+
   const displayedClasses = React.useMemo(() => {
     if (schoolDemoActive) {
       const demo = getDemoSchoolDataset(true);
@@ -2259,12 +2290,14 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     if (!sessionForm.name.trim()) return;
     setSaving(true);
     const id = `sess_${schoolId}_${Date.now()}`;
+    const startDt = sessionForm.startDate || "2027-04-01";
+    const endDt = sessionForm.endDate || computeTwelveMonthEndDate(startDt) || "2028-03-31";
     const newSession: SchoolSession = {
       id,
       schoolId,
       name: sessionForm.name.trim(),
-      startDate: sessionForm.startDate || "2027-04-01",
-      endDate: sessionForm.endDate || "2028-03-31",
+      startDate: startDt,
+      endDate: endDt,
       active: true,
       createdAt: new Date().toISOString()
     };
@@ -2656,10 +2689,12 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   const saveEditSession = async () => {
     if (!editingSessionId || !editSessionForm.name.trim()) return;
     setSaving(true);
+    const cleanStart = editSessionForm.startDate;
+    const cleanEnd = editSessionForm.endDate || (cleanStart ? computeTwelveMonthEndDate(cleanStart) : "");
     const updatedData = {
       name: editSessionForm.name.trim(),
-      startDate: editSessionForm.startDate,
-      endDate: editSessionForm.endDate,
+      startDate: cleanStart,
+      endDate: cleanEnd,
     };
     await updateSession(schoolId, editingSessionId, updatedData);
     setSessions(prev => prev.map(s => (s.id === editingSessionId ? { ...s, ...updatedData } : s)));
@@ -3895,6 +3930,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       },
       items: [
         { id: "students" as AdminView, label: isCoaching ? "Students / Aspirants Directory" : "Students Directory (छात्र सूची)", icon: Users, desc: isCoaching ? "बैच अनुसार छात्र, नया एनरोलमेंट, एडिट/डिलीट" : "कक्षा व सेक्शन अनुसार छात्र, नया छात्र, एडिट/डिलीट" },
+        { id: "student_app_status" as AdminView, label: "Student App & Online Status", icon: Wifi, desc: "कौन ऑनलाइन है और किसके मोबाइल में ऐप एक्टिव है" },
         { id: "admission_crm" as AdminView, label: isCoaching ? "Demo Class & Enquiry CRM" : "Admission Enquiry CRM", icon: PhoneCall, desc: isCoaching ? "फ्री डेमो क्लास बुकिंग, फॉलो-अप व बैच सीट मैट्रिक्स" : "वेबसाइट/वॉक-इन लीड फनल व सीट मैट्रिक्स" },
         { id: "online_admissions" as AdminView, label: isCoaching ? "Online Enrolments" : "Online Admissions", icon: UserPlus, desc: isCoaching ? "नवीन ऑनलाइन बैच प्रवेश व अप्रूवल" : "नवीन ऑनलाइन प्रवेश आवेदन व अप्रूवल" },
         { id: "id_cards" as AdminView, label: "QR ID Cards", icon: CreditCard, desc: "स्मार्ट क्यूआर छात्र पहचान पत्र जनरेटर" },
@@ -3902,6 +3938,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           ? [
               { id: "sibling_profiles" as AdminView, label: "Sibling Profiles (भाई-बहन प्रोफाइल)", icon: Users, desc: "ऑटो भाई-बहन फैमिली ग्रुप, रियायत व 100% फ्री शिक्षा" },
               { id: "leaves_desk" as AdminView, label: "Student Leaves Desk", icon: Calendar, desc: "अभिभावक छुट्टी आवेदन व 1-टैप अप्रूवल" },
+              { id: "gate_pass_desk" as AdminView, label: "Digital Gate Pass (OTP)", icon: ShieldCheck, desc: "अर्ली पिकअप पास अप्रूवल व 4-अंकीय OTP सत्यापन" },
             ]
           : []),
         { id: "readmission" as AdminView, label: isCoaching ? "Batch Renewal / Re-Enrol" : "Re-Admission (पुनः प्रवेश)", icon: UserPlus, desc: "पुराने बकाया के साथ नए सत्र में छात्रों का पुनः प्रवेश" },
@@ -3973,7 +4010,10 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         { id: "classes" as AdminView, label: isCoaching ? "Batches & Timings (बैच प्रबंधन)" : "Classes & Sections", icon: BookOpen, desc: isCoaching ? "बैच टाइमिंग, टारगेट एग्जाम, ड्यूरेशन व विषय प्रबंधन" : "कक्षाएं, वर्ग, विषय, पाठ व टॉपिक्स प्रबंधन" },
         { id: "homework" as AdminView, label: isCoaching ? "Daily DPP & Homework" : "Daily Homework", icon: BookOpen, desc: isCoaching ? "दैनिक DPP, अभ्यास प्रश्न व छात्र डायरी" : "दैनिक गृहकार्य, नोट्स पिक्स व छात्र डायरी" },
         ...(!isCoaching
-          ? [{ id: "student_growth_safety" as AdminView, label: "Growth Diary, Skills & SOS", icon: Sparkles, desc: "डेली डायरी, 6-स्किल्स, पोर्टफोलियो, हेल्थ व आपात अलर्ट" }]
+          ? [
+              { id: "teacher_remarks" as AdminView, label: "Daily Teacher Remarks ⭐", icon: Sparkles, desc: "1-टैप होमवर्क, ड्रेस व व्यवहार स्टार रेटिंग" },
+              { id: "student_growth_safety" as AdminView, label: "Growth Diary, Skills & SOS", icon: Sparkles, desc: "डेली डायरी, 6-स्किल्स, पोर्टफोलियो, हेल्थ व आपात अलर्ट" },
+            ]
           : []),
         { id: "class_notes_manager" as AdminView, label: instituteTerms.notesManagerLabel, icon: Sparkles, desc: "पाठ्यक्रम नोट्स, MCQ, Video व PDF" },
         { id: "video_lectures" as AdminView, label: isCoaching ? "Recorded Lectures Archive" : "Class Video Archive", icon: Youtube, desc: "यूट्यूब वीडियो लेक्चर्स व डिजिटल क्लास" },
@@ -4075,7 +4115,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         hoverBg: "hover:bg-rose-950/40 hover:text-rose-200",
       },
       items: [
-        { id: "nsta_broadcast" as AdminView, label: "NSTA Messenger Suite", icon: MessageSquare, desc: "ग्रुप्स व 1-क्लिक अलर्ट्स" },
+        { id: "nsta_broadcast" as AdminView, label: "NSTA Messenger & Call Agent", icon: MessageSquare, desc: "ग्रुप्स, 1-क्लिक अलर्ट्स व ऑटो कॉल एजेंट" },
         ...(!isCoaching
           ? [{ id: "ptm_scheduler" as AdminView, label: "PTM Slot Scheduler", icon: Users, desc: "पैरेंट्स-मेंटर मीटिंग स्लॉट बुकिंग" }]
           : []),
@@ -4995,6 +5035,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 ? "दस्तावेज़ ऑनलाइन सत्यापन पोर्टल (Document Verification)"
                 : view === "accounts_directory"
                 ? "Total Accounts Directory (अकाउंट संख्या)"
+                : view === "student_app_status"
+                ? "Student App & Online Status"
                 : view === "crash_reports"
                 ? "App Crash & Error Monitor"
                 : view.replace(/_/g, " ")}
@@ -10579,7 +10621,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                         <input
                           type="date"
                           value={sessionForm.startDate}
-                          onChange={e => setSessionForm(p => ({ ...p, startDate: e.target.value }))}
+                          onChange={e => {
+                            const val = e.target.value;
+                            const autoEnd = val ? computeTwelveMonthEndDate(val) : "";
+                            setSessionForm(p => ({ ...p, startDate: val, endDate: autoEnd || p.endDate }));
+                          }}
                           className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-white"
                         />
                       </div>
@@ -10595,6 +10641,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                         />
                       </div>
                     </div>
+                    {sessionForm.startDate && (
+                      <p className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 rounded-lg px-2.5 py-1.5">
+                        📅 मासिक शुल्क व कैलेंडर चक्र: {formatSessionDateRangeLabel(sessionForm)}
+                      </p>
+                    )}
 
                     <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-700 dark:text-slate-300 pt-1">
                       <input
@@ -10661,7 +10712,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                             <input
                               type="date"
                               value={editSessionForm.startDate}
-                              onChange={e => setEditSessionForm(p => ({ ...p, startDate: e.target.value }))}
+                              onChange={e => {
+                                const val = e.target.value;
+                                const autoEnd = val ? computeTwelveMonthEndDate(val) : "";
+                                setEditSessionForm(p => ({ ...p, startDate: val, endDate: autoEnd || p.endDate }));
+                              }}
                               className="w-full px-3 py-1.5 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-white"
                             />
                             <input
@@ -10671,6 +10726,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                               className="w-full px-3 py-1.5 border border-slate-300 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-white"
                             />
                           </div>
+                          {editSessionForm.startDate && (
+                            <p className="text-[11px] font-semibold text-blue-700 dark:text-blue-300">
+                              📅 Fee &amp; Calendar Cycle: {formatSessionDateRangeLabel(editSessionForm)}
+                            </p>
+                          )}
                           <div className="flex gap-2">
                             <button
                               type="button"
@@ -12610,6 +12670,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <AttendanceManager
                 schoolId={schoolId}
                 school={school}
+                activeSession={activeSession}
                 onOpenPlanStore={() => setView("plan")}
                 classId={activeClass.id}
                 className={activeClass.name}
@@ -13628,6 +13689,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               classes={displayedClasses}
               students={displayedStudents}
               teachers={displayedTeachers}
+              fees={mergedRealFees}
               currentUserId={adminUid}
               currentUserName={activeAdminDisplayName}
               currentUserRole="ADMIN"
@@ -13690,6 +13752,35 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           school={school}
           mode="TEACHER_ADMIN"
           onLeaveUpdated={() => {}}
+        />
+      </div>
+    );
+  }
+
+  if (view === "gate_pass_desk") {
+    return renderErpShell(
+      <div className="w-full max-w-4xl mx-auto min-w-0 space-y-3">
+        {renderSubPageHeader("Digital Gate Pass & Early Pickup OTP", "dashboard", "Home")}
+        <ParentGatePassManager
+          school={school}
+          mode="TEACHER_ADMIN"
+          students={displayedStudents}
+          actorName={activeAdminDisplayName || "Principal / Admin"}
+        />
+      </div>
+    );
+  }
+
+  if (view === "teacher_remarks") {
+    return renderErpShell(
+      <div className="w-full max-w-4xl mx-auto min-w-0 space-y-3">
+        {renderSubPageHeader("Daily Teacher Remarks & Behaviour Diary", "dashboard", "Home")}
+        <TeacherDailyRemarkManager
+          school={school}
+          mode="TEACHER_ADMIN"
+          classes={displayedClasses}
+          students={displayedStudents}
+          actorName={activeAdminDisplayName || "Principal / Admin"}
         />
       </div>
     );
@@ -13874,6 +13965,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       <LazyPanelBoundary title="Annual Activity Plan">
         <AnnualActivityPlanManager
           school={school}
+          activeSession={activeSession}
           mode="admin"
           teachers={displayedTeachers}
           actorName={activeAdminProfile?.name || school.principalName || "Principal"}
@@ -13954,6 +14046,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         ]
       : [
           { label: "Admission Enquiry CRM", subtitle: "Walk-In, Website Leads & Seat Matrix", icon: <PhoneCall className="w-5 h-5 text-emerald-500" />, view: "admission_crm", count: "CRM", locked: false, featured: true },
+          { label: "Digital Gate Pass (OTP)", subtitle: "Early Pickup Approval & 4-Digit Gate OTP", icon: <ShieldCheck className="w-5 h-5 text-amber-400" />, view: "gate_pass_desk", count: "OTP 🪪", locked: false, featured: true },
+          { label: "Daily Teacher Remarks", subtitle: "1-Tap HW, Uniform & Discipline Star Diary", icon: <Sparkles className="w-5 h-5 text-purple-400" />, view: "teacher_remarks", count: "Diary ⭐", locked: false, featured: true },
           { label: "Growth Diary, Skills & SOS", subtitle: "Daily Diary, 6-Skills, Health & Alerts", icon: <Sparkles className="w-5 h-5 text-indigo-400" />, view: "student_growth_safety", count: "Trust ⚡", locked: false, featured: true },
         ]),
     { label: "Multi-Branch & Franchise Hub", subtitle: "1-Click Campus Switcher & Consolidated Stats", icon: <Building2 className="w-5 h-5 text-indigo-500" />, view: "multi_branch", count: "Multi-Campus 🏢", locked: false, featured: true },
@@ -13968,7 +14062,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       ? [{ label: "Visitor & Security Desk", subtitle: "Visitor Gate Pass & Student Early Exit", icon: <Shield className="w-5 h-5 text-cyan-500" />, view: "visitor_security", count: "Gate Pass 🛡️", locked: false, featured: true }]
       : []),
     { label: "Absenty Action Center", subtitle: "1-Day Push Notice & 2-Day+ Direct Call Tracker", icon: <AlertCircle className="w-5 h-5 text-rose-500" />, view: "absentee", count: "Action 🚨", locked: false, featured: true },
-    { label: "NSTA Messenger", subtitle: "Class Groups, School Desk & Teacher Chat", icon: <MessageSquare className="w-5 h-5 text-indigo-500" />, view: "nsta_broadcast", count: "3 Screens ⚡", locked: false, featured: true },
+    { label: "NSTA Messenger & Call Agent", subtitle: "Class Groups, Call Agent & 5-Min Queue", icon: <MessageSquare className="w-5 h-5 text-indigo-500" />, view: "nsta_broadcast", count: "Agent ⚡", locked: false, featured: true },
+    { label: "Student App & Online Status", subtitle: "Live Online/Offline & App Install Check", icon: <Wifi className="w-5 h-5 text-emerald-500" />, view: "student_app_status", count: `${Object.values(studentPresenceMap).filter((p) => p?.isOnline).length} Online`, locked: false, featured: true },
     { label: isCoaching ? "Coaching Community" : "School Community", subtitle: "Photo, Video & Chhutti Post", icon: <ImageIcon className="w-5 h-5 text-rose-500" />, view: "community", count: "LIVE", locked: false, featured: true },
     { label: "Timetable & Routine", subtitle: "Weekly Periods & Routine", icon: <Clock className="w-5 h-5 text-amber-500" />, view: "timetable", count: "8 Periods", locked: false },
     { label: instituteTerms.notesManagerLabel, subtitle: "Custom Curriculum, Notes & MCQ", icon: <Sparkles className="w-5 h-5 text-emerald-500" />, view: "class_notes_manager", count: isSchoolEliteCurriculum(school) ? "Elite 👑" : "Elite Req", locked: false, featured: true },
@@ -14454,6 +14549,46 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         </div>
       );
     }
+    if (view === "student_app_status") {
+      return (
+        <div className="w-full max-w-6xl mx-auto">
+          <LazyPanelBoundary title="Student Online Status">
+            <StudentOnlineDirectory
+              school={school!}
+              students={displayedStudents}
+              classes={displayedClasses}
+              presenceMap={studentPresenceMap}
+              theme={appTheme}
+              onStartAgentCall={() => setView("nsta_broadcast")}
+              onStartDirectNstaCall={async (st) => {
+                try {
+                  const targets = [
+                    st.id,
+                    st.uid,
+                    st.userId,
+                    st.rollNo ? `roll:${st.rollNo}` : "",
+                  ].filter(Boolean) as string[];
+                  await startDirectCall({
+                    callType: "voice",
+                    targetIds: targets,
+                    targetName: st.name || "Student",
+                    targetSubtitle: `${getClassLabel(st.classId)}${st.parentPhone ? ` · ${st.parentPhone}` : ""}`,
+                    targetAvatar: st.photoUrl || "",
+                    threadContext: {
+                      threadType: "friend",
+                      threadId: st.id,
+                      threadTitle: st.name || "Student",
+                    },
+                  });
+                } catch (err: any) {
+                  console.warn("[Direct NSTA Call Error]", err?.message || err);
+                }
+              }}
+            />
+          </LazyPanelBoundary>
+        </div>
+      );
+    }
     if (view === "sessions") {
       return (
         <div className="space-y-4 w-full max-w-5xl mx-auto animate-in fade-in duration-200">
@@ -14614,7 +14749,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   <input
                     type="date"
                     value={sessionForm.startDate}
-                    onChange={e => setSessionForm(p => ({ ...p, startDate: e.target.value }))}
+                    onChange={e => {
+                      const val = e.target.value;
+                      const autoEnd = val ? computeTwelveMonthEndDate(val) : "";
+                      setSessionForm(p => ({ ...p, startDate: val, endDate: autoEnd || p.endDate }));
+                    }}
                     className="w-full px-3.5 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-900 text-xs font-medium text-slate-800 dark:text-white"
                   />
                 </div>
@@ -14630,6 +14769,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   />
                 </div>
               </div>
+              {sessionForm.startDate && (
+                <p className="text-xs font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 rounded-xl px-3 py-2">
+                  📅 सभी मासिक शुल्क व कैलेंडर इस अवधि के अनुसार चलेंगे: {formatSessionDateRangeLabel(sessionForm)}
+                </p>
+              )}
 
               <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-700 dark:text-slate-300 pt-1">
                 <input
@@ -14701,7 +14845,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                         <input
                           type="date"
                           value={editSessionForm.startDate}
-                          onChange={e => setEditSessionForm(p => ({ ...p, startDate: e.target.value }))}
+                          onChange={e => {
+                            const val = e.target.value;
+                            const autoEnd = val ? computeTwelveMonthEndDate(val) : "";
+                            setEditSessionForm(p => ({ ...p, startDate: val, endDate: autoEnd || p.endDate }));
+                          }}
                           className="w-full px-3 py-1.5 border border-slate-300 dark:border-slate-600 rounded-xl bg-slate-50 dark:bg-slate-900 text-xs text-slate-800 dark:text-white"
                         />
                         <input
@@ -14711,6 +14859,11 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                           className="w-full px-3 py-1.5 border border-slate-300 dark:border-slate-600 rounded-xl bg-slate-50 dark:bg-slate-900 text-xs text-slate-800 dark:text-white"
                         />
                       </div>
+                      {editSessionForm.startDate && (
+                        <p className="text-[11px] font-semibold text-blue-700 dark:text-blue-300">
+                          📅 Fee &amp; Calendar Cycle: {formatSessionDateRangeLabel(editSessionForm)}
+                        </p>
+                      )}
                       <div className="flex gap-2">
                         <button
                           type="button"
@@ -18520,6 +18673,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     students: "Students Directory",
     fees: "Fee Collection & Ledger",
     accounts_directory: "Total Accounts Directory",
+    student_app_status: "Student App & Online Status",
     sessions: "Academic Sessions",
     face_id_studio: "Live Face ID Studio",
     discount_list: "Discounts & Concessions",
