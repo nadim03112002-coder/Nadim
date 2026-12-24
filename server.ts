@@ -2611,6 +2611,29 @@ async function startServer() {
     return res.sendFile(jszipPath);
   });
 
+  app.get("/api/download-whatsapp-bot-zip", async (_req, res) => {
+    try {
+      const botDir = path.join(ROOT_DIR, "whatsapp-bot");
+      if (!fs.existsSync(botDir)) {
+        return res.status(404).type("text/plain").send("whatsapp-bot directory not found");
+      }
+      const zip = new JSZip();
+      for (const fileName of fs.readdirSync(botDir)) {
+        const fullPath = path.join(botDir, fileName);
+        if (fs.statSync(fullPath).isFile()) {
+          zip.file(fileName, fs.readFileSync(fullPath));
+        }
+      }
+      const buf = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader("Content-Disposition", 'attachment; filename="lmps-whatsapp-bot.zip"');
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(200).send(buf);
+    } catch (err: any) {
+      return res.status(500).type("text/plain").send(err?.message || "Failed to bundle bot ZIP");
+    }
+  });
+
   app.get("/api/download-merged-zip", async (req, res) => {
     if (isProduction) {
       return res.status(403).type("text/plain").send("Source export is disabled in production");

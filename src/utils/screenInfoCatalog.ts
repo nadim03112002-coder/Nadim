@@ -218,6 +218,24 @@ const ADMIN_GUIDES: Record<string, BilingualGuide> = {
       ],
     },
   },
+  whatsapp_bot: {
+    HI: {
+      title: "2-नंबर स्मार्ट WhatsApp AI असिस्टेंट",
+      subtitle: "दो पोस्टर नंबरों पर बिना बल्क स्पैम के पैरेंट्स व नए एडमिशन प्रश्नों का ऑटो-जवाब।",
+      items: [
+        { name: "रजिस्टर्ड पैरेंट पहचान", desc: "अभिभावक का नंबर पहचानकर उनके बच्चे की जानकारी व सामान्य सवालों का उत्तर दे।" },
+        { name: "पर्सनल चैट सुरक्षा", desc: "ग्रुप्स, स्टेटस और खुद के रिप्लाई करने पर बॉट अपने आप 2 घंटे के लिए शांत रहता है।" },
+      ],
+    },
+    EN: {
+      title: "2-Number Smart WhatsApp AI Assistant",
+      subtitle: "Safe incoming auto-reply on two poster numbers while bulk messaging stays in NSTA Messenger.",
+      items: [
+        { name: "Registered Parent Lookup", desc: "Recognizes registered parent phone numbers vs unknown admission inquiries." },
+        { name: "Personal Chat Protection", desc: "Automatically pauses on human manual replies and ignores groups/status/family numbers." },
+      ],
+    },
+  },
   school_profile: {
     HI: {
       title: "स्कूल प्रोफ़ाइल, सुरक्षा पिन व ऐप सेटिंग्स",

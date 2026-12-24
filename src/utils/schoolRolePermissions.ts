@@ -584,13 +584,26 @@ export function resolveSchoolAdminIdentity(
     };
   }
   const explicitAdminName = String(school?.adminName || "").trim();
+  const isLmpsDefault =
+    school?.id === "MySyHGP5AguNdisdPKRu" ||
+    String(school?.code || "").trim().toUpperCase() === "LMPS";
+  const isGenericAdminPlaceholder =
+    !explicitAdminName ||
+    /^school\s*admin/i.test(explicitAdminName) ||
+    /admin$/i.test(explicitAdminName);
+  const resolvedName =
+    isLmpsDefault && isGenericAdminPlaceholder
+      ? "Nadim Sir"
+      : explicitAdminName || `${String(school?.name || "School").trim() || "School"} Admin`;
   return {
-    name: explicitAdminName || `${String(school?.name || "School").trim() || "School"} Admin`,
+    name: resolvedName,
     roleTitle: "School Admin",
-    phone: String(school?.adminPhone || school?.phone || school?.mobile || "").trim(),
+    phone: String(
+      school?.adminPhone || (isLmpsDefault ? "9525400122" : "") || school?.phone || school?.mobile || ""
+    ).trim(),
     email: String(school?.adminEmail || school?.email || "").trim(),
     profile: null,
-    isConfigured: Boolean(explicitAdminName),
+    isConfigured: Boolean(explicitAdminName || isLmpsDefault),
   };
 }
 
@@ -773,6 +786,7 @@ export function isAdminViewAllowedForProfile(
     viewId === "timetable" ||
     viewId === "hostel_mess" ||
     viewId === "nsta_broadcast" ||
+    viewId === "whatsapp_bot" ||
     viewId === "ptm_scheduler" ||
     viewId === "notices" ||
     viewId === "memories" ||

@@ -128,6 +128,7 @@ import { NstaStatusStudio } from "./NstaStatusStudio";
 import { NstaCallAgentHub } from "./NstaCallAgentHub";
 import { NstaCallPortalHost } from "./NstaCallModal";
 import { triggerTelegramDeleteAnimation } from "./TelegramDeleteEffect";
+import { resolveSchoolAdminIdentity } from "../../utils/schoolRolePermissions";
 import {
   startDirectCall,
   startOrJoinGroupCall,
@@ -385,6 +386,10 @@ export const NstaMessengerSuite: React.FC<Props> = ({
   onOpenFeeReceipt,
   onOpenWhatsAppPay
 }) => {
+  const resolvedAdminIdentity = useMemo(() => resolveSchoolAdminIdentity(school), [school]);
+  const adminDisplayName = resolvedAdminIdentity.name;
+  const adminDeskSubtitle = `${adminDisplayName} · School Admin Desk`;
+
   // ── Unified WhatsApp Home & Active Thread State ─────────────────────────
   const hasDeepLinkThread = (() => {
     if (typeof window === "undefined") return false;
@@ -1574,9 +1579,9 @@ export const NstaMessengerSuite: React.FC<Props> = ({
     if (selectedStudentId === "STAFF_ADMIN") {
       return {
         id: "STAFF_ADMIN",
-        name: "School Administration (Principal)",
+        name: `${adminDisplayName} (School Admin)`,
         className: "Admin Office",
-        rollNo: "STAFF",
+        rollNo: "ADMIN",
         photoUrl: school?.logoUrl || ""
       } as any;
     }
@@ -1811,7 +1816,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       userName:
         currentUserName ||
         (currentUserRole === "ADMIN"
-          ? "School Admin"
+          ? adminDisplayName
           : currentUserRole === "TEACHER"
           ? "Teacher"
           : "Student"),
@@ -1819,7 +1824,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       userRoleTitle:
         currentUserRoleTitle ||
         (currentUserRole === "ADMIN"
-          ? "School Admin"
+          ? resolvedAdminIdentity.roleTitle || "School Admin"
           : currentUserRole === "TEACHER"
           ? "Teacher"
           : "Student"),
@@ -1993,13 +1998,13 @@ export const NstaMessengerSuite: React.FC<Props> = ({
             await startDirectCall({
               callType,
               targetIds: ["STAFF_ADMIN", "school_admin", "accountant_admin"],
-              targetName: "School Administration",
-              targetSubtitle: school?.name || "School Admin & Management Desk",
+              targetName: adminDisplayName,
+              targetSubtitle: `${school?.name || "School"} · School Admin`,
               targetAvatar: school?.logoUrl,
               threadContext: {
                 threadType: "TEACHER_CHAT",
                 studentId: "STAFF_ADMIN",
-                studentName: "School Administration",
+                studentName: adminDisplayName,
                 teacherId: teacher?.id || currentUserId,
                 teacherName: currentUserName,
               },
@@ -2033,7 +2038,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
             threadContext: {
               threadType: "TEACHER_CHAT",
               studentId: currentUserRole === "ADMIN" ? "STAFF_ADMIN" : (student?.id || currentUserId),
-              studentName: currentUserRole === "ADMIN" ? "School Administration" : currentUserName,
+              studentName: currentUserRole === "ADMIN" ? adminDisplayName : currentUserName,
               teacherId: activeTeacher.id,
               teacherName: activeTeacher.name,
             },
@@ -2791,7 +2796,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       items.push({
         key: "teacher_admin_desk",
         tab: "teacher",
-        title: "School Administration",
+        title: `${adminDisplayName} (School Admin)`,
         subtitle: "Direct Admin Desk",
         avatarText: "🏫",
         avatarUrl: school?.logoUrl,
@@ -3294,8 +3299,8 @@ export const NstaMessengerSuite: React.FC<Props> = ({
           return {
             visible: true,
             direction: callerIsSelf ? "outgoing" : "incoming",
-            peerName: "School Administration",
-            peerSubtitle: "School Admin / Staff Desk",
+            peerName: adminDisplayName,
+            peerSubtitle: "School Admin Desk",
             peerAvatarUrl: school?.logoUrl,
             peerAvatarText: "🏫",
             peerAvatarBg: "bg-blue-600",
@@ -3685,13 +3690,13 @@ export const NstaMessengerSuite: React.FC<Props> = ({
           await startDirectCall({
             callType,
             targetIds: ["STAFF_ADMIN", "school_admin", "accountant_admin"],
-            targetName: "School Administration",
-            targetSubtitle: school?.name || "School Admin & Management Desk",
+            targetName: adminDisplayName,
+            targetSubtitle: `${school?.name || "School"} · School Admin`,
             targetAvatar: school?.logoUrl,
             threadContext: {
               threadType: "TEACHER_CHAT",
               studentId: "STAFF_ADMIN",
-              studentName: "School Administration",
+              studentName: adminDisplayName,
               teacherId: teacher?.id || currentUserId,
               teacherName: currentUserName,
             },
@@ -3774,7 +3779,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
         threadContext: {
           threadType: "TEACHER_CHAT",
           studentId: currentUserRole === "ADMIN" ? "STAFF_ADMIN" : (student?.id || currentUserId),
-          studentName: currentUserRole === "ADMIN" ? "School Administration" : currentUserName,
+          studentName: currentUserRole === "ADMIN" ? adminDisplayName : currentUserName,
           teacherId: tId,
           teacherName: tch?.name || entry.peerName,
         },
@@ -4147,7 +4152,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
       studentId: currentUserRole === "ADMIN" ? "STAFF_ADMIN" : activeStudent?.id || undefined,
       studentName:
         currentUserRole === "ADMIN"
-          ? "School Administration (Principal)"
+          ? `${adminDisplayName} (School Admin)`
           : activeStudent?.name || undefined,
       teacherId: activeTeacher?.id || undefined,
       teacherName: activeTeacher?.name || undefined,
@@ -5842,7 +5847,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
                       : activeFriend?.name || "Classmate Chat"
                     : currentUserRole === "TEACHER"
                     ? selectedStudentId === "STAFF_ADMIN"
-                      ? "School Administration"
+                      ? `${adminDisplayName} (School Admin)`
                       : activeStudent?.name || "Student Doubt"
                     : activeTeacher?.name || "Teacher"
                 }
@@ -5860,7 +5865,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
                     : activeFriend?.name || "Classmate Chat"
                   : currentUserRole === "TEACHER"
                   ? selectedStudentId === "STAFF_ADMIN"
-                    ? "School Administration"
+                    ? `${adminDisplayName} (School Admin)`
                     : activeStudent?.name || "Student Doubt"
                   : activeTeacher?.name || "Teacher"}
               </h3>
@@ -5875,7 +5880,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
                     : `${activeFriend?.className || activeClass?.name || "Classmate"} · Admin Monitored`
                   : currentUserRole === "TEACHER"
                   ? selectedStudentId === "STAFF_ADMIN"
-                    ? "Principal & Management Desk"
+                    ? adminDeskSubtitle
                     : `${activeStudent?.className || "Student"} · Doubt Chat`
                   : `${
                       activeTeacher?.subjects && activeTeacher.subjects.length > 0
@@ -6097,7 +6102,7 @@ export const NstaMessengerSuite: React.FC<Props> = ({
                 onChange={(e) => setSelectedStudentId(e.target.value)}
                 className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-slate-950 text-white border border-slate-700 text-xs font-bold cursor-pointer"
               >
-                <option value="STAFF_ADMIN">🏫 School Admin (Principal)</option>
+                <option value="STAFF_ADMIN">🏫 {adminDisplayName} (School Admin)</option>
                 {safeStudents.map((s) => (
                   <option key={s.id} value={s.id}>
                     🎓 {s.name} ({s.className || (s.rollNo ? `Roll ${s.rollNo}` : "Std")})

@@ -514,6 +514,22 @@ service cloud.firestore {
         allow delete: if isValidId(leaveId) && isSchoolStaff(schoolId);
       }
 
+      match /whatsapp_bot_config/{docId} {
+        allow read, create, update, delete: if isValidId(docId) && isSchoolStaff(schoolId);
+      }
+
+      match /whatsapp_bot_directory/{docId} {
+        allow read, create, update, delete: if isValidId(docId) && isSchoolStaff(schoolId);
+      }
+
+      match /whatsapp_bot_logs/{docId} {
+        allow read, create, update, delete: if isValidId(docId) && isSchoolStaff(schoolId);
+      }
+
+      match /whatsapp_bot_leads/{docId} {
+        allow read, create, update, delete: if isValidId(docId) && isSchoolStaff(schoolId);
+      }
+
       // Any other school ERP subcollection (subjects, lessons, expenses, parent_queries, timetables, etc.)
       match /{subCol}/{docId} {
         allow read: if belongsToSchool(schoolId);

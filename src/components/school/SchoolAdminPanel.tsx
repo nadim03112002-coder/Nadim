@@ -176,7 +176,7 @@ import {
   Sun, Moon, Palette,
   Cake, Gift,
   Smartphone, Laptop, Monitor, Compass, CalendarClock, CalendarDays, PhoneCall, Radio, Receipt,
-  Cloud, CloudUpload, CloudOff, Wifi
+  Cloud, CloudUpload, CloudOff, Wifi, Bot
 } from "lucide-react";
 import { useOfflineSync } from "../../hooks/useOfflineSync";
 import { OfflineSyncDrawerModal } from "../GlobalOfflineSyncBar";
@@ -214,6 +214,7 @@ const RazorpaySettingsModal = lazyWithRetry(() => import("./RazorpaySettingsModa
 const ParentLeaveManager = lazyWithRetry(() => import("./ParentLeaveManager").then(m => ({ default: m.ParentLeaveManager })), "Parent Leaves");
 const ParentGatePassManager = lazyWithRetry(() => import("./ParentGatePassManager").then(m => ({ default: m.ParentGatePassManager })), "Gate Pass Desk");
 const TeacherDailyRemarkManager = lazyWithRetry(() => import("./TeacherDailyRemarkManager").then(m => ({ default: m.TeacherDailyRemarkManager })), "Teacher Remarks");
+const WhatsAppBotControlPanel = lazyWithRetry(() => import("./WhatsAppBotControlPanel").then(m => ({ default: m.WhatsAppBotControlPanel })), "WhatsApp AI Bot");
 const PtmSchedulerModal = lazyWithRetry(() => import("./PtmSchedulerModal").then(m => ({ default: m.PtmSchedulerModal })), "PTM Scheduler");
 const StaffPayrollManager = lazyWithRetry(() => import("./StaffPayrollManager").then(m => ({ default: m.StaffPayrollManager })), "Staff Payroll");
 const QuestionPaperBuilder = lazyWithRetry(loadQuestionPaperBuilder, "Question Paper Builder");
@@ -294,7 +295,7 @@ type AdminView =
   | "store" | "subscription"
   | "id_cards" | "admit_cards" | "certificates" | "marksheet_hub" | "readmission" | "notices" | "holidays" | "staff_hrm" | "reports_hub"
   | "public_website" | "website_cms" | "online_admissions" | "online_admission_fee"
-  | "nsta_broadcast" | "video_lectures" | "classroom_videos" | "school_study_room"
+  | "nsta_broadcast" | "whatsapp_bot" | "video_lectures" | "classroom_videos" | "school_study_room"
   | "account_hub"
   | "backup_recovery"
   | "expenses"
@@ -716,9 +717,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             id: "STAFF_ADMIN",
             schoolId,
             schoolName: school?.name || "School Admin",
-            name: "School Admin",
+            name: school?.adminName || (schoolId === DEFAULT_SCHOOL_ID ? "Nadim Sir" : "School Admin"),
           },
-          ...(adminUid ? [{ id: adminUid, schoolId, schoolName: school?.name || "School Admin", name: "Admin" }] : []),
+          ...(adminUid ? [{ id: adminUid, schoolId, schoolName: school?.name || "School Admin", name: school?.adminName || (schoolId === DEFAULT_SCHOOL_ID ? "Nadim Sir" : "Admin") }] : []),
         ],
       }).catch(() => {});
 
@@ -739,6 +740,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       const t = String(rawTab || "").trim().toLowerCase();
       if (!t) return null;
       if (t === "channel" || t === "messenger" || t === "nsta_messenger" || t === "nsta_broadcast") return "nsta_broadcast";
+      if (t === "whatsapp_bot" || t === "whatsapp_ai" || t === "bot") return "whatsapp_bot";
       if (t === "fees" || t === "fee_all" || t === "fee_class") return "fees";
       if (t === "attendance") return "attendance";
       if (t === "homework") return "homework" as AdminView;
@@ -813,8 +815,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     if (school && !editingSchoolInfo) {
       setSchoolInfoForm({
         name: school.name || "",
-        adminName: school.adminName || "",
-        adminPhone: school.adminPhone || "",
+        adminName: school.adminName || (school.id === DEFAULT_SCHOOL_ID ? "Nadim Sir" : ""),
+        adminPhone: school.adminPhone || (school.id === DEFAULT_SCHOOL_ID ? "9525400122" : ""),
         principalName: school.principalName || "",
         principalPhone: school.principalPhone || "",
         directorName: school.directorName || "",
@@ -4116,6 +4118,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       },
       items: [
         { id: "nsta_broadcast" as AdminView, label: "NSTA Messenger & Call Agent", icon: MessageSquare, desc: "ग्रुप्स, 1-क्लिक अलर्ट्स व ऑटो कॉल एजेंट" },
+        { id: "whatsapp_bot" as AdminView, label: "WhatsApp AI Bot (2 Numbers)", icon: Bot, desc: "2 पोस्टर नंबरों पर ऑटो-रिप्लाई व पैरेंट पहचान" },
         ...(!isCoaching
           ? [{ id: "ptm_scheduler" as AdminView, label: "PTM Slot Scheduler", icon: Users, desc: "पैरेंट्स-मेंटर मीटिंग स्लॉट बुकिंग" }]
           : []),
@@ -13765,7 +13768,20 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           school={school}
           mode="TEACHER_ADMIN"
           students={displayedStudents}
-          actorName={activeAdminDisplayName || "Principal / Admin"}
+          actorName={activeAdminDisplayName || "Nadim Sir"}
+        />
+      </div>
+    );
+  }
+
+  if (view === "whatsapp_bot") {
+    return renderErpShell(
+      <div className="w-full max-w-5xl mx-auto min-w-0 space-y-3">
+        {renderSubPageHeader("2-Number Smart WhatsApp AI Bot", "dashboard", "Home")}
+        <WhatsAppBotControlPanel
+          school={school}
+          students={displayedStudents}
+          onOpenNstaMessenger={() => setView("nsta_broadcast")}
         />
       </div>
     );
@@ -13968,7 +13984,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           activeSession={activeSession}
           mode="admin"
           teachers={displayedTeachers}
-          actorName={activeAdminProfile?.name || school.principalName || "Principal"}
+          actorName={activeAdminDisplayName || "Nadim Sir"}
           onSchoolUpdated={(updated) => setSchool(updated)}
           onBack={() => setView("dashboard")}
         />
@@ -14063,6 +14079,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       : []),
     { label: "Absenty Action Center", subtitle: "1-Day Push Notice & 2-Day+ Direct Call Tracker", icon: <AlertCircle className="w-5 h-5 text-rose-500" />, view: "absentee", count: "Action 🚨", locked: false, featured: true },
     { label: "NSTA Messenger & Call Agent", subtitle: "Class Groups, Call Agent & 5-Min Queue", icon: <MessageSquare className="w-5 h-5 text-indigo-500" />, view: "nsta_broadcast", count: "Agent ⚡", locked: false, featured: true },
+    { label: "WhatsApp AI Bot (2 Numbers)", subtitle: "Auto-Reply for Parents & New Inquiries", icon: <Bot className="w-5 h-5 text-emerald-500" />, view: "whatsapp_bot", count: "2-Num 🤖", locked: false, featured: true },
     { label: "Student App & Online Status", subtitle: "Live Online/Offline & App Install Check", icon: <Wifi className="w-5 h-5 text-emerald-500" />, view: "student_app_status", count: `${Object.values(studentPresenceMap).filter((p) => p?.isOnline).length} Online`, locked: false, featured: true },
     { label: isCoaching ? "Coaching Community" : "School Community", subtitle: "Photo, Video & Chhutti Post", icon: <ImageIcon className="w-5 h-5 text-rose-500" />, view: "community", count: "LIVE", locked: false, featured: true },
     { label: "Timetable & Routine", subtitle: "Weekly Periods & Routine", icon: <Clock className="w-5 h-5 text-amber-500" />, view: "timetable", count: "8 Periods", locked: false },
@@ -14270,8 +14287,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                   <span className={isWhite ? "text-emerald-700 font-semibold" : "text-emerald-400 font-semibold"}>
                     {activeAdminProfile
                       ? `${activeAdminProfile.name} (${activeAdminRoleTitle})`
-                      : school?.adminName?.trim()
-                      ? `${school.adminName.trim()} (School Admin)`
+                      : resolvedAdminIdentity.isConfigured
+                      ? `${activeAdminDisplayName} (${activeAdminRoleTitle})`
                       : "Admin Profile सेट नहीं (पूर्ण अधिकार)"}
                   </span>
                   <span aria-hidden="true">·</span>

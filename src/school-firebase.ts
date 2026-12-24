@@ -584,6 +584,8 @@ export const DEFAULT_LIFE_MAKER_SCHOOL: School = {
   email: "n@gmail.com",
   affiliation: "Ummid Educational & Welfare Trust",
   adminEmail: "n@gmail.com",
+  adminName: "Nadim Sir",
+  adminPhone: "9525400122",
   logoUrl: "/branding/lmps-default-logo.png",
   principalName: "SHAHID KHAN SIR",
   principalPhone: "9525400122",
@@ -5331,7 +5333,7 @@ export const getAdminAttendance = (schoolId: string, date: string): AdminAttenda
   return {
     schoolId,
     adminId: "ADMIN-01",
-    adminName: "School Admin & Principal",
+    adminName: schoolId === DEFAULT_SCHOOL_ID ? "Nadim Sir" : "School Admin",
     date,
     present: false,
     updatedAt: new Date().toISOString(),

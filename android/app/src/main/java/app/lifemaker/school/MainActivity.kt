@@ -1,13 +1,11 @@
 package app.lifemaker.school
 
 import android.Manifest
-import android.accessibilityservice.AccessibilityServiceInfo
 import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.DownloadManager
-import android.app.admin.DevicePolicyManager
 import android.app.role.RoleManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -38,7 +36,6 @@ import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowManager
-import android.view.accessibility.AccessibilityManager
 import android.view.animation.LinearInterpolator
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -114,7 +111,6 @@ class MainActivity : AppCompatActivity() {
     private var activeOfflineCallStartedAt: Long = 0L
     private var pendingCallPermissionPhone: String? = null
     private var pendingCallPermissionTrackingId: String? = null
-    private var pendingDeviceAdminSyncOnResume: Boolean = false
     private var pendingCallerIdStatusSyncOnResume: Boolean = false
     @Volatile
     var isExamSecureModeEnabled: Boolean = false
@@ -331,15 +327,6 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {}
         }
         pushCallerIdStatusToWebView()
-    }
-
-    private val deviceAdminLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        if (isDeviceAdminActive()) {
-            AppPrefs.setDeviceAdminEnabledAt(applicationContext, System.currentTimeMillis())
-        }
-        pushDeviceAdminStatusToWebView()
     }
 
     private val locationPermissionLauncher = registerForActivityResult(
@@ -838,10 +825,6 @@ class MainActivity : AppCompatActivity() {
         if (activeCall != null) {
             val activeId = activeCall.optString("callId", "").trim()
             ParentCallOverlayService.hideNstaCall(applicationContext, activeId)
-        }
-        if (pendingDeviceAdminSyncOnResume) {
-            pendingDeviceAdminSyncOnResume = false
-            pushDeviceAdminStatusToWebView()
         }
         if (pendingCallerIdStatusSyncOnResume) {
             pendingCallerIdStatusSyncOnResume = false
@@ -1998,236 +1981,51 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun getDevicePolicyManager(): DevicePolicyManager? =
-        getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+    fun isDeviceAdminActive(): Boolean = false
 
-    private fun getDeviceAdminComponent(): ComponentName =
-        ComponentName(this, SchoolDeviceAdminReceiver::class.java)
+    fun isDeviceOwnerApp(): Boolean = false
 
-    fun isDeviceAdminActive(): Boolean {
-        return try {
-            getDevicePolicyManager()?.isAdminActive(getDeviceAdminComponent()) == true
-        } catch (_: Exception) {
-            false
-        }
-    }
+    fun isUninstallBlocked(): Boolean = false
 
-    fun isDeviceOwnerApp(): Boolean {
-        return try {
-            getDevicePolicyManager()?.isDeviceOwnerApp(packageName) == true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    fun isUninstallBlocked(): Boolean {
-        if (!isDeviceOwnerApp()) return false
-        return try {
-            getDevicePolicyManager()?.isUninstallBlocked(getDeviceAdminComponent(), packageName) == true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    fun isAccessibilityGuardEnabled(): Boolean {
-        val target = ComponentName(this, SchoolUninstallGuardAccessibilityService::class.java)
-        try {
-            val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
-            val enabledList = am?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-            if (enabledList?.any {
-                    val si = it.resolveInfo?.serviceInfo
-                    si != null && si.packageName == packageName && si.name == target.className
-                } == true) {
-                return true
-            }
-        } catch (_: Exception) {}
-        return try {
-            val settingValue = Settings.Secure.getString(
-                contentResolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-            ).orEmpty()
-            settingValue.contains(target.flattenToString(), ignoreCase = true) ||
-                settingValue.contains(target.flattenToShortString(), ignoreCase = true)
-        } catch (_: Exception) {
-            false
-        }
-    }
+    fun isAccessibilityGuardEnabled(): Boolean = false
 
     fun getDeviceAdminStatusJson(): JSONObject {
-        val adminComponent = getDeviceAdminComponent()
-        val now = System.currentTimeMillis()
-        val unlockUntilMs = AppPrefs.getGuardUnlockUntilMs(applicationContext)
-        val tempUnlockRemainingSec = if (unlockUntilMs > now) ((unlockUntilMs - now) / 1000L).toInt() else 0
         return JSONObject().apply {
-            put("supported", true)
-            put("isAdminActive", isDeviceAdminActive())
-            put("isDeviceOwner", isDeviceOwnerApp())
-            put("isUninstallBlocked", isUninstallBlocked())
-            put("isAccessibilityGuardEnabled", isAccessibilityGuardEnabled())
-            put("isAccessibilityGuardLocked", AppPrefs.isAccessibilityGuardLocked(applicationContext))
-            put("uninstallPinRequired", AppPrefs.isUninstallPinRequired(applicationContext))
-            put("hasNativeAdminPin", AppPrefs.hasAdminPinHash(applicationContext))
-            put("tempUnlockRemainingSec", tempUnlockRemainingSec)
-            put("enabledAt", AppPrefs.getDeviceAdminEnabledAt(applicationContext))
+            put("supported", false)
+            put("isAdminActive", false)
+            put("isDeviceOwner", false)
+            put("isUninstallBlocked", false)
+            put("isAccessibilityGuardEnabled", false)
+            put("isAccessibilityGuardLocked", false)
+            put("uninstallPinRequired", false)
+            put("hasNativeAdminPin", false)
+            put("tempUnlockRemainingSec", 0)
+            put("enabledAt", 0L)
             put("packageName", packageName)
-            put("receiverComponent", adminComponent.flattenToString())
-            put("shortReceiverComponent", adminComponent.flattenToShortString())
         }
     }
 
-    fun pushDeviceAdminStatusToWebView() {
-        if (!::webView.isInitialized || !webAppBridge.isTrustedHostActive) return
-        val statusJson = getDeviceAdminStatusJson().toString()
-        webView.post {
-            webView.evaluateJavascript(
-                """
-                (function() {
-                  try {
-                    window.dispatchEvent(new CustomEvent('android-device-admin-changed', { detail: $statusJson }));
-                  } catch (e) {}
-                })();
-                """.trimIndent(),
-                null
-            )
-        }
-    }
+    fun pushDeviceAdminStatusToWebView() {}
 
-    fun requestDeviceAdminActivation(): Boolean {
-        if (isDeviceAdminActive()) {
-            pushDeviceAdminStatusToWebView()
-            return true
-        }
-        return try {
-            val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
-                putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, getDeviceAdminComponent())
-                putExtra(
-                    DevicePolicyManager.EXTRA_ADD_EXPLANATION,
-                    "SCHOOL+ ko Device Admin banayein taaki koi bhi is app ko galti se ya bina anumati Uninstall na kar sake."
-                )
-            }
-            deviceAdminLauncher.launch(intent)
-            true
-        } catch (_: Exception) {
-            openDeviceAdminSettings()
-            false
-        }
-    }
+    fun requestDeviceAdminActivation(): Boolean = false
 
-    fun openDeviceAdminSettings() {
-        pendingDeviceAdminSyncOnResume = true
-        try {
-            val intent = Intent().apply {
-                component = ComponentName("com.android.settings", "com.android.settings.DeviceAdminSettings")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
-            return
-        } catch (_: Exception) {}
-        try {
-            startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
-            return
-        } catch (_: Exception) {}
-        try {
-            startActivity(Intent(Settings.ACTION_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
-        } catch (_: Exception) {
-            pendingDeviceAdminSyncOnResume = false
-        }
-    }
+    fun openDeviceAdminSettings() {}
 
-    fun setUninstallBlockedByOwner(blocked: Boolean): Boolean {
-        if (!isDeviceOwnerApp()) return false
-        return try {
-            getDevicePolicyManager()?.setUninstallBlocked(getDeviceAdminComponent(), packageName, blocked)
-            pushDeviceAdminStatusToWebView()
-            isUninstallBlocked() == blocked
-        } catch (_: Exception) {
-            false
-        }
-    }
+    fun setUninstallBlockedByOwner(blocked: Boolean): Boolean = false
 
-    fun deactivateDeviceAdmin(): Boolean {
-        return try {
-            val dpm = getDevicePolicyManager() ?: return false
-            val admin = getDeviceAdminComponent()
-            if (isDeviceOwnerApp()) {
-                try {
-                    dpm.setUninstallBlocked(admin, packageName, false)
-                } catch (_: Exception) {}
-            }
-            if (dpm.isAdminActive(admin)) {
-                dpm.removeActiveAdmin(admin)
-            }
-            AppPrefs.setDeviceAdminEnabledAt(applicationContext, 0L)
-            pushDeviceAdminStatusToWebView()
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
+    fun deactivateDeviceAdmin(): Boolean = true
 
-    fun lockDeviceScreenNow(): Boolean {
-        if (!isDeviceAdminActive()) return false
-        return try {
-            getDevicePolicyManager()?.lockNow()
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
+    fun lockDeviceScreenNow(): Boolean = false
 
-    fun openAccessibilityGuardSettings() {
-        pendingDeviceAdminSyncOnResume = true
-        try {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
-            return
-        } catch (_: Exception) {}
-        try {
-            startActivity(Intent(Settings.ACTION_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
-        } catch (_: Exception) {
-            pendingDeviceAdminSyncOnResume = false
-        }
-    }
+    fun openAccessibilityGuardSettings() {}
 
-    fun setAccessibilityGuardLocked(locked: Boolean): Boolean {
-        val prev = AppPrefs.isAccessibilityGuardLocked(applicationContext)
-        val unlockUntil = AppPrefs.getGuardUnlockUntilMs(applicationContext)
-        AppPrefs.setAccessibilityGuardLocked(applicationContext, locked)
-        if (locked) {
-            AppPrefs.setGuardUnlockUntilMs(applicationContext, 0L)
-        }
-        if (prev != locked || (locked && unlockUntil > 0L)) {
-            pushDeviceAdminStatusToWebView()
-        }
-        return true
-    }
+    fun setAccessibilityGuardLocked(locked: Boolean): Boolean = false
 
-    fun setUninstallPinRequired(required: Boolean): Boolean {
-        val prev = AppPrefs.isUninstallPinRequired(applicationContext)
-        AppPrefs.setUninstallPinRequired(applicationContext, required)
-        if (prev != required) {
-            pushDeviceAdminStatusToWebView()
-        }
-        return true
-    }
+    fun setUninstallPinRequired(required: Boolean): Boolean = false
 
-    fun isUninstallPinRequired(): Boolean =
-        AppPrefs.isUninstallPinRequired(applicationContext)
+    fun isUninstallPinRequired(): Boolean = false
 
-    fun unlockUninstallProtectionTemporarily(seconds: Int): Boolean {
-        val safeSec = seconds.coerceIn(0, 1800)
-        val untilMs = if (safeSec > 0) System.currentTimeMillis() + safeSec * 1000L else 0L
-        AppPrefs.setGuardUnlockUntilMs(applicationContext, untilMs)
-        pushDeviceAdminStatusToWebView()
-        return true
-    }
+    fun unlockUninstallProtectionTemporarily(seconds: Int): Boolean = false
 
     fun isCallScreeningRoleHeld(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
@@ -2763,14 +2561,6 @@ class MainActivity : AppCompatActivity() {
             suppressFocusViolationUntilMs = System.currentTimeMillis() + 5500L
             runOnUiThread {
                 try {
-                    if (isDeviceOwnerApp()) {
-                        try {
-                            getDevicePolicyManager()?.setLockTaskPackages(
-                                getDeviceAdminComponent(),
-                                arrayOf(packageName)
-                            )
-                        } catch (_: Exception) {}
-                    }
                     if (!isExamScreenPinned()) {
                         startLockTask()
                     }

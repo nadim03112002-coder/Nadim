@@ -1049,6 +1049,7 @@ let lastSyncedDirectorySignature = "";
 export function syncSchoolDirectoryToAndroid(params: {
   school?: {
     id?: string;
+    code?: string;
     name?: string;
     phone?: string;
     adminName?: string;
@@ -1187,14 +1188,19 @@ export function syncSchoolDirectoryToAndroid(params: {
 
   const mainAdminPhone = params.school?.adminPhone || params.school?.phone;
   if (mainAdminPhone) {
+    const isLmpsDefault =
+      params.school?.id === "MySyHGP5AguNdisdPKRu" ||
+      String(params.school?.code || "").trim().toUpperCase() === "LMPS";
     const mainName =
-      (activeAdminProf?.name?.trim()) ||
+      activeAdminProf?.name?.trim() ||
       params.school?.adminName?.trim() ||
-      resolvedSchoolName;
+      (isLmpsDefault ? "Nadim Sir" : resolvedSchoolName);
     const mainRole = activeAdminProf
       ? String(activeAdminProf.designation || activeAdminProf.role || "School Admin").trim()
-      : "School Admin / Office";
-    pushStaffEntry(mainAdminPhone, mainName, mainRole, true);
+      : "School Admin";
+    for (const part of String(mainAdminPhone).split(/[,;/]+/)) {
+      if (part.trim()) pushStaffEntry(part.trim(), mainName, mainRole, true);
+    }
   }
 
   for (const prof of adminProfiles) {
