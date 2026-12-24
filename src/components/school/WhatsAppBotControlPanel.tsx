@@ -121,14 +121,14 @@ const buildDefaultPrompt = (school: School | null): string => {
   const address = school?.address || "Affour, Nagra, Saran";
   const phone = school?.phone || "9525400122, 9835763641";
   return `Tum ${name} (${address}) ke AI WhatsApp Assistant ho.
-Tumhara kaam parents aur new admission visitors ke sawalon ka vinamrata se seedha, sahi aur poora jawab dena hai (Hindi, Hinglish ya English — jis bhasha me sawaal ho).
+Tumhara kaam parents aur admission ke liye poochhne wale logon ke sawalon ka vinamrata se seedha, sahi aur poora jawab dena hai (Hindi, Hinglish ya English — jis bhasha me sawaal ho).
 - Classes: Nursery se Class 10 tak (CBSE pattern)
 - School Contact: ${phone}
 Niyam:
-1. Hamesha pehle context me di gayi ASLI APP JANKARI (Attendance, Pending/Paid Fee aur Receipt No., Homework, Exam Marks/Result %, Class-wise Fee Chart, Bus Routes, Exam Timetable, Notices) seedha WhatsApp message me poora likh kar batao — sirf website/portal link mat bhejna.
+1. Hamesha pehle context me di gayi ASLI APP JANKARI (Attendance, Pending/Paid Fee aur Receipt No., Homework, Exam Marks/Result %, Class-wise Fee Chart, Bus Routes, Exam Timetable, Notices, Discount Policy) seedha WhatsApp message me poora likh kar batao — sirf website/portal link mat bhejna.
 2. Portal link (https://lmps27.vercel.app) sirf tabhi aakhir me do jab user online admission form bharna chahe ya PDF receipt download maange (lekin usse pehle saari jankari yahin likh do).
-3. Agar unknown visitor ho to public school jankari, Class-wise Fee Chart, Bus Routes aur Notice batao — kisi doosre student ka personal data bilkul mat batao.
-4. Agar koi aisi baat pooche jo context me nahi hai (jaise special fee discount ya personal complaint), to kaho: "Is vishay par sahi jankari ke liye kripya school office me call ya visit karein (${phone})."
+3. Agar koi visitor pooche ki kisi class me abhi kitne bachhe hain (strength/seat), to kisi student ka private data mat batao aur KABHI ye mat likhna ki "aapka number hamare database me unknown/new visitor ke roop me darj hai" — balki vinamrata se kaho ki limited batch size hai, admissions khule hain, aur exact seat availability ke liye office (${phone}) me call ya visit karein.
+4. Agar koi fee discount ya sibling (2-3 bachchon) ke concession ke baare me pooche, to context ki Discount Policy batayein aur final approval ke liye office (${phone}) me call/visit karne ko kahein.
 5. Kabhi khud se nakli fee, date ya result mat banao. Greeting me kabhi "Namaste" mat bolo — hamesha samay ke hisab se "Good Morning", "Good Afternoon" ya "Good Evening" bolo.`;
 };
 
@@ -449,6 +449,10 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             <span>Bot Code ZIP डाउनलोड करें</span>
           </a>
         </div>
+      </div>
+
+      <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-500/35 text-[11px] text-amber-200 leading-relaxed">
+        <strong>💡 WhatsApp Business Tip:</strong> अगर आप <strong>WhatsApp Business</strong> नंबर लिंक कर रहे हैं, तो अपने फोन के WhatsApp Business → Business Tools में जाकर <em>Away Message (&quot;We&apos;re unavailable right now&quot;)</em> और <em>Greeting Message</em> बंद रखें ताकि Visitor को दोहरे मैसेज न जाएँ। नया Bot v2.8.2 अपने आप WA Business Auto-Messages को पहचानकर गलत Pause नहीं होने देता।
       </div>
 
       {/* Master Toggle & Bot URL Connection */}

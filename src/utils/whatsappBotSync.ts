@@ -5,9 +5,12 @@ import type {
   School,
   SchoolAdmitCardConfig,
   SchoolClass,
+  SchoolHoliday,
   SchoolHomework,
   SchoolNotice,
   SchoolStudent,
+  SchoolTeacher,
+  TimetablePeriod,
 } from "../school-types";
 import {
   getAllSchoolAttendance,
@@ -19,6 +22,8 @@ import {
   getLocalFees,
   getNotices,
   getSchoolFeeHistory,
+  getSchoolHolidays,
+  getTeachers,
   isDemoSchoolId,
   todayStr,
 } from "../school-firebase";
@@ -29,7 +34,12 @@ import {
 } from "./paymentBreakdown";
 import { loadTransportData } from "./schoolTransportStore";
 import { LIFE_MAKER_2027_28_FEE_CHART } from "./schoolFeeChart2027";
-import { loadSchoolSubcollection, saveSchoolSubdoc } from "./schoolCloudSync";
+import { formatSlabsHeadline, getSchoolFeeDiscountSlabs } from "./feeDiscountSlabs";
+import {
+  loadSchoolSettingBlob,
+  loadSchoolSubcollection,
+  saveSchoolSubdoc,
+} from "./schoolCloudSync";
 
 const normalize10 = (raw?: string | null): string => {
   const digits = String(raw || "").replace(/\D/g, "");
@@ -37,8 +47,11 @@ const normalize10 = (raw?: string | null): string => {
 };
 
 export interface SyncedBotStudentSummary {
+  id: string;
   name: string;
+  classId?: string;
   className: string;
+  fatherName?: string;
   rollNo?: string;
   todayAttendance?: string;
   monthlyAttendanceSummary?: string;
@@ -57,6 +70,9 @@ export interface SyncedBotDirectoryResult {
   busRouteCount: number;
   feeChartCount: number;
   examTimetableCount: number;
+  holidayCount: number;
+  teacherCount: number;
+  timetableCount: number;
   syncedAt: string;
 }
 
@@ -80,6 +96,9 @@ export async function syncSchoolDataToWhatsAppBot(
     admitConfigs,
     classList,
     transportData,
+    holidayRecords,
+    teacherRecords,
+    rawTimetables,
   ] = await Promise.all([
     getAllSchoolAttendance(schoolId).catch(() => getLocalAttendance(schoolId) || []),
     getSchoolFeeHistory(schoolId).catch(() => getLocalFees(schoolId) || []),
@@ -89,6 +108,14 @@ export async function syncSchoolDataToWhatsAppBot(
     getAdmitCardConfigs(schoolId).catch(() => [] as SchoolAdmitCardConfig[]),
     getClasses(schoolId).catch(() => [] as SchoolClass[]),
     loadTransportData(schoolId).catch(() => ({ drivers: [], routes: [] })),
+    getSchoolHolidays(schoolId).catch(() => [] as SchoolHoliday[]),
+    getTeachers(schoolId).catch(() => [] as SchoolTeacher[]),
+    loadSchoolSettingBlob<Record<string, Record<string, TimetablePeriod[]>>>(
+      schoolId,
+      "timetable_schedules",
+      `nst_school_timetable_${schoolId}`,
+      {}
+    ).catch(() => ({} as Record<string, Record<string, TimetablePeriod[]>>)),
   ]);
 
   const classById = new Map<string, SchoolClass>();
@@ -322,8 +349,11 @@ export async function syncSchoolDataToWhatsAppBot(
     }
 
     const stuSummary: SyncedBotStudentSummary = {
+      id: stu.id,
       name: stu.name || "Student",
+      ...(stu.classId ? { classId: stu.classId } : {}),
       className: clsName,
+      ...(stu.fatherName ? { fatherName: stu.fatherName } : {}),
       ...(stu.rollNo ? { rollNo: String(stu.rollNo) } : {}),
       todayAttendance: attStr || "Aaj attendance mark nahi hui hai",
       ...(monthlyAttendanceSummary ? { monthlyAttendanceSummary } : {}),
@@ -453,9 +483,86 @@ export async function syncSchoolDataToWhatsAppBot(
       .map((t) => `${t.date}: ${t.subject} (${t.time || ""})`),
   }));
 
+  // 11. Upcoming & Recent School Holidays
+  const holidays = [...((holidayRecords || []) as SchoolHoliday[])]
+    .filter((h) => h && (h.endDate >= todayDate || h.startDate >= todayDate))
+    .sort((a, b) => String(a.startDate || "").localeCompare(String(b.startDate || "")))
+    .slice(0, 12)
+    .map((h) => ({
+      title: h.title,
+      startDate: h.startDate,
+      endDate: h.endDate || h.startDate,
+      days: Number(h.days || 1),
+      type: h.type || "festival",
+      ...(h.description ? { description: String(h.description).slice(0, 120) } : {}),
+    }));
+
+  // 12. Teachers & Class Teachers (public academic mapping only — no private phone numbers)
+  const teachers = [...((teacherRecords || []) as SchoolTeacher[])]
+    .filter((t) => t && t.active !== false && t.name)
+    .slice(0, 25)
+    .map((t) => ({
+      name: t.name,
+      ...(t.designation ? { designation: t.designation } : {}),
+      ...(t.assignedClassName
+        ? { classTeacherOf: t.assignedClassName }
+        : t.assignedClassId && classById.get(t.assignedClassId)?.name
+        ? { classTeacherOf: classById.get(t.assignedClassId)!.name }
+        : {}),
+      subjects: Array.isArray(t.subjects) ? t.subjects.slice(0, 6) : [],
+    }));
+
+  // 13. Weekly Class Timetable Summary
+  const timetables: Array<{ className: string; schedule: Record<string, string> }> = [];
+  if (rawTimetables && typeof rawTimetables === "object") {
+    for (const [rawKey, dayMap] of Object.entries(rawTimetables)) {
+      if (!dayMap || typeof dayMap !== "object") continue;
+      const baseKey = rawKey.split("__sec_")[0];
+      const clsMatch = classById.get(baseKey);
+      const secMatch = rawKey.includes("__sec_") ? ` (${rawKey.split("__sec_")[1]})` : "";
+      const displayClsName = `${clsMatch?.name || baseKey}${secMatch}`;
+      const scheduleSummary: Record<string, string> = {};
+      for (const [dayName, periods] of Object.entries(dayMap)) {
+        if (!Array.isArray(periods) || periods.length === 0) continue;
+        const pLine = periods
+          .filter((p) => p && (p.subjectName || p.isBreak))
+          .slice(0, 8)
+          .map((p) =>
+            p.isBreak
+              ? `Break (${p.startTime || ""}-${p.endTime || ""})`
+              : `P${p.periodNumber}: ${p.subjectName}${p.teacherName ? ` [${p.teacherName}]` : ""} (${p.startTime || ""})`
+          )
+          .join(", ");
+        if (pLine) scheduleSummary[dayName] = pLine;
+      }
+      if (Object.keys(scheduleSummary).length > 0) {
+        timetables.push({ className: displayClsName, schedule: scheduleSummary });
+      }
+      if (timetables.length >= 16) break;
+    }
+  }
+
+  // 14. School Official UPI & Payment Info
+  const cleanSchoolUpi = String(school.upiId || (school as any).bankUpiId || "").trim();
+  const schoolUpiInfo = {
+    upiId: cleanSchoolUpi,
+    payeeName: school.name || "Life Maker Public School",
+    portalUrl: "https://lmps27.vercel.app",
+  };
+
   const count = Object.keys(parentMap).length;
   const noticeCount = topNotices.length;
   const syncedAt = new Date().toISOString();
+
+  const discountSlabs = getSchoolFeeDiscountSlabs(schoolId, school);
+  const earlyBirdHeadline = formatSlabsHeadline(discountSlabs);
+  const discountInfo = {
+    earlyBirdHeadline: earlyBirdHeadline || "10 तारीख तक मासिक फीस जमा करने पर 5% OFF",
+    entranceNote:
+      "Registration fee par 40%-50% OFF (2027-28 Admission Offer) aur Free Online Entrance Test me achhe marks par merit scholarship uplabdh hai.",
+    siblingNote:
+      "2 ya 3+ bachchon (Sibling / Multi-Child) ke ek saath admission par School Management dwara special fee concession milta hai — final discount ke liye office me baat karein.",
+  };
 
   await saveSchoolSubdoc(schoolId, "whatsapp_bot_directory", {
     id: "main",
@@ -467,6 +574,11 @@ export async function syncSchoolDataToWhatsAppBot(
     feeChart,
     busRoutes,
     examTimetables,
+    holidays,
+    teachers,
+    timetables,
+    schoolUpiInfo,
+    discountInfo,
     schoolMeta: {
       name: school.name || "Life Maker Public School",
       address: school.address || "Affour, Nagra, Saran",
@@ -510,6 +622,9 @@ export async function syncSchoolDataToWhatsAppBot(
     busRouteCount: busRoutes.length,
     feeChartCount: feeChart.length,
     examTimetableCount: examTimetables.length,
+    holidayCount: holidays.length,
+    teacherCount: teachers.length,
+    timetableCount: timetables.length,
     syncedAt,
   };
 }
