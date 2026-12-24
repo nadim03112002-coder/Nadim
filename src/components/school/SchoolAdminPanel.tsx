@@ -1667,6 +1667,18 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     );
   }, [school?.id, schoolId, displayedStudents]);
 
+  useEffect(() => {
+    if (!school?.id || schoolDemoActive || displayedStudents.length === 0) return;
+    const t = setTimeout(() => {
+      import("../../utils/whatsappBotSync")
+        .then(({ maybeAutoSyncWhatsAppBotDirectory }) =>
+          maybeAutoSyncWhatsAppBotDirectory(school, displayedStudents)
+        )
+        .catch(() => {});
+    }, 6000);
+    return () => clearTimeout(t);
+  }, [school, schoolDemoActive, displayedStudents]);
+
   const displayedClasses = React.useMemo(() => {
     if (schoolDemoActive) {
       const demo = getDemoSchoolDataset(true);

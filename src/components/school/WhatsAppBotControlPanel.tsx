@@ -24,28 +24,8 @@ import {
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
-import type {
-  AttendanceRecord,
-  MonthlyFee,
-  School,
-  SchoolHomework,
-  SchoolNotice,
-  SchoolStudent,
-} from "../../school-types";
-import {
-  getAllSchoolAttendance,
-  getHomework,
-  getLocalAttendance,
-  getLocalFees,
-  getNotices,
-  getSchoolFeeHistory,
-  todayStr,
-} from "../../school-firebase";
-import {
-  getFeeCollectedAmount,
-  getFeePaidDateStr,
-  isFeePaidRecord,
-} from "../../utils/paymentBreakdown";
+import type { School, SchoolStudent } from "../../school-types";
+import { syncSchoolDataToWhatsAppBot } from "../../utils/whatsappBotSync";
 import { loadSchoolSubcollection, saveSchoolSubdoc } from "../../utils/schoolCloudSync";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "../../services/supabaseClient";
 
@@ -86,6 +66,12 @@ export interface WhatsAppBotConfigRecord {
   botDashboardPin?: string;
   portalUrl: string;
   liveNotice: string;
+  dailyRoutineChart?: string;
+  sirLiveStatus?: {
+    mode: "AUTO" | "DRIVING" | "CLASS" | "MEETING" | "BUSY";
+    customText?: string;
+    untilMs?: number;
+  };
   systemPrompt: string;
   ignorePhones: string[];
   staffPhones?: string[];
@@ -93,12 +79,37 @@ export interface WhatsAppBotConfigRecord {
   lastDirectorySyncAt?: string;
   syncedParentCount?: number;
   syncedNoticeCount?: number;
-  slots: {
-    "1": { enabled: boolean; label: string; phone?: string };
-    "2": { enabled: boolean; label: string; phone?: string };
-  };
+  slots: Record<string, { enabled: boolean; label: string; phone?: string }>;
   updatedAt?: string;
 }
+
+const MAX_WA_SLOTS = 5;
+const ALL_WA_SLOT_KEYS = ["1", "2", "3", "4", "5"] as const;
+
+const buildDefaultSlots = (primaryPhone = ""): Record<string, { enabled: boolean; label: string; phone?: string }> => ({
+  "1": { enabled: true, label: "Number 1 (Nadim Sir)", phone: primaryPhone },
+  "2": { enabled: true, label: "Number 2 (Bhai / Ehsan Sir)", phone: "" },
+  "3": { enabled: false, label: "Number 3 (School Office)", phone: "" },
+  "4": { enabled: false, label: "Number 4 (Admission Desk)", phone: "" },
+  "5": { enabled: false, label: "Number 5 (Extra Staff)", phone: "" },
+});
+
+const mergeSlotsWithDefaults = (
+  incoming?: Record<string, { enabled: boolean; label: string; phone?: string }> | null,
+  primaryPhone = ""
+) => {
+  const defaults = buildDefaultSlots(primaryPhone);
+  const out: Record<string, { enabled: boolean; label: string; phone?: string }> = {};
+  for (const key of ALL_WA_SLOT_KEYS) {
+    const inc = incoming?.[key];
+    out[key] = {
+      enabled: inc ? Boolean(inc.enabled) : defaults[key].enabled,
+      label: inc?.label || defaults[key].label,
+      phone: inc?.phone || defaults[key].phone || "",
+    };
+  }
+  return out;
+};
 
 const normalize10 = (raw?: string | null): string => {
   const digits = String(raw || "").replace(/\D/g, "");
@@ -110,15 +121,15 @@ const buildDefaultPrompt = (school: School | null): string => {
   const address = school?.address || "Affour, Nagra, Saran";
   const phone = school?.phone || "9525400122, 9835763641";
   return `Tum ${name} (${address}) ke AI WhatsApp Assistant ho.
-Tumhara kaam parents aur new admission visitors ke sawalon ka vinamrata se chhota, clear aur sahi jawab dena hai (Hindi, Hinglish ya English — jis bhasha me sawaal ho).
+Tumhara kaam parents aur new admission visitors ke sawalon ka vinamrata se seedha, sahi aur poora jawab dena hai (Hindi, Hinglish ya English — jis bhasha me sawaal ho).
 - Classes: Nursery se Class 10 tak (CBSE pattern)
-- Online Admission & Portal: https://lmps27.vercel.app
 - School Contact: ${phone}
 Niyam:
-1. Agar unknown visitor ho to sirf upar di gayi public school jankari aur admission link do — kisi student ka personal data bilkul mat batao.
-2. Agar verified parent ka data context me diya gaya ho, to sirf wahi verified info vinamrata se batao.
-3. Agar koi aisi baat pooche jo context me nahi hai (jaise special fee discount ya personal complaint), to kaho: "Is vishay par sahi jankari ke liye kripya school office me call ya visit karein (${phone})."
-4. Kabhi khud se nakli fee, date ya result mat banao. Jawab 3-5 line me chhota aur saaf rakho.`;
+1. Hamesha pehle context me di gayi ASLI APP JANKARI (Attendance, Pending/Paid Fee aur Receipt No., Homework, Exam Marks/Result %, Class-wise Fee Chart, Bus Routes, Exam Timetable, Notices) seedha WhatsApp message me poora likh kar batao — sirf website/portal link mat bhejna.
+2. Portal link (https://lmps27.vercel.app) sirf tabhi aakhir me do jab user online admission form bharna chahe ya PDF receipt download maange (lekin usse pehle saari jankari yahin likh do).
+3. Agar unknown visitor ho to public school jankari, Class-wise Fee Chart, Bus Routes aur Notice batao — kisi doosre student ka personal data bilkul mat batao.
+4. Agar koi aisi baat pooche jo context me nahi hai (jaise special fee discount ya personal complaint), to kaho: "Is vishay par sahi jankari ke liye kripya school office me call ya visit karein (${phone})."
+5. Kabhi khud se nakli fee, date ya result mat banao. Greeting me kabhi "Namaste" mat bolo — hamesha samay ke hisab se "Good Morning", "Good Afternoon" ya "Good Evening" bolo.`;
 };
 
 interface Props {
@@ -158,19 +169,21 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       botDashboardPin: "",
       portalUrl: "https://lmps27.vercel.app",
       liveNotice: "",
+      dailyRoutineChart: "",
+      sirLiveStatus: { mode: "AUTO", customText: "", untilMs: 0 },
       systemPrompt: buildDefaultPrompt(school),
       ignorePhones: [],
       staffPhones: [],
       syncParentDirectory: true,
-      slots: {
-        "1": { enabled: true, label: "Number 1 (Nadim Sir)", phone: school?.phone || "" },
-        "2": { enabled: true, label: "Number 2 (Bhai / Ehsan Sir)", phone: "" },
-      },
+      slots: buildDefaultSlots(school?.phone || ""),
     };
   });
 
   const [ignoreInput, setIgnoreInput] = useState(() => (config.ignorePhones || []).join(", "));
   const [staffInput, setStaffInput] = useState(() => (config.staffPhones || []).join(", "));
+  const [showExtraSlots, setShowExtraSlots] = useState(() =>
+    Boolean(config.slots?.["3"]?.enabled || config.slots?.["4"]?.enabled || config.slots?.["5"]?.enabled)
+  );
   const [isSaving, setIsSaving] = useState(false);
   const [isSyncingParents, setIsSyncingParents] = useState(false);
   const [isCheckingLive, setIsCheckingLive] = useState(false);
@@ -205,14 +218,21 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         if (!active || !Array.isArray(docs) || docs.length === 0) return;
         const main = docs.find((d) => d.id === "main") || docs[0];
         if (main) {
+          const mergedSlots = mergeSlotsWithDefaults(main.slots, school?.phone || "");
           setConfig((prev) => ({
             ...prev,
             ...main,
+            slots: mergedSlots,
+            dailyRoutineChart: main.dailyRoutineChart ?? prev.dailyRoutineChart ?? "",
+            sirLiveStatus: main.sirLiveStatus || prev.sirLiveStatus || { mode: "AUTO", customText: "", untilMs: 0 },
             autoMenuOnHi: main.autoMenuOnHi !== false,
             voiceNoteEnabled: main.voiceNoteEnabled !== false,
             leadCaptureEnabled: main.leadCaptureEnabled !== false,
             enableStaffAssistant: main.enableStaffAssistant !== false,
           }));
+          if (mergedSlots["3"]?.enabled || mergedSlots["4"]?.enabled || mergedSlots["5"]?.enabled) {
+            setShowExtraSlots(true);
+          }
           setIgnoreInput((main.ignorePhones || []).join(", "));
           setStaffInput((main.staffPhones || []).join(", "));
         }
@@ -223,6 +243,20 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       active = false;
     };
   }, [school?.id, storageKey]);
+
+  // Automatically sync App data once if directory is currently empty & students are loaded
+  useEffect(() => {
+    if (!school?.id || students.length === 0) return;
+    if ((config.syncedParentCount || 0) > 0 && config.lastDirectorySyncAt) {
+      const ageMs = Date.now() - new Date(config.lastDirectorySyncAt).getTime();
+      if (Number.isFinite(ageMs) && ageMs < 15 * 60 * 1000) return;
+    }
+    const t = setTimeout(() => {
+      void handleSyncParentDirectory(true);
+    }, 1200);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [school?.id, students.length]);
 
   const cleanBotUrl = useMemo(() => String(config.botServerUrl || "").trim().replace(/\/+$/, ""), [config.botServerUrl]);
 
@@ -300,252 +334,37 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
     }
   };
 
-  const handleSyncParentDirectory = async () => {
+  const handleSyncParentDirectory = async (silent = false) => {
     if (!school?.id) {
-      toast.error("School ID उपलब्ध नहीं है।");
+      if (!silent) toast.error("School ID उपलब्ध नहीं है।");
       return;
     }
     setIsSyncingParents(true);
     try {
-      const todayDate = todayStr();
-      const [attRecords, feeRecords, hwRecords, noticeRecords] = await Promise.all([
-        getAllSchoolAttendance(school.id).catch(() => getLocalAttendance(school.id) || []),
-        getSchoolFeeHistory(school.id).catch(() => getLocalFees(school.id) || []),
-        getHomework(school.id).catch(() => [] as SchoolHomework[]),
-        getNotices(school.id).catch(() => [] as SchoolNotice[]),
-      ]);
-
-      // Map today's attendance by studentId
-      const todayAttMap = new Map<string, string>();
-      for (const rec of (attRecords || []) as AttendanceRecord[]) {
-        if (rec?.date !== todayDate || !rec.students) continue;
-        for (const [stuId, entry] of Object.entries(rec.students)) {
-          if (!entry) continue;
-          const st = String(entry.status || "").toLowerCase();
-          let label = entry.present ? "Present ✓" : "Absent ✗";
-          if (st === "late") label = `Present (Late${entry.inTime ? ` - ${entry.inTime}` : ""})`;
-          else if (st === "half_day") label = "Half Day";
-          else if (st === "leave") label = "On Leave";
-          else if (entry.present && entry.inTime) label = `Present ✓ (${entry.inTime})`;
-          todayAttMap.set(stuId, label);
-        }
-      }
-
-      // Map fee summary per studentId
-      const feesByStudent = new Map<string, MonthlyFee[]>();
-      for (const f of (feeRecords || []) as MonthlyFee[]) {
-        if (!f || f.cancelled || !f.studentId) continue;
-        const arr = feesByStudent.get(f.studentId) || [];
-        arr.push(f);
-        feesByStudent.set(f.studentId, arr);
-      }
-
-      const buildFeeStatusText = (studentId: string): string => {
-        const list = feesByStudent.get(studentId) || [];
-        if (list.length === 0) return "App me Fee section dekhein";
-        const unpaidList = list.filter((f) => !isFeePaidRecord(f) || Number(f.balanceDue || 0) > 0);
-        if (unpaidList.length > 0) {
-          const totalDue = unpaidList.reduce((sum, f) => {
-            const bal = Number(f.balanceDue || 0);
-            if (bal > 0) return sum + bal;
-            return sum + (f.paid ? 0 : Number(f.amount || 0));
-          }, 0);
-          const months = Array.from(
-            new Set(unpaidList.map((f) => f.month).filter(Boolean))
-          ).slice(-2);
-          if (totalDue > 0) {
-            return `Pending Dues: ₹${totalDue}${months.length ? ` (${months.join(", ")})` : ""}`;
-          }
-        }
-        const paidSorted = [...list]
-          .filter((f) => isFeePaidRecord(f))
-          .sort((a, b) => String(b.paidDate || b.month || "").localeCompare(String(a.paidDate || a.month || "")));
-        const latest = paidSorted[0];
-        if (latest) {
-          return `Paid ✓ (${latest.month || "Latest"}${latest.receiptNo ? `, Receipt ${latest.receiptNo}` : ""})`;
-        }
-        return "App me Fee section dekhein";
-      };
-
-      const buildLatestReceiptText = (studentId: string): string => {
-        const list = feesByStudent.get(studentId) || [];
-        const paidSorted = [...list]
-          .filter((f) => isFeePaidRecord(f))
-          .sort((a, b) => String(b.paidDate || b.month || "").localeCompare(String(a.paidDate || a.month || "")));
-        const latest = paidSorted[0];
-        if (!latest) return "";
-        const amt = getFeeCollectedAmount(latest);
-        const dt = getFeePaidDateStr(latest);
-        return `${latest.receiptNo ? `#${latest.receiptNo}` : latest.month || "Paid"}${
-          amt > 0 ? ` (₹${amt})` : ""
-        }${dt ? ` on ${dt}` : ""}`;
-      };
-
-      // Map latest homework per classId
-      const latestHwByClass = new Map<string, string>();
-      const sortedHw = [...((hwRecords || []) as SchoolHomework[])].sort((a, b) =>
-        String(b.createdAt || b.dueDate || "").localeCompare(String(a.createdAt || a.dueDate || ""))
-      );
-      for (const hw of sortedHw) {
-        if (!hw?.classId || latestHwByClass.has(hw.classId)) continue;
-        latestHwByClass.set(
-          hw.classId,
-          `${hw.subjectName ? `${hw.subjectName}: ` : ""}${hw.title}${hw.dueDate ? ` (Due: ${hw.dueDate})` : ""}`
-        );
-      }
-
-      const parentMap: Record<
-        string,
-        {
-          parentName: string;
-          students: Array<{
-            name: string;
-            className: string;
-            rollNo?: string;
-            todayAttendance?: string;
-            feeStatus?: string;
-            latestReceiptInfo?: string;
-            latestHomework?: string;
-          }>;
-        }
-      > = {};
-
-      // Staff daily summary counters
-      let todayPresentCount = 0;
-      let todayAbsentCount = 0;
-      let todayNotMarkedCount = 0;
-      const classBuckets = new Map<string, { className: string; total: number; present: number; absent: number }>();
-
-      for (const stu of students) {
-        const clsName = stu.className || stu.classId || "Other";
-        if (!classBuckets.has(clsName)) {
-          classBuckets.set(clsName, { className: clsName, total: 0, present: 0, absent: 0 });
-        }
-        const cb = classBuckets.get(clsName)!;
-        cb.total += 1;
-
-        const attStr = todayAttMap.get(stu.id);
-        if (!attStr) {
-          todayNotMarkedCount += 1;
-        } else if (attStr.startsWith("Absent")) {
-          todayAbsentCount += 1;
-          cb.absent += 1;
-        } else {
-          todayPresentCount += 1;
-          cb.present += 1;
-        }
-
-        const phones = new Set<string>();
-        const rawPhones = [
-          stu.phone,
-          (stu as any).whatsappNo,
-          (stu as any).parentPhone,
-          (stu as any).mobile,
-          (stu as any).fatherWhatsapp,
-          (stu as any).motherPhone,
-          (stu as any).emergencyPhone,
-        ];
-        for (const rp of rawPhones) {
-          const p10 = normalize10(rp);
-          if (p10.length === 10) phones.add(p10);
-        }
-
-        const receiptInfo = buildLatestReceiptText(stu.id);
-        const stuSummary = {
-          name: stu.name || "Student",
-          className: stu.className || "",
-          ...(stu.rollNo ? { rollNo: String(stu.rollNo) } : {}),
-          todayAttendance: attStr || "Not marked today",
-          feeStatus: buildFeeStatusText(stu.id),
-          ...(receiptInfo ? { latestReceiptInfo: receiptInfo } : {}),
-          latestHomework:
-            latestHwByClass.get(stu.classId) || "Naya homework portal par dekhein",
-        };
-
-        for (const p10 of phones) {
-          if (!parentMap[p10]) {
-            parentMap[p10] = {
-              parentName: stu.fatherName || stu.motherName || "Parent / Guardian",
-              students: [],
-            };
-          }
-          if (!parentMap[p10].students.some((x) => x.name === stuSummary.name && x.className === stuSummary.className)) {
-            parentMap[p10].students.push(stuSummary);
-          }
-        }
-      }
-
-      // Fee totals for Principal/Director Staff Assistant
-      const monthPrefix = todayDate.slice(0, 7);
-      let todayFeeCollected = 0;
-      let monthFeeCollected = 0;
-      let pendingDuesTotal = 0;
-      for (const f of (feeRecords || []) as MonthlyFee[]) {
-        if (!f || f.cancelled) continue;
-        if (isFeePaidRecord(f)) {
-          const amt = getFeeCollectedAmount(f);
-          const pd = getFeePaidDateStr(f);
-          if (pd === todayDate) todayFeeCollected += amt;
-          if (pd.startsWith(monthPrefix)) monthFeeCollected += amt;
-          if (Number(f.balanceDue || 0) > 0) pendingDuesTotal += Number(f.balanceDue || 0);
-        } else {
-          pendingDuesTotal += Number(f.balanceDue || f.amount || 0);
-        }
-      }
-
-      const staffSummary = {
-        date: todayDate,
-        totalStudents: students.length,
-        todayPresent: todayPresentCount,
-        todayAbsent: todayAbsentCount,
-        todayNotMarked: todayNotMarkedCount,
-        classWiseAttendance: Array.from(classBuckets.values()),
-        todayFeeCollected,
-        monthFeeCollected,
-        pendingDuesTotal,
-        syncedLabel: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
-      };
-
-      const topNotices = [...((noticeRecords || []) as SchoolNotice[])]
-        .sort((a, b) => String(b.date || b.createdAt || "").localeCompare(String(a.date || a.createdAt || "")))
-        .slice(0, 5)
-        .map((n) => ({
-          title: n.title || "Notice",
-          content: String(n.content || "").slice(0, 180),
-          type: n.type || "notice",
-          date: n.date || "",
-        }));
-
-      const count = Object.keys(parentMap).length;
-      const noticeCount = topNotices.length;
-      await saveSchoolSubdoc(school.id, "whatsapp_bot_directory", {
-        id: "main",
-        schoolId: school.id,
-        parents: parentMap,
-        parentCount: count,
-        notices: topNotices,
-        staffSummary,
-        schoolMeta: {
-          name: school.name || "Life Maker Public School",
-          address: school.address || "Affour, Nagra, Saran",
-          phone: school.phone || "9525400122, 9835763641",
-        },
-        syncedAt: new Date().toISOString(),
-      });
-
-      const nowIso = new Date().toISOString();
+      const result = await syncSchoolDataToWhatsAppBot(school, students);
       const updatedCfg: WhatsAppBotConfigRecord = {
         ...config,
-        lastDirectorySyncAt: nowIso,
-        syncedParentCount: count,
-        syncedNoticeCount: noticeCount,
+        lastDirectorySyncAt: result.syncedAt,
+        syncedParentCount: result.parentCount,
+        syncedNoticeCount: result.noticeCount,
       };
-      await handleSaveConfig(updatedCfg);
-      toast.success(
-        `✅ ${count} अभिभावक (Attendance, Fees, Receipts, Homework), Staff Report व ${noticeCount} नोटिस सिंक हो गए!`
-      );
+      setConfig(updatedCfg);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify([updatedCfg]));
+      } catch {}
+      await saveSchoolSubdoc(school.id, "whatsapp_bot_config", {
+        ...updatedCfg,
+        id: "main",
+        schoolId,
+        updatedAt: result.syncedAt,
+      });
+      if (!silent) {
+        toast.success(
+          `✅ ${result.parentCount} Parents (Attendance, Fees, Receipts, Homework, Exam Results), ${result.feeChartCount} Class Fees, ${result.busRouteCount} Bus Routes व ${result.noticeCount} नोटिस सिंक हो गए!`
+        );
+      }
     } catch {
-      toast.error("Live App Data सिंक नहीं हो सका।");
+      if (!silent) toast.error("Live App Data सिंक नहीं हो सका।");
     } finally {
       setIsSyncingParents(false);
     }
@@ -592,7 +411,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
           </div>
           <div>
             <h3 className="text-base font-black text-white flex items-center gap-2 flex-wrap">
-              <span>2-Number Smart WhatsApp AI Assistant (Gemini + Baileys)</span>
+              <span>Up to 5-Number Smart WhatsApp AI Assistant (Gemini + Routine)</span>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
                   config.enabled
@@ -604,7 +423,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
               </span>
             </h3>
             <p className="text-xs text-slate-400 mt-1">
-              यह AI Bot आपके <strong className="text-slate-200">2 पोस्टर नंबरों</strong> पर आने वाले संदेशों का अपने आप जवाब देगा।{" "}
+              यह AI Bot आपके <strong className="text-slate-200">अधिकतम 5 WhatsApp नंबरों</strong> पर आने वाले संदेशों का अपने आप जवाब देगा।{" "}
               <strong className="text-amber-300">Bulk Messages हमेशा NSTA Messenger से ही जाएंगे</strong> (0% WhatsApp Ban Risk).
             </p>
           </div>
@@ -634,12 +453,12 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
 
       {/* Master Toggle & Bot URL Connection */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* 2 Number Slots Card */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+        {/* Up to 5 Number Slots Card */}
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3.5">
           <div className="flex items-center justify-between border-b border-slate-800 pb-3">
             <div className="flex items-center gap-2">
               <Smartphone className="w-4 h-4 text-sky-400" />
-              <h4 className="text-sm font-black text-white">2-WhatsApp Number कनेक्शन</h4>
+              <h4 className="text-sm font-black text-white">WhatsApp Number कनेक्शन (Max {MAX_WA_SLOTS})</h4>
             </div>
             <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-200 cursor-pointer">
               <input
@@ -652,102 +471,119 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             </label>
           </div>
 
-          {(["1", "2"] as const).map((slotKey) => {
-            const slot = config.slots[slotKey];
-            const liveSlot = liveServerStatus?.slots?.[slotKey];
-            return (
-              <div
-                key={slotKey}
-                className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-black text-sky-300 flex items-center gap-1.5">
-                    <Phone className="w-3.5 h-3.5" />
-                    <span>WhatsApp Slot #{slotKey}</span>
-                    {liveSlot?.status && (
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          liveSlot.status === "CONNECTED"
-                            ? "bg-emerald-500/20 text-emerald-300"
-                            : "bg-amber-500/20 text-amber-300"
-                        }`}
-                      >
-                        {liveSlot.status}
-                      </span>
-                    )}
-                  </span>
-                  <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 cursor-pointer">
+          <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-0.5">
+            {(showExtraSlots ? ALL_WA_SLOT_KEYS : (["1", "2"] as const)).map((slotKey) => {
+              const slot = config.slots?.[slotKey] || { enabled: false, label: `Number ${slotKey}`, phone: "" };
+              const liveSlot = liveServerStatus?.slots?.[slotKey];
+              return (
+                <div
+                  key={slotKey}
+                  className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-black text-sky-300 flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5" />
+                      <span>WhatsApp Slot #{slotKey}</span>
+                      {liveSlot?.status && (
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            liveSlot.status === "CONNECTED"
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : "bg-amber-500/20 text-amber-300"
+                          }`}
+                        >
+                          {liveSlot.status}
+                        </span>
+                      )}
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={slot.enabled}
+                        onChange={(e) =>
+                          setConfig({
+                            ...config,
+                            slots: {
+                              ...config.slots,
+                              [slotKey]: { ...slot, enabled: e.target.checked },
+                            },
+                          })
+                        }
+                        className="accent-emerald-500"
+                      />
+                      <span>Active</span>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                     <input
-                      type="checkbox"
-                      checked={slot.enabled}
+                      type="text"
+                      value={slot.label}
                       onChange={(e) =>
                         setConfig({
                           ...config,
                           slots: {
                             ...config.slots,
-                            [slotKey]: { ...slot, enabled: e.target.checked },
+                            [slotKey]: { ...slot, label: e.target.value },
                           },
                         })
                       }
-                      className="accent-emerald-500"
+                      placeholder={`नाम (जैसे: Sir ${slotKey})`}
+                      className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white"
                     />
-                    <span>Active</span>
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                  <input
-                    type="text"
-                    value={slot.label}
-                    onChange={(e) =>
-                      setConfig({
-                        ...config,
-                        slots: {
-                          ...config.slots,
-                          [slotKey]: { ...slot, label: e.target.value },
-                        },
-                      })
-                    }
-                    placeholder={`नाम (जैसे: Sir ${slotKey})`}
-                    className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white"
-                  />
-                  <input
-                    type="tel"
-                    value={slot.phone || ""}
-                    onChange={(e) =>
-                      setConfig({
-                        ...config,
-                        slots: {
-                          ...config.slots,
-                          [slotKey]: { ...slot, phone: e.target.value },
-                        },
-                      })
-                    }
-                    placeholder="10-अंकीय WhatsApp नंबर"
-                    className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white"
-                  />
-                </div>
-
-                {cleanBotUrl && (
-                  <div className="flex items-center justify-between pt-1">
-                    <span className="text-[11px] text-slate-400">
-                      {liveSlot?.phone ? `Connected: +91 ${liveSlot.phone} (${liveSlot.repliedCount || 0} replies)` : "QR स्कैन करने के लिए दाईं ओर क्लिक करें"}
-                    </span>
-                    <a
-                      href={`${cleanBotUrl}/qr/${slotKey}${pinQuery}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-1 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1"
-                    >
-                      <QrCode className="w-3 h-3" />
-                      <span>QR #{slotKey} स्कैन करें</span>
-                      <ExternalLink className="w-2.5 h-2.5" />
-                    </a>
+                    <input
+                      type="tel"
+                      value={slot.phone || ""}
+                      onChange={(e) =>
+                        setConfig({
+                          ...config,
+                          slots: {
+                            ...config.slots,
+                            [slotKey]: { ...slot, phone: e.target.value },
+                          },
+                        })
+                      }
+                      placeholder="10-अंकीय WhatsApp नंबर"
+                      className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white"
+                    />
                   </div>
-                )}
-              </div>
-            );
-          })}
+
+                  {cleanBotUrl && (
+                    <div className="flex items-center justify-between pt-1">
+                      <span className="text-[11px] text-slate-400">
+                        {liveSlot?.phone
+                          ? `Connected: +91 ${liveSlot.phone} (${liveSlot.repliedCount || 0} replies)`
+                          : "QR / 8-Digit Code से जोड़ने के लिए दाईं ओर क्लिक करें"}
+                      </span>
+                      <a
+                        href={`${cleanBotUrl}/qr/${slotKey}${pinQuery}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1"
+                      >
+                        <QrCode className="w-3 h-3" />
+                        <span>QR #{slotKey} स्कैन करें</span>
+                        <ExternalLink className="w-2.5 h-2.5" />
+                      </a>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowExtraSlots((prev) => !prev)}
+              className="px-3 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/30 text-sky-300 text-[11px] font-bold cursor-pointer"
+            >
+              {showExtraSlots ? "▲ Slot 3–5 छुपाएँ" : "+ Slot 3, 4, 5 जोड़ें (Max 5 WhatsApp)"}
+            </button>
+            <span className="text-[10px] text-slate-400">
+              Free Render (512MB) पर 2–4 active रखें; 5 के लिए unused slots Active बंद रखें।
+            </span>
+          </div>
 
           {/* Hosted Server URL + Live Check */}
           <div className="space-y-2 pt-1 text-xs">
@@ -778,7 +614,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                 className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-400 hover:underline pt-0.5"
               >
                 <QrCode className="w-3.5 h-3.5" />
-                <span>दोनों नंबरों का Combined QR पेज खोलें →</span>
+                <span>सभी Slots (1–5) का Combined QR पेज खोलें →</span>
               </a>
             )}
           </div>
@@ -943,7 +779,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={handleSyncParentDirectory}
+                  onClick={() => void handleSyncParentDirectory(false)}
                   disabled={isSyncingParents}
                   className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-black text-[11px] flex items-center gap-1.5 cursor-pointer"
                 >
@@ -953,6 +789,68 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
               </div>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Sir Live Status & Daily Life Routine Chart */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 text-xs">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div>
+            <h4 className="text-sm font-black text-white">
+              Sir Live Status &amp; Daily Life Routine Chart (AI इसे देखकर जवाब देगा)
+            </h4>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              WhatsApp से भी बदल सकते हैं: <code className="text-emerald-300">#routine ...</code>,{" "}
+              <code className="text-amber-300">#drive</code>, <code className="text-sky-300">#class</code>,{" "}
+              <code className="text-rose-300">#busy 30</code>, <code className="text-emerald-400">#free</code>,{" "}
+              <code className="text-slate-300">#mychart</code>
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { mode: "AUTO", label: "🟢 Auto / Free", cls: "bg-emerald-600/20 text-emerald-300 border-emerald-500/40" },
+                { mode: "CLASS", label: "🏫 Class Me", cls: "bg-sky-600/20 text-sky-300 border-sky-500/40" },
+                { mode: "DRIVING", label: "🚗 Driving", cls: "bg-amber-600/20 text-amber-300 border-amber-500/40" },
+                { mode: "MEETING", label: "🤝 Meeting / Busy", cls: "bg-rose-600/20 text-rose-300 border-rose-500/40" },
+              ] as const
+            ).map((btn) => {
+              const active = (config.sirLiveStatus?.mode || "AUTO") === btn.mode;
+              return (
+                <button
+                  key={btn.mode}
+                  type="button"
+                  onClick={() => {
+                    const nextStatus = {
+                      mode: btn.mode,
+                      customText: "",
+                      untilMs: btn.mode === "AUTO" ? 0 : Date.now() + 60 * 60 * 1000,
+                    };
+                    const nextCfg = { ...config, sirLiveStatus: nextStatus };
+                    void handleSaveConfig(nextCfg);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg border font-bold cursor-pointer transition ${
+                    active ? `${btn.cls} ring-2 ring-white/40` : "bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800"
+                  }`}
+                >
+                  {btn.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
+          <label className="block font-bold text-slate-300 mb-1">
+            आपका Daily Life Routine Chart (AI अभी का India Time देखकर यही बताएगा)
+          </label>
+          <textarea
+            rows={4}
+            value={config.dailyRoutineChart || ""}
+            onChange={(e) => setConfig({ ...config, dailyRoutineChart: e.target.value })}
+            placeholder={`उदाहरण:\n7:00-8:00 AM: Ready & Walk\n8:00-8:30 AM: School ke liye Driving\n8:30-10:30 AM: Office & Assembly\n10:30-1:00 PM: Class 8 & 9 Teaching\n2:00-2:30 PM: Ghar Driving\n4:00-8:00 PM: Free / Call Back`}
+            className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white leading-relaxed"
+          />
         </div>
       </div>
 
@@ -1158,8 +1056,9 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 text-xs">
         <h4 className="text-sm font-black text-white">Render.com / Koyeb.com Hosting Keys (1-Click Copy)</h4>
         <p className="text-[11px] text-slate-400">
-          ऊपर से <strong>Bot Code ZIP</strong> डाउनलोड करके नए GitHub repo में डालें, फिर Render पर फ्री Web Service बनाकर नीचे की keys + अपनी फ्री{" "}
-          <code className="text-amber-300">GEMINI_API_KEY</code> डाल दें:
+          ऊपर से <strong>Bot Code ZIP</strong> डाउनलोड करके GitHub repo में डालें, फिर Render Environment Variables में नीचे की keys +{" "}
+          <code className="text-amber-300">GEMINI_API_KEY</code> डाल दें। <strong className="text-emerald-300">Free Limit 5x बढ़ाने के लिए:</strong>{" "}
+          <code className="text-amber-300">GEMINI_API_KEYS</code> में 1–2 अलग Gmail की keys comma (,) से डाल सकते हैं — एक key भरते ही bot अपने-आप अगली key + <code className="text-sky-300">gemini-3.5-flash-lite</code> / active model पर shift हो जाएगा!
         </p>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
           {[
