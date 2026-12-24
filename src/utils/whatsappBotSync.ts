@@ -53,6 +53,7 @@ export interface SyncedBotStudentSummary {
   className: string;
   fatherName?: string;
   rollNo?: string;
+  phoneLast4?: string[];
   todayAttendance?: string;
   monthlyAttendanceSummary?: string;
   feeStatus?: string;
@@ -279,8 +280,9 @@ export async function syncSchoolDataToWhatsAppBot(
     return `${latest.examName}: Total ${latest.obtained}/${latest.max} (${pct}%) [${subjText}]`;
   };
 
-  // 5. Build Parent Directory + Staff Summary
+  // 5. Build Parent Directory + Student Lookup Index + Staff Summary
   const parentMap: Record<string, { parentName: string; students: SyncedBotStudentSummary[] }> = {};
+  const studentLookup: SyncedBotStudentSummary[] = [];
   let todayPresentCount = 0;
   let todayAbsentCount = 0;
   let todayNotMarkedCount = 0;
@@ -348,6 +350,8 @@ export async function syncSchoolDataToWhatsAppBot(
       }
     }
 
+    const phoneLast4List = Array.from(new Set(Array.from(phones).map((p) => p.slice(-4)).filter((x) => x.length === 4)));
+
     const stuSummary: SyncedBotStudentSummary = {
       id: stu.id,
       name: stu.name || "Student",
@@ -365,6 +369,11 @@ export async function syncSchoolDataToWhatsAppBot(
       ...(latestExamResult ? { latestExamResult } : {}),
       ...(busInfo ? { busInfo } : {}),
     };
+
+    studentLookup.push({
+      ...stuSummary,
+      ...(phoneLast4List.length > 0 ? { phoneLast4: phoneLast4List } : {}),
+    });
 
     for (const p10 of phones) {
       if (!parentMap[p10]) {
@@ -568,6 +577,7 @@ export async function syncSchoolDataToWhatsAppBot(
     id: "main",
     schoolId,
     parents: parentMap,
+    studentLookup,
     parentCount: count,
     notices: topNotices,
     staffSummary,
