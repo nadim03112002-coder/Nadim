@@ -931,6 +931,37 @@ export default async function handler(req: any, res: any) {
       if (method === "POST") return await handleExpandObjectiveBook(req, res);
     }
 
+    if (method === "GET" && rawPath === "download-whatsapp-bot-zip") {
+      try {
+        const botDir = path.join(process.cwd(), "whatsapp-bot");
+        if (fs.existsSync(botDir)) {
+          const { default: JSZip } = await import("jszip");
+          const zip = new JSZip();
+          for (const fileName of fs.readdirSync(botDir)) {
+            const fullPath = path.join(botDir, fileName);
+            if (fs.statSync(fullPath).isFile()) {
+              zip.file(fileName, fs.readFileSync(fullPath));
+            }
+          }
+          const buf = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+          res.setHeader("Content-Type", "application/zip");
+          res.setHeader("Content-Disposition", 'attachment; filename="lmps-whatsapp-bot.zip"');
+          res.setHeader("Cache-Control", "no-store");
+          return res.status(200).send(buf);
+        }
+        const staticZipPath = path.join(process.cwd(), "public", "lmps-whatsapp-bot.zip");
+        if (fs.existsSync(staticZipPath)) {
+          res.setHeader("Content-Type", "application/zip");
+          res.setHeader("Content-Disposition", 'attachment; filename="lmps-whatsapp-bot.zip"');
+          res.setHeader("Cache-Control", "no-store");
+          return res.status(200).send(fs.readFileSync(staticZipPath));
+        }
+        return res.redirect(302, "/lmps-whatsapp-bot.zip");
+      } catch (err: any) {
+        return res.status(500).type("text/plain").send(err?.message || "Failed to bundle bot ZIP");
+      }
+    }
+
     if (method === "GET" && rawPath === "supabase-keepalive") {
       const ping = await supabaseServerKeepalive();
       return res.status(ping.ok ? 200 : 200).json({ ok: ping.ok, status: ping.status, service: "supabase-keepalive" });

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeft,
   BellRing,
   BookOpen,
   Bot,
@@ -27,6 +28,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -51,10 +53,14 @@ import {
 export interface WhatsAppBotLogEntry {
   id: string;
   slotId?: number;
+  slotLabel?: string;
+  chatKey?: string;
   phone: string;
   senderName?: string;
+  studentLabel?: string;
   senderType: "PARENT" | "VISITOR" | "STAFF";
   queryType: string;
+  senderRole?: "BOT" | "SIR" | "PARENT_ONLY";
   incomingText: string;
   replyPreview: string;
   needsFollowup?: boolean;
@@ -314,6 +320,10 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
   >("ALL");
   const [promiseDraftDates, setPromiseDraftDates] = useState<Record<string, string>>({});
   const [confirmingPromiseKey, setConfirmingPromiseKey] = useState<string | null>(null);
+  const [selectedChatSlot, setSelectedChatSlot] = useState<"ALL" | "1" | "2" | "3" | "4" | "5">("ALL");
+  const [selectedChatContactKey, setSelectedChatContactKey] = useState<string | null>(null);
+  const [chatSearchQuery, setChatSearchQuery] = useState("");
+  const [chatSchoolOnly, setChatSchoolOnly] = useState(true);
 
   const loadLogsAndLeads = async (sid: string, forceRefresh = false) => {
     setIsRefreshingInsights(true);
@@ -427,6 +437,151 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
     }
     return { uniquePhones: phones.size, totalStudents: students.length };
   }, [students]);
+
+  const phoneToStudentInfoMap = useMemo(() => {
+    const map = new Map<string, { parentName: string; studentLabels: string[] }>();
+    for (const s of students) {
+      const stuTag = `${s.name}${s.className ? ` (${s.className})` : ""}`;
+      const pName = String((s as any).fatherName || (s as any).motherName || "").trim();
+      const candidates = [
+        s.phone,
+        (s as any).whatsappNo,
+        (s as any).parentPhone,
+        (s as any).mobile,
+        (s as any).fatherWhatsapp,
+        (s as any).motherPhone,
+        (s as any).emergencyPhone,
+      ];
+      for (const c of candidates) {
+        const p10 = normalize10(c);
+        if (p10.length !== 10) continue;
+        const prev = map.get(p10);
+        if (!prev) {
+          map.set(p10, { parentName: pName, studentLabels: [stuTag] });
+        } else {
+          if (!prev.parentName && pName) prev.parentName = pName;
+          if (!prev.studentLabels.includes(stuTag)) prev.studentLabels.push(stuTag);
+        }
+      }
+    }
+    return map;
+  }, [students]);
+
+  interface WhatsAppChatContactThread {
+    contactKey: string;
+    slotId: number;
+    slotLabel: string;
+    phone: string;
+    displayName: string;
+    studentLabel: string;
+    senderType: string;
+    messages: WhatsAppBotLogEntry[];
+    lastMessageAt: string;
+    lastSnippet: string;
+    hasPausedPersonal: boolean;
+  }
+
+  const chatThreadDirectory = useMemo(() => {
+    const grouped = new Map<string, WhatsAppChatContactThread>();
+    for (const log of chatLogs) {
+      if (chatSchoolOnly && log.queryType === "PERSONAL_PAUSED") continue;
+      const slotNum = Number(log.slotId || 1);
+      const slotKeyStr = String(slotNum);
+      const cleanPhone = normalize10(log.phone) || String(log.phone || "Unknown");
+      const dirInfo = cleanPhone.length === 10 ? phoneToStudentInfoMap.get(cleanPhone) : undefined;
+      const contactKey = `${slotNum}:${cleanPhone}`;
+      const cfgSlotLabel = config.slots?.[slotKeyStr]?.label || log.slotLabel || `Number ${slotNum}`;
+      const resolvedStudentLabel =
+        log.studentLabel || (dirInfo ? dirInfo.studentLabels.slice(0, 2).join(", ") : "");
+      const candidateName =
+        log.senderName && log.senderName !== "Sir (Manual)"
+          ? log.senderName
+          : dirInfo?.parentName || "";
+
+      let thread = grouped.get(contactKey);
+      if (!thread) {
+        thread = {
+          contactKey,
+          slotId: slotNum,
+          slotLabel: cfgSlotLabel,
+          phone: cleanPhone,
+          displayName: candidateName || (cleanPhone !== "Unknown" ? `+91 ${cleanPhone}` : "WhatsApp User"),
+          studentLabel: resolvedStudentLabel,
+          senderType: log.senderType || (dirInfo ? "PARENT" : "VISITOR"),
+          messages: [],
+          lastMessageAt: log.createdAt || "",
+          lastSnippet: "",
+          hasPausedPersonal: false,
+        };
+        grouped.set(contactKey, thread);
+      } else {
+        if (
+          candidateName &&
+          (thread.displayName.startsWith("+91 ") || thread.displayName === "WhatsApp User")
+        ) {
+          thread.displayName = candidateName;
+        }
+        if (!thread.studentLabel && resolvedStudentLabel) {
+          thread.studentLabel = resolvedStudentLabel;
+        }
+        if (thread.senderType === "VISITOR" && log.senderType && log.senderType !== "VISITOR") {
+          thread.senderType = log.senderType;
+        }
+      }
+
+      if (log.queryType === "PERSONAL_PAUSED") thread.hasPausedPersonal = true;
+      thread.messages.push(log);
+      if (String(log.createdAt || "") >= String(thread.lastMessageAt || "")) {
+        thread.lastMessageAt = log.createdAt || thread.lastMessageAt;
+        thread.lastSnippet = String(log.incomingText || log.replyPreview || "").trim();
+      }
+    }
+
+    const allThreads = Array.from(grouped.values()).map((t) => ({
+      ...t,
+      messages: [...t.messages].sort((a, b) =>
+        String(a.createdAt || "").localeCompare(String(b.createdAt || ""))
+      ),
+    }));
+    allThreads.sort((a, b) => String(b.lastMessageAt || "").localeCompare(String(a.lastMessageAt || "")));
+
+    const countsBySlot: Record<"ALL" | "1" | "2" | "3" | "4" | "5", number> = {
+      ALL: allThreads.length,
+      "1": 0,
+      "2": 0,
+      "3": 0,
+      "4": 0,
+      "5": 0,
+    };
+    for (const t of allThreads) {
+      const k = String(t.slotId) as "1" | "2" | "3" | "4" | "5";
+      if (k in countsBySlot) countsBySlot[k] += 1;
+    }
+
+    const q = chatSearchQuery.trim().toLowerCase();
+    const filtered = allThreads.filter((t) => {
+      if (selectedChatSlot !== "ALL" && String(t.slotId) !== selectedChatSlot) return false;
+      if (!q) return true;
+      const hay = `${t.displayName} ${t.phone} ${t.studentLabel} ${t.lastSnippet}`.toLowerCase();
+      if (hay.includes(q)) return true;
+      return t.messages.some(
+        (m) =>
+          String(m.incomingText || "").toLowerCase().includes(q) ||
+          String(m.replyPreview || "").toLowerCase().includes(q)
+      );
+    });
+
+    return { allThreads, filtered, countsBySlot };
+  }, [chatLogs, chatSchoolOnly, phoneToStudentInfoMap, config.slots, chatSearchQuery, selectedChatSlot]);
+
+  const activeSelectedThread = useMemo(() => {
+    if (chatThreadDirectory.filtered.length === 0) return null;
+    if (selectedChatContactKey) {
+      const found = chatThreadDirectory.filtered.find((t) => t.contactKey === selectedChatContactKey);
+      if (found) return found;
+    }
+    return null;
+  }, [chatThreadDirectory.filtered, selectedChatContactKey]);
 
   const handleSaveConfig = async (overrideCfg?: WhatsAppBotConfigRecord) => {
     setIsSaving(true);
@@ -1794,7 +1949,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                   : "bg-slate-800 text-slate-300 hover:bg-slate-700"
               }`}
             >
-              Chat Logs ({chatLogs.length})
+              5-Number Chats ({chatThreadDirectory.countsBySlot.ALL})
             </button>
             <button
               type="button"
@@ -2389,47 +2544,279 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
               ))}
             </div>
           )
-        ) : chatLogs.length === 0 ? (
-          <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 text-slate-400 text-center">
-            अभी कोई WhatsApp Chat Log रिकॉर्ड नहीं है। Bot चालू होने के बाद सभी सवाल और फॉलो-अप यहाँ दिखेंगे।
-          </div>
         ) : (
-          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-            {chatLogs.map((log) => (
-              <div key={log.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-bold text-white">+91 {log.phone}</span>
-                    {log.senderName && <span className="text-slate-300">({log.senderName})</span>}
-                    <span className="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[10px] font-bold">
-                      {log.senderType} · {log.queryType}
-                    </span>
-                    {log.needsFollowup && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
-                        Follow-up Needed
+          <div className="space-y-3">
+            {/* 5-Number Slot Tabs + Search & School-Chat Filter */}
+            <div className="flex flex-col gap-2.5 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedChatSlot("ALL");
+                    setSelectedChatContactKey(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    selectedChatSlot === "ALL"
+                      ? "bg-indigo-600 text-white"
+                      : "bg-slate-950 border border-slate-800 text-slate-300 hover:bg-slate-800"
+                  }`}
+                >
+                  All 5 Numbers ({chatThreadDirectory.countsBySlot.ALL})
+                </button>
+                {ALL_WA_SLOT_KEYS.map((slotKey) => {
+                  const slotCfg = config.slots?.[slotKey];
+                  const slotName = slotCfg?.label || `Number ${slotKey}`;
+                  const count = chatThreadDirectory.countsBySlot[slotKey];
+                  const isActive = selectedChatSlot === slotKey;
+                  return (
+                    <button
+                      key={slotKey}
+                      type="button"
+                      onClick={() => {
+                        setSelectedChatSlot(slotKey);
+                        setSelectedChatContactKey(null);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors inline-flex items-center gap-1.5 ${
+                        isActive
+                          ? "bg-indigo-600 text-white"
+                          : slotCfg?.enabled
+                          ? "bg-slate-950 border border-slate-800 text-slate-200 hover:bg-slate-800"
+                          : "bg-slate-950/60 border border-slate-800/70 text-slate-500 hover:text-slate-300"
+                      }`}
+                    >
+                      <span className="truncate max-w-[150px]">
+                        {slotKey}. {slotName}
                       </span>
-                    )}
-                  </div>
-                  <span className="text-[10px] text-slate-500">
-                    Slot #{log.slotId || 1} ·{" "}
-                    {log.createdAt
-                      ? new Date(log.createdAt).toLocaleString("en-IN", {
+                      <span className="font-mono tabular-nums opacity-80">({count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={chatSearchQuery}
+                    onChange={(e) => setChatSearchQuery(e.target.value)}
+                    placeholder="Naam, student, phone number ya sawal search karein..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setChatSchoolOnly((prev) => !prev)}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer border ${
+                    chatSchoolOnly
+                      ? "bg-slate-950 border-emerald-500/40 text-emerald-300"
+                      : "bg-slate-950 border-slate-700 text-slate-300"
+                  }`}
+                >
+                  {chatSchoolOnly ? "Sirf School Baatein (Filter ON)" : "Sabhi Chats (Paused Sahit)"}
+                </button>
+              </div>
+            </div>
+
+            {chatThreadDirectory.filtered.length === 0 ? (
+              <div className="p-6 rounded-xl bg-slate-950 border border-slate-800 text-slate-400 text-center space-y-1">
+                <p className="font-semibold text-slate-200">
+                  {selectedChatSlot === "ALL"
+                    ? "Abhi koi school WhatsApp chat record nahi hua hai."
+                    : `Slot #${selectedChatSlot} (${config.slots?.[selectedChatSlot]?.label || `Number ${selectedChatSlot}`}) par abhi koi chat record nahi hai.`}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Jab kisi jude hue WhatsApp number par school ke baare me baat hogi, to unka naam aur poori chat history yahin dikhegi.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                {/* Left Pane: Contacts List (Kis-Kis Se Baat Hui) */}
+                <div
+                  className={`lg:col-span-5 rounded-xl bg-slate-950 border border-slate-800 divide-y divide-slate-800/80 max-h-[460px] overflow-y-auto ${
+                    activeSelectedThread ? "hidden lg:block" : "block"
+                  }`}
+                >
+                  {chatThreadDirectory.filtered.map((thread) => {
+                    const isSelected = activeSelectedThread?.contactKey === thread.contactKey;
+                    const lastTime = thread.lastMessageAt
+                      ? new Date(thread.lastMessageAt).toLocaleString("en-IN", {
                           day: "numeric",
                           month: "short",
                           hour: "2-digit",
                           minute: "2-digit",
                         })
-                      : ""}
-                  </span>
+                      : "";
+                    return (
+                      <button
+                        key={thread.contactKey}
+                        type="button"
+                        onClick={() => setSelectedChatContactKey(thread.contactKey)}
+                        className={`w-full text-left p-3 transition-colors cursor-pointer space-y-1 ${
+                          isSelected
+                            ? "bg-indigo-600/20 text-white"
+                            : "hover:bg-slate-900/90 text-slate-200"
+                        }`}
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="font-bold text-white truncate">{thread.displayName}</span>
+                          <span className="text-[10px] text-slate-400 font-mono tabular-nums whitespace-nowrap shrink-0">
+                            {lastTime}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-slate-400 flex-wrap">
+                          <span className="font-mono tabular-nums text-slate-300">
+                            {thread.phone !== "Unknown" ? `+91 ${thread.phone}` : "Unknown"}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{thread.senderType}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            #{thread.slotId} {thread.slotLabel}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">{thread.messages.length} msg</span>
+                        </div>
+                        {thread.studentLabel && (
+                          <div className="text-[11px] text-emerald-300/90 truncate">
+                            Student: {thread.studentLabel}
+                          </div>
+                        )}
+                        {thread.lastSnippet && (
+                          <p className="text-[11px] text-slate-400 truncate">{thread.lastSnippet}</p>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
-                <p className="text-slate-200">
-                  <span className="text-slate-400">Q:</span> {log.incomingText}
-                </p>
-                <p className="text-emerald-300/90 text-[11px] truncate">
-                  <span className="text-slate-400">Bot:</span> {log.replyPreview}
-                </p>
+
+                {/* Right Pane: Full Conversation History (Tap Karne Par Poori Baatcheet) */}
+                <div
+                  className={`lg:col-span-7 rounded-xl bg-slate-950 border border-slate-800 flex flex-col max-h-[460px] ${
+                    activeSelectedThread ? "flex" : "hidden lg:flex"
+                  }`}
+                >
+                  {!activeSelectedThread ? (
+                    <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400 space-y-1.5">
+                      <MessageSquare className="w-7 h-7 text-slate-600" />
+                      <p className="font-semibold text-slate-300">Kisi Parent ya Visitor ke naam par tap karein</p>
+                      <p className="text-[11px] text-slate-500">
+                        Baayi taraf list me kisi par click karte hi unse kis number par kya-kya baat hui, poori detail yahin khulegi.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Conversation Header */}
+                      <div className="p-3 border-b border-slate-800 flex items-center justify-between gap-2 flex-wrap bg-slate-900/60 rounded-t-xl">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedChatContactKey(null)}
+                            className="lg:hidden px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 inline-flex items-center gap-1 text-[11px] font-bold cursor-pointer shrink-0"
+                          >
+                            <ArrowLeft className="w-3.5 h-3.5" />
+                            <span>Back</span>
+                          </button>
+                          <div className="min-w-0">
+                            <div className="font-bold text-white truncate">
+                              {activeSelectedThread.displayName}
+                              {activeSelectedThread.studentLabel
+                                ? ` — ${activeSelectedThread.studentLabel}`
+                                : ""}
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[11px] text-slate-400 flex-wrap">
+                              <span className="font-mono tabular-nums text-slate-300">
+                                {activeSelectedThread.phone !== "Unknown"
+                                  ? `+91 ${activeSelectedThread.phone}`
+                                  : "Unknown"}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                Slot #{activeSelectedThread.slotId} ({activeSelectedThread.slotLabel})
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span className="tabular-nums">
+                                {activeSelectedThread.messages.length} entries
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        {activeSelectedThread.phone !== "Unknown" && (
+                          <a
+                            href={`tel:${activeSelectedThread.phone}`}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                          >
+                            <PhoneCall className="w-3 h-3" />
+                            <span>Call</span>
+                          </a>
+                        )}
+                      </div>
+
+                      {/* Chronological WhatsApp Messages */}
+                      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+                        {activeSelectedThread.messages.map((m) => {
+                          const msgTime = m.createdAt
+                            ? new Date(m.createdAt).toLocaleString("en-IN", {
+                                day: "numeric",
+                                month: "short",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })
+                            : "";
+                          const isSirManual = m.queryType === "SIR_MANUAL" || m.senderRole === "SIR";
+                          return (
+                            <div key={m.id} className="space-y-1.5">
+                              {m.incomingText && (
+                                <div className="flex justify-start">
+                                  <div className="max-w-[88%] rounded-xl bg-slate-900 border border-slate-800 px-3 py-2 space-y-1">
+                                    <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+                                      <span className="font-semibold text-slate-300">
+                                        {activeSelectedThread.displayName}
+                                      </span>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono tabular-nums">{msgTime}</span>
+                                    </div>
+                                    <p className="text-slate-100 whitespace-pre-wrap leading-relaxed">
+                                      {m.incomingText}
+                                    </p>
+                                  </div>
+                                </div>
+                              )}
+                              {m.replyPreview && (
+                                <div className="flex justify-end">
+                                  <div
+                                    className={`max-w-[88%] rounded-xl border px-3 py-2 space-y-1 ${
+                                      isSirManual
+                                        ? "bg-sky-950/60 border-sky-500/35"
+                                        : "bg-emerald-950/50 border-emerald-500/25"
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-end gap-1.5 text-[10px] text-slate-400">
+                                      <span
+                                        className={`font-semibold ${
+                                          isSirManual ? "text-sky-300" : "text-emerald-300"
+                                        }`}
+                                      >
+                                        {isSirManual ? "Sir Reply (WhatsApp)" : `NSTA AI · ${m.queryType}`}
+                                      </span>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono tabular-nums">{msgTime}</span>
+                                    </div>
+                                    <p className="text-slate-100 whitespace-pre-wrap leading-relaxed">
+                                      {m.replyPreview}
+                                    </p>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
-            ))}
+            )}
           </div>
         )}
       </div>
