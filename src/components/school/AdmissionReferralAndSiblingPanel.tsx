@@ -33,7 +33,7 @@ interface Props {
   canGiveDiscount?: boolean;
 }
 
-const SIBLING_DISCOUNT_PRESETS = [5];
+const SIBLING_DISCOUNT_PRESETS = [5, 10, 25, 50];
 
 export const AdmissionReferralAndSiblingPanel: React.FC<Props> = ({
   siblingDetection,
@@ -62,6 +62,10 @@ export const AdmissionReferralAndSiblingPanel: React.FC<Props> = ({
   onCommissionDurationChange,
   canGiveDiscount = true,
 }) => {
+  const [showCustomMonthlyBox, setShowCustomMonthlyBox] = React.useState(false);
+  const [customMonthlyMode, setCustomMonthlyMode] = React.useState<"PCT" | "AMT">("PCT");
+  const [customMonthlyInput, setCustomMonthlyInput] = React.useState("");
+
   const isSameFamilyActive = siblingDetection.isExactFamily || manualSiblingMarked;
   const matchedSiblings: SchoolStudent[] =
     siblingDetection.exactMatches.length > 0
@@ -115,7 +119,7 @@ export const AdmissionReferralAndSiblingPanel: React.FC<Props> = ({
                 एक ही घर के बच्चे (Same Family / Sibling Discount)
               </h4>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Same Father + Mother + WhatsApp होने पर अपने-आप पहचानता है
+                डिफ़ॉल्ट छूट OFF रहती है — एडमिन चुनें तभी लगेगी (केवल 5 तारीख तक मान्य)
               </p>
             </div>
           </div>
@@ -191,7 +195,7 @@ export const AdmissionReferralAndSiblingPanel: React.FC<Props> = ({
           <div className="space-y-2.5 pt-1 border-t border-amber-200/70 dark:border-amber-800/50">
             <div>
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                <span>Family / Sibling Discount (केवल Monthly Fee पर):</span>
+                <span>Family / Sibling Discount (डिफ़ॉल्ट OFF · Monthly Fee पर):</span>
                 <span className="tabular-nums text-slate-500">
                   Monthly Base: ₹{baseMonthlyTuition.toLocaleString("en-IN")}/माह
                 </span>
@@ -203,27 +207,123 @@ export const AdmissionReferralAndSiblingPanel: React.FC<Props> = ({
                     <button
                       key={pct}
                       type="button"
-                      onClick={() => onApplySiblingPresetPct(pct)}
+                      onClick={() => {
+                        setShowCustomMonthlyBox(false);
+                        onApplySiblingPresetPct(pct);
+                      }}
                       className={`px-2.5 py-1.5 rounded-lg text-xs font-bold tabular-nums transition cursor-pointer ${
                         active
                           ? "bg-amber-600 text-white shadow-xs"
                           : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-amber-400"
                       }`}
                     >
-                      {pct}% OFF (Monthly)
+                      {pct}% OFF
                     </button>
                   );
                 })}
                 <button
                   type="button"
-                  onClick={() => onApplySiblingPresetPct(0)}
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-white bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 cursor-pointer"
+                  onClick={() => {
+                    setShowCustomMonthlyBox((v) => !v);
+                    if (!customMonthlyInput && siblingDiscountPct > 0) {
+                      setCustomMonthlyMode("PCT");
+                      setCustomMonthlyInput(String(siblingDiscountPct));
+                    }
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    showCustomMonthlyBox || (siblingDiscountPct > 0 && !SIBLING_DISCOUNT_PRESETS.includes(siblingDiscountPct))
+                      ? "bg-purple-600 text-white shadow-xs"
+                      : "bg-white dark:bg-slate-900 text-purple-700 dark:text-purple-300 border border-purple-300 dark:border-purple-700 hover:border-purple-500"
+                  }`}
                 >
-                  Clear
+                  Custom Off
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCustomMonthlyBox(false);
+                    onApplySiblingPresetPct(0);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer border ${
+                    siblingDiscountPct === 0
+                      ? "bg-rose-600 text-white border-rose-500"
+                      : "text-slate-500 hover:text-slate-800 dark:hover:text-white bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700"
+                  }`}
+                >
+                  OFF (No Discount)
                 </button>
               </div>
-              <p className="text-[10px] text-amber-800/80 dark:text-amber-300/80 mt-1">
-                नोट: 5% छूट केवल मासिक फीस (Monthly Fee) पर लागू होगी, Admission Fee पर नहीं।
+
+              {showCustomMonthlyBox && (
+                <div className="mt-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-purple-300 dark:border-purple-700 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-purple-700 dark:text-purple-300">
+                      Custom Monthly Sibling Off:
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setCustomMonthlyMode("PCT")}
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                          customMonthlyMode === "PCT"
+                            ? "bg-purple-600 text-white"
+                            : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                        }`}
+                      >
+                        % Off
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCustomMonthlyMode("AMT")}
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                          customMonthlyMode === "AMT"
+                            ? "bg-purple-600 text-white"
+                            : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                        }`}
+                      >
+                        ₹ Off
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={0}
+                      max={customMonthlyMode === "PCT" ? 100 : Math.max(baseMonthlyTuition, 10000)}
+                      value={customMonthlyInput}
+                      onChange={(e) => setCustomMonthlyInput(e.target.value)}
+                      placeholder={customMonthlyMode === "PCT" ? "जैसे 10 ya 15 (%)" : "जैसे 200 (₹)"}
+                      className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rawVal = Math.max(0, Number(customMonthlyInput) || 0);
+                        if (rawVal <= 0) {
+                          onApplySiblingPresetPct(0);
+                          setShowCustomMonthlyBox(false);
+                          return;
+                        }
+                        if (customMonthlyMode === "PCT") {
+                          onApplySiblingPresetPct(Math.min(100, rawVal));
+                        } else {
+                          const computedPct = baseMonthlyTuition > 0
+                            ? Math.min(100, Math.round((rawVal / baseMonthlyTuition) * 1000) / 10)
+                            : 0;
+                          onApplySiblingPresetPct(computedPct);
+                        }
+                        setShowCustomMonthlyBox(false);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[10px] text-amber-800/90 dark:text-amber-300/90 mt-1.5 font-semibold">
+                ⏳ नियम: भाई-बहन छूट केवल महीने की <strong>5 तारीख तक</strong> फीस जमा करने पर ही मिलेगी — 5 तारीख के बाद स्लिप की पूरी 100% फीस देय होगी। Admission Fee पर यह छूट लागू नहीं होती।
               </p>
             </div>
 
@@ -257,8 +357,8 @@ export const AdmissionReferralAndSiblingPanel: React.FC<Props> = ({
                   </span>
                   <span className="text-slate-500 tabular-nums">
                     {applyMonthlySiblingDiscount && siblingDiscountPct > 0
-                      ? `₹${baseMonthlyTuition} → ₹${discountedMonthlyTuition}/माह`
-                      : `Base ₹${baseMonthlyTuition}/माह`}
+                      ? `₹${baseMonthlyTuition} → ₹${discountedMonthlyTuition}/माह (5 ता. तक)`
+                      : `Base ₹${baseMonthlyTuition}/माह (100%)`}
                   </span>
                 </div>
               </label>
@@ -266,13 +366,13 @@ export const AdmissionReferralAndSiblingPanel: React.FC<Props> = ({
 
             {matchedSiblings.length > 0 && (
               <p className="text-[11px] text-amber-800 dark:text-amber-300 font-medium">
-                रसीद और छात्र प्रोफाइल पर Sibling Family लिंक सेव रहेगा।
+                रसीद और छात्र प्रोफाइल पर Sibling Family लिंक सेव रहेगा (स्लिप पर 100% पूरा शुल्क दिखेगा)।
               </p>
             )}
           </div>
         ) : (
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            पिता का नाम, माता का नाम और WhatsApp नंबर भरते ही सिस्टम पहले से पढ़ रहे भाई/बहन की जाँच करेगा।
+            पिता का नाम, माता का नाम और WhatsApp नंबर भरते ही सिस्टम पहले से पढ़ रहे भाई/बहन की जाँच करेगा। (डिफ़ॉल्ट छूट बंद रहती है)।
           </p>
         )}
       </div>

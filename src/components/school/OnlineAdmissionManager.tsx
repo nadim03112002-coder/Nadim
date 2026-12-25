@@ -4428,7 +4428,7 @@ export const OnlineAdmissionManager: React.FC<Props> = ({
           ? 0
           : Math.max(0, Number(enrollMonthlyFee) || enrollBaseMonthlyFee || 0),
         advanceMonthlyFeeMonth: paidIso.slice(0, 7),
-        monthlyFee: Number(enrollMonthlyFee) || 0,
+        monthlyFee: enrollBaseMonthlyFee || Number(enrollMonthlyFee) || 0,
         baseMonthlyFee: enrollBaseMonthlyFee || Number(enrollMonthlyFee) || 0,
         referredByTeacherId: resolvedRefId,
         referredByTeacherName: resolvedRefName,

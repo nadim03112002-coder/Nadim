@@ -1393,6 +1393,77 @@ export default async function handler(req: any, res: any) {
       return res.status(200).json({ ok: true });
     }
 
+    if ((method === "GET" || method === "POST") && rawPath === "school-push/installed-students") {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ error: "Authenticated school staff session required" });
+      }
+      const cleanSid = String(req.query?.schoolId || req.body?.schoolId || "").trim();
+      if (!cleanSid) {
+        return res.status(400).json({ error: "schoolId is required" });
+      }
+      if (!(await isAuthorizedSchoolStaff(caller, cleanSid))) {
+        return res.status(403).json({ error: "Only authorized school staff can inspect NSTA installed students" });
+      }
+
+      const installedSet = new Set<string>();
+      const [subsObj, fcmObj, linksObj] = await Promise.all([
+        rtdbGet<Record<string, StoredPushSubscription>>("school_webpush_subs").catch(() => null),
+        rtdbGet<Record<string, any>>("fcm_tokens").catch(() => null),
+        rtdbAdminFetch<Record<string, any>>(`schools/${cleanSid}/id_card_links`).catch(() => null),
+      ]);
+
+      if (subsObj && typeof subsObj === "object") {
+        for (const sub of Object.values(subsObj)) {
+          if (!sub?.subscription?.endpoint) continue;
+          const studentsArr = Array.isArray(sub.students) ? sub.students : [];
+          for (const st of studentsArr) {
+            if (!st?.id) continue;
+            if (st.schoolId && st.schoolId !== cleanSid) continue;
+            if (!st.schoolId && sub.schoolId && sub.schoolId !== cleanSid) continue;
+            installedSet.add(String(st.id));
+          }
+          if (sub.schoolId === cleanSid && sub.userId && sub.userId !== "guest") {
+            installedSet.add(String(sub.userId));
+          }
+        }
+      }
+
+      if (fcmObj && typeof fcmObj === "object") {
+        for (const entry of Object.values(fcmObj)) {
+          if (!entry || typeof entry !== "object") continue;
+          if (entry.schoolId && entry.schoolId !== cleanSid) continue;
+          if (entry.studentId) installedSet.add(String(entry.studentId));
+          if (Array.isArray(entry.studentIds)) {
+            for (const sid of entry.studentIds) {
+              if (sid) installedSet.add(String(sid));
+            }
+          }
+        }
+      }
+
+      if (linksObj && typeof linksObj === "object") {
+        for (const [stuKey, slot] of Object.entries(linksObj)) {
+          if (!slot || typeof slot !== "object") continue;
+          const hasHolder = Boolean(
+            slot.holderUid ||
+              (Array.isArray(slot.holders) && slot.holders.length > 0) ||
+              (slot.holders && typeof slot.holders === "object" && Object.keys(slot.holders).length > 0)
+          );
+          if (hasHolder && stuKey) {
+            installedSet.add(String(stuKey));
+          }
+        }
+      }
+
+      return res.status(200).json({
+        ok: true,
+        schoolId: cleanSid,
+        installedStudentIds: Array.from(installedSet),
+        count: installedSet.size,
+      });
+    }
+
     if (method === "POST" && rawPath === "school-push/sync-dues") {
       const caller = await authenticateRequest(req);
       if (!caller || caller.isAnonymous) {

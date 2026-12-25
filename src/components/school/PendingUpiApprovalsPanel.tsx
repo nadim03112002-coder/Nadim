@@ -474,6 +474,11 @@ export const PendingUpiApprovalsPanel: React.FC<PendingUpiApprovalsPanelProps> =
                             {t("स्क्रीनशॉट प्रमाण", "Screenshot Proof")}
                           </span>
                         )}
+                        {proof.source === "whatsapp_bot_ai" && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-extrabold text-[10px]">
+                            🤖 WhatsApp AI{proof.paymentApp ? ` · ${proof.paymentApp}` : ""}
+                          </span>
+                        )}
                         {proof.paidTime && (
                           <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-semibold text-[10px]">
                             🕒 {proof.paidTime}
@@ -488,7 +493,7 @@ export const PendingUpiApprovalsPanel: React.FC<PendingUpiApprovalsPanelProps> =
                         </p>
                       )}
 
-                      {proof.status === "PENDING" && Boolean(proof.screenshotUrl) && (() => {
+                      {proof.status === "PENDING" && Boolean(proof.screenshotUrl) && proof.source !== "whatsapp_bot_ai" && (() => {
                         const ocrState = ocrByProofId[proof.id];
                         const ocrData = ocrState?.data;
                         return (

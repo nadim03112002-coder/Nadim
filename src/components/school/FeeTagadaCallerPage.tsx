@@ -1349,6 +1349,16 @@ export const FeeTagadaCallerPage: React.FC<Props> = ({
                   {rec.promisedAmount ? ` (₹${Number(rec.promisedAmount).toLocaleString("en-IN")})` : ""}
                 </span>
               )}
+              {rec.promiseSource === "whatsapp_bot" && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 font-bold text-[10px]">
+                  🤖 WhatsApp Promise Sync
+                </span>
+              )}
+              {rec.promiseRemindedDate === todayYmd && (
+                <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 font-bold text-[10px]">
+                  🔔 Bot Reminded Today
+                </span>
+              )}
               {!isPaidGroup && rec.nextCallDate && (
                 <span className="text-indigo-700 dark:text-indigo-300 font-semibold">
                   {todayYmd >= rec.nextCallDate

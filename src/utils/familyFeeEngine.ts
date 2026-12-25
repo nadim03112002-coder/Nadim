@@ -96,16 +96,88 @@ export interface SingleAdvancePlanResult {
   }[];
 }
 
+export const SIBLING_CONCESSION_CUTOFF_DAY = 5;
+
+export function getIstDayOfMonth(dateOrIso?: string | Date): number {
+  if (typeof dateOrIso === "string") {
+    const m = dateOrIso.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) {
+      const parsed = parseInt(m[3], 10);
+      if (parsed >= 1 && parsed <= 31) return parsed;
+    }
+  }
+  const d = dateOrIso instanceof Date ? dateOrIso : dateOrIso ? new Date(dateOrIso) : new Date();
+  if (Number.isNaN(d.getTime())) return new Date().getDate();
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Kolkata",
+      day: "numeric",
+    }).formatToParts(d);
+    const dayPart = parts.find((p) => p.type === "day")?.value;
+    const n = dayPart ? parseInt(dayPart, 10) : d.getDate();
+    if (n >= 1 && n <= 31) return n;
+  } catch {}
+  return d.getDate();
+}
+
+export function isFullFreeSiblingStudent(
+  student: Partial<SchoolStudent> | null | undefined
+): boolean {
+  if (!student) return false;
+  return Boolean(student.isFreeEducation || Number(student.siblingDiscountPct || 0) >= 100);
+}
+
+/**
+ * Returns true for sibling accounts where a partial concession reduces payable fee
+ * (excludes 100% Free Education where fee is ₹0, and excludes OFF / 0-discount siblings).
+ * Such accounts receive their sibling concession STRICTLY when paid on or before the 5th of the month.
+ */
+export function hasPaidSiblingConcession(
+  student: Partial<SchoolStudent> | null | undefined
+): boolean {
+  if (!student || isFullFreeSiblingStudent(student)) return false;
+  return Number(student.siblingDiscountPct || 0) > 0 || Number(student.siblingDiscountAmount || 0) > 0;
+}
+
+export function formatSiblingConcessionLabel(
+  student: Partial<SchoolStudent> | null | undefined
+): string {
+  if (!student) return "";
+  if (isFullFreeSiblingStudent(student)) return "100% Free";
+  const pct = Number(student.siblingDiscountPct || 0);
+  const amt = Number(student.siblingDiscountAmount || 0);
+  if (pct > 0 && amt > 0) return `${pct}% OFF (₹${amt.toLocaleString("en-IN")})`;
+  if (pct > 0) return `${pct}% OFF`;
+  if (amt > 0) return `₹${amt.toLocaleString("en-IN")} OFF`;
+  return "";
+}
+
 export function computePermanentSiblingDiscount(
   student: Partial<SchoolStudent> | null | undefined,
   baseTuition: number
 ): number {
   if (!student) return 0;
-  if (student.isFreeEducation) return Math.max(0, baseTuition);
+  if (isFullFreeSiblingStudent(student)) return Math.max(0, baseTuition);
   const pct = Number(student.siblingDiscountPct || 0);
   const pctAmt = pct > 0 ? Math.round((baseTuition * pct) / 100) : 0;
   const fixedAmt = Number(student.siblingDiscountAmount || 0);
   return Math.min(Math.max(0, baseTuition), Math.max(fixedAmt, pctAmt));
+}
+
+export function computeSiblingDiscountForDay(
+  student: Partial<SchoolStudent> | null | undefined,
+  baseTuition: number,
+  paymentDayOfMonth?: number,
+  opts?: { ignoreDeadline?: boolean }
+): number {
+  if (!student) return 0;
+  if (isFullFreeSiblingStudent(student)) return Math.max(0, baseTuition);
+  if (!hasPaidSiblingConcession(student)) return 0;
+  const day = paymentDayOfMonth !== undefined ? paymentDayOfMonth : getIstDayOfMonth();
+  if (!opts?.ignoreDeadline && day > SIBLING_CONCESSION_CUTOFF_DAY) {
+    return 0;
+  }
+  return computePermanentSiblingDiscount(student, baseTuition);
 }
 
 export function computeSingleStudentAdvancePlan(params: {

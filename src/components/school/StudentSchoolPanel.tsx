@@ -240,6 +240,13 @@ import type { FamilyPayChildOption } from "./StudentUpiPayUploadModal";
 const StudentUpiPayUploadModal = lazyWithRetry(() => import("./StudentUpiPayUploadModal").then(m => ({ default: m.StudentUpiPayUploadModal })), "UPI Upload");
 import { pickLang, useAppLang } from "../../utils/appLang";
 import type { UpiPaymentProofRecord } from "../../school-types";
+import {
+  computeSiblingDiscountForDay,
+  formatSiblingConcessionLabel,
+  getIstDayOfMonth,
+  hasPaidSiblingConcession,
+  isFullFreeSiblingStudent,
+} from "../../utils/familyFeeEngine";
 
 interface Props {
   uid?: string;
@@ -2964,16 +2971,9 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     const effectiveSessionId =
       activeStudentSessionObj?.id || currentStudent.sessionId || adminActiveSessionObj?.id || "";
 
-    const isStudentFreeEducation =
-      Boolean((activeStudent as any)?.isFreeEducation) ||
-      Number((activeStudent as any)?.siblingDiscountPct || 0) >= 100;
-    const permPctDisc = Number((activeStudent as any)?.siblingDiscountPct || 0) > 0
-      ? Math.round((studentMonthlyFee * Number((activeStudent as any).siblingDiscountPct)) / 100)
-      : 0;
-    const permDisc = isStudentFreeEducation
-      ? studentMonthlyFee
-      : Math.max(Number((activeStudent as any)?.siblingDiscountAmount || 0), permPctDisc);
-    const effectiveNetMonthlyFee = Math.max(0, studentMonthlyFee - permDisc);
+    const isStudentFreeEducation = isFullFreeSiblingStudent(activeStudent as any);
+    // Demand slips & unpaid months ALWAYS carry 100% full fee (discount applies only when paying within cutoff)
+    const effectiveNetMonthlyFee = isStudentFreeEducation ? 0 : studentMonthlyFee;
 
     const admAdvanceMonth =
       parseYearMonthFromDateStr((activeStudent as any)?.advanceMonthlyFeeMonth) ||
@@ -5613,11 +5613,10 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                             Number(f.balanceDue ?? f.monthlyAmount ?? f.amount ?? 0) > 0
                         );
                         const targetFee = curMonthFee && !curMonthFee.paid ? curMonthFee : firstUnpaid || curMonthFee;
-                        const isFree =
-                          Boolean(resolvedChild.isFreeEducation) ||
-                          Number(resolvedChild.siblingDiscountPct || 0) >= 100;
+                        const isFree = isFullFreeSiblingStudent(resolvedChild);
                         const isPaid = Boolean(targetFee?.paid);
-                        const rawDue = isFree
+                        const istTodayDay = getIstDayOfMonth();
+                        const grossChildDue = isFree
                           ? 0
                           : isPaid
                           ? 0
@@ -5628,6 +5627,14 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                                 resolvedChild.monthlyFee ??
                                 0
                             );
+                        const sibDayDisc = !isFree && !isPaid && Number(targetFee?.paidAmount || 0) === 0
+                          ? computeSiblingDiscountForDay(
+                              resolvedChild,
+                              Number(targetFee?.monthlyAmount ?? resolvedChild.monthlyFee ?? grossChildDue),
+                              istTodayDay
+                            ).discountAmount
+                          : 0;
+                        const rawDue = Math.max(0, grossChildDue - sibDayDisc);
                         const tMonth = targetFee?.month || monthCode;
                         const tMonthLabel = /^\d{4}-\d{2}$/.test(tMonth)
                           ? new Date(`${tMonth}-01T00:00:00`).toLocaleDateString("en-IN", {
@@ -5757,6 +5764,13 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                         <span className="ml-2 text-indigo-300 font-bold">• 👨‍👩‍👧‍👦 Sibling Account Linked</span>
                       )}
                     </p>
+                    {!isFullFreeSiblingStudent(activeStudent as any) && (
+                      <p className="text-[11px] mt-1 font-semibold text-amber-300">
+                        {hasPaidSiblingConcession(activeStudent as any)
+                          ? `⏳ भाई-बहन छूट (${formatSiblingConcessionLabel(activeStudent as any) || "Sibling Off"}) केवल महीने की 5 तारीख तक फीस जमा करने पर ही मिलेगी — 5 तारीख के बाद पूरा 100% शुल्क देय होगा।`
+                          : "⚡ ऑफर: 10 तारीख तक फीस जमा करने पर 5% डिस्काउंट मिल जाएगा (10 तारीख के बाद स्लिप का पूरा 100% शुल्क देय होगा)।"}
+                      </p>
+                    )}
                   </div>
                 </div>
 

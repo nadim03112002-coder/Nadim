@@ -1118,9 +1118,8 @@ export const DirectAdmissionModal: React.FC<Props> = ({
 
   const handleApplySiblingPresetPct = (pct: number) => {
     if (!canGiveDiscount) return;
-    const safePct = Math.min(10, Math.max(0, pct));
+    const safePct = Math.min(100, Math.max(0, pct));
     setSiblingDiscountPct(safePct);
-    // 5% Sibling discount applies strictly to Monthly Tuition Fee, NEVER to Admission Fee
     setApplyMonthlySiblingDiscount(safePct > 0);
     const mDisc = safePct > 0 ? Math.round((baseMonthlyFee * safePct) / 100) : 0;
     setMonthlyFee(Math.max(0, baseMonthlyFee - mDisc));
@@ -1502,7 +1501,7 @@ export const DirectAdmissionModal: React.FC<Props> = ({
           advanceMonthlyFeePaid: Boolean(sHasPaymentNow && includeAdvanceTuition && detectedTuitionLineAmt > 0 && remainingAdmDueToSave === 0),
           advanceMonthlyFeeDue: includeAdvanceTuition && detectedTuitionLineAmt > 0 ? 0 : (detectedTuitionLineAmt || draft.monthlyFee),
           advanceMonthlyFeeMonth: (admissionDate || new Date().toISOString()).slice(0, 7),
-          monthlyFee: draft.monthlyFee,
+          monthlyFee: draft.baseMonthlyFee || draft.monthlyFee,
           baseMonthlyFee: draft.baseMonthlyFee || draft.monthlyFee,
           referredByTeacherId: resolvedRefId,
           referredByTeacherName: resolvedRefName,
@@ -1512,7 +1511,7 @@ export const DirectAdmissionModal: React.FC<Props> = ({
           familyGroupId: resolvedFamilyGroupId,
           isSiblingMarked: isFamilyMarked || undefined,
           siblingStudentIds: siblingIds.length > 0 ? siblingIds : undefined,
-          siblingDiscountPct: canGiveDiscount && isFamilyMarked && siblingDiscountPct > 0 ? Math.min(10, siblingDiscountPct) : undefined,
+          siblingDiscountPct: canGiveDiscount && isFamilyMarked && siblingDiscountPct > 0 ? siblingDiscountPct : undefined,
           siblingDiscountAmount: canGiveDiscount && monthlySiblingConcession > 0 ? monthlySiblingConcession : undefined,
           admissionSiblingDiscount: canGiveDiscount && isFamilyMarked && draft.concessionAmt > 0 ? draft.concessionAmt : undefined,
           joinDate: admissionDate || new Date().toISOString().slice(0, 10),

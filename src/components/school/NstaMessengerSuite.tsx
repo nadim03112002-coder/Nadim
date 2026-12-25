@@ -6875,72 +6875,48 @@ export const NstaMessengerSuite: React.FC<Props> = ({
                             </div>
                           </div>
 
-                          {/* Date-Limited Multi-Tier Discount Slabs Callout */}
+                          {/* Informational Early Payment / Sibling 5th Cutoff Notice (Slip shows 100% fee) */}
                           {!isReceipt &&
                             (() => {
+                              const totalDueAmt = Number(msg.feeSlip.balanceDue || 0);
+                              if (msg.feeSlip.isSiblingDiscountAccount) {
+                                return (
+                                  <div className="p-2.5 rounded-xl bg-amber-950/60 border border-amber-500/40 text-[11px] space-y-1">
+                                    <div className="flex items-center justify-between font-black text-amber-300">
+                                      <span className="flex items-center gap-1">
+                                        <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                                        भाई-बहन (Sibling) छूट नियम
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-500/30 text-amber-200 text-[9px] font-black">
+                                        5 तारीख तक मान्य
+                                      </span>
+                                    </div>
+                                    <p className="text-[10px] text-amber-100 leading-relaxed font-medium">
+                                      ⏳ {msg.feeSlip.siblingDiscountSummary ? `(${msg.feeSlip.siblingDiscountSummary}) ` : ""}भाई-बहन छूट केवल महीने की <strong>5 तारीख तक</strong> जमा करने पर ही मिलेगी — 5 तारीख के बाद कोई छूट नहीं, स्लिप की पूरी राशि ₹{totalDueAmt.toLocaleString("en-IN")} (100%) देय होगी।
+                                    </p>
+                                  </div>
+                                );
+                              }
                               const slipSlabs =
                                 Array.isArray(msg.feeSlip.discountSlabs) && msg.feeSlip.discountSlabs.length > 0
                                   ? [...msg.feeSlip.discountSlabs].sort((a, b) => a.uptoDay - b.uptoDay)
                                   : getSchoolFeeDiscountSlabs(school?.id, school);
-                              if (!slipSlabs || slipSlabs.length === 0) return null;
-                              const todayNum = new Date().getDate();
-                              const curFeeBase = Number(
-                                msg.feeSlip.monthlyAmount || msg.feeSlip.amount || msg.feeSlip.balanceDue || 0
-                              );
-                              const totalDueAmt = Number(msg.feeSlip.balanceDue || 0);
-                              const activeMatched = slipSlabs.find((s) => todayNum <= s.uptoDay) || null;
+                              const offerHeadline = slipSlabs && slipSlabs.length > 0
+                                ? slipSlabs.map((s) => `${s.uptoDay} तारीख तक (${s.discountType === "fixed" ? `₹${s.discountValue} OFF` : `${s.discountValue}% डिस्काउंट`})`).join(" / ")
+                                : "10 तारीख तक फीस जमा करने पर 5% डिस्काउंट मिल जाएगा";
                               return (
-                                <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-[11px] space-y-1.5">
+                                <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-[11px] space-y-1">
                                   <div className="flex items-center justify-between font-black text-emerald-300">
                                     <span className="flex items-center gap-1">
                                       <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                                      तारीख के अनुसार छूट ऑफर
+                                      अर्ली पेमेंट ऑफर (स्लिप पर 100% शुल्क)
                                     </span>
-                                    {activeMatched ? (
-                                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-200 text-[9px] font-black">
-                                        ACTIVE TODAY
-                                      </span>
-                                    ) : (
-                                      <span className="px-1.5 py-0.5 rounded bg-rose-500/30 text-rose-200 text-[9px] font-black">
-                                        तिथि समाप्त
-                                      </span>
-                                    )}
+                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-200 text-[9px] font-black">
+                                      10 तारीख तक 5% OFF
+                                    </span>
                                   </div>
-                                  <div className="space-y-1">
-                                    {slipSlabs.map((slab) => {
-                                      const discAmt = computeSlabDiscountAmount(slab, curFeeBase);
-                                      const netOnSlab = Math.max(0, totalDueAmt - discAmt);
-                                      const isExpired = todayNum > slab.uptoDay;
-                                      const isCurrent = activeMatched?.id === slab.id && activeMatched?.uptoDay === slab.uptoDay;
-                                      const valTxt =
-                                        slab.discountType === "fixed"
-                                          ? `₹${slab.discountValue} OFF`
-                                          : `${slab.discountValue}% OFF`;
-                                      return (
-                                        <div
-                                          key={slab.id || slab.uptoDay}
-                                          className={`flex items-center justify-between text-[10px] px-2 py-1 rounded-lg ${
-                                            isCurrent
-                                              ? "bg-emerald-500/25 border border-emerald-400/50 text-white font-bold"
-                                              : isExpired
-                                              ? "bg-black/20 text-slate-400 line-through opacity-70"
-                                              : "bg-black/20 text-slate-200"
-                                          }`}
-                                        >
-                                          <span>
-                                            📅 {slab.uptoDay} तारीख तक ({valTxt})
-                                          </span>
-                                          <span className="font-mono font-black">
-                                            देय: ₹{netOnSlab.toLocaleString("en-IN")}
-                                          </span>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                  <p className="text-[9px] text-amber-300/95 leading-tight font-medium">
-                                    {activeMatched
-                                      ? `* तय तिथि के भीतर जमा करने पर ही छूट मिलेगी, अन्यथा स्लिप की पूरी राशि ₹${totalDueAmt.toLocaleString("en-IN")} देय होगी।`
-                                      : `⚠️ छूट की अंतिम तिथि समाप्त हो चुकी है — अब स्लिप की पूरी राशि ₹${totalDueAmt.toLocaleString("en-IN")} देय है।`}
+                                  <p className="text-[10px] text-emerald-100 leading-relaxed font-medium">
+                                    ⚡ {offerHeadline} — अंतिम तिथि के बाद स्लिप की पूरी राशि ₹{totalDueAmt.toLocaleString("en-IN")} (100%) देय होगी।
                                   </p>
                                 </div>
                               );

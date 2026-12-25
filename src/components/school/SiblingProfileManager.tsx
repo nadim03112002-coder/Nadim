@@ -39,6 +39,11 @@ import { formatMonthLabel, type MonthDueItem } from "../../utils/feeFifoAllocati
 import {
   calculateFamilyHorizontalSettlement,
   computePermanentSiblingDiscount,
+  computeSiblingDiscountForDay,
+  getIstDayOfMonth,
+  hasPaidSiblingConcession,
+  isFullFreeSiblingStudent,
+  SIBLING_CONCESSION_CUTOFF_DAY,
   resolveAdvanceMetadataForFee,
   formatCoveredMonthsList,
   formatMonthNameOnly,
@@ -98,6 +103,9 @@ export const SiblingProfileManager: React.FC<Props> = ({
     initialFormat: "4in1" | "a6" | "pos";
   } | null>(null);
   const [disablingAllDiscounts, setDisablingAllDiscounts] = useState<boolean>(false);
+  const [customDiscStudentId, setCustomDiscStudentId] = useState<string | null>(null);
+  const [customDiscMode, setCustomDiscMode] = useState<"AMT" | "PCT">("AMT");
+  const [customDiscValue, setCustomDiscValue] = useState<string>("");
 
   const reloadFeeData = useCallback(async () => {
     if (!school?.id) return;
@@ -151,9 +159,14 @@ export const SiblingProfileManager: React.FC<Props> = ({
       const cls = classById.get(st.classId);
       const struct = cls?.feeStructure;
       const baseTuition = Number(mf?.monthlyAmount ?? st.baseMonthlyFee ?? st.monthlyFee ?? struct?.tuitionFee ?? cls?.defaultFee ?? 0);
-      const permDisc = computePermanentSiblingDiscount(st, baseTuition);
+      const isFullFree = isFullFreeSiblingStudent(st);
+      const isPaidSibConcession = hasPaidSiblingConcession(st);
+      const configuredPermDisc = computePermanentSiblingDiscount(st, baseTuition);
       const busAmt = mf?.includeBusFee || st.usesBus ? Number(mf?.busFeeAmount || st.busFee || struct?.busFee || 0) : 0;
-      const netRate = Math.max(0, baseTuition - permDisc + busAmt);
+      // Demand Slip & Default Rate: ALWAYS 100% full fee for paid-concession siblings (only 100% Free Education is ₹0);
+      // configured sibling concession applies ONLY if paid on or before 5 तारीख!
+      const slipMonthlyRate = isFullFree ? busAmt : Math.max(0, baseTuition + busAmt);
+      const netRate = slipMonthlyRate;
 
       const arrearsMonthsFromHist = liveHistory
         .filter((h) => h?.studentId === st.id && h.month && h.month < activeMonth && (!h.paid || Number(h.balanceDue || 0) > 0))
@@ -161,18 +174,25 @@ export const SiblingProfileManager: React.FC<Props> = ({
       const mSet = new Set<string>([...(mf?.arrearsMonths || []), ...arrearsMonthsFromHist]);
       if (Number(st.previousSessionDue || 0) > 0) mSet.add("0000-BACK-DUE");
 
-      const currentDue = mf
+      const currentDue = isFullFree
+        ? 0
+        : mf
         ? mf.paid && (!mf.balanceDue || mf.balanceDue <= 0)
           ? 0
-          : Math.max(0, Number(mf.balanceDue ?? Math.max(0, Number(mf.amount || netRate) - Number(mf.arrearsAmount || 0))))
-        : netRate;
+          : Math.max(
+              0,
+              mf.paid
+                ? Number(mf.balanceDue ?? 0)
+                : Number(mf.balanceDue ?? Math.max(0, baseTuition + busAmt - Number(mf.paidAmount || 0)))
+            )
+        : slipMonthlyRate;
 
       const sortedPrior = Array.from(mSet).filter((m) => m !== activeMonth && m !== "0001-ADM-DUE").sort();
       const priorDueSum = sortedPrior.reduce((s, m) => {
         if (m === "0000-BACK-DUE") return s + Math.max(0, Number(st.previousSessionDue || 0));
         const h = liveHistory.find((x) => x.studentId === st.id && x.month === m);
-        if (h) return s + Math.max(0, Number(h.balanceDue !== undefined ? h.balanceDue : h.paid ? 0 : netRate));
-        return s + netRate;
+        if (h) return s + Math.max(0, Number(h.balanceDue !== undefined ? h.balanceDue : h.paid ? 0 : slipMonthlyRate));
+        return s + slipMonthlyRate;
       }, 0);
 
       const totalDue = currentDue + Math.max(Number(mf?.arrearsAmount || 0), priorDueSum);
@@ -186,12 +206,14 @@ export const SiblingProfileManager: React.FC<Props> = ({
       return {
         mf,
         baseTuition,
-        permDisc,
+        permDisc: configuredPermDisc,
+        isFullFree,
+        isPaidSibConcession,
         busAmt,
         netRate,
         currentDue,
         totalDue,
-        isPaid: Boolean(mf?.paid && totalDue === 0),
+        isPaid: Boolean((mf?.paid && totalDue === 0) || (isFullFree && totalDue === 0)),
         isPartial: Boolean(mf && !mf.paid && Number(mf.paidAmount || 0) > 0 && totalDue > 0),
         advMeta,
         sortedPrior,
@@ -219,12 +241,22 @@ export const SiblingProfileManager: React.FC<Props> = ({
   );
 
   const buildFamilySiblingInputs = useCallback(
-    (family: SiblingFamilyGroup, targetIds: string[]): FamilySiblingInput[] => {
+    (family: SiblingFamilyGroup, targetIds: string[], paymentDayOfMonth?: number): FamilySiblingInput[] => {
+      const evalDay = paymentDayOfMonth ?? getIstDayOfMonth();
+      const applyDayConcession = paymentDayOfMonth !== undefined;
       return targetIds
         .map((sid) => family.students.find((s) => s.id === sid))
         .filter((s): s is SchoolStudent => Boolean(s))
         .map((st) => {
           const snap = getChildFeeSnapshot(st);
+          const dayDisc = applyDayConcession
+            ? computeSiblingDiscountForDay(st, snap.baseTuition, evalDay)
+            : snap.isFullFree
+            ? snap.baseTuition
+            : 0;
+          const collectCurrentDue = snap.isPaid
+            ? 0
+            : Math.max(0, snap.currentDue - (!snap.isFullFree ? dayDisc : 0));
           const allM = Array.from(new Set([...snap.sortedPrior, activeMonth])).sort();
           const unpaidMonths: MonthDueItem[] = allM
             .map((m) => {
@@ -233,9 +265,9 @@ export const SiblingProfileManager: React.FC<Props> = ({
                   month: m,
                   label: formatMonthLabel(m),
                   monthlyAmount: snap.baseTuition,
-                  totalDue: snap.currentDue,
+                  totalDue: collectCurrentDue,
                   alreadyPaid: Number(snap.mf?.paidAmount || 0),
-                  totalBill: snap.currentDue,
+                  totalBill: collectCurrentDue,
                 };
               }
               if (m === "0000-BACK-DUE") {
@@ -253,14 +285,15 @@ export const SiblingProfileManager: React.FC<Props> = ({
                 totalBill: dVal,
               };
             })
-            .filter((u) => u.totalDue > 0 || (u.month === activeMonth && snap.currentDue > 0));
+            .filter((u) => u.totalDue > 0 || (u.month === activeMonth && collectCurrentDue > 0));
 
+          const effectiveUpcRate = Math.max(0, snap.baseTuition - (applyDayConcession ? dayDisc : snap.isFullFree ? snap.baseTuition : 0) + snap.busAmt);
           return {
             student: st,
             className: classById.get(st.classId)?.name || st.className || "Class",
             unpaidMonths,
-            upcomingMonthRate: snap.netRate,
-            concessionThisCycle: Number(snap.mf?.concession ?? snap.permDisc),
+            upcomingMonthRate: effectiveUpcRate,
+            concessionThisCycle: applyDayConcession ? dayDisc : (snap.isFullFree ? snap.baseTuition : 0),
           };
         });
     },
@@ -270,7 +303,8 @@ export const SiblingProfileManager: React.FC<Props> = ({
   const collectFamilySettlementPreview = useMemo(() => {
     if (!collectFamilyTarget) return null;
     const { selectedIds } = getOrderedSelectedForFamily(collectFamilyTarget);
-    const sibInputs = buildFamilySiblingInputs(collectFamilyTarget, selectedIds);
+    const payDay = getIstDayOfMonth(collectPayDate);
+    const sibInputs = buildFamilySiblingInputs(collectFamilyTarget, selectedIds, payDay);
     if (sibInputs.length === 0) return null;
     const amt = Math.max(0, Number(collectAmountInput) || 0);
     return calculateFamilyHorizontalSettlement({
@@ -283,16 +317,19 @@ export const SiblingProfileManager: React.FC<Props> = ({
   }, [collectFamilyTarget, getOrderedSelectedForFamily, buildFamilySiblingInputs, collectAmountInput, activeMonth, collectPayDate, liveHistory]);
 
   const handleOpenFamilyCollectModal = (family: SiblingFamilyGroup) => {
+    const todayDate = new Date().toISOString().slice(0, 10);
+    const payDay = getIstDayOfMonth(todayDate);
     const { selectedIds } = getOrderedSelectedForFamily(family);
     const activeIds = selectedIds.length > 0 ? selectedIds : family.students.map((s) => s.id);
-    const totalDue = activeIds.reduce((sum, id) => {
-      const st = family.students.find((x) => x.id === id);
-      return sum + (st ? getChildFeeSnapshot(st).totalDue : 0);
-    }, 0);
+    const sibInputs = buildFamilySiblingInputs(family, activeIds, payDay);
+    const totalDue = sibInputs.reduce(
+      (sum, inp) => sum + inp.unpaidMonths.reduce((s2, u) => s2 + Math.max(0, Number(u.totalDue || 0)), 0),
+      0
+    );
     setCollectFamilyTarget(family);
     setCollectAmountInput(String(totalDue));
     setCollectPayMode("Cash");
-    setCollectPayDate(new Date().toISOString().slice(0, 10));
+    setCollectPayDate(todayDate);
   };
 
   const handleOpenCombinedFamilySlip = (family: SiblingFamilyGroup) => {
@@ -377,9 +414,13 @@ export const SiblingProfileManager: React.FC<Props> = ({
       advancePaidAt: snaps.find((x) => x.snap.advMeta.advancePaidAt)?.snap.advMeta.advancePaidAt,
       nextFeeSlipMonth: Array.from(nextSlipSet).sort()[0],
       lastBakayaAmount: lastBakayaTotal,
+      isSiblingDiscountAccount: snaps.some((x) => x.snap.isPaidSibConcession),
+      siblingDiscountSummary: snaps.some((x) => x.snap.isPaidSibConcession)
+        ? `भाई-बहन छूट केवल ${SIBLING_CONCESSION_CUTOFF_DAY} तारीख तक जमा करने पर ही लागू होगी — ${SIBLING_CONCESSION_CUTOFF_DAY} तारीख के बाद कोई छूट नहीं, पूरा 100% शुल्क देय होगा।`
+        : undefined,
       items,
       paidDate: anyUnpaid ? undefined : (snaps.find((x) => x.snap.mf?.paidDate)?.snap.mf?.paidDate || new Date().toISOString()),
-    };
+    } as any;
 
     setPreviewFamilyReceipt({
       fee: combinedFee,
@@ -407,7 +448,7 @@ export const SiblingProfileManager: React.FC<Props> = ({
       monthlyAmount: snap.baseTuition,
       includeBusFee: Boolean(snap.mf?.includeBusFee || student.usesBus),
       busFeeAmount: snap.busAmt,
-      concession: snap.permDisc,
+      concession: isUnpaid ? (snap.isFullFree ? snap.baseTuition : 0) : Number(snap.mf?.concession || snap.permDisc),
       amount: isUnpaid ? snap.totalDue : snap.netRate,
       paid: !isUnpaid,
       paidAmount: paidNow,
@@ -420,6 +461,7 @@ export const SiblingProfileManager: React.FC<Props> = ({
       advancePaidAt: snap.advMeta.advancePaidAt,
       nextFeeSlipMonth: snap.advMeta.nextFeeSlipMonth,
       lastBakayaAmount: snap.advMeta.lastBakayaAmount,
+      isSiblingDiscountAccount: snap.isPaidSibConcession,
       paidDate: isUnpaid ? undefined : (snap.mf?.paidDate || new Date().toISOString()),
     } as MonthlyFee;
 
@@ -434,7 +476,8 @@ export const SiblingProfileManager: React.FC<Props> = ({
     if (!collectFamilyTarget || savingFamilyFee) return;
     const { selectedIds } = getOrderedSelectedForFamily(collectFamilyTarget);
     const activeIds = selectedIds.length > 0 ? selectedIds : collectFamilyTarget.students.map((s) => s.id);
-    const sibInputs = buildFamilySiblingInputs(collectFamilyTarget, activeIds);
+    const payDay = getIstDayOfMonth(collectPayDate);
+    const sibInputs = buildFamilySiblingInputs(collectFamilyTarget, activeIds, payDay);
     if (sibInputs.length === 0) return;
 
     const paidNum = Math.max(0, Number(collectAmountInput) || 0);
@@ -662,8 +705,8 @@ export const SiblingProfileManager: React.FC<Props> = ({
   // Handle individual child discount change
   const handleUpdateStudentDiscount = async (
     targetStudent: SchoolStudent,
-    discountType: "FREE" | "50_PCT" | "25_PCT" | "CUSTOM_AMT" | "NONE",
-    customAmt?: number,
+    discountType: "FREE" | "50_PCT" | "25_PCT" | "10_PCT" | "CUSTOM_AMT" | "CUSTOM_PCT" | "NONE",
+    customVal?: number,
     familyGroupId?: string,
     opts?: { skipReload?: boolean }
   ) => {
@@ -693,17 +736,45 @@ export const SiblingProfileManager: React.FC<Props> = ({
         siblingDiscountPct = 50;
         siblingDiscountAmount = Math.round((baseFee * 50) / 100);
         concessionType = "SIBLING_DISCOUNT";
-        concessionReason = "भाई-बहन 50% छूट (Sibling 50% Concession)";
+        concessionReason = "भाई-बहन 50% छूट (केवल 5 तारीख तक मान्य)";
       } else if (discountType === "25_PCT") {
         siblingDiscountPct = 25;
         siblingDiscountAmount = Math.round((baseFee * 25) / 100);
         concessionType = "SIBLING_DISCOUNT";
-        concessionReason = "भाई-बहन 25% छूट (Sibling 25% Concession)";
-      } else if (discountType === "CUSTOM_AMT" && customAmt !== undefined) {
-        siblingDiscountAmount = Math.max(0, customAmt);
-        siblingDiscountPct = baseFee > 0 ? Math.round((customAmt / baseFee) * 100) : 0;
+        concessionReason = "भाई-बहन 25% छूट (केवल 5 तारीख तक मान्य)";
+      } else if (discountType === "10_PCT") {
+        siblingDiscountPct = 10;
+        siblingDiscountAmount = Math.round((baseFee * 10) / 100);
         concessionType = "SIBLING_DISCOUNT";
-        concessionReason = `भाई-बहन ₹${customAmt} मासिक छूट`;
+        concessionReason = "भाई-बहन 10% छूट (केवल 5 तारीख तक मान्य)";
+      } else if (discountType === "CUSTOM_PCT" && customVal !== undefined) {
+        const cleanPct = Math.max(0, Math.min(100, Number(customVal) || 0));
+        if (cleanPct >= 100) {
+          isFreeEducation = true;
+          siblingDiscountPct = 100;
+          siblingDiscountAmount = baseFee;
+          concessionType = "FREE_EDUCATION";
+          concessionReason = "भाई-बहन 100% नि:शुल्क शिक्षा (Custom)";
+        } else if (cleanPct > 0) {
+          siblingDiscountPct = cleanPct;
+          siblingDiscountAmount = Math.round((baseFee * cleanPct) / 100);
+          concessionType = "SIBLING_DISCOUNT";
+          concessionReason = `भाई-बहन ${cleanPct}% कस्टम छूट (केवल 5 तारीख तक मान्य)`;
+        }
+      } else if (discountType === "CUSTOM_AMT" && customVal !== undefined) {
+        const cleanAmt = Math.min(baseFee, Math.max(0, Math.round(Number(customVal) || 0)));
+        if (cleanAmt >= baseFee && baseFee > 0) {
+          isFreeEducation = true;
+          siblingDiscountPct = 100;
+          siblingDiscountAmount = baseFee;
+          concessionType = "FREE_EDUCATION";
+          concessionReason = "भाई-बहन 100% नि:शुल्क शिक्षा (Custom ₹)";
+        } else if (cleanAmt > 0) {
+          siblingDiscountAmount = cleanAmt;
+          siblingDiscountPct = baseFee > 0 ? Math.round((cleanAmt / baseFee) * 100) : 0;
+          concessionType = "SIBLING_DISCOUNT";
+          concessionReason = `भाई-बहन ₹${cleanAmt} कस्टम मासिक छूट (केवल 5 तारीख तक मान्य)`;
+        }
       } else {
         isFreeEducation = false;
         siblingDiscountPct = 0;
@@ -724,7 +795,7 @@ export const SiblingProfileManager: React.FC<Props> = ({
 
       await updateStudent(school.id, targetStudent.id, updatePayload);
 
-      // Sync current month's unpaid fee record so Due / Slip reflects the updated (or turned-OFF) discount immediately
+      // Keep unpaid Demand Slip at 100% full fee (sibling concession applies ONLY on payment up to 5 तारीख, unless 100% Free Education)
       const existingFee = feeByStudentId.get(targetStudent.id);
       if (existingFee && !existingFee.paid) {
         const mfBase = Number(existingFee.monthlyAmount ?? baseFee);
@@ -733,15 +804,15 @@ export const SiblingProfileManager: React.FC<Props> = ({
           : 0;
         const mfArrears = Number(existingFee.arrearsAmount || 0);
         const mfExtra = Number(existingFee.termCampaignAmount || 0) + Number(existingFee.deferredAdmissionHeadsAmount || 0);
-        const newConcession = discountType === "NONE" ? 0 : siblingDiscountAmount;
-        const newCurrentBill = Math.max(0, mfBase - newConcession + mfBus + mfExtra);
+        const slipConcession = isFreeEducation ? mfBase : 0;
+        const newCurrentBill = Math.max(0, mfBase - slipConcession + mfBus + mfExtra);
         const alreadyPaid = Number(existingFee.paidAmount || 0);
         const newTotalBill = newCurrentBill + mfArrears;
         const newBalanceDue = Math.max(0, newTotalBill - alreadyPaid);
         await saveFee({
           ...existingFee,
-          concession: newConcession,
-          earlyDiscount: discountType === "NONE" ? 0 : existingFee.earlyDiscount,
+          concession: slipConcession,
+          earlyDiscount: 0,
           amount: newCurrentBill,
           balanceDue: newBalanceDue,
           paid: newBalanceDue === 0 && (alreadyPaid > 0 || isFreeEducation),
@@ -755,6 +826,8 @@ export const SiblingProfileManager: React.FC<Props> = ({
         onUpdateStudent({ ...targetStudent, ...updatePayload });
       }
 
+      setCustomDiscStudentId(null);
+      setCustomDiscValue("");
       setSaveSuccessStudentId(targetStudent.id);
       setTimeout(() => setSaveSuccessStudentId(null), 2500);
     } catch (err) {
@@ -1599,50 +1672,60 @@ export const SiblingProfileManager: React.FC<Props> = ({
                                 </div>
 
                                 {/* Fee Status Strip */}
-                                <div className="flex items-center justify-between p-2 rounded-xl bg-slate-900 border border-slate-800 text-xs mb-3">
-                                  <div>
-                                    <span className="text-[10px] text-slate-400 block">बेस ट्यूशन फीस</span>
-                                    <span className="font-mono font-bold text-slate-300">₹{baseTuition}/माह</span>
+                                <div className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-xs mb-3 space-y-1.5">
+                                  <div className="flex items-center justify-between">
+                                    <div>
+                                      <span className="text-[10px] text-slate-400 block">स्लिप ट्यूशन फीस (100%)</span>
+                                      <span className="font-mono font-bold text-slate-200">₹{baseTuition}/माह</span>
+                                    </div>
+                                    <div className="text-center">
+                                      <span className="text-[10px] text-slate-400 block">सिबलिंग छूट नियम</span>
+                                      <span
+                                        className={`font-mono font-black ${
+                                          isFree
+                                            ? "text-emerald-400"
+                                            : currentPct > 0 || currentAmt > 0
+                                            ? "text-amber-400"
+                                            : "text-slate-400"
+                                        }`}
+                                      >
+                                        {isFree
+                                          ? "100% Free (नि:शुल्क)"
+                                          : currentPct > 0
+                                          ? `${currentPct}% छूट (-₹${Math.round((baseTuition * currentPct) / 100)})`
+                                          : currentAmt > 0
+                                          ? `-₹${currentAmt}/माह`
+                                          : "कोई छूट नहीं (OFF)"}
+                                      </span>
+                                    </div>
+                                    <div className="text-right">
+                                      <span className="text-[10px] text-slate-400 block">
+                                        {!isFree && (currentPct > 0 || currentAmt > 0) ? "5 तारीख तक देय" : "देय मासिक"}
+                                      </span>
+                                      <span className="font-mono font-black text-white text-sm">
+                                        ₹{effectiveMonthlyFee}/माह
+                                      </span>
+                                    </div>
                                   </div>
-                                  <div className="text-center">
-                                    <span className="text-[10px] text-slate-400 block">सक्रिय रियायत</span>
-                                    <span
-                                      className={`font-mono font-black ${
-                                        isFree
-                                          ? "text-emerald-400"
-                                          : currentPct > 0 || currentAmt > 0
-                                          ? "text-amber-400"
-                                          : "text-slate-400"
-                                      }`}
-                                    >
-                                      {isFree
-                                        ? "100% Free (नि:शुल्क)"
-                                        : currentPct > 0
-                                        ? `${currentPct}% छूट (-₹${Math.round((baseTuition * currentPct) / 100)})`
-                                        : currentAmt > 0
-                                        ? `-₹${currentAmt}/माह`
-                                        : "कोई छूट नहीं"}
-                                    </span>
-                                  </div>
-                                  <div className="text-right">
-                                    <span className="text-[10px] text-slate-400 block">देय मासिक / बकाया</span>
-                                    <span className="font-mono font-black text-white text-sm">
-                                      ₹{effectiveMonthlyFee}/माह
-                                    </span>
-                                  </div>
+                                  {!isFree && (currentPct > 0 || currentAmt > 0) && (
+                                    <div className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-[10px] font-bold text-amber-300 flex items-center justify-between gap-2">
+                                      <span>⏳ छूट केवल {SIBLING_CONCESSION_CUTOFF_DAY} तारीख तक जमा करने पर मान्य</span>
+                                      <span className="shrink-0 font-mono">बाद में ₹{baseTuition}</span>
+                                    </div>
+                                  )}
                                 </div>
 
                                 {/* Quick Discount Buttons */}
                                 <div className="space-y-1.5">
                                   <span className="text-[10px] font-bold text-slate-400 block">
-                                    छूट चयन करें (1-क्लिक से लागू करें):
+                                    छूट चयन करें (10% व Custom Off सहित — डिफ़ॉल्ट OFF):
                                   </span>
-                                  <div className="grid grid-cols-4 gap-1.5">
+                                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                                     <button
                                       type="button"
                                       disabled={isChildSaving}
                                       onClick={() => handleUpdateStudentDiscount(student, "FREE", undefined, family.id)}
-                                      className={`px-2 py-1.5 rounded-xl text-[10px] font-black border transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                                      className={`px-1.5 py-1.5 rounded-xl text-[10px] font-black border transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                                         isFree
                                           ? "bg-emerald-600 text-white border-emerald-400 shadow-md ring-1 ring-emerald-300"
                                           : "bg-slate-900 text-emerald-400 border-slate-800 hover:bg-emerald-950/50 hover:border-emerald-600/50"
@@ -1656,35 +1739,76 @@ export const SiblingProfileManager: React.FC<Props> = ({
                                       type="button"
                                       disabled={isChildSaving}
                                       onClick={() => handleUpdateStudentDiscount(student, "50_PCT", undefined, family.id)}
-                                      className={`px-2 py-1.5 rounded-xl text-[10px] font-black border transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                                      className={`px-1.5 py-1.5 rounded-xl text-[10px] font-black border transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                                         !isFree && currentPct === 50
                                           ? "bg-amber-600 text-white border-amber-400 shadow-md ring-1 ring-amber-300"
                                           : "bg-slate-900 text-amber-400 border-slate-800 hover:bg-amber-950/50 hover:border-amber-600/50"
                                       }`}
                                     >
                                       <span>50% OFF</span>
-                                      <span className="text-[9px] opacity-80">आधा शुल्क</span>
+                                      <span className="text-[9px] opacity-80">5 ता. तक</span>
                                     </button>
 
                                     <button
                                       type="button"
                                       disabled={isChildSaving}
                                       onClick={() => handleUpdateStudentDiscount(student, "25_PCT", undefined, family.id)}
-                                      className={`px-2 py-1.5 rounded-xl text-[10px] font-black border transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                                      className={`px-1.5 py-1.5 rounded-xl text-[10px] font-black border transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                                         !isFree && currentPct === 25
                                           ? "bg-blue-600 text-white border-blue-400 shadow-md ring-1 ring-blue-300"
                                           : "bg-slate-900 text-blue-400 border-slate-800 hover:bg-blue-950/50 hover:border-blue-600/50"
                                       }`}
                                     >
                                       <span>25% OFF</span>
-                                      <span className="text-[9px] opacity-80">चौथाई छूट</span>
+                                      <span className="text-[9px] opacity-80">5 ता. तक</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={isChildSaving}
+                                      onClick={() => handleUpdateStudentDiscount(student, "10_PCT", undefined, family.id)}
+                                      className={`px-1.5 py-1.5 rounded-xl text-[10px] font-black border transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                                        !isFree && currentPct === 10
+                                          ? "bg-indigo-600 text-white border-indigo-400 shadow-md ring-1 ring-indigo-300"
+                                          : "bg-slate-900 text-indigo-300 border-slate-800 hover:bg-indigo-950/50 hover:border-indigo-500/50"
+                                      }`}
+                                    >
+                                      <span>10% OFF</span>
+                                      <span className="text-[9px] opacity-80">5 ता. तक</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={isChildSaving}
+                                      onClick={() => {
+                                        if (customDiscStudentId === student.id) {
+                                          setCustomDiscStudentId(null);
+                                        } else {
+                                          setCustomDiscStudentId(student.id);
+                                          setCustomDiscMode(currentPct > 0 && currentPct !== 10 && currentPct !== 25 && currentPct !== 50 ? "PCT" : "AMT");
+                                          setCustomDiscValue(
+                                            currentAmt > 0 ? String(currentAmt) : currentPct > 0 ? String(currentPct) : ""
+                                          );
+                                        }
+                                      }}
+                                      className={`px-1.5 py-1.5 rounded-xl text-[10px] font-black border transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                                        customDiscStudentId === student.id ||
+                                        (!isFree &&
+                                          (currentPct > 0 || currentAmt > 0) &&
+                                          ![10, 25, 50].includes(currentPct))
+                                          ? "bg-purple-600 text-white border-purple-400 shadow-md"
+                                          : "bg-slate-900 text-purple-300 border-slate-800 hover:bg-purple-950/50 hover:border-purple-500/50"
+                                      }`}
+                                    >
+                                      <span>Custom Off</span>
+                                      <span className="text-[9px] opacity-80">₹ / % सेट</span>
                                     </button>
 
                                     <button
                                       type="button"
                                       disabled={isChildSaving}
                                       onClick={() => handleUpdateStudentDiscount(student, "NONE", undefined, family.id)}
-                                      className={`px-2 py-1.5 rounded-xl text-[10px] font-black border transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                                      className={`px-1.5 py-1.5 rounded-xl text-[10px] font-black border transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                                         !isFree && currentPct === 0 && currentAmt === 0
                                           ? "bg-rose-700 text-white border-rose-400 shadow-md"
                                           : "bg-rose-950/70 text-rose-300 border-rose-700/60 hover:bg-rose-700 hover:text-white"
@@ -1695,6 +1819,75 @@ export const SiblingProfileManager: React.FC<Props> = ({
                                       <span className="text-[9px] opacity-85">No Discount</span>
                                     </button>
                                   </div>
+
+                                  {customDiscStudentId === student.id && (
+                                    <div className="p-2.5 rounded-xl bg-slate-900 border border-purple-500/50 space-y-2">
+                                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                                        <span className="text-[10px] font-black text-purple-300">
+                                          Custom Off (5 तारीख तक लागू):
+                                        </span>
+                                        <div className="flex items-center gap-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => setCustomDiscMode("AMT")}
+                                            className={`px-2 py-0.5 rounded-md text-[10px] font-black cursor-pointer ${
+                                              customDiscMode === "AMT"
+                                                ? "bg-purple-600 text-white"
+                                                : "bg-slate-800 text-slate-300"
+                                            }`}
+                                          >
+                                            ₹ Fixed Off
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setCustomDiscMode("PCT")}
+                                            className={`px-2 py-0.5 rounded-md text-[10px] font-black cursor-pointer ${
+                                              customDiscMode === "PCT"
+                                                ? "bg-purple-600 text-white"
+                                                : "bg-slate-800 text-slate-300"
+                                            }`}
+                                          >
+                                            % Off
+                                          </button>
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center gap-2">
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          max={customDiscMode === "PCT" ? 100 : Math.max(baseTuition, 10000)}
+                                          value={customDiscValue}
+                                          onChange={(e) => setCustomDiscValue(e.target.value)}
+                                          placeholder={customDiscMode === "PCT" ? "जैसे 15 (%)" : "जैसे 200 (₹)"}
+                                          className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono font-bold text-white outline-none focus:ring-1 focus:ring-purple-500"
+                                        />
+                                        <button
+                                          type="button"
+                                          disabled={isChildSaving}
+                                          onClick={() => {
+                                            const val = Math.max(0, Number(customDiscValue) || 0);
+                                            handleUpdateStudentDiscount(
+                                              student,
+                                              val <= 0 ? "NONE" : customDiscMode === "PCT" ? "CUSTOM_PCT" : "CUSTOM_AMT",
+                                              val,
+                                              family.id
+                                            );
+                                          }}
+                                          className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-black cursor-pointer"
+                                        >
+                                          Save Off
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setCustomDiscStudentId(null)}
+                                          className="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-[10px] font-bold cursor-pointer"
+                                        >
+                                          रद्द
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+
                                   <div className="pt-1 flex items-center justify-end">
                                     <button
                                       type="button"
@@ -1911,15 +2104,44 @@ export const SiblingProfileManager: React.FC<Props> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-300 mb-1">जमा तिथि</label>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    जमा तिथि ({getIstDayOfMonth(collectPayDate) <= SIBLING_CONCESSION_CUTOFF_DAY ? "5 तारीख तक छूट लागू" : "5 के बाद छूट बंद"})
+                  </label>
                   <input
                     type="date"
                     value={collectPayDate}
-                    onChange={(e) => setCollectPayDate(e.target.value)}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setCollectPayDate(nextDate);
+                      if (collectFamilyTarget) {
+                        const nextDay = getIstDayOfMonth(nextDate);
+                        const { selectedIds } = getOrderedSelectedForFamily(collectFamilyTarget);
+                        const activeIds = selectedIds.length > 0 ? selectedIds : collectFamilyTarget.students.map((s) => s.id);
+                        const nextInputs = buildFamilySiblingInputs(collectFamilyTarget, activeIds, nextDay);
+                        const nextDue = nextInputs.reduce(
+                          (s, inp) => s + inp.unpaidMonths.reduce((s2, u) => s2 + Math.max(0, Number(u.totalDue || 0)), 0),
+                          0
+                        );
+                        setCollectAmountInput(String(nextDue));
+                      }
+                    }}
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-white outline-none"
                   />
                 </div>
               </div>
+              {collectFamilyTarget && collectFamilyTarget.students.some((s) => hasPaidSiblingConcession(s)) && (
+                <div
+                  className={`p-2.5 rounded-xl border text-[11px] font-bold ${
+                    getIstDayOfMonth(collectPayDate) <= SIBLING_CONCESSION_CUTOFF_DAY
+                      ? "bg-emerald-950/60 border-emerald-500/40 text-emerald-200"
+                      : "bg-rose-950/60 border-rose-500/40 text-rose-200"
+                  }`}
+                >
+                  {getIstDayOfMonth(collectPayDate) <= SIBLING_CONCESSION_CUTOFF_DAY
+                    ? `✓ आज (${getIstDayOfMonth(collectPayDate)} तारीख) 5 तारीख के अंदर है — भाई-बहन छूट लागू है।`
+                    : `⚠️ आज (${getIstDayOfMonth(collectPayDate)} तारीख) 5 तारीख के बाद है — भाई-बहन छूट नहीं मिलेगी, पूरा 100% शुल्क देय है।`}
+                </div>
+              )}
 
               {collectFamilySettlementPreview && (
                 <div className="space-y-2.5">

@@ -1,6 +1,7 @@
 import { saveNstaMessage, todayStr } from "../school-firebase";
 import type { NstaMessage } from "../school-types";
 import { sendSchoolPushNotification } from "./schoolPushClient";
+import { enqueueWhatsAppAttendanceAlertsForNonNsta } from "./whatsappOutbox";
 
 export type AttendanceAlertStatus = "in" | "out" | "late" | "present" | "absent";
 
@@ -23,6 +24,7 @@ export interface DispatchSingleAttendanceAlertParams extends AttendanceAlertStud
   senderName?: string;
   skipPush?: boolean;
   skipMessenger?: boolean;
+  skipWhatsApp?: boolean;
   skipDedupe?: boolean;
   consecutiveAbsent?: boolean;
 }
@@ -38,6 +40,7 @@ export interface DispatchBatchAttendanceAlertsParams {
   items: AttendanceAlertStudentItem[];
   skipPush?: boolean;
   skipMessenger?: boolean;
+  skipWhatsApp?: boolean;
   skipDedupe?: boolean;
 }
 
@@ -272,7 +275,27 @@ export const dispatchAttendanceParentAlert = async (
         })
         .catch(() => {});
 
-  await Promise.allSettled([messengerPromise, pushPromise]);
+  const waPromise = params.skipWhatsApp
+    ? Promise.resolve()
+    : enqueueWhatsAppAttendanceAlertsForNonNsta({
+        schoolId: params.schoolId,
+        schoolName: params.schoolName,
+        date,
+        candidates: [
+          {
+            studentId: params.studentId,
+            studentName: params.studentName,
+            className: params.className,
+            rollNo: params.rollNo,
+            status: params.status,
+            timeText: params.timeText,
+            stayDuration: params.stayDuration,
+            messageText: copy.messengerText,
+          },
+        ],
+      }).catch(() => {});
+
+  await Promise.allSettled([messengerPromise, pushPromise, waPromise]);
 
   // Only record daily dedupe if at least one channel succeeded
   if (messengerSent || pushDelivered > 0 || rtdbDispatched) {
@@ -444,6 +467,39 @@ export const dispatchAttendanceBatchAlerts = async (
     }
 
     await Promise.allSettled(pushCalls);
+  }
+
+  // 3. Queue WhatsApp attendance alerts strictly for Non-NSTA students (with family grouping & 0 AI tokens)
+  if (!params.skipWhatsApp) {
+    const waCandidates = eligible.map((item) => {
+      const copy = buildAlertCopy({
+        studentName: item.studentName,
+        rollNo: item.rollNo,
+        className: item.className || params.className,
+        status: item.status,
+        timeText: item.timeText,
+        stayDuration: item.stayDuration,
+        date,
+        schoolName: params.schoolName,
+        sourceLabel: params.sourceLabel,
+      });
+      return {
+        studentId: item.studentId,
+        studentName: item.studentName,
+        className: item.className || params.className,
+        rollNo: item.rollNo,
+        status: item.status,
+        timeText: item.timeText,
+        stayDuration: item.stayDuration,
+        messageText: copy.messengerText,
+      };
+    });
+    void enqueueWhatsAppAttendanceAlertsForNonNsta({
+      schoolId: params.schoolId,
+      schoolName: params.schoolName,
+      date,
+      candidates: waCandidates,
+    }).catch(() => {});
   }
 
   // Record daily dedupe only for students whose alert actually dispatched on at least one channel

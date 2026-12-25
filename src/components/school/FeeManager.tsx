@@ -80,6 +80,11 @@ import {
   buildSplitPayModeInfo,
   recordDiscountEntry,
   DISPLAY_DISCOUNT_LABEL,
+  getCombinedDiscountLedger,
+  buildMonthlyDiscountSummary,
+  buildDiscountLedgerCsv,
+  inferDiscountTag,
+  DISCOUNT_TAG_LABELS,
 } from "../../utils/schoolDiscountAndPayment";
 import { computePaymentBreakdown } from "../../utils/paymentBreakdown";
 import {
@@ -91,14 +96,20 @@ import type { FeeDiscountSlab } from "../../school-types";
 import { groupAllSchoolSiblings } from "../../utils/schoolReferralSiblingEngine";
 import {
   computePermanentSiblingDiscount,
+  computeSiblingDiscountForDay,
   computeSingleStudentAdvancePlan,
   calculateFamilyHorizontalSettlement,
+  formatSiblingConcessionLabel,
+  getIstDayOfMonth,
+  hasPaidSiblingConcession,
+  isFullFreeSiblingStudent,
   resolveAdvanceMetadataForFee,
   mergeBatchReceiptsByFamily,
   formatCoveredMonthsList,
   formatMonthNameOnly,
   formatMonthShort,
   formatCompactDayMonth,
+  SIBLING_CONCESSION_CUTOFF_DAY,
   type SingleAdvancePlanResult,
   type FamilySettlementResult,
   type FamilySiblingInput,
@@ -222,11 +233,19 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
   const [showBusModal, setShowBusModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [duesFilter, setDuesFilter] = useState<string>("all");
+  const [recoveryClassFilter, setRecoveryClassFilter] = useState<string>("ALL");
+  const [showDiscountReportModal, setShowDiscountReportModal] = useState<boolean>(false);
+  const [discountReportMonth, setDiscountReportMonth] = useState<string>(currentMonthStr());
+  const [discountReportTagFilter, setDiscountReportTagFilter] = useState<string>("ALL");
   const [feePage, setFeePage] = useState<number>(1);
 
   React.useEffect(() => {
     setFeePage(1);
-  }, [searchQuery, duesFilter, classId]);
+  }, [searchQuery, duesFilter, recoveryClassFilter, classId]);
+
+  React.useEffect(() => {
+    setRecoveryClassFilter("ALL");
+  }, [classId]);
   const [dpsReceiptFee, setDpsReceiptFee] = useState<MonthlyFee | null>(null);
   const [dpsModalFormat, setDpsModalFormat] = useState<"full" | "a6" | "pos">("pos");
   const [selectedStudentForModal, setSelectedStudentForModal] = useState<SchoolStudent | null>(null);
@@ -757,8 +776,10 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
             feeHistory: history,
             excludeAdmissionKitFromMonthly: true,
           });
-          const priorPermDisc = computePermanentSiblingDiscount(student, monthlyBaseRate);
-          const basePriorDue = paidAtAdmissionMonth ? 0 : Math.max(0, monthlyBaseRate - priorPermDisc);
+          // Unpaid demand arrears stay at 100% full fee (only 100% Free Education students are ₹0)
+          const basePriorDue = paidAtAdmissionMonth
+            ? 0
+            : (isFullFreeSiblingStudent(student) ? 0 : monthlyBaseRate);
           const extraPriorDue = priorTermRes.totalExtraHeadsAmount;
           if (basePriorDue + extraPriorDue > 0) {
             calculatedArrears += basePriorDue + extraPriorDue;
@@ -818,15 +839,15 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       const annFee = includeAnnualCharges ? Number(struct?.annualCharges ?? 23320) : 0;
       const busRate = Number(student.busFee !== undefined ? student.busFee : (existing?.busFeeAmount !== undefined ? existing.busFeeAmount : (struct?.busFee !== undefined ? struct.busFee : 1000)));
       const busFee = includeBusFee ? busRate : 0;
-      const pctDisc = Number(student.siblingDiscountPct || 0) > 0
-        ? Math.round((monthlyAmount * Number(student.siblingDiscountPct)) / 100)
-        : 0;
-      const permanentStudentDiscount = student.isFreeEducation
-        ? monthlyAmount
-        : Math.max(Number(student.siblingDiscountAmount || 0), pctDisc);
-      const concession = Number(existing?.concession ?? permanentStudentDiscount);
-
+      const isFullFreeStudent = isFullFreeSiblingStudent(student);
       const isExistingPaidClean = Boolean(existing?.paid && (!existing.balanceDue || existing.balanceDue === 0));
+      const isExistingUnpaidPure = Boolean(!existing?.paid && Number(existing?.paidAmount || 0) === 0);
+      // Demand slips & unpaid months ALWAYS carry 100% full fee (discount applies only on actual collection within cutoff)
+      const concession = isFullFreeStudent
+        ? monthlyAmount
+        : isExistingUnpaidPure
+        ? 0
+        : Number(existing?.concession ?? 0);
       const termResolution = !isExistingPaidClean
         ? resolveScheduledFeesForStudentMonth({
             student,
@@ -883,7 +904,9 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       const prevExistingTermExtra =
         Number(existing?.termCampaignAmount || 0) +
         Number(existing?.deferredAdmissionHeadsAmount || 0);
-      const baseBalanceDue = existing?.balanceDue !== undefined
+      const baseBalanceDue = isExistingUnpaidPure
+        ? currentMonthHeadsTotal
+        : existing?.balanceDue !== undefined
         ? Number(existing.balanceDue) + Math.max(0, termExtraTotal - prevExistingTermExtra)
         : (isPaid ? 0 : Math.max(0, currentMonthHeadsTotal - paidAmount));
       const balanceDue = isExistingPaidClean
@@ -1173,25 +1196,32 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     setCustomPaymentDate(todayDateStr);
 
     // Parse day cleanly without timezone shifts (e.g. 2026-11-09 -> 9)
-    // Early-payment 5% slab applies STRICTLY to monthly tuition fee, NEVER to Admission Fee!
+    // Sibling discounted accounts: STRICTLY valid up to 5th of month (no fallback after 5th).
+    // Regular students: configurable early-bird slabs (default 10th = 5% OFF).
     const dayParts = todayDateStr.split("-");
     const paymentDay = dayParts.length >= 3 ? parseInt(dayParts[2], 10) : new Date().getDate();
-    const slabMatch = isAdmRecord
+    const isFullFree = isFullFreeSiblingStudent(student);
+    const isPaidSib = hasPaidSiblingConcession(student);
+    const sibDayRes = computeSiblingDiscountForDay(student, baseMonthly, paymentDay, {
+      isAdmission: isAdmRecord,
+    });
+    const slabMatch = (isAdmRecord || isFullFree || isPaidSib)
       ? { matchedSlab: null, discountAmount: 0, label: "" }
       : resolveSlabForDay(feeDiscountSlabs, paymentDay, baseMonthly);
-    const earlyDisc = isAdmRecord ? 0 : (fee.paid ? Number(fee.earlyDiscount || 0) : slabMatch.discountAmount);
-    const pctDisc = !isAdmRecord && Number(student?.siblingDiscountPct || 0) > 0
-      ? Math.round((baseMonthly * Number(student?.siblingDiscountPct)) / 100)
-      : 0;
+    const earlyDisc = (isAdmRecord || isFullFree || isPaidSib)
+      ? 0
+      : (fee.paid ? Number(fee.earlyDiscount || 0) : slabMatch.discountAmount);
     const permanentDisc = isAdmRecord
       ? 0
-      : student?.isFreeEducation
+      : isFullFree
       ? baseMonthly
-      : Math.max(Number(student?.siblingDiscountAmount || 0), pctDisc);
-    const baseConcession = Number(fee.concession ?? permanentDisc);
+      : isPaidSib
+      ? sibDayRes.discountAmount
+      : 0;
+    const baseConcession = fee.paid ? Number(fee.concession ?? permanentDisc) : permanentDisc;
     const effectiveConcession = fee.paid
       ? Math.max(baseConcession, Number(fee.earlyDiscount || 0) + permanentDisc)
-      : (earlyDisc > 0 ? earlyDisc + permanentDisc : baseConcession);
+      : (earlyDisc > 0 ? earlyDisc : baseConcession);
     setCustomConcession(effectiveConcession > 0 ? String(effectiveConcession) : "");
     setPrincipalApprovalConfirmed(false);
     setPrincipalApproverName("");
@@ -1204,7 +1234,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
 
     // If launched directly in Family Mode, prefill with combined unpaid due of selected siblings
     let finalInitialPaid = fee.paid && Number(fee.paidAmount || 0) > 0
-      ? autoNetPayable > 0 ? String(fee.paidAmount) : String(fee.paidAmount)
+      ? String(fee.paidAmount)
       : String(autoNetPayable);
     if (options?.startFamilyMode && matchedFam && matchedFam.students.length > 1) {
       const targetIds = options.selectedSiblingIds?.length
@@ -1216,7 +1246,13 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
           const mf = fees.find((x) => x.studentId === m.id);
           if (!mf) return sum;
           if (mf.paid && (!mf.balanceDue || mf.balanceDue <= 0)) return sum;
-          return sum + Math.max(0, Number(mf.balanceDue ?? mf.amount ?? 0) + Number(mf.arrearsAmount || 0));
+          const mfDue = Math.max(0, Number(mf.balanceDue ?? mf.amount ?? 0) + Number(mf.arrearsAmount || 0));
+          const clsSib = rawClasses.find((c) => c.id === m.classId);
+          const baseMSib = Number(mf.monthlyAmount ?? clsSib?.feeStructure?.tuitionFee ?? clsSib?.defaultFee ?? 2000);
+          const sibDayD = (!mf.paid && Number(mf.paidAmount || 0) === 0 && hasPaidSiblingConcession(m))
+            ? computeSiblingDiscountForDay(m, baseMSib, paymentDay).discountAmount
+            : 0;
+          return sum + Math.max(0, mfDue - sibDayD);
         }, 0);
       if (sumFamily > 0) finalInitialPaid = String(sumFamily);
     }
@@ -1545,13 +1581,18 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     const arrearsAmount = Number(fee.arrearsAmount || 0);
 
     // Calculate date-limited discount strictly on monthly tuition fee — NEVER on Admission Fee
+    // Discounted Sibling Accounts follow strict 5-tarikh cutoff (no early-bird fallback after 5th).
     const dateStr = customPaymentDate || new Date().toISOString().slice(0, 10);
     const dayParts = dateStr.split("-");
     const paymentDay = dayParts.length >= 3 ? parseInt(dayParts[2], 10) : new Date().getDate();
-    const slabResolution = isAdmRecord
+    const isFullFreeStudent = isFullFreeSiblingStudent(student);
+    const isPaidSibStudent = hasPaidSiblingConcession(student);
+    const slabResolution = (isAdmRecord || isFullFreeStudent || isPaidSibStudent)
       ? { matchedSlab: null, discountAmount: 0, label: "" }
       : resolveSlabForDay(feeDiscountSlabs, paymentDay, monthlyAmount);
-    const earlyDiscount = canGiveDiscount && !isAdmRecord ? slabResolution.discountAmount : 0;
+    const earlyDiscount = canGiveDiscount && !isAdmRecord && !isFullFreeStudent && !isPaidSibStudent
+      ? slabResolution.discountAmount
+      : 0;
 
     const termExtraItems = Array.isArray(fee.appliedTermFees) ? fee.appliedTermFees : [];
     const termExtraAmount =
@@ -1580,7 +1621,8 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     const totalBill = currentMonthHeadDue + arrearsAmount;
 
     if (markUnpaidDirectly || customPaidAmount.trim() === "0") {
-      // Clean reset to Unpaid: 0 paid, full balance due, remove receiptNo and payment flags
+      // Clean reset to Unpaid: 0 paid, 100% full balance due (no discount pre-cut on demand slips)
+      const resetTuitionDue = isFullFreeStudent ? 0 : currentHeadsGross;
       const resetFee: MonthlyFee = {
         ...fee,
         month: fee.month,
@@ -1594,13 +1636,14 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
         appliedTermFees: fee.appliedTermFees || [],
         termCampaignAmount: Number(fee.termCampaignAmount || 0),
         deferredAdmissionHeadsAmount: Number(fee.deferredAdmissionHeadsAmount || 0),
-        amount: currentMonthHeadDue + arrearsAmount,
+        amount: resetTuitionDue + arrearsAmount,
         paid: false,
         paidAmount: 0,
-        balanceDue: currentMonthHeadDue,
+        balanceDue: resetTuitionDue,
         arrearsAmount,
         arrearsMonths: fee.arrearsMonths || [],
-        concession: totalConcession,
+        concession: isFullFreeStudent ? monthlyAmount : 0,
+        earlyDiscount: 0,
         paidDate: undefined,
         paidBy: undefined,
         receiptNo: undefined,
@@ -1651,29 +1694,66 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       fallbackMode: customPayMode,
     });
 
+    const singleDiscTag = totalConcession > 0
+      ? inferDiscountTag({
+          id: "tmp",
+          schoolId,
+          studentId: fee.studentId,
+          studentName: student?.name || fee.studentName || "Student",
+          className: classNames[fee.classId] || student?.className || "",
+          category: isPaidSibStudent ? "sibling" : isAdmRecord ? "admission" : "monthly_fee",
+          whereLabel: "",
+          grossAmount: currentHeadsGross,
+          discountAmount: totalConcession,
+          discountPct: 5,
+          givenByName: actorName,
+          givenByRole: userRole,
+          createdAt: paidDate,
+          paymentDay,
+          graceOverride: Boolean(
+            (isPaidSibStudent && paymentDay > SIBLING_CONCESSION_CUTOFF_DAY) ||
+            (hasManualOverrideDiscount && !isPaidSibStudent && slabResolution.discountAmount === 0 && !isAdmRecord)
+          ),
+          note: discountReasonNote,
+        })
+      : undefined;
+
+    const singleDiscountType: MonthlyFee["discountType"] =
+      totalConcession <= 0
+        ? "none"
+        : singleDiscTag === "sibling_5th"
+        ? "sibling_5th"
+        : singleDiscTag === "early_10th"
+        ? "early_10th"
+        : "grace_approved";
+
     if (totalConcession > 0) {
       const approverTag = hasManualOverrideDiscount && principalApproverName.trim()
         ? `Approved by ${principalApproverName.trim()}`
         : userRole;
-      const monthlyDiscNote = `${approverTag}${discountReasonNote.trim() ? ` (${discountReasonNote.trim()})` : ""} • Online ₹${payModeInfo.onlineAmount || 0} + Offline ₹${payModeInfo.offlineAmount || 0}`;
+      const monthlyDiscNote = `${approverTag}${singleDiscTag === "grace_override" ? " [GRACE OVERRIDE]" : ""}${discountReasonNote.trim() ? ` (${discountReasonNote.trim()})` : ""} • Online ₹${payModeInfo.onlineAmount || 0} + Offline ₹${payModeInfo.offlineAmount || 0}`;
       recordDiscountEntry(schoolId, {
         studentId: fee.studentId,
         studentName: student?.name || fee.studentName || "Student",
         className: classNames[fee.classId] || student?.className || "",
         section: student?.section || "",
         rollNo: student?.rollNo || fee.rollNo,
-        category: "monthly_fee",
+        category: isPaidSibStudent ? "sibling" : "monthly_fee",
         whereLabel: `Monthly Fee (${formatMonthLabel(fee.month)})`,
         grossAmount: currentHeadsGross,
         discountAmount: totalConcession,
         discountPct: currentHeadsGross > 0 ? Math.round((totalConcession / currentHeadsGross) * 1000) / 10 : 5,
         givenByName: actorName,
         givenByRole: userRole,
+        discountTag: singleDiscTag,
+        paymentDay,
+        month: fee.month,
+        graceOverride: singleDiscTag === "grace_override",
         note: monthlyDiscNote,
       });
       void logAdminAction(
         "FEE_DISCOUNT_APPLIED",
-        `Monthly fee discount ₹${totalConcession} (${formatMonthLabel(fee.month)}) for ${student?.name || fee.studentName || "Student"} • ${monthlyDiscNote}`,
+        `Monthly fee discount ₹${totalConcession} [${DISCOUNT_TAG_LABELS[singleDiscTag || "manual"]}] (${formatMonthLabel(fee.month)}) for ${student?.name || fee.studentName || "Student"} • ${monthlyDiscNote}`,
         { id: adminId, name: actorName },
         { targetId: fee.studentId, targetName: student?.name || fee.studentName }
       );
@@ -1787,6 +1867,57 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
               || feeHistory.find((h) => h.studentId === childRes.studentId && h.month === alloc.month);
             const isCur = alloc.month === fee.month;
             const isChildDiscOff = familyDisabledDiscountIds.includes(childRes.studentId);
+            const childDiscAmt = isCur && !isChildDiscOff ? Math.max(0, Number(childRes.summaryItem.concession || 0)) : 0;
+            const childIsSib = Boolean(sibStudent && hasPaidSiblingConcession(sibStudent));
+            const childDiscTag = childDiscAmt > 0
+              ? inferDiscountTag({
+                  id: "tmp",
+                  schoolId,
+                  studentId: childRes.studentId,
+                  studentName: childRes.studentName,
+                  className: childRes.className || "",
+                  category: childIsSib ? "sibling" : "monthly_fee",
+                  whereLabel: "",
+                  grossAmount: sibMonthly,
+                  discountAmount: childDiscAmt,
+                  discountPct: 5,
+                  givenByName: actorName,
+                  givenByRole: userRole,
+                  createdAt: paidDate,
+                  paymentDay,
+                  graceOverride: Boolean(childIsSib && paymentDay > SIBLING_CONCESSION_CUTOFF_DAY),
+                  note: discountReasonNote,
+                })
+              : undefined;
+            const childDiscountType: MonthlyFee["discountType"] =
+              childDiscAmt <= 0
+                ? "none"
+                : childDiscTag === "sibling_5th"
+                ? "sibling_5th"
+                : childDiscTag === "early_10th"
+                ? "early_10th"
+                : "grace_approved";
+            if (isCur && childDiscAmt > 0) {
+              recordDiscountEntry(schoolId, {
+                studentId: childRes.studentId,
+                studentName: childRes.studentName,
+                className: childRes.className || classNames[sibStudent?.classId || ""] || "",
+                section: sibStudent?.section || "",
+                rollNo: sibStudent?.rollNo || "",
+                category: childIsSib ? "sibling" : "monthly_fee",
+                whereLabel: `Family Fee (${formatMonthLabel(fee.month)})`,
+                grossAmount: Math.max(childDiscAmt, sibMonthly),
+                discountAmount: childDiscAmt,
+                discountPct: sibMonthly > 0 ? Math.round((childDiscAmt / sibMonthly) * 1000) / 10 : 5,
+                givenByName: actorName,
+                givenByRole: userRole,
+                discountTag: childDiscTag,
+                paymentDay,
+                month: fee.month,
+                graceOverride: childDiscTag === "grace_override",
+                note: `Family (${famReceiptNo})${childDiscTag === "grace_override" ? " [GRACE OVERRIDE]" : ""}${discountReasonNote.trim() ? ` (${discountReasonNote.trim()})` : ""}`,
+              });
+            }
             const sibRecord: MonthlyFee = {
               ...(existingRec || (isCur && sibFee ? sibFee : {})),
               schoolId,
@@ -1803,6 +1934,8 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
                 ? (isChildDiscOff ? 0 : childRes.summaryItem.concession)
                 : existingRec?.concession,
               earlyDiscount: isCur && isChildDiscOff ? 0 : existingRec?.earlyDiscount,
+              discountType: isCur ? childDiscountType : existingRec?.discountType,
+              discountTag: isCur ? childDiscTag : existingRec?.discountTag,
               amount: isCur
                 ? (isChildDiscOff ? alloc.originalDue : (sibFee?.amount ?? alloc.originalDue))
                 : (existingRec?.amount ?? alloc.originalDue),
@@ -1959,11 +2092,12 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       return;
     }
 
+    const futureSibDisc = computeSiblingDiscountForDay(student, monthlyAmount, paymentDay).discountAmount;
     const singleAdvPlan = computeSingleStudentAdvancePlan({
       studentId: fee.studentId,
       unpaidMonths: dueItems,
       paymentAmount: markUnpaidDirectly ? 0 : effectivePaid,
-      upcomingMonthRate: Math.max(0, monthlyAmount + busAmount - computePermanentSiblingDiscount(student, monthlyAmount)),
+      upcomingMonthRate: Math.max(0, monthlyAmount + busAmount - futureSibDisc),
       currentMonth: fee.month,
       paidAtIso: paidDate,
       initialArrears: arrearsAmount,
@@ -2016,6 +2150,8 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
         receiptNo: alloc.allocatedThisTime > 0 ? (isCurrentMonthRecord ? receiptNo : `FIFO-${alloc.month}-${receiptNo}`) : existingRecord?.receiptNo,
         payModeInfo: alloc.allocatedThisTime > 0 ? payModeInfo : existingRecord?.payModeInfo,
         lastBakayaAmount: singleAdvPlan.lastBakayaAmount,
+        discountType: isCurrentMonthRecord ? singleDiscountType : existingRecord?.discountType,
+        discountTag: isCurrentMonthRecord ? singleDiscTag : existingRecord?.discountTag,
         advanceCoveredMonths: advCoveredForSingle,
         advancePaidAt: advCoveredForSingle.length > 0 ? paidDate : existingRecord?.advancePaidAt,
         nextFeeSlipMonth: singleAdvPlan.nextFeeSlipMonth,
@@ -2037,7 +2173,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     for (const adv of singleAdvPlan.advanceMonths) {
       const existingFuture = localFeeList.find(h => h.studentId === fee.studentId && h.month === adv.month)
         || feeHistory.find(h => h.studentId === fee.studentId && h.month === adv.month);
-      const permDiscSib = computePermanentSiblingDiscount(student, monthlyAmount);
+      const permDiscSib = computeSiblingDiscountForDay(student, monthlyAmount, paymentDay).discountAmount;
       const netFutureMonthly = Math.max(0, monthlyAmount - permDiscSib);
       const futureRec: MonthlyFee = {
         ...(existingFuture || {}),
@@ -2143,6 +2279,8 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       arrearsMonths: priorRemainingMonths,
       concession: totalConcession,
       earlyDiscount: earlyDiscount,
+      discountType: singleDiscountType,
+      discountTag: singleDiscTag,
       paidDate: effectivePaid > 0 ? paidDate : undefined,
       paidBy: effectivePaid > 0 ? adminId : undefined,
       collectedBy: effectivePaid > 0 ? collectorInfo?.collectedBy : undefined,
@@ -2325,7 +2463,45 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
   const pendingAmount = Math.max(0, totalAmount - collectedAmount);
   const feeChannelBreakdown = React.useMemo(() => computePaymentBreakdown({ fees }), [fees]);
 
+  const due2PlusFees = React.useMemo(
+    () => fees.filter(f => !f.paid && (f.arrearsMonths?.length || 0) >= 1),
+    [fees]
+  );
+
+  const classRecoveryStats = React.useMemo(() => {
+    const map = new Map<string, {
+      classId: string;
+      className: string;
+      total: number;
+      collected: number;
+      paidCount: number;
+      unpaidCount: number;
+      defaulters2Plus: number;
+      pct: number;
+    }>();
+    for (const f of fees) {
+      const cid = f.classId || "unknown";
+      const cname = classNames[cid] || rawClasses.find(c => c.id === cid)?.name || f.className || cid;
+      let cur = map.get(cid);
+      if (!cur) {
+        cur = { classId: cid, className: cname, total: 0, collected: 0, paidCount: 0, unpaidCount: 0, defaulters2Plus: 0, pct: 0 };
+        map.set(cid, cur);
+      }
+      const amt = Number(f.amount || f.monthlyAmount || 0);
+      const col = f.paidAmount !== undefined ? Number(f.paidAmount) : (f.paid ? amt : 0);
+      cur.total += amt;
+      cur.collected += Math.min(amt, Math.max(0, col));
+      if (f.paid && (!f.balanceDue || f.balanceDue === 0)) cur.paidCount += 1;
+      else cur.unpaidCount += 1;
+      if (!f.paid && (f.arrearsMonths?.length || 0) >= 1) cur.defaulters2Plus += 1;
+    }
+    return Array.from(map.values())
+      .map(c => ({ ...c, pct: c.total > 0 ? Math.min(100, Math.round((c.collected / c.total) * 100)) : 0 }))
+      .sort((a, b) => a.className.localeCompare(b.className, undefined, { numeric: true }));
+  }, [fees, classNames, rawClasses]);
+
   const filteredFees = fees.filter(f => {
+    if (recoveryClassFilter !== "ALL" && f.classId !== recoveryClassFilter) return false;
     if (searchQuery.trim()) {
       const q = searchQuery.trim().toLowerCase();
       const s = studentByIdMap.get(f.studentId);
@@ -2342,6 +2518,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       const s = studentByIdMap.get(f.studentId);
       return Boolean(f.includeBusFee || s?.usesBus);
     }
+    if (duesFilter === "due2") return !f.paid && (f.arrearsMonths?.length || 0) >= 1;
     if (duesFilter === "due3") return !f.paid && (f.arrearsMonths?.length || 0) >= 3;
     if (duesFilter === "due6") return !f.paid && (f.arrearsMonths?.length || 0) >= 6;
     if (duesFilter === "due8") return !f.paid && (f.arrearsMonths?.length || 0) >= 8;
@@ -2512,13 +2689,14 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     const itemsList: FeeReceiptItem[] = [];
     let sl = 1;
 
-    // 1. Tuition Fee (Default / Standard Monthly Fee)
+    // 1. Tuition Fee (Unpaid demand slips ALWAYS display 100% full fee — no pre-deducted discount)
+    const isUnpaidDemandSlip = !isPaid && effectivePaid === 0 && !isFullFreeSiblingStudent(student);
     itemsList.push({
       id: "tuition",
       slNo: sl++,
       description: "Tuition Fee",
       due: baseFee,
-      con: Number(fee.concession || 0),
+      con: isUnpaidDemandSlip ? 0 : Number(fee.concession || 0),
       paid: isPaid ? effectivePaid : (fee.paidAmount || 0),
     });
 
@@ -2625,6 +2803,13 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       feeHistory,
     });
 
+    const isUnpaidSlip = !fee.paid && Number(fee.paidAmount || 0) === 0;
+    const isPaidSibAccount = hasPaidSiblingConcession(student);
+    const sibDiscountLabel = formatSiblingConcessionLabel(student) || undefined;
+    const computedSlipBalanceDue = isUnpaidSlip && !isFullFreeSiblingStudent(student)
+      ? items.reduce((s, it) => s + Math.max(0, Number(it.due || 0)), 0)
+      : fee.balanceDue;
+
     return {
       schoolName: schoolDetails.schoolName || school?.name || "School",
       schoolId: school?.id || schoolId,
@@ -2649,7 +2834,10 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       className: feeClassName,
       counterNo: fee.paid ? "FEE-RECEIPT" : "DUE-DEMAND",
       items,
-      balanceDue: fee.balanceDue,
+      balanceDue: computedSlipBalanceDue,
+      earlyDiscount: isUnpaidSlip ? undefined : (Number(fee.earlyDiscount || 0) || undefined),
+      isSiblingDiscountAccount: isPaidSibAccount,
+      siblingDiscountSummary: sibDiscountLabel,
       lastPaidAmount: fee.lastPaidAmount !== undefined ? fee.lastPaidAmount : histSummary.lastPaidAmount,
       lastPaidDate: fee.lastPaidDate || histSummary.lastPaidDate,
       lastDueAmount: fee.lastDueAmount !== undefined ? fee.lastDueAmount : histSummary.lastDueAmount,
@@ -2667,7 +2855,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
         bank: fee.paid ? "SCHOOL COUNTER" : "PENDING",
         number: fee.receiptNo || "—",
       },
-      note: fee.note || (fee.paid ? String(Math.floor(100 + Math.random() * 900)) : "Pay by 10th of month"),
+      note: fee.note || (fee.paid ? String(Math.floor(100 + Math.random() * 900)) : (isPaidSibAccount ? "Sibling छूट केवल 5 तारीख तक" : "10 तारीख तक 5% छूट")),
       showDigitalSignature: Boolean(
         schoolDetails.principalSignatureUrl ||
         schoolDetails.accountantSignatureUrl ||
@@ -2834,6 +3022,8 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       const monthLabel = fee.month
         ? new Date(`${fee.month}-01T00:00:00`).toLocaleDateString("en-IN", { month: "short", year: "numeric" })
         : currentMonthStr();
+      const isPaidSibNsta = hasPaidSiblingConcession(student);
+      const sibSummaryNsta = formatSiblingConcessionLabel(student) || undefined;
       await autoSendFeeSlipToSchoolDesk({
         schoolId,
         studentId: fee.studentId,
@@ -2850,7 +3040,9 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
         monthlyAmount: mFee,
         oldArrears: arrears,
         receiptNo: fee.receiptNo,
-        dueDate: fee.paid ? undefined : "शीघ्र जमा करें",
+        dueDate: fee.paid ? undefined : (isPaidSibNsta ? "5 तारीख तक (भाई-बहन छूट)" : "10 तारीख तक (5% छूट)"),
+        isSiblingDiscountAccount: isPaidSibNsta,
+        siblingDiscountSummary: sibSummaryNsta,
         payLink: !fee.paid && school?.bankUpiId
           ? `upi://pay?pa=${school.bankUpiId}&pn=${encodeURIComponent(schoolName || school?.name || "School")}&am=${totalDue}`
           : undefined,
@@ -2864,14 +3056,16 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
         title: fee.paid ? `फीस रसीद: ${fee.studentName}` : `बकाया फीस स्लिप: ${fee.studentName}`,
         body: fee.paid
           ? `₹${Number(fee.paidAmount ?? fee.amount ?? 0).toLocaleString("en-IN")} की आधिकारिक रसीद NSTA Messenger में भेजी गई।`
-          : `कुल बकाया ₹${totalDue.toLocaleString("en-IN")} (${monthLabel}) — NSTA Messenger में स्लिप देखें।`,
+          : isPaidSibNsta
+          ? `कुल बकाया ₹${totalDue.toLocaleString("en-IN")} (${monthLabel}) — भाई-बहन छूट केवल 5 तारीख तक जमा करने पर ही मिलेगी।`
+          : `कुल बकाया ₹${totalDue.toLocaleString("en-IN")} (${monthLabel}) — 10 तारीख तक जमा करने पर 5% डिस्काउंट मिल जाएगा।`,
         type: fee.paid ? "FEE_RECEIPT" : "MONTHLY_FEE",
         icon: school?.logoUrl || undefined,
         url: "/?schoolPortal=1&schoolTab=messenger&subTab=school",
         urgent: true,
         extraData: {
           monthLabel: monthLabel || "",
-          dueDate: fee.paid ? "" : "5 तारीख तक",
+          dueDate: fee.paid ? "" : (isPaidSibNsta ? "5 तारीख तक" : "10 तारीख तक"),
           slipType: fee.paid ? "FEE_RECEIPT" : "A6_DEMAND_SLIP",
         },
       }).catch(() => {});
@@ -3055,14 +3249,20 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
   const modalBus = customIncludeBusFee ? studentBusFee : 0;
   const modalArrears = Number(collectingFee?.arrearsAmount || 0);
 
-  // Dynamic date-limited discount applies STRICTLY to monthly tuition fee — NEVER to Admission Fee:
+  // Dynamic date-limited discount applies STRICTLY to monthly tuition fee — NEVER to Admission Fee.
+  // Discounted Sibling Accounts get concession ONLY if paid on/before 5th of month (no slab fallback after 5th).
   const dayParts = (customPaymentDate || "").split("-");
   const modalPaymentDay = dayParts.length >= 3 ? parseInt(dayParts[2], 10) : new Date().getDate();
-  const modalSlabMatch = isCollectingAdmissionFee
+  const modalIsFullFree = isFullFreeSiblingStudent(modalStudent);
+  const modalIsPaidSib = hasPaidSiblingConcession(modalStudent);
+  const modalSibDayRes = computeSiblingDiscountForDay(modalStudent, modalMonthly, modalPaymentDay, {
+    isAdmission: isCollectingAdmissionFee,
+  });
+  const modalSlabMatch = (isCollectingAdmissionFee || modalIsFullFree || modalIsPaidSib)
     ? { matchedSlab: null, discountAmount: 0, label: "" }
     : resolveSlabForDay(feeDiscountSlabs, modalPaymentDay, modalMonthly);
-  const isEarlyBirdEligible = !isCollectingAdmissionFee && Boolean(modalSlabMatch.matchedSlab && modalSlabMatch.discountAmount > 0);
-  const modalEarlyDiscount = isCollectingAdmissionFee ? 0 : modalSlabMatch.discountAmount;
+  const isEarlyBirdEligible = !isCollectingAdmissionFee && !modalIsPaidSib && Boolean(modalSlabMatch.matchedSlab && modalSlabMatch.discountAmount > 0);
+  const modalEarlyDiscount = (isCollectingAdmissionFee || modalIsPaidSib || modalIsFullFree) ? 0 : modalSlabMatch.discountAmount;
 
   const modalConcession = Number(customConcession) || 0;
   // For unpaid fees, evaluate dynamically by payment date; retain stored discount only if already paid (never on admission fee)
@@ -3070,12 +3270,14 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
     collectingFee && familyDisabledDiscountIds.includes(collectingFee.studentId)
   );
   const effectiveEarlyDiscount =
-    isCollectingAdmissionFee || isCurrentStudentDiscountOff
+    isCollectingAdmissionFee || isCurrentStudentDiscountOff || modalIsPaidSib || modalIsFullFree
       ? 0
       : collectingFee?.paid
       ? Number(collectingFee.earlyDiscount || 0)
       : modalEarlyDiscount;
-  const modalSlabValueText = modalSlabMatch.matchedSlab
+  const modalSlabValueText = modalIsPaidSib
+    ? (modalSibDayRes.discountAmount > 0 ? `${formatSiblingConcessionLabel(modalStudent) || `₹${modalSibDayRes.discountAmount}`} (5 तक)` : "5 के बाद OFF समाप्त")
+    : modalSlabMatch.matchedSlab
     ? (modalSlabMatch.matchedSlab.discountType === "fixed"
         ? `₹${modalSlabMatch.matchedSlab.discountValue} OFF`
         : `${modalSlabMatch.matchedSlab.discountValue}% OFF`)
@@ -3210,7 +3412,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
 
   const modalAdvancePlan = React.useMemo<SingleAdvancePlanResult | null>(() => {
     if (!collectingFee || modalUnpaidMonths.length === 0) return null;
-    const permDisc = computePermanentSiblingDiscount(modalStudent, modalMonthly);
+    const permDisc = computeSiblingDiscountForDay(modalStudent, modalMonthly, modalPaymentDay).discountAmount;
     const futureRate = Math.max(0, modalMonthly + modalBus - permDisc);
     return computeSingleStudentAdvancePlan({
       studentId: collectingFee.studentId,
@@ -3234,6 +3436,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
     if (!collectingFee || !modalFamilyGroup || modalFamilyGroup.students.length < 2) return [];
     const activeIds = familyOrderIds.filter((id) => familySelectedIds.includes(id));
     const localFeeList = getLocalFees(schoolId);
+    const famPayDay = getIstDayOfMonth(customPaymentDate || undefined);
     const out: FamilySiblingInput[] = [];
     for (const sid of activeIds) {
       const st = students.find((s) => s.id === sid);
@@ -3243,21 +3446,28 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
       const struct = cls?.feeStructure;
       const baseM = Number(sibFee?.monthlyAmount ?? struct?.tuitionFee ?? cls?.defaultFee ?? 2000);
       const isDiscOff = familyDisabledDiscountIds.includes(sid);
-      const permD = isDiscOff ? 0 : computePermanentSiblingDiscount(st, baseM);
+      const permD = (isDiscOff || isFullFreeSiblingStudent(st))
+        ? (isFullFreeSiblingStudent(st) && !isDiscOff ? baseM : 0)
+        : computeSiblingDiscountForDay(st, baseM, famPayDay).discountAmount;
       const busAmt = sibFee?.includeBusFee || st.usesBus ? Number(sibFee?.busFeeAmount || st.busFee || struct?.busFee || 1000) : 0;
       const upcRate = Math.max(0, baseM - permD + busAmt);
 
       const mSet = new Set<string>(sibFee?.arrearsMonths || []);
       mSet.add(collectingFee.month);
       const sortedM = Array.from(mSet).sort();
-      const rawExistingDue = sibFee
-        ? (sibFee.paid && (!sibFee.balanceDue || sibFee.balanceDue <= 0) ? 0 : Math.max(0, Number(sibFee.balanceDue ?? Math.max(0, Number(sibFee.amount || upcRate) - Number(sibFee.arrearsAmount || 0)))))
-        : upcRate;
+      const termExtraSib = Number(sibFee?.termCampaignAmount || 0) + Number(sibFee?.deferredAdmissionHeadsAmount || 0);
+      const isSibFeePaid = Boolean(sibFee?.paid && (!sibFee.balanceDue || sibFee.balanceDue <= 0));
+      const isSibPureUnpaid = !sibFee || (!sibFee.paid && Number(sibFee.paidAmount || 0) === 0);
+      const rawExistingDue = isSibFeePaid
+        ? 0
+        : isSibPureUnpaid
+        ? Math.max(0, baseM + busAmt + termExtraSib - permD)
+        : Math.max(0, Number(sibFee?.balanceDue ?? Math.max(0, baseM + busAmt + termExtraSib - permD)));
       const savedConcession = sibFee && !sibFee.paid
         ? Math.max(Number(sibFee.concession || 0), Number(sibFee.earlyDiscount || 0))
         : 0;
       const curDueAmt = isDiscOff && sibFee && !sibFee.paid
-        ? Math.max(rawExistingDue + savedConcession, Math.max(0, baseM + busAmt - Number(sibFee.paidAmount || 0)))
+        ? Math.max(rawExistingDue + savedConcession, Math.max(0, baseM + busAmt + termExtraSib - Number(sibFee.paidAmount || 0)))
         : rawExistingDue;
 
       const uMonths: MonthDueItem[] = sortedM
@@ -3277,7 +3487,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
             return { month: m, label: formatMonthLabel(m), monthlyAmount: v, totalDue: v, alreadyPaid: 0, totalBill: v };
           }
           const hist = localFeeList.find((h) => h.studentId === sid && h.month === m) || feeHistory.find((h) => h.studentId === sid && h.month === m);
-          const dueVal = hist?.balanceDue !== undefined ? Number(hist.balanceDue) : (hist?.paid ? 0 : upcRate);
+          const dueVal = hist?.balanceDue !== undefined ? Number(hist.balanceDue) : (hist?.paid ? 0 : (isFullFreeSiblingStudent(st) ? 0 : baseM + busAmt));
           return {
             month: m,
             label: formatMonthLabel(m),
@@ -3294,11 +3504,11 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
         className: classNames[st.classId] || st.className || "Class",
         unpaidMonths: uMonths,
         upcomingMonthRate: upcRate,
-        concessionThisCycle: isDiscOff ? 0 : Number(sibFee?.concession || permD),
+        concessionThisCycle: isDiscOff ? 0 : Number(sibFee?.paid ? (sibFee.concession || permD) : permD),
       });
     }
     return out;
-  }, [collectingFee, modalFamilyGroup, familyOrderIds, familySelectedIds, familyDisabledDiscountIds, schoolId, students, fees, rawClasses, feeHistory, classNames]);
+  }, [collectingFee, modalFamilyGroup, familyOrderIds, familySelectedIds, familyDisabledDiscountIds, schoolId, students, fees, rawClasses, feeHistory, classNames, customPaymentDate]);
 
   const modalFamilySettlement = React.useMemo<FamilySettlementResult | null>(() => {
     if (!collectingFee || !familyModeEnabled || modalFamilySiblingsInputs.length === 0) return null;
@@ -3311,8 +3521,13 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
     });
   }, [collectingFee, familyModeEnabled, modalFamilySiblingsInputs, enteredPaid, customPaymentDate, feeHistory]);
 
-  const computeFamilyDueWithOverrides = (targetSelectedIds: string[], disabledDiscIds: string[]) => {
+  const computeFamilyDueWithOverrides = (
+    targetSelectedIds: string[],
+    disabledDiscIds: string[],
+    payDayOverride?: number
+  ) => {
     if (!modalFamilyGroup || !collectingFee) return 0;
+    const famDay = payDayOverride ?? getIstDayOfMonth(customPaymentDate || undefined);
     return targetSelectedIds.reduce((sum, sid) => {
       const st = students.find((x) => x.id === sid);
       if (!st) return sum;
@@ -3321,15 +3536,22 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
       const struct = cls?.feeStructure;
       const baseM = Number(mf?.monthlyAmount ?? struct?.tuitionFee ?? cls?.defaultFee ?? 2000);
       const busAmt = mf?.includeBusFee || st.usesBus ? Number(mf?.busFeeAmount || st.busFee || struct?.busFee || 1000) : 0;
+      const termExtraSib = Number(mf?.termCampaignAmount || 0) + Number(mf?.deferredAdmissionHeadsAmount || 0);
       const isOff = disabledDiscIds.includes(sid);
-      const permD = isOff ? 0 : computePermanentSiblingDiscount(st, baseM);
+      const permD = (isOff || isFullFreeSiblingStudent(st))
+        ? (isFullFreeSiblingStudent(st) && !isOff ? baseM : 0)
+        : computeSiblingDiscountForDay(st, baseM, famDay).discountAmount;
       const upcRate = Math.max(0, baseM - permD + busAmt);
       if (!mf) return sum + upcRate;
       if (mf.paid && (!mf.balanceDue || mf.balanceDue <= 0)) return sum;
+      if (!mf.paid && Number(mf.paidAmount || 0) === 0) {
+        const netCur = Math.max(0, baseM + busAmt + termExtraSib - permD);
+        return sum + netCur + Number(mf.arrearsAmount || 0);
+      }
       const baseDue = Math.max(0, Number(mf.balanceDue ?? mf.amount ?? upcRate));
       const savedConc = Math.max(Number(mf.concession || 0), Number(mf.earlyDiscount || 0));
       const curAdjusted = isOff
-        ? Math.max(baseDue + savedConc, Math.max(0, baseM + busAmt - Number(mf.paidAmount || 0)))
+        ? Math.max(baseDue + savedConc, Math.max(0, baseM + busAmt + termExtraSib - Number(mf.paidAmount || 0)))
         : baseDue;
       return sum + curAdjusted + Number(mf.arrearsAmount || 0);
     }, 0);
@@ -3345,15 +3567,23 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
     const primaryStu = inputs[0].student;
     const rows = inputs.map((inp) => {
       const mf = fees.find((x) => x.studentId === inp.student.id);
-      const dueBefore = inp.unpaidMonths.reduce((s, u) => s + Math.max(0, Number(u.totalDue || 0)), 0);
       const alreadyPaid = Number(mf?.paidAmount || 0);
-      const isPaid = Boolean(mf?.paid && dueBefore === 0);
+      const isPaid = Boolean(mf?.paid && Number(mf?.balanceDue || 0) === 0);
+      const isPureUnpaid = !isPaid && alreadyPaid === 0;
+      // On unpaid demand slips, show 100% gross fee (never pre-subtract sibling or early discount)
+      const dueBefore = isPureUnpaid
+        ? inp.unpaidMonths.reduce((s, u) => s + Math.max(0, Number(u.totalDue || 0)), 0) + (isFullFreeSiblingStudent(inp.student) ? 0 : inp.concessionThisCycle)
+        : inp.unpaidMonths.reduce((s, u) => s + Math.max(0, Number(u.totalDue || 0)), 0);
+      const appliedConForSlip = isPureUnpaid
+        ? (isFullFreeSiblingStudent(inp.student) ? inp.concessionThisCycle : 0)
+        : inp.concessionThisCycle;
       const isPartial = Boolean(!isPaid && alreadyPaid > 0 && dueBefore > 0);
       const paidNow = isPaid ? Math.max(inp.upcomingMonthRate, alreadyPaid) : alreadyPaid;
       return {
         inp,
         mf,
         dueBefore,
+        appliedConForSlip,
         alreadyPaid,
         isPaid,
         isPartial,
@@ -3371,9 +3601,9 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
       className: r.inp.className,
       rollNo: r.inp.student.rollNo,
       admissionNo: r.inp.student.admissionNo,
-      monthlyRate: r.inp.upcomingMonthRate,
-      grossDue: r.dueBefore + r.inp.concessionThisCycle,
-      concession: r.inp.concessionThisCycle,
+      monthlyRate: r.inp.upcomingMonthRate + r.appliedConForSlip,
+      grossDue: r.dueBefore + r.appliedConForSlip,
+      concession: r.appliedConForSlip,
       alreadyPaid: r.alreadyPaid,
       dueBefore: r.dueBefore,
       netDueBefore: r.dueBefore,
@@ -3388,8 +3618,8 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
       id: `mod_fam_slip_${r.inp.student.id}`,
       slNo: idx + 1,
       description: `${r.inp.student.name} (${r.inp.className})`,
-      due: r.dueBefore > 0 ? r.dueBefore + r.inp.concessionThisCycle : r.inp.upcomingMonthRate + r.inp.concessionThisCycle,
-      con: r.inp.concessionThisCycle,
+      due: r.dueBefore > 0 ? r.dueBefore + r.appliedConForSlip : r.inp.upcomingMonthRate + r.appliedConForSlip,
+      con: r.appliedConForSlip,
       paid: r.paidNow,
     }));
 
@@ -3904,6 +4134,21 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
             <span className="hidden md:inline">Templates (10+)</span>
           </button>
 
+          {/* Monthly Discount & Concession Audit Report */}
+          <button
+            type="button"
+            onClick={() => {
+              setDiscountReportMonth(month);
+              setDiscountReportTagFilter("ALL");
+              setShowDiscountReportModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-300 text-xs font-bold transition-colors active:scale-95 cursor-pointer whitespace-nowrap"
+            title="मासिक Discount & Concession Report (5-Tarikh, 10-Tarikh 5%, Grace Override CSV / PDF)"
+          >
+            <IndianRupee className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Discount Report</span>
+          </button>
+
           {/* Quick Excel Export */}
           <button
             type="button"
@@ -4082,6 +4327,114 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
             </div>
           </div>
         </div>
+
+        {/* Class-wise Live Recovery Meter (क्लास-वार लाइव कलेक्शन मीटर) */}
+        {classRecoveryStats.length > 0 && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <TrendingUp className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <div>
+                  <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                    क्लास-वार लाइव कलेक्शन मीटर (Recovery Dashboard)
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    किसी भी क्लास पर टैप करके फ़िल्टर करें • {due2PlusFees.length > 0 ? `${due2PlusFees.length} छात्रों का 2+ माह से बकाया` : "कोई 2+ माह बकायेदार नहीं"}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {recoveryClassFilter !== "ALL" && (
+                  <button
+                    type="button"
+                    onClick={() => setRecoveryClassFilter("ALL")}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold cursor-pointer hover:bg-slate-200"
+                  >
+                    सभी क्लास दिखाएं
+                  </button>
+                )}
+                {due2PlusFees.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setDuesFilter("due2")}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                        duesFilter === "due2"
+                          ? "bg-rose-600 text-white"
+                          : "bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60"
+                      }`}
+                    >
+                      2+ माह बकाया ({due2PlusFees.length})
+                    </button>
+                    {canUseFeeTagada && (
+                      <button
+                        type="button"
+                        onClick={() => setShowFeeTagadaModal(true)}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shadow-xs"
+                        title="बकायेदार अभिभावकों को कॉल और रिमाइंडर के लिए Tagada Caller खोलें"
+                      >
+                        <PhoneCall className="w-3 h-3" />
+                        <span>Tagada Call</span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {classRecoveryStats.map((clsStat) => {
+                const isSelected = recoveryClassFilter === clsStat.classId;
+                const barTone =
+                  clsStat.pct >= 80
+                    ? "bg-emerald-500"
+                    : clsStat.pct >= 50
+                    ? "bg-amber-500"
+                    : "bg-rose-500";
+                const textTone =
+                  clsStat.pct >= 80
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : clsStat.pct >= 50
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-rose-600 dark:text-rose-400";
+                return (
+                  <button
+                    key={clsStat.classId}
+                    type="button"
+                    onClick={() =>
+                      setRecoveryClassFilter((prev) =>
+                        prev === clsStat.classId ? "ALL" : clsStat.classId
+                      )
+                    }
+                    className={`text-left p-2.5 rounded-xl border transition cursor-pointer ${
+                      isSelected
+                        ? "border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/35 ring-1 ring-indigo-500/40"
+                        : "border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 hover:border-slate-300"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                      <span className="truncate text-slate-900 dark:text-white">{clsStat.className}</span>
+                      <span className={`font-mono tabular-nums ${textTone}`}>{clsStat.pct}% जमा</span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${barTone}`}
+                        style={{ width: `${clsStat.pct}%` }}
+                      />
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      <span>₹{clsStat.collected.toLocaleString("en-IN")} / ₹{clsStat.total.toLocaleString("en-IN")}</span>
+                      <span>
+                        {clsStat.paidCount} जमा · {clsStat.unpaidCount} बाकी
+                        {clsStat.defaulters2Plus > 0 ? ` · ${clsStat.defaulters2Plus} (2m+)` : ""}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Student fee list */}
         {loading ? (
@@ -4396,14 +4749,31 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
               )}
             </div>
 
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                 <Filter className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                 <span>Filter by Fee Status</span>
+                {recoveryClassFilter !== "ALL" && (
+                  <span className="px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-200 text-[10px] font-bold">
+                    {classNames[recoveryClassFilter] || "Selected Class"} ✕
+                  </span>
+                )}
               </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {filteredFees.length} of {fees.length} students
-              </span>
+              <div className="flex items-center gap-2">
+                {duesFilter === "due2" && canUseFeeTagada && due2PlusFees.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowFeeTagadaModal(true)}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <PhoneCall className="w-3 h-3" />
+                    <span>Open Tagada Caller ({due2PlusFees.length})</span>
+                  </button>
+                )}
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  {filteredFees.length} of {fees.length} students
+                </span>
+              </div>
             </div>
 
             {/* Interactive Filter Controls */}
@@ -4466,6 +4836,17 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
               >
                 <Bus className="w-3.5 h-3.5 shrink-0" />
                 <span>Bus ({busFees.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDuesFilter("due2")}
+                className={`px-3 py-1.5 rounded-lg shrink-0 whitespace-nowrap transition-colors cursor-pointer tabular-nums ${
+                  duesFilter === "due2"
+                    ? "bg-orange-600 text-white"
+                    : "bg-orange-50 dark:bg-orange-950/50 text-orange-800 dark:text-orange-200 hover:bg-orange-100"
+                }`}
+              >
+                2+ Mo. Due ({due2PlusFees.length})
               </button>
               <button
                 type="button"
@@ -5346,6 +5727,28 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                     </p>
                   )}
                 </div>
+              ) : modalIsPaidSib ? (
+                <div className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                  modalPaymentDay <= SIBLING_CONCESSION_CUTOFF_DAY
+                    ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200"
+                    : "bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200"
+                }`}>
+                  <div>
+                    <span className="font-bold block text-[11px]">
+                      {modalPaymentDay <= SIBLING_CONCESSION_CUTOFF_DAY
+                        ? `⏳ भाई-बहन छूट लागू (${modalPaymentDay} तारीख ≤ 5 तारीख): -₹${modalSibDayRes.discountAmount}`
+                        : `⏳ भाई-बहन छूट समाप्त (${modalPaymentDay} तारीख > 5 तारीख):`}
+                    </span>
+                    <span className="text-[10px] opacity-90 block">
+                      {modalPaymentDay <= SIBLING_CONCESSION_CUTOFF_DAY
+                        ? `इस खाते पर छूट (${formatSiblingConcessionLabel(modalStudent) || "Sibling Off"}) केवल 5 तारीख तक जमा करने पर ही मिलती है।`
+                        : "नियम अनुसार इस खाते की छूट केवल 5 तारीख तक जमा करने पर ही मिलती है — 5 तारीख के बाद कोई छूट नहीं, पूरा 100% शुल्क देय है।"}
+                    </span>
+                  </div>
+                  <span className="text-xs font-black shrink-0">
+                    कुल देय: ₹{modalTotalBill}
+                  </span>
+                </div>
               ) : feeDiscountSlabs.length > 0 ? (
                 <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
                   <div>
@@ -5476,19 +5879,26 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                         const struct = cls?.feeStructure;
                         const baseM = Number(mf?.monthlyAmount ?? struct?.tuitionFee ?? cls?.defaultFee ?? 2000);
                         const busAmt = mf?.includeBusFee || st.usesBus ? Number(mf?.busFeeAmount || st.busFee || struct?.busFee || 1000) : 0;
+                        const termExtraSib = Number(mf?.termCampaignAmount || 0) + Number(mf?.deferredAdmissionHeadsAmount || 0);
                         const isChildDiscOff = familyDisabledDiscountIds.includes(sid);
-                        const rawPermD = computePermanentSiblingDiscount(st, baseM);
+                        const rawPermD = isFullFreeSiblingStudent(st)
+                          ? baseM
+                          : computeSiblingDiscountForDay(st, baseM, modalPaymentDay).discountAmount;
+                        const isChildPaidSib = hasPaidSiblingConcession(st);
                         const activeDiscAmt = isChildDiscOff
                           ? 0
-                          : Math.max(rawPermD, Number(mf?.concession || 0), Number(mf?.earlyDiscount || 0));
-                        const baseDue = mf
-                          ? (mf.paid && (!mf.balanceDue || mf.balanceDue <= 0) ? 0 : Math.max(0, Number(mf.balanceDue ?? mf.amount ?? 0)))
-                          : Math.max(0, baseM - rawPermD + busAmt);
+                          : Math.max(rawPermD, mf?.paid ? Number(mf?.concession || 0) : 0, mf?.paid ? Number(mf?.earlyDiscount || 0) : 0);
+                        const isPureUnpaidRow = !mf || (!mf.paid && Number(mf.paidAmount || 0) === 0);
+                        const baseDue = mf?.paid && (!mf.balanceDue || mf.balanceDue <= 0)
+                          ? 0
+                          : isPureUnpaidRow
+                          ? Math.max(0, baseM + busAmt + termExtraSib - (isChildDiscOff ? 0 : rawPermD))
+                          : Math.max(0, Number(mf?.balanceDue ?? mf?.amount ?? 0));
                         const savedConc = mf && !mf.paid ? Math.max(Number(mf.concession || 0), Number(mf.earlyDiscount || 0)) : 0;
                         const sibDue = mf && mf.paid && (!mf.balanceDue || mf.balanceDue <= 0)
                           ? 0
                           : (isChildDiscOff
-                              ? Math.max(baseDue + savedConc, Math.max(0, baseM + busAmt - Number(mf?.paidAmount || 0)))
+                              ? Math.max(baseDue + savedConc, Math.max(0, baseM + busAmt + termExtraSib - Number(mf?.paidAmount || 0)))
                               : baseDue) + Number(mf?.arrearsAmount || 0);
                         const isChecked = familySelectedIds.includes(sid);
                         return (
@@ -5521,7 +5931,11 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                                     </span>
                                   ) : activeDiscAmt > 0 ? (
                                     <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400">
-                                      छूट सक्रिय: -₹{activeDiscAmt}
+                                      छूट सक्रिय ({isChildPaidSib ? "5 तारीख तक" : "स्थायी"}): -₹{activeDiscAmt}
+                                    </span>
+                                  ) : isChildPaidSib ? (
+                                    <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                                      5 तारीख के बाद छूट समाप्त (100% देय)
                                     </span>
                                   ) : (
                                     <span className="text-[10px] text-slate-400">सामान्य फीस</span>
@@ -6002,6 +6416,14 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                         }}
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 font-bold text-slate-800 dark:text-white"
                       />
+                      {!isCollectingAdmissionFee &&
+                        modalIsPaidSib &&
+                        modalPaymentDay > SIBLING_CONCESSION_CUTOFF_DAY &&
+                        Number(customConcession || 0) > 0 && (
+                          <div className="mt-2 p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-700 text-[11px] font-bold text-rose-800 dark:text-rose-200">
+                            ⚠️ Grace Cutoff Audit: 5 तारीख के बाद भाई-बहन छूट देने पर यह रसीद &quot;Grace Approved&quot; के रूप में ऑडिट रजिस्टर में दर्ज होगी।
+                          </div>
+                        )}
                       {isAccountantRole && Number(customConcession || 0) > 0 && (
                         <div className="mt-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 space-y-1.5 text-[11px]">
                           <label className="flex items-center gap-2 font-bold text-amber-900 dark:text-amber-200 cursor-pointer">
@@ -6040,13 +6462,19 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                   <div>
                     <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
                       Payment Date{" "}
-                      {!isCollectingAdmissionFee && feeDiscountSlabs.length > 0 && (
+                      {!isCollectingAdmissionFee && (modalIsPaidSib ? (
+                        modalPaymentDay <= SIBLING_CONCESSION_CUTOFF_DAY ? (
+                          <span className="text-emerald-600 font-bold">(भाई-बहन छूट 5 तक लागू)</span>
+                        ) : (
+                          <span className="text-amber-600 font-bold">(5 तारीख समाप्त — पूरा 100%)</span>
+                        )
+                      ) : feeDiscountSlabs.length > 0 ? (
                         isEarlyBirdEligible ? (
                           <span className="text-emerald-600 font-bold">({modalSlabMatch.label} लागू)</span>
                         ) : (
                           <span className="text-amber-600 font-bold">(छूट तिथि समाप्त — पूरा पेमेंट)</span>
                         )
-                      )}
+                      ) : null)}
                       :
                     </label>
                     <input
@@ -6058,18 +6486,26 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                         if (isCollectingAdmissionFee) return;
                         const parts = newDt.split("-");
                         const d = parts.length >= 3 ? parseInt(parts[2], 10) : new Date(newDt).getDate();
-                        const matched = resolveSlabForDay(feeDiscountSlabs, d, modalMonthly);
-                        const disc = matched.discountAmount;
-                        const pctDisc = Number(modalStudent?.siblingDiscountPct || 0) > 0
-                          ? Math.round((modalMonthly * Number(modalStudent?.siblingDiscountPct)) / 100)
-                          : 0;
-                        const permDisc = modalStudent?.isFreeEducation
-                          ? modalMonthly
-                          : Math.max(Number(modalStudent?.siblingDiscountAmount || 0), pctDisc);
-                        const totalDisc = disc + permDisc;
+                        let totalDisc = 0;
+                        if (modalIsFullFree) {
+                          totalDisc = modalMonthly;
+                        } else if (modalIsPaidSib) {
+                          totalDisc = isCurrentStudentDiscountOff
+                            ? 0
+                            : computeSiblingDiscountForDay(modalStudent, modalMonthly, d).discountAmount;
+                        } else {
+                          totalDisc = isCurrentStudentDiscountOff
+                            ? 0
+                            : resolveSlabForDay(feeDiscountSlabs, d, modalMonthly).discountAmount;
+                        }
                         setCustomConcession(totalDisc > 0 ? String(totalDisc) : "");
-                        const newNet = modalArrears + Math.max(0, modalMonthly - totalDisc + modalAdm + modalCau + modalAnn + modalBus);
-                        setCustomPaidAmount(String(newNet));
+                        if (familyModeEnabled && modalFamilyGroup && modalFamilyGroup.students.length > 1) {
+                          const nextFam = computeFamilyDueWithOverrides(familySelectedIds, familyDisabledDiscountIds, d);
+                          setCustomPaidAmount(String(nextFam));
+                        } else {
+                          const newNet = modalArrears + Math.max(0, modalMonthly - totalDisc + modalAdm + modalCau + modalAnn + modalBus + modalTermExtra);
+                          setCustomPaidAmount(String(newNet));
+                        }
                       }}
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 font-bold text-slate-800 dark:text-white"
                     />
@@ -6601,6 +7037,257 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
             />
           )}
         </Suspense>
+
+        {/* ── MONTHLY DISCOUNT & CONCESSION AUDIT REPORT MODAL ── */}
+        {showDiscountReportModal && (() => {
+          const allLedger = getCombinedDiscountLedger(schoolId, students, feeHistory.length > 0 ? feeHistory : fees);
+          const monthSummary = buildMonthlyDiscountSummary(allLedger, discountReportMonth);
+          const availableMonths = Array.from(
+            new Set([
+              month,
+              ...allLedger.map((e) => e.month || String(e.createdAt || "").slice(0, 7)).filter((m) => /^\d{4}-\d{2}$/.test(m)),
+            ])
+          ).sort().reverse();
+          const filteredRows = monthSummary.entries.filter((e) => {
+            if (discountReportTagFilter === "ALL") return true;
+            return inferDiscountTag(e) === discountReportTagFilter;
+          });
+          const schoolTitle = schoolName || schoolDetails.schoolName || school?.name || "School";
+
+          const handleDownloadCsv = () => {
+            const csvText = buildDiscountLedgerCsv(filteredRows);
+            const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `Discount_Concession_Report_${discountReportMonth}_${schoolTitle.replace(/[^a-zA-Z0-9]/g, "_")}.csv`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            toast.success("Discount Report Excel (CSV) downloaded!");
+          };
+
+          const handlePrintDiscountPdf = () => {
+            const esc = (v: unknown) =>
+              String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
+            const rowsHtml = filteredRows
+              .map((r, i) => {
+                const tag = inferDiscountTag(r);
+                const dt = r.createdAt ? new Date(r.createdAt).toLocaleDateString("en-IN") : "—";
+                return `<tr>
+                  <td>${i + 1}</td>
+                  <td>${esc(dt)}</td>
+                  <td><b>${esc(r.studentName)}</b><br/><small>${esc(r.className)}${r.rollNo ? ` • Roll #${esc(r.rollNo)}` : ""}</small></td>
+                  <td>${esc(DISCOUNT_TAG_LABELS[tag])}${tag === "grace_override" ? ' <b style="color:#b91c1c">(GRACE)</b>' : ""}</td>
+                  <td style="text-align:right">₹${Math.round(Number(r.grossAmount) || 0).toLocaleString("en-IN")}</td>
+                  <td style="text-align:right;font-weight:700;color:#047857">-₹${Math.round(Number(r.discountAmount) || 0).toLocaleString("en-IN")} (${Number(r.discountPct || 0)}%)</td>
+                  <td>${esc(r.givenByName)} (${esc(r.givenByRole)})${r.note ? `<br/><small>${esc(r.note)}</small>` : ""}</td>
+                </tr>`;
+              })
+              .join("");
+
+            const html = `<!doctype html><html><head><meta charset="utf-8"><title>Discount & Concession Report</title>
+              <style>
+                body{font-family:Arial,sans-serif;padding:20px;color:#0f172a;font-size:12px}
+                h1{margin:0;font-size:18px;text-align:center}
+                .sub{text-align:center;color:#475569;margin:4px 0 14px;font-size:12px}
+                .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:14px}
+                .kpi{border:1px solid #cbd5e1;border-radius:8px;padding:8px;background:#f8fafc}
+                .kpi small{color:#475569;display:block;font-size:10px}
+                .kpi b{font-size:14px}
+                table{width:100%;border-collapse:collapse;font-size:11px}
+                th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left;vertical-align:top}
+                th{background:#1e293b;color:#fff}
+                .signs{display:flex;justify-content:space-between;margin-top:34px;font-size:11px;font-weight:700}
+              </style></head><body>
+              <h1>${esc(schoolTitle)} — Monthly Discount & Concession Audit Report</h1>
+              <div class="sub">Period: ${esc(discountReportMonth === "ALL" ? "All Months" : formatMonthLabel(discountReportMonth))} | Total Waived: ₹${monthSummary.totalAmount.toLocaleString("en-IN")} (${filteredRows.length} entries)</div>
+              <div class="kpis">
+                <div class="kpi"><small>Total Concession</small><b>₹${monthSummary.totalAmount.toLocaleString("en-IN")}</b></div>
+                <div class="kpi"><small>5-Tarikh Sibling (${monthSummary.siblingCount})</small><b>₹${monthSummary.siblingAmount.toLocaleString("en-IN")}</b></div>
+                <div class="kpi"><small>10-Tarikh 5% Early (${monthSummary.earlyBirdCount})</small><b>₹${monthSummary.earlyBirdAmount.toLocaleString("en-IN")}</b></div>
+                <div class="kpi"><small>Grace Override (${monthSummary.graceOverrideCount})</small><b style="color:#b91c1c">₹${monthSummary.graceOverrideAmount.toLocaleString("en-IN")}</b></div>
+              </div>
+              <table>
+                <thead><tr><th>#</th><th>Date</th><th>Student / Class</th><th>Discount Type</th><th>Gross Fee</th><th>Discount</th><th>Approved By &amp; Audit Note</th></tr></thead>
+                <tbody>${rowsHtml || '<tr><td colspan="7" style="text-align:center">No records found</td></tr>'}</tbody>
+              </table>
+              <div class="signs"><span>Accountant Signature</span><span>Principal / Director Signature (Audit)</span></div>
+              </body></html>`;
+            printReceiptHtmlInIframe(html, `${schoolTitle} Discount Report`);
+          };
+
+          return (
+            <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+              <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-4xl w-full max-h-[90vh] flex flex-col border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50 dark:bg-slate-950/60">
+                  <div>
+                    <h3 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      🏷️ मासिक Discount &amp; Concession रिपोर्ट (+ Grace Audit)
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      प्रिंसिपल / डायरेक्टर ऑडिट — 5 तारीख भाई-बहन छूट, 10 तारीख 5% छूट और लेट Grace छूट का पूरा हिसाब
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadCsv}
+                      disabled={filteredRows.length === 0}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>Export Excel (CSV)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePrintDiscountPdf}
+                      className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>Print PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowDiscountReportModal(false)}
+                      className="p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                      aria-label="Close report"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
+                  {/* Controls */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {[
+                        { id: "ALL", label: `All (${monthSummary.entries.length})` },
+                        { id: "sibling_5th", label: `5-Tarikh Sibling (${monthSummary.siblingCount})` },
+                        { id: "early_10th", label: `10-Tarikh 5% (${monthSummary.earlyBirdCount})` },
+                        { id: "grace_override", label: `Grace Audit (${monthSummary.graceOverrideCount})` },
+                        { id: "manual", label: `Manual / Adm (${monthSummary.manualCount})` },
+                      ].map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setDiscountReportTagFilter(tab.id)}
+                          className={`px-2.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer border transition ${
+                            discountReportTagFilter === tab.id
+                              ? tab.id === "grace_override"
+                                ? "bg-rose-600 text-white border-rose-600"
+                                : "bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900"
+                              : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                    <select
+                      value={discountReportMonth}
+                      onChange={(e) => setDiscountReportMonth(e.target.value)}
+                      className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+                    >
+                      <option value="ALL">All Months</option>
+                      {availableMonths.map((m) => (
+                        <option key={m} value={m}>{formatMonthLabel(m)}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* 4 KPI Summary Cards */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
+                      <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 uppercase">Total Waived</p>
+                      <p className="text-lg font-black text-emerald-800 dark:text-emerald-200 font-mono tabular-nums">
+                        ₹{monthSummary.totalAmount.toLocaleString("en-IN")}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800">
+                      <p className="text-[10px] font-bold text-blue-700 dark:text-blue-300 uppercase">5-Tarikh Sibling</p>
+                      <p className="text-lg font-black text-blue-800 dark:text-blue-200 font-mono tabular-nums">
+                        ₹{monthSummary.siblingAmount.toLocaleString("en-IN")}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800">
+                      <p className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 uppercase">10-Tarikh 5% Off</p>
+                      <p className="text-lg font-black text-indigo-800 dark:text-indigo-200 font-mono tabular-nums">
+                        ₹{monthSummary.earlyBirdAmount.toLocaleString("en-IN")}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800">
+                      <p className="text-[10px] font-bold text-rose-700 dark:text-rose-300 uppercase">Grace Override ({monthSummary.graceOverrideCount})</p>
+                      <p className="text-lg font-black text-rose-800 dark:text-rose-200 font-mono tabular-nums">
+                        ₹{monthSummary.graceOverrideAmount.toLocaleString("en-IN")}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Ledger Rows */}
+                  {filteredRows.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 dark:border-slate-700 rounded-2xl">
+                      इस माह / श्रेणी में कोई Discount एंट्री नहीं मिली।
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                          <tr>
+                            <th className="p-2.5">Student</th>
+                            <th className="p-2.5">Category / Tag</th>
+                            <th className="p-2.5 text-right">Waived ₹</th>
+                            <th className="p-2.5">Approved By &amp; Audit Note</th>
+                            <th className="p-2.5">Date</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                          {filteredRows.map((r) => {
+                            const tag = inferDiscountTag(r);
+                            const tagBadge =
+                              tag === "grace_override"
+                                ? "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300"
+                                : tag === "sibling_5th"
+                                ? "bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
+                                : tag === "early_10th"
+                                ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
+                                : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300";
+                            return (
+                              <tr key={r.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                                <td className="p-2.5">
+                                  <div className="font-bold text-slate-900 dark:text-white">{r.studentName}</div>
+                                  <div className="text-[10px] text-slate-500">{r.className || "Class"} {r.rollNo ? `· Roll #${r.rollNo}` : ""}</div>
+                                </td>
+                                <td className="p-2.5">
+                                  <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${tagBadge}`}>
+                                    {DISCOUNT_TAG_LABELS[tag]}
+                                  </span>
+                                  <div className="text-[10px] text-slate-500 mt-0.5">{r.whereLabel}</div>
+                                </td>
+                                <td className="p-2.5 text-right font-mono font-black text-emerald-600 dark:text-emerald-400">
+                                  -₹{Number(r.discountAmount || 0).toLocaleString("en-IN")} ({r.discountPct}%)
+                                </td>
+                                <td className="p-2.5 text-[11px] text-slate-600 dark:text-slate-300">
+                                  <strong>{r.givenByName}</strong> ({r.givenByRole})
+                                  {r.note ? <div className="text-[10px] text-slate-500">{r.note}</div> : null}
+                                </td>
+                                <td className="p-2.5 text-[11px] text-slate-500 whitespace-nowrap">
+                                  {r.createdAt ? new Date(r.createdAt).toLocaleDateString("en-IN") : "—"}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
   );
 };

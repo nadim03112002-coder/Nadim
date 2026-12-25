@@ -36,6 +36,7 @@ import {
 } from "./services/supabaseSchoolBridge";
 import { isSupabaseSchemaReady, sbRtdbGet, sbRtdbSet } from "./services/supabaseDbAdapter";
 import { authFetch } from "./utils/authFetch";
+import { markStudentFeePaidForWhatsApp, enqueueWhatsAppPaidReceipt } from "./utils/whatsappOutbox";
 
 const extractRtdbPath = (r: any): string => {
   try {
@@ -6368,6 +6369,16 @@ export const saveFee = async (fee: MonthlyFee) => {
     }
   }
   touchSchoolSyncVersion(fee.schoolId, "fees");
+  if (fee.schoolId && fee.studentId && (fee.paid || Number(fee.balanceDue ?? 1) <= 0)) {
+    void markStudentFeePaidForWhatsApp({
+      schoolId: fee.schoolId,
+      studentId: fee.studentId,
+      month: fee.month,
+      receiptNo: fee.receiptNo,
+      paidAmount: Number((fee as any).lastPaidAmount || fee.paidAmount || fee.amount || 0),
+      remainingBalance: Math.max(0, Number(fee.balanceDue ?? 0)),
+    }).catch(() => {});
+  }
 };
 
 export const subscribeToStudentFees = (
@@ -12129,61 +12140,40 @@ export const autoSendFeeSlipToSchoolDesk = async (payload: {
   discountLabel?: string;
   discountSlabs?: import("./school-types").FeeDiscountSlab[];
   forceApplyDiscount?: boolean;
+  isSiblingDiscountAccount?: boolean;
+  siblingDiscountSummary?: string;
   receiptNo?: string;
   dueDate?: string;
   payLink?: string;
+  phone?: string;
+  paymentMode?: string;
 }): Promise<void> => {
   const isReceipt = payload.slipType === "FEE_RECEIPT";
-  const todayDateNum = new Date().getDate();
   const slabs = Array.isArray(payload.discountSlabs) ? [...payload.discountSlabs].sort((a, b) => a.uptoDay - b.uptoDay) : [];
 
   const currentMonthFee = Number(payload.monthlyAmount || payload.amount || 0);
   const arrears = Math.max(0, Number(payload.oldArrears || Math.max(0, payload.balanceDue - currentMonthFee)));
 
-  let earlyDiscount = 0;
-  let resolvedDiscountLabel = payload.discountLabel || "";
-
-  if (slabs.length > 0) {
-    const matched = slabs.find((s) => todayDateNum <= s.uptoDay);
-    if (matched && currentMonthFee > 0) {
-      earlyDiscount =
-        matched.discountType === "fixed"
-          ? Math.min(currentMonthFee, Math.round(matched.discountValue))
-          : Math.min(currentMonthFee, Math.round((currentMonthFee * matched.discountValue) / 100));
-      const valTxt = matched.discountType === "fixed" ? `₹${matched.discountValue} OFF` : `${matched.discountValue}% OFF`;
-      resolvedDiscountLabel = `${matched.uptoDay} तारीख तक ${valTxt}`;
-    }
-  } else if (payload.forceApplyDiscount || todayDateNum <= 10) {
-    earlyDiscount =
-      payload.earlyDiscount !== undefined
-        ? Math.max(0, Number(payload.earlyDiscount))
-        : currentMonthFee > 0 && todayDateNum <= 10
-        ? Math.round(currentMonthFee * 0.05)
-        : 0;
-    if (!resolvedDiscountLabel && earlyDiscount > 0) {
-      resolvedDiscountLabel = "10 तारीख तक 5% OFF";
-    }
-  }
-
-  const netPayableWithDiscount =
-    payload.netPayableWithDiscount !== undefined
-      ? payload.netPayableWithDiscount
-      : earlyDiscount > 0
-      ? Math.max(0, payload.balanceDue - earlyDiscount)
-      : payload.balanceDue;
+  // Demand slip ALWAYS keeps 100% full fee (no auto-% deduction on the slip!)
+  const earlyDiscount = isReceipt ? Math.max(0, Number(payload.earlyDiscount || 0)) : 0;
+  const resolvedDiscountLabel = payload.isSiblingDiscountAccount
+    ? "भाई-बहन छूट केवल 5 तारीख तक"
+    : payload.discountLabel || "10 तारीख तक 5% डिस्काउंट";
+  const netPayableWithDiscount = payload.balanceDue;
 
   let text = "";
   if (isReceipt) {
     text = `Aapka ${payload.monthLabel} ka fee payment (₹${payload.amount.toLocaleString("en-IN")}) safalta-purvak receive ho gaya hai. Official receipt no: ${payload.receiptNo || "N/A"}. Dhanyawad!`;
+  } else if (payload.isSiblingDiscountAccount) {
+    const sibTag = payload.siblingDiscountSummary ? ` (${payload.siblingDiscountSummary})` : "";
+    text = `📢 ${payload.monthLabel} फीस स्लिप जारी: स्लिप पर कुल शुल्क ₹${payload.balanceDue.toLocaleString("en-IN")} (100% शुल्क) अंकित है। ⏳ भाई-बहन छूट${sibTag} केवल महीने की 5 तारीख तक जमा करने पर ही मिलेगी — 5 तारीख के बाद कोई छूट नहीं, पूरा 100% भुगतान देय होगा।`;
   } else if (slabs.length > 0) {
     const slabSummary = slabs
-      .map((s) => `${s.uptoDay} तारीख तक ${s.discountType === "fixed" ? `₹${s.discountValue}` : `${s.discountValue}%`} OFF`)
+      .map((s) => `${s.uptoDay} तारीख तक ${s.discountType === "fixed" ? `₹${s.discountValue}` : `${s.discountValue}%`} डिस्काउंट`)
       .join(" • ");
-    text = `📢 ${payload.monthLabel} फीस सूचना: कुल बकाया ₹${payload.balanceDue.toLocaleString("en-IN")} है। ⏳ अर्ली पेमेंट ऑफर: ${slabSummary}। (तय तिथि के बाद स्लिप की पूरी राशि ₹${payload.balanceDue.toLocaleString("en-IN")} देय होगी)।`;
-  } else if (earlyDiscount > 0) {
-    text = `📢 ${payload.monthLabel} फीस सूचना: कुल बकाया ₹${payload.balanceDue.toLocaleString("en-IN")} है। ⚡ ${resolvedDiscountLabel} (बचत: ₹${earlyDiscount.toLocaleString("en-IN")})! तय तिथि के बाद पूरा भुगतान देय होगा।`;
+    text = `📢 ${payload.monthLabel} फीस स्लिप जारी: स्लिप पर कुल शुल्क ₹${payload.balanceDue.toLocaleString("en-IN")} (100%) अंकित है। ⚡ ${slabSummary} मिल जाएगा (अंतिम तिथि के बाद पूरा 100% शुल्क ₹${payload.balanceDue.toLocaleString("en-IN")} देय होगा)।`;
   } else {
-    text = `Aapka ${payload.monthLabel} ka shulk baaki hai. Kul deya rashi: ₹${payload.balanceDue.toLocaleString("en-IN")}. Kripya antam tithi ${payload.dueDate || "jaldi"} se pehle jama karein.`;
+    text = `📢 ${payload.monthLabel} फीस स्लिप जारी: स्लिप पर कुल शुल्क ₹${payload.balanceDue.toLocaleString("en-IN")} (100%) अंकित है। ⚡ 10 तारीख तक फीस जमा करने पर 5% डिस्काउंट मिल जाएगा (10 तारीख के बाद पूरा 100% शुल्क देय होगा)।`;
   }
 
   const msg: NstaMessage = {
@@ -12207,19 +12197,24 @@ export const autoSendFeeSlipToSchoolDesk = async (payload: {
       earlyDiscount,
       netPayableWithDiscount,
       discountLabel: resolvedDiscountLabel || undefined,
-      discountSlabs: slabs.length > 0 ? slabs : undefined,
-      discountValidUntil:
-        slabs.length > 0
-          ? `${slabs[slabs.length - 1].uptoDay} तारीख तक`
-          : payload.dueDate || "10 तारीख तक",
-      isEligibleForEarlyDiscount: earlyDiscount > 0,
+      discountSlabs: payload.isSiblingDiscountAccount ? undefined : (slabs.length > 0 ? slabs : undefined),
+      discountValidUntil: payload.isSiblingDiscountAccount
+        ? "5 तारीख तक"
+        : slabs.length > 0
+        ? `${slabs[slabs.length - 1].uptoDay} तारीख तक`
+        : payload.dueDate || "10 तारीख तक",
+      isEligibleForEarlyDiscount: false,
+      isSiblingDiscountAccount: payload.isSiblingDiscountAccount,
+      siblingDiscountSummary: payload.siblingDiscountSummary,
       studentName: payload.studentName,
       className: payload.className,
       rollNo: payload.rollNo,
       admissionNo: payload.admissionNo,
       feeItems: payload.feeItems,
       receiptNo: payload.receiptNo,
-      dueDate: payload.dueDate || (slabs.length > 0 ? `${slabs[slabs.length - 1].uptoDay} तारीख तक` : "10th of Month"),
+      dueDate: payload.isSiblingDiscountAccount
+        ? "5 तारीख तक (भाई-बहन छूट)"
+        : payload.dueDate || (slabs.length > 0 ? `${slabs[slabs.length - 1].uptoDay} तारीख तक` : "10 तारीख तक"),
       payLink: payload.payLink,
     },
     createdAt: new Date().toISOString(),
@@ -12227,6 +12222,34 @@ export const autoSendFeeSlipToSchoolDesk = async (payload: {
   };
 
   await saveNstaMessage(msg);
+
+  if (isReceipt && payload.schoolId && payload.studentId) {
+    void markStudentFeePaidForWhatsApp({
+      schoolId: payload.schoolId,
+      studentId: payload.studentId,
+      month: payload.month,
+      receiptNo: payload.receiptNo,
+      paidAmount: payload.amount,
+      remainingBalance: payload.balanceDue,
+    }).catch(() => {});
+
+    void enqueueWhatsAppPaidReceipt({
+      schoolId: payload.schoolId,
+      studentId: payload.studentId,
+      studentName: payload.studentName,
+      className: payload.className,
+      rollNo: payload.rollNo,
+      admissionNo: payload.admissionNo,
+      month: payload.month,
+      monthLabel: payload.monthLabel,
+      amount: payload.amount,
+      balanceDue: payload.balanceDue,
+      receiptNo: payload.receiptNo,
+      feeItems: payload.feeItems as any,
+      paymentMode: payload.paymentMode,
+      phone: payload.phone,
+    }).catch(() => {});
+  }
 };
 
 // ── OFFICIAL SCHOOL WELCOME MESSAGE (नया आईडी बनते ही आधिकारिक स्वागत संदेश) ──
@@ -15092,6 +15115,8 @@ export const approveUpiPaymentProof = async (params: {
           schoolId,
           studentId: member.studentId,
           studentName: member.studentName,
+          className: member.className,
+          rollNo: member.rollNo,
           slipType: "FEE_RECEIPT",
           month: member.month,
           monthLabel: member.monthLabel || member.month,
@@ -15099,6 +15124,8 @@ export const approveUpiPaymentProof = async (params: {
           balanceDue: newBalance,
           receiptNo: memberReceiptNo,
           dueDate: nowIso.slice(0, 10),
+          phone: proof.phone,
+          paymentMode: "Online UPI (Verified)",
         }).catch(() => {});
       }
 
@@ -15193,6 +15220,8 @@ export const approveUpiPaymentProof = async (params: {
       schoolId,
       studentId: proof.studentId,
       studentName: proof.studentName,
+      className: proof.className,
+      rollNo: proof.rollNo,
       slipType: "FEE_RECEIPT",
       month: proof.month,
       monthLabel: proof.monthLabel || proof.month,
@@ -15200,6 +15229,8 @@ export const approveUpiPaymentProof = async (params: {
       balanceDue: newBalance,
       receiptNo,
       dueDate: nowIso.slice(0, 10),
+      phone: proof.phone,
+      paymentMode: "Online UPI (Verified)",
     }).catch(() => {});
   }
 

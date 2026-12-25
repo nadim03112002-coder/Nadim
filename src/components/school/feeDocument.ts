@@ -513,6 +513,10 @@ export function buildWhatsAppReceiptMessage(
 
   // 1. DEDICATED POS THERMAL RECEIPT WHATSAPP FORMAT
   if (isPos) {
+    const isSibAccPos = Boolean(
+      !options.student?.isFreeEducation &&
+      (Number(options.student?.siblingDiscountPct || 0) > 0 || Number(options.student?.siblingDiscountAmount || 0) > 0)
+    );
     if (isDue) {
       message = `🏫 *${schoolName.toUpperCase()}*\n` +
         (receiptData.schoolAddress ? `📍 ${receiptData.schoolAddress}\n` : "") +
@@ -530,7 +534,10 @@ export function buildWhatsAppReceiptMessage(
         `*FEE PARTICULARS / विवरण:*\n` +
         `${itemLines}\n` +
         `--------------------------------\n` +
-        `💰 *TOTAL DUE (कुल देय बकाया):* *₹${Math.max(balanceDue, totalBill).toLocaleString("en-IN")}*\n` +
+        `💰 *TOTAL DUE (कुल देय शुल्क 100%):* *₹${Math.max(balanceDue, totalBill).toLocaleString("en-IN")}*\n` +
+        (isSibAccPos
+          ? `⏳ *भाई-बहन छूट नियम:* केवल *5 तारीख तक* जमा करने पर ही छूट मिलेगी (5 तारीख के बाद पूरा 100% शुल्क देय)।\n`
+          : `⚡ *ऑफर:* *10 तारीख तक* फीस जमा करने पर *5% डिस्काउंट* मिल जाएगा (10 तारीख के बाद पूरा 100% शुल्क देय होगा)।\n`) +
         `================================\n` +
         `🙏 *कृपया निर्धारित तिथि तक शुल्क स्कूल काउंटर पर जमा करें।*\n` +
         `📄 *POS 80mm Thermal Slip PDF attached.*`;
@@ -581,17 +588,20 @@ export function buildWhatsAppReceiptMessage(
         options.fee.feeType === "admission" ||
         options.fee.receiptCategory === "admission" ||
         String(options.fee.receiptNo || "").toUpperCase().startsWith("ADM-");
-      const curMonthRate = isAdmissionSlip ? 0 : (Number(options.fee.monthlyAmount) || 0);
-      const slabs = isAdmissionSlip ? [] : getSchoolFeeDiscountSlabs(options.schoolDetails?.schoolId);
-      const slabOfferLines = slabs
-        .map((s) => {
-          const dAmt = computeSlabDiscountAmount(s, curMonthRate);
-          if (dAmt <= 0) return "";
-          const afterAmt = Math.max(0, netPayableTotal - dAmt);
-          const valTxt = s.discountType === "fixed" ? `₹${s.discountValue} OFF` : `${s.discountValue}% OFF`;
-          return `⚡ *${s.uptoDay} तारीख तक (${valTxt}):* ₹${afterAmt.toLocaleString("en-IN")} देय (-₹${dAmt.toLocaleString("en-IN")})\n`;
-        })
-        .join("");
+      const isSibDiscountAcc = Boolean(
+        !isAdmissionSlip &&
+        !options.student?.isFreeEducation &&
+        (Number(options.student?.siblingDiscountPct || 0) > 0 || Number(options.student?.siblingDiscountAmount || 0) > 0)
+      );
+      const slabs = isAdmissionSlip || isSibDiscountAcc ? [] : getSchoolFeeDiscountSlabs(options.schoolDetails?.schoolId);
+      const slabHeadlineText = slabs
+        .map((s) => `${s.uptoDay} तारीख तक ${s.discountType === "fixed" ? `₹${s.discountValue} OFF` : `${s.discountValue}% डिस्काउंट`}`)
+        .join(" / ");
+      const offerRuleNote = isAdmissionSlip
+        ? ""
+        : isSibDiscountAcc
+        ? `⏳ *भाई-बहन (Sibling) छूट नियम:* इस खाते की छूट केवल *5 तारीख तक* फीस जमा करने पर ही मिलेगी — 5 तारीख के बाद कोई छूट नहीं, स्लिप पर लिखा पूरा 100% शुल्क ₹${netPayableTotal.toLocaleString("en-IN")} देय होगा।\n`
+        : `⚡ *अर्ली पेमेंट ऑफर:* ${slabHeadlineText || "10 तारीख तक फीस जमा करने पर 5% डिस्काउंट"} मिल जाएगा _(10 तारीख के बाद स्लिप पर लिखा पूरा 100% शुल्क ₹${netPayableTotal.toLocaleString("en-IN")} देय होगा)_।\n`;
 
       message = `🏫 *${schoolName.toUpperCase()}*\n` +
         `⚠️ *FEE DEMAND SLIP / बकाया शुल्क तकादा पर्ची*\n` +
@@ -607,11 +617,9 @@ export function buildWhatsAppReceiptMessage(
         `----------------------------------------\n` +
         `✅ *Last Pay (पिछला जमा):* ₹${lastPaidAmt.toLocaleString("en-IN")}${lastPaidAmt > 0 && lastPaidDt ? ` (${lastPaidDt})` : " (कोई पिछला जमा नहीं)"}\n` +
         `📌 *Last Bakaya (पिछला बकाया):* ₹${Math.max(lastBakayaVal, lastDueAmt).toLocaleString("en-IN")}${lastDueAmt > 0 && lastDueDt ? ` (${lastDueDt})` : " (Clear)"}\n` +
-        `💰 *Gross Total Due (स्लिप पर कुल देय):* ₹${netPayableTotal.toLocaleString("en-IN")}\n` +
+        `💰 *Total Slip Fee (स्लिप पर कुल 100% शुल्क):* ₹${netPayableTotal.toLocaleString("en-IN")}\n` +
         (nextSlipTxt ? `📅 *Next Slip Month:* ${nextSlipTxt}\n` : "") +
-        (slabOfferLines
-          ? `${slabOfferLines}⚠️ _तय तिथि के बाद जमा करने पर पूरा भुगतान ₹${netPayableTotal.toLocaleString("en-IN")} देय होगा।_\n`
-          : "") +
+        offerRuleNote +
         `----------------------------------------\n` +
         `🙏 *कृपया निर्धारित तिथि तक शुल्क स्कूल काउंटर या UPI QR द्वारा जमा करें।*`;
     } else {

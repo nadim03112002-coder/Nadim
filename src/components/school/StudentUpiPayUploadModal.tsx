@@ -1048,6 +1048,12 @@ export const StudentUpiPayUploadModal: React.FC<StudentUpiPayUploadModalProps> =
                 ⏱ {t("~5 मिनट कन्फर्म", "~5 Min Confirm")}
               </span>
             </div>
+            <p className="text-[10px] font-semibold text-emerald-800/90 dark:text-emerald-300/90">
+              {t(
+                "⚡ नोट: स्लिप पर पूरा 100% शुल्क दिखता है। सामान्य छात्रों को 10 तारीख तक जमा करने पर 5% छूट मिलती है; भाई-बहन छूट खाते पर छूट केवल 5 तारीख तक मान्य है।",
+                "Note: Slip displays 100% full fee. Regular students get 5% off if paid by 10th; Sibling discount accounts are valid only till 5th of month."
+              )}
+            </p>
 
             <div className="pt-2 border-t border-emerald-200/80 dark:border-emerald-800/50">
               <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200 block mb-1">

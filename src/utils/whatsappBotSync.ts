@@ -35,6 +35,7 @@ import {
 import { loadTransportData } from "./schoolTransportStore";
 import { LIFE_MAKER_2027_28_FEE_CHART } from "./schoolFeeChart2027";
 import { formatSlabsHeadline, getSchoolFeeDiscountSlabs } from "./feeDiscountSlabs";
+import { formatSiblingConcessionLabel, hasPaidSiblingConcession, SIBLING_CONCESSION_CUTOFF_DAY } from "./familyFeeEngine";
 import {
   loadSchoolSettingBlob,
   loadSchoolSubcollection,
@@ -57,12 +58,19 @@ export interface SyncedBotStudentSummary {
   todayAttendance?: string;
   monthlyAttendanceSummary?: string;
   feeStatus?: string;
+  pendingDueAmount?: number;
+  monthlyAmount?: number;
+  oldArrears?: number;
+  feeMonth?: string;
   latestReceiptInfo?: string;
   recentReceipts?: string[];
   latestHomework?: string;
   homeworkList?: string[];
   latestExamResult?: string;
   busInfo?: string;
+  isSiblingDiscountAccount?: boolean;
+  siblingDiscountSummary?: string;
+  siblingCutoffDay?: number;
 }
 
 export interface SyncedBotDirectoryResult {
@@ -165,6 +173,28 @@ export async function syncSchoolDataToWhatsAppBot(
     arr.push(f);
     feesByStudent.set(f.studentId, arr);
   }
+
+  const buildFeeNumericSummary = (studentId: string) => {
+    const list = feesByStudent.get(studentId) || [];
+    const unpaidList = list.filter((f) => !isFeePaidRecord(f) || Number(f.balanceDue || 0) > 0);
+    if (unpaidList.length === 0) {
+      return { pendingDueAmount: 0, monthlyAmount: 0, oldArrears: 0, feeMonth: "" };
+    }
+    let totalDue = 0;
+    for (const f of unpaidList) {
+      const bal = Number(f.balanceDue || 0);
+      totalDue += bal > 0 ? bal : (f.paid ? 0 : Number(f.amount || 0));
+    }
+    const latestUnpaid = unpaidList[unpaidList.length - 1];
+    const monthly = Number(latestUnpaid?.monthlyAmount || latestUnpaid?.amount || 0);
+    const arrears = Math.max(0, totalDue - monthly);
+    return {
+      pendingDueAmount: Math.max(0, totalDue),
+      monthlyAmount: monthly,
+      oldArrears: arrears,
+      feeMonth: String(latestUnpaid?.month || ""),
+    };
+  };
 
   const buildFeeStatusText = (studentId: string): string => {
     const list = feesByStudent.get(studentId) || [];
@@ -351,6 +381,10 @@ export async function syncSchoolDataToWhatsAppBot(
     }
 
     const phoneLast4List = Array.from(new Set(Array.from(phones).map((p) => p.slice(-4)).filter((x) => x.length === 4)));
+    const feeNumeric = buildFeeNumericSummary(stu.id);
+
+    const isPaidSibAccount = hasPaidSiblingConcession(stu);
+    const sibDiscountLabel = formatSiblingConcessionLabel(stu);
 
     const stuSummary: SyncedBotStudentSummary = {
       id: stu.id,
@@ -362,12 +396,23 @@ export async function syncSchoolDataToWhatsAppBot(
       todayAttendance: attStr || "Aaj attendance mark nahi hui hai",
       ...(monthlyAttendanceSummary ? { monthlyAttendanceSummary } : {}),
       feeStatus: buildFeeStatusText(stu.id),
+      pendingDueAmount: feeNumeric.pendingDueAmount,
+      ...(feeNumeric.monthlyAmount > 0 ? { monthlyAmount: feeNumeric.monthlyAmount } : {}),
+      ...(feeNumeric.oldArrears > 0 ? { oldArrears: feeNumeric.oldArrears } : {}),
+      ...(feeNumeric.feeMonth ? { feeMonth: feeNumeric.feeMonth } : {}),
       ...(recentReceipts[0] ? { latestReceiptInfo: recentReceipts[0] } : {}),
       ...(recentReceipts.length > 0 ? { recentReceipts } : {}),
       latestHomework: hwItems[0] || "Aaj ka koi naya homework darj nahi hai",
       ...(hwItems.length > 0 ? { homeworkList: hwItems } : {}),
       ...(latestExamResult ? { latestExamResult } : {}),
       ...(busInfo ? { busInfo } : {}),
+      ...(isPaidSibAccount
+        ? {
+            isSiblingDiscountAccount: true,
+            ...(sibDiscountLabel ? { siblingDiscountSummary: sibDiscountLabel } : {}),
+            siblingCutoffDay: SIBLING_CONCESSION_CUTOFF_DAY,
+          }
+        : {}),
     };
 
     studentLookup.push({
@@ -442,7 +487,9 @@ export async function syncSchoolDataToWhatsAppBot(
           const fs = c.feeStructure;
           const tuition = Number(fs?.tuitionFee ?? c.defaultFee ?? 0);
           const exam = Number((fs as any)?.examFee ?? fs?.examinationFee ?? 0);
+          const hasSeparateReg = (fs as any)?.registrationFee !== undefined;
           const reg = Number((fs as any)?.registrationFee ?? fs?.admissionFee ?? 0);
+          const adm = hasSeparateReg ? Number(fs?.admissionFee ?? 0) : 0;
           const kit = Number((fs as any)?.diaryKitTotal ?? 0);
           const dev = Number(fs?.developmentCharge ?? 0);
           return {
@@ -450,9 +497,10 @@ export async function syncSchoolDataToWhatsAppBot(
             tuitionFee: tuition,
             examFee: exam,
             registrationFee: reg,
+            admissionFee: adm,
             diaryKitTotal: kit,
             developmentCharge: dev,
-            totalWithTuition: tuition + exam + reg + kit + dev,
+            totalWithTuition: tuition + exam + reg + adm + kit + dev,
           };
         })
       : LIFE_MAKER_2027_28_FEE_CHART.map((row) => ({
@@ -460,6 +508,7 @@ export async function syncSchoolDataToWhatsAppBot(
           tuitionFee: row.tuitionFee,
           examFee: row.examinationFee,
           registrationFee: row.registrationFee,
+          admissionFee: row.admissionFee || 0,
           diaryKitTotal: row.diaryKitTotal,
           developmentCharge: row.developmentCharge,
           totalWithTuition: row.totalWithTuition,
@@ -566,11 +615,13 @@ export async function syncSchoolDataToWhatsAppBot(
   const discountSlabs = getSchoolFeeDiscountSlabs(schoolId, school);
   const earlyBirdHeadline = formatSlabsHeadline(discountSlabs);
   const discountInfo = {
-    earlyBirdHeadline: earlyBirdHeadline || "10 तारीख तक मासिक फीस जमा करने पर 5% OFF",
+    earlyBirdHeadline:
+      earlyBirdHeadline ||
+      "स्लिप पर पूरा 100% शुल्क रहता है; 10 तारीख तक मासिक फीस जमा करने पर 5% डिस्काउंट मिल जाएगा (10 तारीख के बाद पूरा 100% शुल्क देय होगा)।",
     entranceNote:
       "Registration fee par 40%-50% OFF (2027-28 Admission Offer) aur Free Online Entrance Test me achhe marks par merit scholarship uplabdh hai.",
     siblingNote:
-      "2 ya 3+ bachchon (Sibling / Multi-Child) ke ek saath admission par School Management dwara special fee concession milta hai — final discount ke liye office me baat karein.",
+      "नए भाई-बहन (Sibling) खाते में डिफ़ॉल्ट कोई छूट चालू नहीं रहती (OFF)। एडमिन द्वारा स्वीकृत भाई-बहन छूट (10% / 25% / 50% / Custom) केवल महीने की 5 तारीख तक जमा करने पर ही मिलती है — 5 तारीख के बाद कोई छूट नहीं, पूरा 100% शुल्क देय होता है।",
   };
 
   await saveSchoolSubdoc(schoolId, "whatsapp_bot_directory", {

@@ -33,6 +33,8 @@ import {
   resolveSlabForDay,
   formatSlabsHeadline,
 } from "../../utils/feeDiscountSlabs";
+import { queueWhatsAppFeeDemandSlips, type DemandSlipQueueStudentInput } from "../../utils/whatsappOutbox";
+import { formatSiblingConcessionLabel, hasPaidSiblingConcession } from "../../utils/familyFeeEngine";
 
 export interface ClassFeeAlertBroadcastModalProps {
   isOpen: boolean;
@@ -66,6 +68,9 @@ export const ClassFeeAlertBroadcastModal: React.FC<ClassFeeAlertBroadcastModalPr
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
   const [includeA6Slip, setIncludeA6Slip] = useState(true);
   const [customRemark, setCustomRemark] = useState("");
+  const [sendOnWhatsApp, setSendOnWhatsApp] = useState(true);
+  const [whatsappScope, setWhatsappScope] = useState<"ALL_UNPAID" | "NON_NSTA_ONLY">("ALL_UNPAID");
+  const [combineSiblings, setCombineSiblings] = useState(true);
 
   // Multi-Tier Date-Limited Fee Discount Slabs (Only applied when paid within date!)
   const [discountSlabs, setDiscountSlabs] = useState<FeeDiscountSlab[]>(() =>
@@ -263,8 +268,8 @@ export const ClassFeeAlertBroadcastModal: React.FC<ClassFeeAlertBroadcastModalPr
 
       const slabNoticeLine = formatSlabsHeadline(savedSlabs);
       const notifBody = slabNoticeLine
-        ? `📢 ${monthLabel} फीस सूचना: ⚡ अर्ली पेमेंट छूट: ${slabNoticeLine}। (तय तारीख के बाद स्लिप की पूरी राशि देय होगी)। A6 Fee Demand Slip देखें।`
-        : `📢 ${monthLabel} Mahine ki fees jama karne hetu A6 Fee Demand Slip jari ki gayi hai. Kripya samay par poora shulk jama karein.`;
+        ? `📢 ${monthLabel} फीस सूचना: स्लिप पर पूरा 100% शुल्क अंकित है। ⚡ ${slabNoticeLine} मिल जाएगा (तय तारीख के बाद पूरा 100% शुल्क देय होगा)।`
+        : `📢 ${monthLabel} फीस सूचना: स्लिप पर पूरा 100% शुल्क अंकित है। ⚡ 10 तारीख तक जमा करने पर 5% डिस्काउंट मिल जाएगा।`;
 
       const pushResult = await sendSchoolPushNotification({
         schoolId: school?.id,
@@ -284,7 +289,7 @@ export const ClassFeeAlertBroadcastModal: React.FC<ClassFeeAlertBroadcastModalPr
           dueDate:
             Array.isArray(savedSlabs) && savedSlabs[0]?.uptoDay
               ? `${savedSlabs[0].uptoDay} तारीख तक`
-              : "5 तारीख तक",
+              : "10 तारीख तक",
           slipType: "A6_DEMAND_SLIP",
         },
       });
@@ -300,9 +305,7 @@ export const ClassFeeAlertBroadcastModal: React.FC<ClassFeeAlertBroadcastModalPr
         title: `📢 ${targetClassName} • Fee Demand Slip (${monthLabel})`,
         text:
           customRemark.trim() ||
-          (slabNoticeLine
-            ? `Aadarniya Abhibhavak, ${monthLabel} mahine ki school fees hetu A6 Fee Demand Slip jari kar di gayi hai. ⚡ Discount Offer: ${slabNoticeLine}. Tay tarikh ke andar jama karne par hi chhoot milegi, anyatha slip par likha poora payment jama karna hoga.`
-            : `Aadarniya Abhibhavak, ${monthLabel} mahine ki school fees jama karne hetu A6 Fee Demand Slip jari kar di gayi hai. Niche diye gaye link se slip dekhein ya direct UPI/WhatsApp se jama karein.`),
+          `Aadarniya Abhibhavak, ${monthLabel} mahine ki fees slip jaari kar di gayi hai (100% shulk ankit hai). ⚡ ${slabNoticeLine || "10 तारीख तक फीस जमा करने पर 5% डिस्काउंट मिल जाएगा"} (भाई-बहन छूट खाते पर छूट केवल 5 तारीख तक मान्य है — तय तिथि के बाद पूरा 100% शुल्क देय होगा)।`,
         slipType: "A6_DEMAND_SLIP",
         month: currentMonth,
         monthLabel,
@@ -318,10 +321,8 @@ export const ClassFeeAlertBroadcastModal: React.FC<ClassFeeAlertBroadcastModalPr
         localStorage.setItem(storageKey, JSON.stringify(list.slice(0, 50)));
       } catch {}
 
-      const todayDay = new Date().getDate();
-
       // Auto-deliver A6 Fee Demand Slip directly to student's NSTA Messenger School Desk
-      // NOTE: Full balanceDue is ALWAYS kept on the slip — discount applies ONLY if paid within slab date!
+      // NOTE: 100% full balanceDue is ALWAYS kept on the demand slip (NO pre-deducted %).
       selectedStudentIds.forEach((stId) => {
         const studentObj = students.find((s) => s.id === stId);
         const defItem = classDefaulters.find((d) => d.studentId === stId);
@@ -330,10 +331,8 @@ export const ClassFeeAlertBroadcastModal: React.FC<ClassFeeAlertBroadcastModalPr
         const feeObj = defItem.fee;
         const currentMonthFee = Number(feeObj?.monthlyAmount || feeObj?.amount || dueBalance);
         const oldArrears = Math.max(0, Number(feeObj?.previousDue || Math.max(0, dueBalance - currentMonthFee)));
-
-        const todaySlabMatch = resolveSlabForDay(savedSlabs, todayDay, currentMonthFee);
-        const earlyDiscount = todaySlabMatch.discountAmount;
-        const netPayableIfPaidToday = earlyDiscount > 0 ? Math.max(0, dueBalance - earlyDiscount) : dueBalance;
+        const isPaidSibAcc = hasPaidSiblingConcession(studentObj);
+        const sibDiscSummary = formatSiblingConcessionLabel(studentObj) || undefined;
 
         const studentClass = studentObj?.className || targetClassName || (studentObj?.classId ? `Class ${studentObj.classId}` : "Class");
         const studentRoll = studentObj?.rollNo || defItem?.rollNo || "";
@@ -355,21 +354,86 @@ export const ClassFeeAlertBroadcastModal: React.FC<ClassFeeAlertBroadcastModalPr
           balanceDue: dueBalance,
           monthlyAmount: currentMonthFee,
           oldArrears,
-          earlyDiscount,
-          netPayableWithDiscount: netPayableIfPaidToday,
-          discountLabel: todaySlabMatch.label || undefined,
-          discountSlabs: savedSlabs,
-          dueDate:
-            savedSlabs.length > 0
-              ? `${savedSlabs[savedSlabs.length - 1].uptoDay} तारीख तक`
-              : new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0],
+          earlyDiscount: 0,
+          netPayableWithDiscount: dueBalance,
+          discountLabel: isPaidSibAcc ? "भाई-बहन छूट केवल 5 तारीख तक" : (slabNoticeLine || "10 तारीख तक 5% डिस्काउंट"),
+          discountSlabs: isPaidSibAcc ? undefined : savedSlabs,
+          isSiblingDiscountAccount: isPaidSibAcc,
+          siblingDiscountSummary: sibDiscSummary,
+          dueDate: isPaidSibAcc
+            ? "5 तारीख तक (भाई-बहन छूट)"
+            : savedSlabs.length > 0
+            ? `${savedSlabs[savedSlabs.length - 1].uptoDay} तारीख तक`
+            : "10 तारीख तक",
           payLink: school?.bankUpiId
-            ? `upi://pay?pa=${school.bankUpiId}&pn=${encodeURIComponent(school?.name || "School")}&am=${netPayableIfPaidToday}`
+            ? `upi://pay?pa=${school.bankUpiId}&pn=${encodeURIComponent(school?.name || "School")}&am=${dueBalance}`
             : undefined,
         }).catch(() => {});
       });
 
-      const msg = `✅ ${targetClassName} ke ${selectedStudentIds.length} chhatron ke parents ko A6 Fee Demand Slip & Date-Limited Discount Alert bhej diya gaya! ${pushResult.delivered > 0 ? `(Delivered: ${pushResult.delivered})` : `(Queued on Device)`}`;
+      let waQueueSummary = "";
+      if (sendOnWhatsApp && includeA6Slip) {
+        try {
+          const waStudents: DemandSlipQueueStudentInput[] = selectedStudentIds
+            .map((stId) => {
+              const studentObj = students.find((s) => s.id === stId);
+              const defItem = classDefaulters.find((d) => d.studentId === stId);
+              if (!defItem) return null;
+              const dueBalance = Number(defItem.pendingDue || 0);
+              if (dueBalance <= 0) return null;
+              const feeObj = defItem.fee;
+              const currentMonthFee = Number(feeObj?.monthlyAmount || feeObj?.amount || dueBalance);
+              const oldArrears = Math.max(0, Number(feeObj?.previousDue || Math.max(0, dueBalance - currentMonthFee)));
+              const isPaidSibAcc = hasPaidSiblingConcession(studentObj);
+              const sibDiscSummary = formatSiblingConcessionLabel(studentObj) || undefined;
+              const feeBreakdown = (feeObj as any)?.items || (feeObj as any)?.breakdown || undefined;
+
+              return {
+                studentId: stId,
+                studentName: studentObj?.name || defItem?.studentName || "Student",
+                className: studentObj?.className || defItem?.className || targetClassName || "Class",
+                rollNo: studentObj?.rollNo || defItem?.rollNo || "",
+                admissionNo: studentObj?.admissionNo || defItem?.admissionNo || "",
+                parentName: (studentObj as any)?.fatherName || "",
+                phone: defItem?.parentPhone || studentObj?.phone || (studentObj as any)?.whatsappNo || "",
+                monthlyAmount: currentMonthFee,
+                oldArrears,
+                balanceDue: dueBalance,
+                earlyDiscount: 0,
+                netPayableWithDiscount: dueBalance,
+                discountLabel: isPaidSibAcc ? "भाई-बहन छूट केवल 5 तारीख तक" : (slabNoticeLine || "10 तारीख तक 5% डिस्काउंट"),
+                isSiblingDiscountAccount: isPaidSibAcc,
+                siblingDiscountSummary: sibDiscSummary,
+                feeItems: Array.isArray(feeBreakdown) ? feeBreakdown : undefined,
+              } as DemandSlipQueueStudentInput;
+            })
+            .filter(Boolean) as DemandSlipQueueStudentInput[];
+
+          const waRes = await queueWhatsAppFeeDemandSlips({
+            school,
+            month: currentMonth,
+            monthLabel,
+            dueDate:
+              savedSlabs.length > 0
+                ? `${savedSlabs[savedSlabs.length - 1].uptoDay} तारीख तक`
+                : new Date(Date.now() + 7 * 86400000).toISOString().split("T")[0],
+            discountSlabs: savedSlabs,
+            customRemark: customRemark.trim() || undefined,
+            students: waStudents,
+            scope: whatsappScope,
+            combineSiblings,
+          });
+          if (waRes.queuedMessages > 0) {
+            waQueueSummary = ` + WhatsApp Safe Slow PDF Queue: ${waRes.queuedMessages} messages (${waRes.coveredStudents} students${waRes.combinedFamilies > 0 ? `, ${waRes.combinedFamilies} family combined PDFs` : ""}; paid auto-skip)`;
+          } else if (waRes.skippedNstaCount > 0) {
+            waQueueSummary = ` (WhatsApp skipped ${waRes.skippedNstaCount} NSTA users)`;
+          }
+        } catch (waErr) {
+          console.warn("WhatsApp PDF outbox queue notice:", waErr);
+        }
+      }
+
+      const msg = `✅ ${targetClassName} ke ${selectedStudentIds.length} chhatron ke parents ko A6 Fee Demand Slip & Date-Limited Discount Alert bhej diya gaya! ${pushResult.delivered > 0 ? `(Delivered: ${pushResult.delivered})` : `(Queued on Device)`}${waQueueSummary}`;
       setBroadcastSuccessMsg(msg);
       if (onSuccess) onSuccess(msg);
 
@@ -786,6 +850,63 @@ export const ClassFeeAlertBroadcastModal: React.FC<ClassFeeAlertBroadcastModalPr
                 placeholder="Jaise: Kripya tay tarikh ke andar fees jama karke chhoot ka labh uthayein."
                 className="w-full px-3 py-2 text-xs rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:ring-2 focus:ring-amber-500 focus:outline-hidden"
               />
+            </div>
+
+            {/* WhatsApp Bot Safe Slow PDF Drip Queue Option */}
+            <div className="p-3 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-700/60 space-y-2.5">
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sendOnWhatsApp}
+                  onChange={(e) => setSendOnWhatsApp(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 shrink-0"
+                />
+                <div className="text-xs">
+                  <span className="font-black text-emerald-900 dark:text-emerald-200 block">
+                    WhatsApp Bot par bhi PDF Fee Demand Slip bhejein (5–10 ghante Safe Slow Queue)
+                  </span>
+                  <span className="text-[10px] text-emerald-800/80 dark:text-emerald-300/80 block mt-0.5">
+                    NSTA Messenger par turant jayega, aur WhatsApp par background me har 55–95 sec me 1 PDF jayegi. Bhejne se 1 second pehle live check hoga — jinka paisa jama ho chuka hoga unko auto-skip kar diya jayega! (0 AI limit kharch)
+                  </span>
+                </div>
+              </label>
+
+              {sendOnWhatsApp && (
+                <div className="pl-6 space-y-2 pt-1 border-t border-emerald-200/80 dark:border-emerald-800/60 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="waDemandScope"
+                        checked={whatsappScope === "ALL_UNPAID"}
+                        onChange={() => setWhatsappScope("ALL_UNPAID")}
+                        className="accent-emerald-600"
+                      />
+                      <span>Sabhi Unpaid Parents (Recommended for Fee Slips)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="waDemandScope"
+                        checked={whatsappScope === "NON_NSTA_ONLY"}
+                        onChange={() => setWhatsappScope("NON_NSTA_ONLY")}
+                        className="accent-emerald-600"
+                      />
+                      <span>Sirf Non-NSTA Parents (Jinke paas app nahi hai)</span>
+                    </label>
+                  </div>
+
+                  <label className="inline-flex items-center gap-1.5 font-bold text-indigo-800 dark:text-indigo-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={combineSiblings}
+                      onChange={(e) => setCombineSiblings(e.target.checked)}
+                      className="rounded text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>2–3 Bhai-Bahno (same phone) ki 1 Combined Family PDF bhejein</span>
+                  </label>
+                </div>
+              )}
             </div>
           </div>
 

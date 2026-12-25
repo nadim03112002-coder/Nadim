@@ -1717,6 +1717,8 @@ export interface MonthlyFee {
   balanceDue?: number;
   concession?: number;
   earlyDiscount?: number;
+  discountType?: "sibling_5th" | "early_10th" | "grace_approved" | "none";
+  discountTag?: "sibling_5th" | "early_10th" | "grace_override" | "manual";
   isEarlyBirdEligible?: boolean;
   feeType?: 'monthly' | 'admission' | 'store_fee_sync';
   receiptCategory?: 'monthly' | 'admission' | 'store_fee_sync';
@@ -2774,6 +2776,9 @@ export interface NstaFeeSlipData {
   discountSlabs?: FeeDiscountSlab[];
   discountValidUntil?: string;
   isEligibleForEarlyDiscount?: boolean;
+  isSiblingDiscountAccount?: boolean;
+  siblingDiscountSummary?: string;
+  siblingCutoffDay?: number;
   receiptNo?: string;
   dueDate?: string;
   pdfUrl?: string;
@@ -3559,6 +3564,8 @@ export interface FeeCallFollowUpRecord {
   resolvedNote?: string;
   resolvedBy?: string;
   resolvedReason?: string;
+  promiseSource?: "caller" | "whatsapp_bot" | "admin_review";
+  promiseRemindedDate?: string; // YYYY-MM-DD when WhatsApp morning reminder was auto-sent
   updatedAt: string;
 }
 
@@ -3630,6 +3637,9 @@ export interface UpiPaymentProofRecord {
   screenshotHash?: string;
   note?: string;
   status: "PENDING" | "APPROVED" | "REJECTED";
+  source?: "student_portal" | "whatsapp_bot_ai";
+  paymentApp?: string;
+  aiConfidence?: string;
   submittedAt: string;
   reviewedAt?: string;
   reviewedBy?: string;

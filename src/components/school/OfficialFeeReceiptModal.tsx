@@ -40,6 +40,11 @@ import {
 import { WhatsAppShareModal } from "./WhatsAppShareModal";
 import { DocumentTemplateStudioModal } from "./DocumentTemplateStudioModal";
 import { DOCUMENT_TEMPLATE_EVENT } from "../../utils/schoolDocumentTemplates";
+import {
+  formatSiblingConcessionLabel,
+  hasPaidSiblingConcession,
+  isFullFreeSiblingStudent,
+} from "../../utils/familyFeeEngine";
 
 interface Props {
   isOpen: boolean;
@@ -190,7 +195,9 @@ export const OfficialFeeReceiptModal: React.FC<Props> = ({
     }
 
     const baseFee = Number(fee.monthlyAmount ?? fee.amount ?? 0) || 2000;
-    const earlyDisc = Number(fee.earlyDiscount || fee.concession || 0);
+    const isFullFree = isFullFreeSiblingStudent(student);
+    const isPureUnpaidDemand = !fee.paid && Number(fee.paidAmount || 0) === 0 && !isFullFree;
+    const earlyDisc = isPureUnpaidDemand ? 0 : Number(fee.earlyDiscount || fee.concession || 0);
     const effectivePaid = fee.paidAmount !== undefined
       ? Number(fee.paidAmount)
       : (fee.paid ? Math.max(0, baseFee - earlyDisc) : 0);
@@ -198,8 +205,8 @@ export const OfficialFeeReceiptModal: React.FC<Props> = ({
     const initialList: FeeReceiptItem[] = [];
     let sl = 1;
 
-    const isFree = Boolean(student?.isFreeEducation || (baseFee > 0 && earlyDisc >= baseFee));
-    const isSiblingDisc = Boolean(student?.siblingDiscountPct || student?.siblingDiscountAmount || student?.isSiblingMarked);
+    const isFree = Boolean(isFullFree || (baseFee > 0 && earlyDisc >= baseFee));
+    const isSiblingDisc = Boolean(hasPaidSiblingConcession(student) || student?.isSiblingMarked);
 
     let tuitionDesc = "Tuition Fee (चालू माह शुल्क)";
     if (isFree) {
@@ -207,7 +214,7 @@ export const OfficialFeeReceiptModal: React.FC<Props> = ({
     } else if (isSiblingDisc && earlyDisc > 0) {
       tuitionDesc = `Tuition Fee (Sibling Concession / भाई-बहन छूट${student?.siblingDiscountPct ? ` ${student.siblingDiscountPct}%` : ""})`;
     } else if (earlyDisc > 0) {
-      tuitionDesc = "Tuition Fee (5% Early Bird Concession)";
+      tuitionDesc = "Tuition Fee (Early Payment Discount / छूट)";
     }
 
     initialList.push({
@@ -272,7 +279,7 @@ export const OfficialFeeReceiptModal: React.FC<Props> = ({
     }
 
     return initialList;
-  }, [fee]);
+  }, [fee, student]);
 
   // Derived totals
   const totalDue = items.reduce((sum, it) => sum + (Number(it.due) || 0), 0);
@@ -350,7 +357,9 @@ export const OfficialFeeReceiptModal: React.FC<Props> = ({
     familyReceiptNo: fee.familyReceiptNo,
     familyMembersSummary: fee.familyMembersSummary,
     fifoSummary: fee.note || undefined,
-    earlyDiscount: Number(fee.earlyDiscount || fee.concession || 0) || undefined,
+    earlyDiscount: (!fee.paid && totalPaid === 0) ? undefined : (Number(fee.earlyDiscount || fee.concession || 0) || undefined),
+    isSiblingDiscountAccount: hasPaidSiblingConcession(student),
+    siblingDiscountSummary: formatSiblingConcessionLabel(student) || undefined,
     payModeInfo: {
       payMode: !fee.paid && totalPaid === 0 ? "Payment Pending / Due Slip" : payMode,
       date: payDate,

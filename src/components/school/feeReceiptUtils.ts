@@ -247,6 +247,8 @@ export interface DpsReceiptData {
   fifoSummary?: string;
   earlyDiscount?: number;
   earlyNotice?: string;
+  isSiblingDiscountAccount?: boolean;
+  siblingDiscountSummary?: string;
 
   // Payment info
   payModeInfo: PayModeInfo;
@@ -952,10 +954,19 @@ export function generateDpsReceiptHtml(
       const configuredSlabs = isAdmSlip ? [] : getSchoolFeeDiscountSlabs(data.schoolId);
       const slabHeadline = formatSlabsHeadline(configuredSlabs);
       if (isDemandNote) {
-        if (isAdmSlip || !slabHeadline) return "";
+        if (isAdmSlip) return "";
+        if (data.isSiblingDiscountAccount) {
+          const sibTag = data.siblingDiscountSummary ? ` (${escapeHtml(data.siblingDiscountSummary)})` : "";
+          return `
+    <div class="dps-early-bird-strip" style="background:#fffbeb;border:1px solid #f59e0b;border-radius:4px;padding:4px 8px;margin:2px 0 3px 0;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:9px;line-height:1.38;color:#78350f;font-weight:700;">
+      <span style="line-height:1.38;">⏳ <strong>भाई-बहन छूट${sibTag} केवल 5 तारीख तक जमा करने पर ही मिलेगी</strong> — 5 तारीख के बाद कोई छूट नहीं, पूरा 100% शुल्क देय होगा।</span>
+      <span style="display:inline-block;background:#d97706;color:#ffffff;padding:2px 6px;border-radius:3px;font-size:8px;line-height:1.25;font-weight:800;white-space:nowrap;flex-shrink:0;vertical-align:middle;">SIBLING 5th CUTOFF</span>
+    </div>`;
+        }
+        const offerHeadline = slabHeadline || "10 तारीख तक फीस जमा करने पर 5% डिस्काउंट मिल जाएगा";
         return `
     <div class="dps-early-bird-strip" style="background:#ecfdf5;border:1px solid #10b981;border-radius:4px;padding:4px 8px;margin:2px 0 3px 0;display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:9px;line-height:1.38;color:#065f46;font-weight:700;">
-      <span style="line-height:1.38;">⚡ <strong>${escapeHtml(slabHeadline)}</strong> (तय तिथि के बाद पूरा भुगतान देय)</span>
+      <span style="line-height:1.38;">⚡ <strong>${escapeHtml(offerHeadline)}</strong> (तय तिथि के बाद स्लिप का पूरा 100% शुल्क देय होगा)</span>
       <span style="display:inline-block;background:#059669;color:#ffffff;padding:2px 6px;border-radius:3px;font-size:8px;line-height:1.25;font-weight:800;white-space:nowrap;flex-shrink:0;vertical-align:middle;">LIMITED DATE OFFER</span>
     </div>`;
       }
@@ -1300,7 +1311,7 @@ export function generateDpsReceiptHtml(
         />
         <div class="dps-qr-caption">
           <span class="dps-note-text">Verify QR</span>
-          <span class="dps-note-sub">${escapeHtml(isDemandNote ? "Pay by 10th of month" : (data.note || "Official Record"))}</span>
+          <span class="dps-note-sub">${escapeHtml(isDemandNote ? (data.isSiblingDiscountAccount ? "Sibling off till 5th only" : "5% OFF till 10th • 100% after") : (data.note || "Official Record"))}</span>
         </div>
       </div>
 
@@ -4300,10 +4311,17 @@ export function generatePosSlipHtml(
         const posSlabs = isPosAdm ? [] : getSchoolFeeDiscountSlabs(data.schoolId);
         const posHeadline = formatSlabsHeadline(posSlabs);
         if (totalPaid === 0) {
-          if (isPosAdm || !posHeadline) return "";
+          if (isPosAdm) return "";
+          if (data.isSiblingDiscountAccount) {
+            return `
+      <div style="text-align:center;font-size:8.5px;font-weight:900;border:1px dashed #d97706;padding:1mm;margin:1mm 0;background:#fffbeb;color:#78350f;">
+        ⏳ भाई-बहन छूट केवल 5 तारीख तक मान्य — बाद में पूरा 100% शुल्क देय
+      </div>`;
+          }
+          const posOfferTxt = posHeadline || "10 तारीख तक फीस जमा करने पर 5% डिस्काउंट";
           return `
       <div style="text-align:center;font-size:8.5px;font-weight:900;border:1px dashed #000;padding:1mm;margin:1mm 0;background:#f4fdf8;">
-        ⚡ ${escapeHtml(posHeadline)} (बाद में पूरा देय)
+        ⚡ ${escapeHtml(posOfferTxt)} (बाद में 100% देय)
       </div>`;
         }
         if ((data.earlyDiscount && data.earlyDiscount > 0 && !isPosAdm) || totalConcession > 0) {

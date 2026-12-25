@@ -206,7 +206,14 @@ const UniversalAttendanceScannerModal = lazyWithRetry(() => import("./UniversalA
 const SchoolLocationModal = lazyWithRetry(() => import("./SchoolLocationModal").then(m => ({ default: m.SchoolLocationModal })), "School Location");
 const DeviceAdminProtectionModal = lazyWithRetry(() => import("./DeviceAdminProtectionModal").then(m => ({ default: m.DeviceAdminProtectionModal })), "Device Protection");
 import { speakNotification } from "../../utils/voiceNotifyEngine";
-import { getCombinedDiscountLedger, DISPLAY_DISCOUNT_LABEL } from "../../utils/schoolDiscountAndPayment";
+import {
+  getCombinedDiscountLedger,
+  DISPLAY_DISCOUNT_LABEL,
+  buildMonthlyDiscountSummary,
+  buildDiscountLedgerCsv,
+  inferDiscountTag,
+  DISCOUNT_TAG_LABELS,
+} from "../../utils/schoolDiscountAndPayment";
 const SchoolBackupManager = lazyWithRetry(loadSchoolBackupManager, "Backup Manager");
 const SchoolExpenseManager = lazyWithRetry(() => import("./SchoolExpenseManager").then(m => ({ default: m.SchoolExpenseManager })), "Expense Manager");
 const ReceiptCancellationModal = lazyWithRetry(() => import("./ReceiptCancellationModal").then(m => ({ default: m.ReceiptCancellationModal })), "Receipt Cancellation");
@@ -17421,8 +17428,15 @@ export const SchoolAdminPanel: React.FC<Props> = ({
 
     if (view === "discount_list") {
       const allDiscs = getCombinedDiscountLedger(schoolId, displayedStudents, allFees);
+      const summaryStats = buildMonthlyDiscountSummary(allDiscs, "ALL");
       const filteredDiscs = allDiscs.filter((d) => {
-        if (discountLedgerFilter !== "all" && d.category !== discountLedgerFilter) return false;
+        if (discountLedgerFilter !== "all") {
+          if (discountLedgerFilter === "grace_override") {
+            if (inferDiscountTag(d) !== "grace_override") return false;
+          } else if (d.category !== discountLedgerFilter) {
+            return false;
+          }
+        }
         if (studentSearchQuery.trim()) {
           const q = studentSearchQuery.toLowerCase().trim();
           return (
@@ -17436,6 +17450,20 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       });
       const totalSavedDisc = filteredDiscs.reduce((s, d) => s + (Number(d.discountAmount) || 0), 0);
 
+      const handleExportAdminDiscountCsv = () => {
+        const csvText = buildDiscountLedgerCsv(filteredDiscs);
+        const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `School_Discount_Audit_Register_${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        toast.success("Discount Register CSV downloaded!");
+      };
+
       return (
         <div className="space-y-3 w-full max-w-5xl mx-auto">
           <div className="bg-white dark:bg-slate-800 rounded-2xl p-4 border border-emerald-200 dark:border-emerald-800 shadow-xs flex flex-wrap items-center justify-between gap-3">
@@ -17447,11 +17475,40 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 किस छात्र को, कितना डिस्काउंट और कहाँ मिला — सभी प्रविष्टियाँ स्थायी रूप से माफ हैं (Next Month Due में नहीं जुड़ेंगी)।
               </p>
             </div>
-            <div className="text-right">
-              <p className="text-[10px] font-bold uppercase text-slate-400">Total Waived</p>
-              <p className="text-lg font-black text-emerald-600 dark:text-emerald-400">
-                ₹{totalSavedDisc.toLocaleString("en-IN")} ({filteredDiscs.length})
-              </p>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handleExportAdminDiscountCsv}
+                disabled={filteredDiscs.length === 0}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                📥 Export Excel (CSV)
+              </button>
+              <div className="text-right">
+                <p className="text-[10px] font-bold uppercase text-slate-400">Total Waived</p>
+                <p className="text-lg font-black text-emerald-600 dark:text-emerald-400">
+                  ₹{totalSavedDisc.toLocaleString("en-IN")} ({filteredDiscs.length})
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="rounded-xl p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              <p className="text-[10px] font-bold text-slate-500 uppercase">5-Tarikh Sibling ({summaryStats.siblingCount})</p>
+              <p className="text-sm font-black text-blue-600 dark:text-blue-400">₹{summaryStats.siblingAmount.toLocaleString("en-IN")}</p>
+            </div>
+            <div className="rounded-xl p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              <p className="text-[10px] font-bold text-slate-500 uppercase">10-Tarikh 5% ({summaryStats.earlyBirdCount})</p>
+              <p className="text-sm font-black text-indigo-600 dark:text-indigo-400">₹{summaryStats.earlyBirdAmount.toLocaleString("en-IN")}</p>
+            </div>
+            <div className="rounded-xl p-2.5 bg-white dark:bg-slate-800 border border-rose-200 dark:border-rose-800">
+              <p className="text-[10px] font-bold text-rose-600 dark:text-rose-400 uppercase">Grace Override ({summaryStats.graceOverrideCount})</p>
+              <p className="text-sm font-black text-rose-600 dark:text-rose-400">₹{summaryStats.graceOverrideAmount.toLocaleString("en-IN")}</p>
+            </div>
+            <div className="rounded-xl p-2.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+              <p className="text-[10px] font-bold text-slate-500 uppercase">Manual / Adm ({summaryStats.manualCount})</p>
+              <p className="text-sm font-black text-slate-700 dark:text-slate-200">₹{summaryStats.manualAmount.toLocaleString("en-IN")}</p>
             </div>
           </div>
 
@@ -17462,6 +17519,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               { id: "multi_admission", label: "Multi-Admission" },
               { id: "monthly_fee", label: "Monthly Fee" },
               { id: "sibling", label: "Sibling" },
+              { id: "grace_override", label: `Grace Audit (${summaryStats.graceOverrideCount})` },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -17469,7 +17527,9 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 onClick={() => setDiscountLedgerFilter(tab.id)}
                 className={`px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer border transition ${
                   discountLedgerFilter === tab.id
-                    ? "bg-emerald-600 text-white border-emerald-600"
+                    ? tab.id === "grace_override"
+                      ? "bg-rose-600 text-white border-rose-600"
+                      : "bg-emerald-600 text-white border-emerald-600"
                     : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
                 }`}
               >
@@ -17484,33 +17544,45 @@ export const SchoolAdminPanel: React.FC<Props> = ({
             </div>
           ) : (
             <div className="space-y-2">
-              {filteredDiscs.map((d) => (
-                <div
-                  key={d.id}
-                  className="bg-white dark:bg-slate-800 rounded-xl p-3 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3"
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-black text-slate-800 dark:text-white">{d.studentName}</span>
-                      <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200">
-                        {d.className || "Class"} {d.section ? `(${d.section})` : ""} • Roll #{d.rollNo || "—"}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-black">
-                        {d.whereLabel}
+              {filteredDiscs.map((d) => {
+                const tag = inferDiscountTag(d);
+                return (
+                  <div
+                    key={d.id}
+                    className="bg-white dark:bg-slate-800 rounded-xl p-3 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-black text-slate-800 dark:text-white">{d.studentName}</span>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200">
+                          {d.className || "Class"} {d.section ? `(${d.section})` : ""} • Roll #{d.rollNo || "—"}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-black">
+                          {d.whereLabel}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                            tag === "grace_override"
+                              ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                              : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                          }`}
+                        >
+                          {DISCOUNT_TAG_LABELS[tag]}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        दिया गया: <strong>{d.givenByName}</strong> ({d.givenByRole}) • दिनांक: {new Date(d.createdAt).toLocaleDateString("en-IN")}
+                        {d.note ? ` • ${d.note}` : ""}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span className="px-2.5 py-1 rounded-xl bg-emerald-600 text-white text-xs font-black">
+                        -₹{d.discountAmount.toLocaleString("en-IN")} ({d.discountPct}%)
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      दिया गया: <strong>{d.givenByName}</strong> ({d.givenByRole}) • दिनांक: {new Date(d.createdAt).toLocaleDateString("en-IN")}
-                      {d.note ? ` • ${d.note}` : ""}
-                    </p>
                   </div>
-                  <div className="text-right shrink-0">
-                    <span className="px-2.5 py-1 rounded-xl bg-emerald-600 text-white text-xs font-black">
-                      -₹{d.discountAmount.toLocaleString("en-IN")} ({d.discountPct}%)
-                    </span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

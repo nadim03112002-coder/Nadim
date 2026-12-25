@@ -3,6 +3,8 @@ import type { MonthlyFee, SchoolStudent } from "../school-types";
 export const DISPLAY_DISCOUNT_LABEL = "5% Off";
 export const MAX_SILENT_DISCOUNT_PCT = 10;
 
+export type DiscountAuditTag = "sibling_5th" | "early_10th" | "grace_override" | "manual";
+
 export interface DiscountLedgerEntry {
   id: string;
   schoolId: string;
@@ -20,6 +22,10 @@ export interface DiscountLedgerEntry {
   givenByRole: string;
   createdAt: string;
   note?: string;
+  discountTag?: DiscountAuditTag;
+  paymentDay?: number;
+  month?: string;
+  graceOverride?: boolean;
 }
 
 /**
@@ -131,6 +137,10 @@ export function recordDiscountEntry(
     givenByRole: entry.givenByRole || "SCHOOL_ADMIN",
     createdAt: entry.createdAt || new Date().toISOString(),
     note: entry.note,
+    ...(entry.discountTag ? { discountTag: entry.discountTag } : {}),
+    ...(entry.paymentDay ? { paymentDay: entry.paymentDay } : {}),
+    ...(entry.month ? { month: entry.month } : {}),
+    ...(entry.graceOverride ? { graceOverride: true } : {}),
   };
 
   try {
@@ -141,6 +151,27 @@ export function recordDiscountEntry(
   } catch {}
   return fullEntry;
 }
+
+export function inferDiscountTag(entry: DiscountLedgerEntry): DiscountAuditTag {
+  if (entry.discountTag) return entry.discountTag;
+  if (entry.graceOverride) return "grace_override";
+  const noteLow = String(entry.note || "").toLowerCase();
+  if (noteLow.includes("grace") || noteLow.includes("override")) return "grace_override";
+  if (entry.category === "sibling" || noteLow.includes("sibling") || noteLow.includes("5-tarikh") || noteLow.includes("5 तारीख")) {
+    return "sibling_5th";
+  }
+  if (noteLow.includes("10-tarikh") || noteLow.includes("10 तारीख") || noteLow.includes("early")) {
+    return "early_10th";
+  }
+  return "manual";
+}
+
+export const DISCOUNT_TAG_LABELS: Record<DiscountAuditTag, string> = {
+  sibling_5th: "5-Tarikh Sibling",
+  early_10th: "10-Tarikh 5% Early Bird",
+  grace_override: "Grace Cutoff Override",
+  manual: "Manual / Admission",
+};
 
 /**
  * Merges explicit discount ledger entries with historical fee/student concessions
@@ -175,6 +206,20 @@ export function getCombinedDiscountLedger(
     seenKeys.add(dedupeKey);
 
     const gross = Math.max(disc, Number(f.amount || 0) + disc);
+    const paidIso = f.paidDate || f.lastPaidDate || new Date().toISOString();
+    const pDate = new Date(paidIso);
+    const pDay = !Number.isNaN(pDate.getTime()) ? pDate.getDate() : undefined;
+    const isSib = Boolean(st?.concessionType === "SIBLING_DISCOUNT" || Number(st?.siblingDiscountPct || 0) > 0 || Number(st?.siblingDiscountAmount || 0) > 0);
+    const inferredTag: DiscountAuditTag = isAdm
+      ? "manual"
+      : isSib
+      ? pDay && pDay > 5
+        ? "grace_override"
+        : "sibling_5th"
+      : Number(f.earlyDiscount || 0) > 0
+      ? "early_10th"
+      : "manual";
+
     combined.push({
       id: `fee_disc_${f.studentId}_${f.receiptNo || f.month || Date.now()}`,
       schoolId,
@@ -183,14 +228,18 @@ export function getCombinedDiscountLedger(
       className: st?.className || f.className || "",
       section: st?.section || "",
       rollNo: st?.rollNo || f.rollNo || "",
-      category: isAdm ? "admission" : "monthly_fee",
+      category: isAdm ? "admission" : isSib ? "sibling" : "monthly_fee",
       whereLabel,
       grossAmount: gross,
       discountAmount: disc,
       discountPct: gross > 0 ? Math.round((disc / gross) * 1000) / 10 : 5,
       givenByName: "School Admin / Accountant",
       givenByRole: "SCHOOL_ADMIN",
-      createdAt: f.paidDate || f.lastPaidDate || new Date().toISOString(),
+      createdAt: paidIso,
+      month: f.month || paidIso.slice(0, 7),
+      paymentDay: pDay,
+      discountTag: inferredTag,
+      graceOverride: inferredTag === "grace_override",
       note: f.note,
     });
   }
@@ -217,6 +266,7 @@ export function getCombinedDiscountLedger(
           discountPct: Number(st.siblingDiscountPct || 5),
           givenByName: "School Admin",
           givenByRole: "SCHOOL_ADMIN",
+          discountTag: "sibling_5th",
           createdAt: st.createdAt || new Date().toISOString(),
         });
       }
@@ -225,3 +275,116 @@ export function getCombinedDiscountLedger(
 
   return combined.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
 }
+
+export interface MonthlyDiscountSummary {
+  entries: DiscountLedgerEntry[];
+  totalAmount: number;
+  siblingCount: number;
+  siblingAmount: number;
+  earlyBirdCount: number;
+  earlyBirdAmount: number;
+  graceOverrideCount: number;
+  graceOverrideAmount: number;
+  manualCount: number;
+  manualAmount: number;
+}
+
+export function buildMonthlyDiscountSummary(
+  entries: DiscountLedgerEntry[],
+  monthFilter = "ALL"
+): MonthlyDiscountSummary {
+  const filtered =
+    !monthFilter || monthFilter === "ALL"
+      ? entries
+      : entries.filter((e) => {
+          const m = e.month || String(e.createdAt || "").slice(0, 7);
+          return m === monthFilter;
+        });
+
+  let totalAmount = 0;
+  let siblingCount = 0;
+  let siblingAmount = 0;
+  let earlyBirdCount = 0;
+  let earlyBirdAmount = 0;
+  let graceOverrideCount = 0;
+  let graceOverrideAmount = 0;
+  let manualCount = 0;
+  let manualAmount = 0;
+
+  for (const e of filtered) {
+    const amt = Math.max(0, Number(e.discountAmount) || 0);
+    totalAmount += amt;
+    const tag = inferDiscountTag(e);
+    if (tag === "sibling_5th") {
+      siblingCount += 1;
+      siblingAmount += amt;
+    } else if (tag === "early_10th") {
+      earlyBirdCount += 1;
+      earlyBirdAmount += amt;
+    } else if (tag === "grace_override") {
+      graceOverrideCount += 1;
+      graceOverrideAmount += amt;
+    } else {
+      manualCount += 1;
+      manualAmount += amt;
+    }
+  }
+
+  return {
+    entries: filtered,
+    totalAmount,
+    siblingCount,
+    siblingAmount,
+    earlyBirdCount,
+    earlyBirdAmount,
+    graceOverrideCount,
+    graceOverrideAmount,
+    manualCount,
+    manualAmount,
+  };
+}
+
+export function buildDiscountLedgerCsv(entries: DiscountLedgerEntry[]): string {
+  const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const header = [
+    "Date",
+    "Month",
+    "Student Name",
+    "Class",
+    "Section",
+    "Roll No",
+    "Discount Type",
+    "Where Applied",
+    "Gross Fee (INR)",
+    "Discount Amount (INR)",
+    "Discount %",
+    "Grace Override",
+    "Approved / Given By",
+    "Role",
+    "Note",
+  ];
+  const rows = entries.map((e) => {
+    const tag = inferDiscountTag(e);
+    const dt = e.createdAt ? new Date(e.createdAt).toLocaleDateString("en-IN") : "";
+    const mon = e.month || String(e.createdAt || "").slice(0, 7);
+    return [
+      esc(dt),
+      esc(mon),
+      esc(e.studentName),
+      esc(e.className),
+      esc(e.section || ""),
+      esc(e.rollNo || ""),
+      esc(DISCOUNT_TAG_LABELS[tag]),
+      esc(e.whereLabel),
+      Math.round(Number(e.grossAmount) || 0),
+      Math.round(Number(e.discountAmount) || 0),
+      Number(e.discountPct || 0),
+      esc(tag === "grace_override" || e.graceOverride ? "YES" : "NO"),
+      esc(e.givenByName),
+      esc(e.givenByRole),
+      esc(e.note || ""),
+    ].join(",");
+  });
+  return "\uFEFF" + [header.join(","), ...rows].join("\n");
+}
+
