@@ -165,6 +165,12 @@ const TEACHER_PERMISSION_ITEMS: Array<{
     desc: "डिफ़ॉल्ट केवल एडमिन के पास — चालू करने पर शिक्षक JSON से auto-fill व डेटा कॉपी कर सकेंगे",
     category: "admin_safeguard",
   },
+  {
+    key: "canApproveGatePass",
+    label: "Gate Pass Approval Alert (गेट पास अलर्ट व अप्रूवल)",
+    desc: "अभिभावक द्वारा NSTA कॉल न उठाने पर इस शिक्षक को बोलने वाला Gate Pass अलर्ट और Approve अधिकार मिलेगा",
+    category: "admin_safeguard",
+  },
 ];
 
 const ACCOUNTANT_PERMISSION_ITEMS: Array<{

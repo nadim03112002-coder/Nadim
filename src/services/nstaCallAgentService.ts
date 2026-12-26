@@ -12,6 +12,7 @@ export type NstaAgentTriggerCategory =
   | "EXAM_NOTICE"
   | "PTM_HOLIDAY"
   | "ADMISSION_DOCS"
+  | "GATE_PASS_VERIFY"
   | "CUSTOM";
 
 export interface NstaAgentTrigger {
@@ -50,6 +51,14 @@ export interface NstaAgentCallMetadata {
   sendRecordingToAdmin: boolean;
   geminiAnalyze: boolean;
   adminUserId?: string;
+  schoolId?: string;
+  gatePassId?: string;
+  gatePassNumber?: string;
+  visitorPhotoUrl?: string;
+  visitorName?: string;
+  visitorPhone?: string;
+  visitorRelation?: string;
+  visitorReason?: string;
 }
 
 export type NstaAgentQueueStatus =

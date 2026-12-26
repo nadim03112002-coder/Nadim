@@ -1688,6 +1688,7 @@ export const subscribeToUserNotifications = (
             type: rtdbItemType,
             title: resolvedTitle,
             body: resolvedBody,
+            extraData: itemExtra,
             payload: item,
             alreadySpoken: isIncomingCall ? false : voiceTriggered,
             suppressVoice,
@@ -1699,6 +1700,7 @@ export const subscribeToUserNotifications = (
     // 3. Mobile Hardware Vibration
     const isUrgent =
       item.urgent === true ||
+      rtdbItemType === 'GATE_PASS_ESCALATION' ||
       item.type === 'FRIEND_REQUEST' ||
       item.type === 'STUDY_ROOM' ||
       item.type === 'CHAT' ||
@@ -1723,6 +1725,7 @@ export const subscribeToUserNotifications = (
       'SCHOOL_HOLIDAY',
       'CHAT',
       'FRIEND_REQUEST',
+      'GATE_PASS_ESCALATION',
     ].includes(rtdbItemType);
     const allowOsNotification = isAppHidden || item.urgent === true || isSchoolOrMessengerAlert;
     const nativeBridge = typeof window !== 'undefined' ? (window as any).LifeMakerAndroid : null;

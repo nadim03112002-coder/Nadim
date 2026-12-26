@@ -713,11 +713,16 @@ export function isAdminViewAllowedForProfile(
       : { allowed: false, requiredPowerLabel: "Students & Admissions (छात्र व प्रवेश)" };
   }
 
+  if (viewId === "gate_pass_desk") {
+    return profile.role === "accountant" || p.canManageAttendanceAndLeaves
+      ? { allowed: true }
+      : { allowed: false, requiredPowerLabel: "Attendance, Leaves & Gate Pass (हाजिरी व गेट पास)" };
+  }
+
   if (
     viewId === "attendance" ||
     viewId === "absentee" ||
     viewId === "leaves_desk" ||
-    viewId === "gate_pass_desk" ||
     viewId === "face_kiosk" ||
     viewId === "visitor_security"
   ) {

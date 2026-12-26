@@ -1350,6 +1350,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     monthlySalary: 0,
     hasReferralIncentive: false,
     hidePhoneFromParentCallerId: false,
+    canApproveGatePass: false,
     staffRole: "TEACHER" as "TEACHER" | "ACCOUNTANT" | "BOTH",
   });
   const [studentForm, setStudentForm] = useState<any>({
@@ -1394,6 +1395,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     monthlySalary: 0,
     hasReferralIncentive: false,
     hidePhoneFromParentCallerId: false,
+    canApproveGatePass: false,
     staffRole: "TEACHER" as "TEACHER" | "ACCOUNTANT" | "BOTH",
   });
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
@@ -2581,6 +2583,10 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       salaryStructure: salaryStruct,
       hasReferralIncentive: Boolean(teacherForm.hasReferralIncentive),
       hidePhoneFromParentCallerId: Boolean(teacherForm.hidePhoneFromParentCallerId),
+      permissions: {
+        ...DEFAULT_CLASS_TEACHER_PERMISSIONS,
+        canApproveGatePass: Boolean(teacherForm.canApproveGatePass),
+      },
     };
 
     if (roleChoice === "TEACHER" || roleChoice === "BOTH") {
@@ -2665,6 +2671,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       monthlySalary: 0,
       hasReferralIncentive: false,
       hidePhoneFromParentCallerId: false,
+      canApproveGatePass: false,
       staffRole: "TEACHER",
     });
     setShowForm(null);
@@ -2942,6 +2949,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       salaryStructure?: any;
       hasReferralIncentive?: boolean;
       hidePhoneFromParentCallerId?: boolean;
+      canApproveGatePass?: boolean;
     }
   ) => {
     const nowIso = new Date().toISOString();
@@ -3065,6 +3073,13 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         hasReferralIncentive: overrides?.hasReferralIncentive ?? Boolean(person.hasReferralIncentive),
         hidePhoneFromParentCallerId:
           overrides?.hidePhoneFromParentCallerId ?? Boolean(person.hidePhoneFromParentCallerId),
+        permissions:
+          overrides?.canApproveGatePass !== undefined
+            ? {
+                ...(existingTeacher?.permissions || DEFAULT_CLASS_TEACHER_PERMISSIONS),
+                canApproveGatePass: Boolean(overrides.canApproveGatePass),
+              }
+            : existingTeacher?.permissions,
         active: true,
       };
       await saveTeacher(teacherRecord);
@@ -3182,6 +3197,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         monthlySalary: editTeacherForm.monthlySalary,
         hasReferralIncentive: editTeacherForm.hasReferralIncentive,
         hidePhoneFromParentCallerId: editTeacherForm.hidePhoneFromParentCallerId,
+        canApproveGatePass: editTeacherForm.canApproveGatePass,
       });
 
       setEditingTeacherId(null);
@@ -16668,6 +16684,25 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                 </div>
               </label>
 
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(teacherForm.canApproveGatePass)}
+                  onChange={e =>
+                    setTeacherForm(p => ({ ...p, canApproveGatePass: e.target.checked }))
+                  }
+                  className="mt-0.5 w-4 h-4 rounded accent-amber-600 cursor-pointer shrink-0"
+                />
+                <div className="min-w-0">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block">
+                    Gate Pass Approval Alert &amp; NSTA Escalation
+                  </span>
+                  <span className="text-[11px] text-slate-600 dark:text-slate-400 block">
+                    On karne par agar Parent NSTA Gate Pass call nahi uthate hain to is Teacher ko bhi bolne wala NSTA Messenger alert aur Approve option milega.
+                  </span>
+                </div>
+              </label>
+
               <div className="flex gap-2 pt-1">
                 <button
                   type="button"
@@ -17012,6 +17047,25 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                           </div>
                         </label>
 
+                        <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(editTeacherForm.canApproveGatePass)}
+                            onChange={e =>
+                              setEditTeacherForm(p => ({ ...p, canApproveGatePass: e.target.checked }))
+                            }
+                            className="mt-0.5 w-4 h-4 accent-amber-600 rounded cursor-pointer"
+                          />
+                          <div>
+                            <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block">
+                              Gate Pass Approval Alert &amp; NSTA Escalation
+                            </span>
+                            <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                              Parent ke call na uthane par is teacher ke NSTA Messenger par bolne wala Gate Pass alert aur Approve button jayega.
+                            </span>
+                          </div>
+                        </label>
+
                         <div className="flex gap-2 pt-1">
                           <button
                             type="button"
@@ -17246,6 +17300,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                                 monthlySalary: currentPay,
                                 hasReferralIncentive: Boolean(t.hasReferralIncentive),
                                 hidePhoneFromParentCallerId: Boolean(t.hidePhoneFromParentCallerId),
+                                canApproveGatePass: Boolean(t.permissions?.canApproveGatePass),
                                 staffRole: (t as any)._isAccountantOnly
                                   ? "ACCOUNTANT"
                                   : (t as any)._isAccountant

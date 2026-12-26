@@ -2,11 +2,17 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
   Bell,
+  CheckCircle2,
   ExternalLink,
+  Loader2,
+  Phone,
   Volume2,
   VolumeX,
   X,
+  XCircle,
 } from "lucide-react";
+import { toast } from "sonner";
+import { authFetch } from "../utils/authFetch";
 import { useBackHandler } from "../utils/backNavigation";
 import {
   speakNotification,
@@ -59,7 +65,8 @@ function shouldOpenFullScreenFromDetail(detail: any, urlStr: string): boolean {
     isTruthyFlag(payload.fullScreen) ||
     isTruthyFlag(extra.fullScreen) ||
     type === "FULL_SCREEN_NOTICE" ||
-    type === "URGENT_FULL_SCREEN"
+    type === "URGENT_FULL_SCREEN" ||
+    type === "GATE_PASS_ESCALATION"
   ) {
     return true;
   }
@@ -81,6 +88,7 @@ export const FullScreenNotificationOverlay: React.FC = () => {
   const [notice, setNotice] = useState<FullScreenNoticePayload | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [imageBroken, setImageBroken] = useState(false);
+  const [gatePassDecisionBusy, setGatePassDecisionBusy] = useState<"APPROVED" | "REJECTED" | null>(null);
 
   const handleClose = useCallback(() => {
     stopVoiceNotification();
@@ -221,6 +229,8 @@ export const FullScreenNotificationOverlay: React.FC = () => {
         d.imageUrl ||
           payload.imageUrl ||
           payload.image ||
+          extra.visitorPhotoUrl ||
+          payload.visitorPhotoUrl ||
           extra.imageUrl ||
           d.icon ||
           ""
@@ -325,6 +335,24 @@ export const FullScreenNotificationOverlay: React.FC = () => {
         value: String(notice.extraData.className),
       });
     }
+    if (notice.extraData.visitorName) {
+      metaEntries.push({
+        label: "Visitor",
+        value: String(notice.extraData.visitorName),
+      });
+    }
+    if (notice.extraData.visitorRelation) {
+      metaEntries.push({
+        label: "Relation",
+        value: String(notice.extraData.visitorRelation),
+      });
+    }
+    if (notice.extraData.parentPhone) {
+      metaEntries.push({
+        label: "Parent Phone",
+        value: String(notice.extraData.parentPhone),
+      });
+    }
     if (notice.extraData.monthLabel) {
       metaEntries.push({
         label: "Period",
@@ -338,6 +366,47 @@ export const FullScreenNotificationOverlay: React.FC = () => {
       });
     }
   }
+
+  const isGatePassEscalation = notice.type === "GATE_PASS_ESCALATION";
+  const escalationGatePassId = String(notice.extraData?.gatePassId || "").trim();
+  const escalationSchoolId = String(notice.extraData?.schoolId || "").trim();
+  const escalationParentPhone = String(notice.extraData?.parentPhone || "").trim();
+
+  const handleEscalationDecision = async (decision: "APPROVED" | "REJECTED") => {
+    if (!escalationGatePassId || !escalationSchoolId || gatePassDecisionBusy) return;
+    setGatePassDecisionBusy(decision);
+    try {
+      const res = await authFetch("/api/gate-pass/respond", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          schoolId: escalationSchoolId,
+          passId: escalationGatePassId,
+          decision,
+          rejectedReason: decision === "REJECTED" ? "School Staff / Admin ne reject kiya" : undefined,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.ok) {
+        toast.error(json?.error || "Gate Pass update nahi ho saka");
+        setGatePassDecisionBusy(null);
+        return;
+      }
+      toast.success(
+        decision === "APPROVED"
+          ? `✅ Gate Pass Approved! OTP: ${json.otpCode || ""} gate screen par update ho gaya.`
+          : "❌ Gate Pass Reject kar diya gaya."
+      );
+      try {
+        window.dispatchEvent(new CustomEvent("nst-gate-pass-updated", { detail: { passId: escalationGatePassId, status: decision } }));
+      } catch {}
+      handleClose();
+    } catch {
+      toast.error("Network error: Gate Pass update nahi ho saka.");
+    } finally {
+      setGatePassDecisionBusy(null);
+    }
+  };
 
   return (
     <div
@@ -436,6 +505,50 @@ export const FullScreenNotificationOverlay: React.FC = () => {
                   </span>
                 </div>
               ))}
+            </div>
+          )}
+
+          {isGatePassEscalation && (
+            <div className="space-y-3 pt-2 border-t border-slate-800">
+              {escalationParentPhone && (
+                <a
+                  href={`tel:${escalationParentPhone.replace(/[^0-9+]/g, "")}`}
+                  className="w-full py-3 px-4 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg transition"
+                >
+                  <Phone className="w-4 h-4 shrink-0" />
+                  <span>Call Parent Now: {escalationParentPhone}</span>
+                </a>
+              )}
+              {escalationGatePassId && escalationSchoolId && (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={Boolean(gatePassDecisionBusy)}
+                    onClick={() => void handleEscalationDecision("APPROVED")}
+                    className="py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-black text-sm flex items-center justify-center gap-1.5 shadow-lg cursor-pointer"
+                  >
+                    {gatePassDecisionBusy === "APPROVED" ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4" />
+                    )}
+                    <span>Approve Gate Pass</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(gatePassDecisionBusy)}
+                    onClick={() => void handleEscalationDecision("REJECTED")}
+                    className="py-3 px-4 rounded-2xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg cursor-pointer"
+                  >
+                    {gatePassDecisionBusy === "REJECTED" ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <XCircle className="w-4 h-4" />
+                    )}
+                    <span>Reject</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

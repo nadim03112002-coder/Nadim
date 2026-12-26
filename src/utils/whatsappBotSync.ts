@@ -53,6 +53,9 @@ export interface SyncedBotStudentSummary {
   classId?: string;
   className: string;
   fatherName?: string;
+  motherName?: string;
+  dob?: string;
+  admissionNo?: string;
   rollNo?: string;
   phoneLast4?: string[];
   todayAttendance?: string;
@@ -392,6 +395,17 @@ export async function syncSchoolDataToWhatsAppBot(
       ...(stu.classId ? { classId: stu.classId } : {}),
       className: clsName,
       ...(stu.fatherName ? { fatherName: stu.fatherName } : {}),
+      ...(stu.motherName ? { motherName: stu.motherName } : {}),
+      ...((stu.dateOfBirth || (stu as any).dob)
+        ? { dob: String(stu.dateOfBirth || (stu as any).dob).trim() }
+        : {}),
+      ...((stu.admissionNo || (stu as any).registrationNo || (stu as any).applicationNo)
+        ? {
+            admissionNo: String(
+              stu.admissionNo || (stu as any).registrationNo || (stu as any).applicationNo
+            ).trim(),
+          }
+        : {}),
       ...(stu.rollNo ? { rollNo: String(stu.rollNo) } : {}),
       todayAttendance: attStr || "Aaj attendance mark nahi hui hai",
       ...(monthlyAttendanceSummary ? { monthlyAttendanceSummary } : {}),

@@ -143,6 +143,15 @@ import {
   handleNstaAiChat,
   handleNstaAiTranscribe,
 } from "./_nstaAiEngine.js";
+import {
+  handleGatePassSchoolInfo,
+  handleGatePassPhoto,
+  handleGatePassRequest,
+  handleGatePassEscalate,
+  handleGatePassStatus,
+  handleGatePassRespond,
+  type GatePassPushBridge,
+} from "./_gatePassPortal.js";
 
 function sanitizePushUrl(raw?: unknown): string {
   const s = String(raw || "/").trim();
@@ -2932,6 +2941,44 @@ export default async function handler(req: any, res: any) {
         totalKeys: result.statuses.length,
         keys: result.statuses,
       });
+    }
+
+    // ── GATE PASS QR PORTAL & NSTA CALL VERIFICATION ─────────────────────────
+    const buildGatePassBridge = (): GatePassPushBridge => ({
+      dispatchFcmToUsers: async (recipientIds, broadcast, payload, filter) =>
+        dispatchFcmToUsers(recipientIds, broadcast, payload, filter),
+      dispatchWebPush: async (record, payload) => dispatchWebPush(record, payload),
+      getAllWebpushSubs: async () =>
+        ((await rtdbGet<Record<string, StoredPushSubscription>>("school_webpush_subs")) || {}) as Record<string, any>,
+      getOrigin: (rq: any) => getRequestOrigin(rq),
+    });
+
+    if (method === "GET" && rawPath === "gate-pass/school-info") {
+      return await handleGatePassSchoolInfo(req, res);
+    }
+    if (method === "GET" && rawPath === "gate-pass/photo") {
+      return await handleGatePassPhoto(req, res);
+    }
+    if (method === "POST" && rawPath === "gate-pass/request") {
+      if (!req.body || typeof req.body !== "object") {
+        req.body = await readJsonObjectFromRequest(req).catch(() => ({}));
+      }
+      return await handleGatePassRequest(req, res, buildGatePassBridge());
+    }
+    if (method === "POST" && rawPath === "gate-pass/escalate") {
+      if (!req.body || typeof req.body !== "object") {
+        req.body = await readJsonObjectFromRequest(req).catch(() => ({}));
+      }
+      return await handleGatePassEscalate(req, res, buildGatePassBridge());
+    }
+    if (method === "GET" && rawPath === "gate-pass/status") {
+      return await handleGatePassStatus(req, res);
+    }
+    if (method === "POST" && rawPath === "gate-pass/respond") {
+      if (!req.body || typeof req.body !== "object") {
+        req.body = await readJsonObjectFromRequest(req).catch(() => ({}));
+      }
+      return await handleGatePassRespond(req, res, buildGatePassBridge());
     }
 
     return res.status(404).json({ error: `Unknown push endpoint: ${rawPath}` });

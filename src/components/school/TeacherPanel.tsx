@@ -701,6 +701,7 @@ export const TeacherPanel: React.FC<Props> = ({
       if (t === "holidays" || t === "notices" || t === "community") return "community";
       if (t === "absentee") return "absentee";
       if (t === "leaves" || t === "leaves_desk") return "leaves_desk";
+      if (t === "gate_pass" || t === "gate_pass_desk" || t === "early_pickup") return "gate_pass_desk";
       return null;
     };
 
@@ -1178,8 +1179,9 @@ export const TeacherPanel: React.FC<Props> = ({
       case "attendance":
         return Boolean(teacherPerms.canMarkAttendance);
       case "leaves_desk":
-      case "gate_pass_desk":
         return Boolean(teacherPerms.canApproveLeaves);
+      case "gate_pass_desk":
+        return Boolean(teacherPerms.canApproveGatePass || teacherPerms.canApproveLeaves);
       case "marks":
       case "coaching_test_series":
         return Boolean(teacherPerms.canEnterMarks);

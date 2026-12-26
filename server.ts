@@ -128,6 +128,15 @@ import { handleGetObjectiveBook, handleExpandObjectiveBook } from "./api/_boardO
 import { handleAnalyzeNstaAgentRecording } from "./api/_nstaAgentAnalyze.js";
 import { getGroqKeysStatus, saveGroqKeysPool, testGroqKeyPool } from "./api/_groqKeys.js";
 import { handleNstaAiChat, handleNstaAiTranscribe } from "./api/_nstaAiEngine.js";
+import {
+  handleGatePassSchoolInfo,
+  handleGatePassPhoto,
+  handleGatePassRequest,
+  handleGatePassEscalate,
+  handleGatePassStatus,
+  handleGatePassRespond,
+  type GatePassPushBridge,
+} from "./api/_gatePassPortal.js";
 
 function sanitizePushUrl(raw?: unknown): string {
   const s = String(raw || "/").trim();
@@ -3750,6 +3759,69 @@ async function startServer() {
       });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Failed to save Groq keys" });
+    }
+  });
+
+  const buildGatePassPushBridge = (): GatePassPushBridge => ({
+    dispatchFcmToUsers: async (recipientIds, broadcast, payload, filter) =>
+      dispatchFcmToUsers(recipientIds, broadcast, payload, filter),
+    dispatchWebPush: async (record, payload) => dispatchWebPush(record, payload),
+    getAllWebpushSubs: async () => {
+      await ensureRemotePushSubsSynced().catch(() => {});
+      return Object.fromEntries(subscriptionsMap.entries());
+    },
+    getOrigin: (rq: any) => {
+      const proto = String(rq?.headers?.["x-forwarded-proto"] || rq?.protocol || "http").split(",")[0].trim() || "http";
+      const host = String(rq?.headers?.["x-forwarded-host"] || rq?.headers?.host || `localhost:${PORT}`).split(",")[0].trim();
+      return `${proto}://${host}`;
+    },
+  });
+
+  app.get("/api/gate-pass/school-info", async (req, res) => {
+    try {
+      return await handleGatePassSchoolInfo(req, res);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to load school info" });
+    }
+  });
+
+  app.get("/api/gate-pass/photo", async (req, res) => {
+    try {
+      return await handleGatePassPhoto(req, res);
+    } catch {
+      return res.status(500).send("Photo load error");
+    }
+  });
+
+  app.post("/api/gate-pass/request", async (req, res) => {
+    try {
+      return await handleGatePassRequest(req, res, buildGatePassPushBridge());
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Gate pass request failed" });
+    }
+  });
+
+  app.post("/api/gate-pass/escalate", async (req, res) => {
+    try {
+      return await handleGatePassEscalate(req, res, buildGatePassPushBridge());
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Gate pass escalation failed" });
+    }
+  });
+
+  app.get("/api/gate-pass/status", async (req, res) => {
+    try {
+      return await handleGatePassStatus(req, res);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Status lookup failed" });
+    }
+  });
+
+  app.post("/api/gate-pass/respond", async (req, res) => {
+    try {
+      return await handleGatePassRespond(req, res, buildGatePassPushBridge());
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Gate pass response failed" });
     }
   });
 

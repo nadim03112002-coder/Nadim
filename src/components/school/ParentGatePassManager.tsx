@@ -6,11 +6,14 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Copy,
   ImagePlus,
   KeyRound,
   Loader2,
   Phone,
   Plus,
+  Printer,
+  QrCode,
   RefreshCw,
   ScanFace,
   Search,
@@ -23,6 +26,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import QRCode from "react-qr-code";
 import { toast } from "sonner";
 import type {
   School,
@@ -33,6 +37,7 @@ import type {
 import { loadSchoolSubcollection, syncSchoolSubcollection } from "../../utils/schoolCloudSync";
 import { shouldUseDemoForSchool } from "../../school-firebase";
 import { sendSchoolPushNotification } from "../../utils/schoolPushClient";
+import { authFetch } from "../../utils/authFetch";
 import {
   ARCFACE_MATCH_THRESHOLD,
   ARCFACE_MAX_DISTANCE,
@@ -77,6 +82,11 @@ export interface DigitalGatePassRequest {
   rejectedReason?: string;
   handedOverAt?: string;
   handedOverBy?: string;
+  source?: "PARENT_APP" | "NSTA_GATE_QR";
+  parentCallId?: string;
+  parentReachable?: boolean;
+  parentCallStatus?: "RINGING" | "PARENT_APPROVED" | "NO_ANSWER" | "ESCALATED" | "REJECTED";
+  escalatedAt?: string;
 }
 
 const REASON_CATEGORY_LABELS: Record<DigitalGatePassRequest["reasonCategory"], string> = {
@@ -241,6 +251,15 @@ export const ParentGatePassManager: React.FC<Props> = ({
   const [filterStatus, setFilterStatus] = useState<"ALL" | DigitalGatePassRequest["status"]>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [previewPhotoPass, setPreviewPhotoPass] = useState<DigitalGatePassRequest | null>(null);
+  const [showQrCardModal, setShowQrCardModal] = useState(false);
+
+  const gatePassQrUrl = useMemo(() => {
+    const origin =
+      typeof window !== "undefined" && window.location?.origin
+        ? window.location.origin
+        : "https://lmps27.vercel.app";
+    return `${origin}/?schoolPortal=1&schoolId=${encodeURIComponent(schoolId)}&gatePassScan=1`;
+  }, [schoolId]);
 
   // Verify Modal State (Hybrid AI Face Match + Free 4-Digit OTP Backup)
   const [verifyPassTarget, setVerifyPassTarget] = useState<DigitalGatePassRequest | null>(null);
@@ -336,8 +355,32 @@ export const ParentGatePassManager: React.FC<Props> = ({
         .catch(() => {});
     }
 
+    const refreshPassesFromCloud = () => {
+      if (!school?.id) return;
+      loadSchoolSubcollection<DigitalGatePassRequest>(school.id, "gate_passes", storageKey)
+        .then((cloud) => {
+          if (active && Array.isArray(cloud) && cloud.length > 0) {
+            setPasses(cloud);
+          }
+        })
+        .catch(() => {});
+    };
+
+    const onGatePassEvent = () => refreshPassesFromCloud();
+    const onForegroundAlert = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      const t = String(detail?.type || "").toUpperCase();
+      if (t === "GATE_PASS_ESCALATION" || t === "SCHOOL_NOTICE") {
+        refreshPassesFromCloud();
+      }
+    };
+    window.addEventListener("nst-gate-pass-updated", onGatePassEvent);
+    window.addEventListener("nst_foreground_notification", onForegroundAlert);
+
     return () => {
       active = false;
+      window.removeEventListener("nst-gate-pass-updated", onGatePassEvent);
+      window.removeEventListener("nst_foreground_notification", onForegroundAlert);
     };
   }, [school?.id, storageKey, mode]);
 
@@ -691,8 +734,27 @@ export const ParentGatePassManager: React.FC<Props> = ({
     }
   };
 
-  const handleApprovePass = (pass: DigitalGatePassRequest) => {
-    const otp = String(Math.floor(1000 + Math.random() * 9000));
+  const handleApprovePass = async (pass: DigitalGatePassRequest) => {
+    let otp = String(Math.floor(1000 + Math.random() * 9000));
+    if (school?.id && pass.source === "NSTA_GATE_QR") {
+      try {
+        const res = await authFetch("/api/gate-pass/respond", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            schoolId: school.id,
+            passId: pass.id,
+            callId: pass.parentCallId,
+            decision: "APPROVED",
+            actorName,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (res.ok && json?.otpCode) {
+          otp = String(json.otpCode);
+        }
+      } catch {}
+    }
     const updated = passes.map((p) =>
       p.id === pass.id
         ? {
@@ -701,13 +763,14 @@ export const ParentGatePassManager: React.FC<Props> = ({
             otpCode: otp,
             approvedBy: actorName,
             approvedAt: new Date().toISOString(),
+            parentCallStatus: "PARENT_APPROVED" as const,
           }
         : p
     );
     savePasses(updated);
-    toast.success(`Gate Pass स्वीकृत! फ्री OTP कोड ${otp} अभिभावक के ऐप में भेज दिया गया है।`);
+    toast.success(`Gate Pass स्वीकृत! फ्री OTP कोड ${otp} अभिभावक व गेट स्क्रीन पर भेज दिया गया है।`);
 
-    if (school?.id) {
+    if (school?.id && pass.source !== "NSTA_GATE_QR") {
       void sendSchoolPushNotification({
         schoolId: school.id,
         studentIds: [pass.studentId],
@@ -720,9 +783,26 @@ export const ParentGatePassManager: React.FC<Props> = ({
     }
   };
 
-  const handleConfirmReject = (e: React.FormEvent) => {
+  const handleConfirmReject = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rejectPassTarget) return;
+    const reason = rejectNote.trim() || "School Admin/Teacher द्वारा अस्वीकृत";
+    if (school?.id && rejectPassTarget.source === "NSTA_GATE_QR") {
+      try {
+        await authFetch("/api/gate-pass/respond", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            schoolId: school.id,
+            passId: rejectPassTarget.id,
+            callId: rejectPassTarget.parentCallId,
+            decision: "REJECTED",
+            rejectedReason: reason,
+            actorName,
+          }),
+        });
+      } catch {}
+    }
     const updated = passes.map((p) =>
       p.id === rejectPassTarget.id
         ? {
@@ -730,7 +810,7 @@ export const ParentGatePassManager: React.FC<Props> = ({
             status: "REJECTED" as const,
             approvedBy: actorName,
             approvedAt: new Date().toISOString(),
-            rejectedReason: rejectNote.trim() || "School Admin/Teacher द्वारा अस्वीकृत",
+            rejectedReason: reason,
           }
         : p
     );
@@ -848,7 +928,15 @@ export const ParentGatePassManager: React.FC<Props> = ({
           </button>
         ) : (
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            <div className="relative flex-1 sm:w-48">
+            <button
+              type="button"
+              onClick={() => setShowQrCardModal(true)}
+              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black inline-flex items-center gap-1.5 shadow cursor-pointer shrink-0"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>Permanent Gate QR Card</span>
+            </button>
+            <div className="relative flex-1 sm:w-44">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
@@ -1179,6 +1267,26 @@ export const ParentGatePassManager: React.FC<Props> = ({
                         {pass.requestedDate} · {pass.requestedTime}
                       </span>
                     </div>
+
+                    {mode === "TEACHER_ADMIN" &&
+                      pass.status === "PENDING" &&
+                      (pass.parentCallStatus === "ESCALATED" || pass.parentCallStatus === "NO_ANSWER") && (
+                        <div className="mt-2 p-2.5 rounded-xl bg-orange-950/50 border border-orange-500/45 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-orange-200 inline-flex items-center gap-1.5">
+                            <ShieldAlert className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                            <span>Parent ne NSTA call nahi uthaya — Offline Call karke verify karein</span>
+                          </span>
+                          {pass.parentMobile && (
+                            <a
+                              href={`tel:${String(pass.parentMobile).replace(/[^0-9+]/g, "")}`}
+                              className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-black inline-flex items-center gap-1 shadow"
+                            >
+                              <Phone className="w-3 h-3" />
+                              <span>Call Parent: {pass.parentMobile}</span>
+                            </a>
+                          )}
+                        </div>
+                      )}
                   </div>
                 </div>
 
@@ -1832,6 +1940,89 @@ export const ParentGatePassManager: React.FC<Props> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Printable / Shareable Gate Pass QR Card Modal (School Gate Standee) */}
+      {showQrCardModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs"
+          onClick={() => setShowQrCardModal(false)}
+        >
+          <div
+            className="bg-slate-900 border border-emerald-500/40 rounded-3xl p-6 w-full max-w-md shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-widest text-emerald-400">
+                  NSTA Messenger · Permanent School Gate QR
+                </p>
+                <h3 className="text-base font-black text-white">Permanent Gate Pass QR Card</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowQrCardModal(false)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-white text-slate-950 p-5 text-center space-y-3 border-4 border-emerald-600 shadow-lg">
+              <p className="text-xs font-black uppercase tracking-wider text-emerald-700">
+                {school?.name || "School Gate Pass Desk"}
+              </p>
+              <div className="inline-block px-2.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase tracking-wider">
+                Permanent School QR · Lifetime Valid
+              </div>
+              <h4 className="text-lg font-black text-slate-900 leading-tight">
+                SCAN FOR DIGITAL GATE PASS
+              </h4>
+              <div className="inline-block p-3 rounded-2xl bg-white border-2 border-slate-200">
+                <QRCode value={gatePassQrUrl} size={184} />
+              </div>
+              <p className="text-xs font-bold text-slate-700">
+                स्कैन करें → छात्र का नाम, कक्षा व पिता का नाम भरें → लाइव फोटो खींचें
+              </p>
+              <p className="text-[11px] font-semibold text-emerald-700">
+                फोटो के साथ सीधे माता-पिता को NSTA Call जाएगी!
+              </p>
+              <p className="text-[10px] font-semibold text-slate-500 pt-1 border-t border-slate-200">
+                यह एक ही परमानेंट स्कूल QR है — रोज़ नया QR बनाने की ज़रूरत नहीं।
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    void navigator.clipboard.writeText(gatePassQrUrl);
+                    toast.success("Gate Pass QR link copy ho gaya!");
+                  } catch {
+                    toast.info(gatePassQrUrl);
+                  }
+                }}
+                className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Copy className="w-4 h-4 text-sky-400" />
+                <span>Copy Link</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    window.print();
+                  } catch {}
+                }}
+                className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print QR Card</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

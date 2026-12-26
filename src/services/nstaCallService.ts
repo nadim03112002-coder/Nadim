@@ -204,6 +204,7 @@ let activeRingAnnouncement: {
   callerRole?: string;
   schoolName?: string;
   callType: CallType;
+  customVoiceScript?: string;
 } | null = null;
 
 function formatCallerRoleLabel(role?: string, roleTitle?: string): string {
@@ -227,6 +228,7 @@ function startRingtoneLoop(announcement?: {
   callerRole?: string;
   schoolName?: string;
   callType: CallType;
+  customVoiceScript?: string;
 }) {
   stopCallTones();
   activeRingAnnouncement = announcement || activeRingAnnouncement;
@@ -238,13 +240,21 @@ function startRingtoneLoop(announcement?: {
     if (useCallerVoice && activeRingAnnouncement) {
       playTonePulse(523.25, 659.25, 220, 0.08);
       markCallVoiceHandled(activeRingAnnouncement.callId);
-      announceIncomingVoiceCaller({
-        callerName: activeRingAnnouncement.callerName,
-        callerRole: formatCallerRoleLabel(activeRingAnnouncement.callerRole),
-        schoolName: activeRingAnnouncement.schoolName,
-        callType: activeRingAnnouncement.callType,
-        dedupeKey: `nsta_ring_${activeRingAnnouncement.callId}_${tick}`,
-      });
+      if (activeRingAnnouncement.customVoiceScript) {
+        speakNotification(
+          activeRingAnnouncement.callerName || "Gate Pass Call",
+          activeRingAnnouncement.customVoiceScript,
+          { dedupeKey: `nsta_ring_${activeRingAnnouncement.callId}_${tick}`, force: true, playTone: false }
+        );
+      } else {
+        announceIncomingVoiceCaller({
+          callerName: activeRingAnnouncement.callerName,
+          callerRole: formatCallerRoleLabel(activeRingAnnouncement.callerRole),
+          schoolName: activeRingAnnouncement.schoolName,
+          callType: activeRingAnnouncement.callType,
+          dedupeKey: `nsta_ring_${activeRingAnnouncement.callId}_${tick}`,
+        });
+      }
     } else {
       playTonePulse(523.25, 659.25, 320, 0.11);
       setTimeout(() => playTonePulse(659.25, 783.99, 420, 0.11), 360);
@@ -1154,6 +1164,7 @@ export function registerCallIdentity(identity: CallIdentity | null) {
       });
     }
 
+    const isGatePassCall = resolvedAgentMeta?.triggerCategory === "GATE_PASS_VERIFY";
     emitState({
       phase: "ringing_incoming",
       mode: "direct",
@@ -1163,16 +1174,27 @@ export function registerCallIdentity(identity: CallIdentity | null) {
       isCaller: false,
       isHost: false,
       isMinimized: false,
-      remoteName: resolvedAgentMeta ? `${resolvedAgentMeta.triggerTitle}` : (payload.callerName || "Incoming Call"),
-      remoteSubtitle:
-        resolvedAgentMeta
-          ? `${resolvedSchoolName} · School Call Agent`
-          : payload.subtitle ||
-            (resolvedCallType === "video" ? "Incoming Video Call" : "Incoming Voice Call"),
+      remoteName: isGatePassCall
+        ? (resolvedAgentMeta?.visitorName || payload.callerName || "Gate Visitor")
+        : resolvedAgentMeta
+        ? `${resolvedAgentMeta.triggerTitle}`
+        : (payload.callerName || "Incoming Call"),
+      remoteSubtitle: isGatePassCall
+        ? `${resolvedSchoolName} · Gate Pass Verification`
+        : resolvedAgentMeta
+        ? `${resolvedSchoolName} · School Call Agent`
+        : payload.subtitle ||
+          (resolvedCallType === "video" ? "Incoming Video Call" : "Incoming Voice Call"),
       remoteSchoolName: resolvedSchoolName,
-      remoteRoleLabel: resolvedAgentMeta ? "Automated School Agent" : resolvedRoleLabel,
-      remoteAvatar: payload.callerAvatar || "",
-      statusNote: resolvedAgentMeta
+      remoteRoleLabel: isGatePassCall
+        ? (resolvedAgentMeta?.visitorRelation || "School Gate Visitor")
+        : resolvedAgentMeta
+        ? "Automated School Agent"
+        : resolvedRoleLabel,
+      remoteAvatar: resolvedAgentMeta?.visitorPhotoUrl || payload.callerAvatar || "",
+      statusNote: isGatePassCall
+        ? "Photo dekh kar Gate Pass Approve ya Reject karein"
+        : resolvedAgentMeta
         ? "School Agent Call · Uthate hi message aur recording shuru hogi"
         : resolvedCallType === "video"
         ? "Incoming Video Call..."
@@ -1184,10 +1206,13 @@ export function registerCallIdentity(identity: CallIdentity | null) {
     });
     startRingtoneLoop({
       callId: payload.callId,
-      callerName: payload.callerName || "School Staff",
+      callerName: isGatePassCall
+        ? `${resolvedAgentMeta?.visitorName || "Visitor"}`
+        : (payload.callerName || "School Staff"),
       callerRole: resolvedRoleLabel || payload.callerRole,
       schoolName: resolvedSchoolName,
       callType: resolvedCallType,
+      customVoiceScript: isGatePassCall ? resolvedAgentMeta?.scriptText : undefined,
     });
     // Pre-warm TURN/STUN config while ringing so 1-tap Accept has zero ICE delay
     void fetchIceServers(1500).catch(() => {});
@@ -1283,8 +1308,11 @@ export async function checkAndJoinCallFromNotification(
   }
 
   if (doc.mode === "direct" && doc.status === "ringing") {
+    const docAgentMeta = (doc.agentMetadata as NstaAgentCallMetadata | undefined) || null;
+    const isGatePassCall = docAgentMeta?.triggerCategory === "GATE_PASS_VERIFY";
     const ageMs = Date.now() - Date.parse(doc.createdAt || "");
-    if (!Number.isNaN(ageMs) && ageMs > 55_000) return;
+    const maxRingAgeMs = isGatePassCall ? 90_000 : 55_000;
+    if (!Number.isNaN(ageMs) && ageMs > maxRingAgeMs) return;
 
     const docRoleLabel = formatCallerRoleLabel(doc.callerRole, doc.callerRoleLabel);
     currentDirectMeta = {
@@ -1292,7 +1320,7 @@ export async function checkAndJoinCallFromNotification(
       callerId: doc.callerId,
       callerName: doc.callerName || "Caller",
       callerRole: docRoleLabel || doc.callerRole || "",
-      callerAvatar: doc.callerAvatar || "",
+      callerAvatar: docAgentMeta?.visitorPhotoUrl || doc.callerAvatar || "",
     };
 
     const resolvedSchoolName = String(
@@ -1309,21 +1337,36 @@ export async function checkAndJoinCallFromNotification(
       isCaller: false,
       isHost: false,
       isMinimized: false,
-      remoteName: doc.callerName || "Incoming Call",
-      remoteSubtitle: doc.subtitle || "NSTA Messenger Call",
+      remoteName: isGatePassCall
+        ? (docAgentMeta?.visitorName || doc.callerName || "Gate Visitor")
+        : (doc.callerName || "Incoming Call"),
+      remoteSubtitle: isGatePassCall
+        ? `${resolvedSchoolName} · Gate Pass Verification`
+        : doc.subtitle || "NSTA Messenger Call",
       remoteSchoolName: resolvedSchoolName,
-      remoteRoleLabel: docRoleLabel,
-      remoteAvatar: doc.callerAvatar || "",
-      statusNote: resolvedCallType === "video" ? "Incoming Video Call..." : "Incoming Voice Call...",
+      remoteRoleLabel: isGatePassCall
+        ? (docAgentMeta?.visitorRelation || "School Gate Visitor")
+        : docRoleLabel,
+      remoteAvatar: docAgentMeta?.visitorPhotoUrl || doc.callerAvatar || "",
+      statusNote: isGatePassCall
+        ? "Photo dekh kar Gate Pass Approve ya Reject karein"
+        : resolvedCallType === "video"
+        ? "Incoming Video Call..."
+        : "Incoming Voice Call...",
       errorNote: null,
       threadContext: doc.threadContext || null,
+      agentMetadata: docAgentMeta,
+      isAgentRecording: false,
     });
     startRingtoneLoop({
       callId,
-      callerName: doc.callerName || "School Staff",
+      callerName: isGatePassCall
+        ? `${docAgentMeta?.visitorName || "Visitor"}`
+        : (doc.callerName || "School Staff"),
       callerRole: docRoleLabel || doc.callerRole,
       schoolName: resolvedSchoolName,
       callType: resolvedCallType,
+      customVoiceScript: isGatePassCall ? docAgentMeta?.scriptText : undefined,
     });
 
     if (options?.autoAccept) {
@@ -1967,10 +2010,35 @@ export async function acceptIncomingCall() {
 
   const callId = state.callId;
   const requestedCallType = state.callType;
+  const currentAgentMeta = state.agentMetadata;
   acceptInFlightCallId = callId;
   primeCallAudioOnGesture();
   stopCallTones();
   dismissIncomingCallAlerts(callId);
+
+  // Automated Gate Pass AI Call requires no WebRTC peer — connect immediately and speak Hindi summary
+  if (currentAgentMeta?.triggerCategory === "GATE_PASS_VERIFY") {
+    void sbSetDocument(
+      `call_sessions/${callId}`,
+      { status: "accepted", acceptedAt: new Date().toISOString() },
+      true
+    ).catch(() => {});
+    emitState({
+      phase: "connected",
+      connectedAtMs: Date.now(),
+      statusNote: "NSTA AI Gate Pass Verification · Approve ya Reject karein",
+      errorNote: null,
+    });
+    if (currentAgentMeta.scriptText) {
+      speakNotification(
+        currentAgentMeta.triggerTitle || "School Gate Pass Call",
+        currentAgentMeta.scriptText,
+        { dedupeKey: `gp_accept_${callId}`, force: true }
+      );
+    }
+    acceptInFlightCallId = null;
+    return;
+  }
 
   // Transition immediately on 1st tap so UI responds right away and double-taps can't collide
   emitState({
@@ -2639,7 +2707,9 @@ export async function endCurrentCall(endRoomForAll = false) {
       callType,
       statusText: dur > 0 ? `Call Ended (${dur}s)` : wasOutgoingRinging ? "Call Cancelled" : "Call Ended",
     });
-    void stopAndFinalizeAgentRecording(callId, agentMetaSnap, wasConnected, dur, isCallerSnap);
+    if (agentMetaSnap?.triggerCategory !== "GATE_PASS_VERIFY") {
+      void stopAndFinalizeAgentRecording(callId, agentMetaSnap, wasConnected, dur, isCallerSnap);
+    }
     if (isCaller) {
       void logCallHistoryMessage({
         status,

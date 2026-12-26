@@ -201,6 +201,11 @@ const DriverTripConsole = lazyWithRetry(
   'Driver GPS Dashboard'
 );
 
+const GatePassVisitorScanView = lazyWithRetry(
+  () => import('./components/school/GatePassVisitorScanView').then(m => ({ default: m.GatePassVisitorScanView || (m as any).default })),
+  'NSTA Gate Pass Portal'
+);
+
 const PublicLaunchHub = lazyWithRetry(
   () => import('./components/school/PublicLaunchHub').then(m => ({ default: m.PublicLaunchHub || (m as any).default })),
   'App Launch Hub'
@@ -2252,6 +2257,48 @@ export function App() {
       window.removeEventListener('school-push-navigate', onBannerPushNavigate);
     };
   }, [user?.uid, user?.id, firebaseAuthUid, schoolIdentityRev]);
+
+  // Public Gate Pass QR Scan Kiosk (?schoolPortal=1&schoolId=...&gatePassScan=1)
+  const gatePassScanSchoolId = (() => {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      if (p.get('gatePassScan') === '1') {
+        return (p.get('schoolId') || p.get('school') || activePublicSchool?.id || DEFAULT_SCHOOL_ID).trim();
+      }
+      return '';
+    } catch {
+      return '';
+    }
+  })();
+
+  if (gatePassScanSchoolId) {
+    return (
+      <>
+        <ErrorBoundary fallbackLabel="Gate Pass Verification">
+          <Suspense
+            fallback={
+              <PremiumLoadingState
+                title="Opening NSTA Messenger Gate Pass..."
+                subtitle="Preparing Gate Verification Kiosk"
+                tone="dark"
+                variant="fullscreen"
+                accent="emerald"
+                schoolId={gatePassScanSchoolId}
+              />
+            }
+          >
+            <GatePassVisitorScanView
+              schoolId={gatePassScanSchoolId}
+              onBack={() => {
+                navigateToPath('/', { clearSearch: true });
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+        {renderFullScreenNotificationHost()}
+      </>
+    );
+  }
 
   // Public QR Document Verification Route (Live check for TC, Marksheet & ID Card scans without requiring login)
   const isPublicDocVerify = (() => {

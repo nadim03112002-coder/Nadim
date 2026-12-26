@@ -15,8 +15,13 @@ import {
   AlertCircle,
   Volume2,
   VolumeX,
+  CheckCircle2,
+  XCircle,
+  ShieldCheck,
+  Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { authFetch } from "../../utils/authFetch";
 import { useBackHandler } from "../../utils/backNavigation";
 import {
   isCallerVoiceAnnounceEnabled,
@@ -156,9 +161,65 @@ export const NstaCallModal: React.FC = () => {
   const call = useNstaCallState();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [callerVoiceOn, setCallerVoiceOn] = useState<boolean>(() => isCallerVoiceAnnounceEnabled());
+  const [gatePassBusy, setGatePassBusy] = useState<"APPROVED" | "REJECTED" | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const localGroupVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const isGatePassVerifyCall =
+    call.agentMetadata?.triggerCategory === "GATE_PASS_VERIFY" &&
+    Boolean(call.agentMetadata?.gatePassId);
+
+  const handleGatePassAction = async (decision: "APPROVED" | "REJECTED") => {
+    const meta = call.agentMetadata;
+    if (!meta?.gatePassId || gatePassBusy) return;
+    setGatePassBusy(decision);
+    try {
+      const schoolId =
+        meta.schoolId ||
+        (() => {
+          try {
+            return localStorage.getItem("nst_active_school_id") || "";
+          } catch {
+            return "";
+          }
+        })();
+      const res = await authFetch("/api/gate-pass/respond", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          schoolId,
+          passId: meta.gatePassId,
+          callId: call.callId,
+          decision,
+          rejectedReason: decision === "REJECTED" ? "Parent ne NSTA Call par reject kiya" : undefined,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.ok) {
+        toast.error(json?.error || "Gate Pass update nahi ho saka, dobara try karein.");
+        setGatePassBusy(null);
+        return;
+      }
+      if (decision === "APPROVED") {
+        toast.success(`✅ Gate Pass Approved! OTP: ${json.otpCode || ""} gate par dikh gaya.`);
+      } else {
+        toast.info("❌ Gate Pass Reject kar diya gaya.");
+      }
+      try {
+        window.dispatchEvent(new CustomEvent("nst-gate-pass-updated", { detail: { passId: meta.gatePassId, status: decision } }));
+      } catch {}
+      if (call.phase === "ringing_incoming") {
+        await rejectIncomingCall();
+      } else {
+        await endCurrentCall(false);
+      }
+    } catch {
+      toast.error("Network error: Gate Pass update nahi ho saka.");
+    } finally {
+      setGatePassBusy(null);
+    }
+  };
 
   useEffect(() => {
     if (!call.connectedAtMs || call.phase === "idle") return;
@@ -336,11 +397,13 @@ export const NstaCallModal: React.FC = () => {
 
   // ── 2. INCOMING CALL FULLSCREEN RINGER ────────────────────────────────────
   if (call.phase === "ringing_incoming") {
+    const gpMeta = isGatePassVerifyCall ? call.agentMetadata : null;
+    const visitorPhoto = gpMeta?.visitorPhotoUrl || call.remoteAvatar;
     return renderPortal(
-      <div className="nst-isolated-modal fixed inset-0 z-[9999] bg-slate-950/98 backdrop-blur-xl flex flex-col items-center justify-between px-6 pt-[max(3rem,env(safe-area-inset-top))] pb-[max(3rem,env(safe-area-inset-bottom))] text-white select-none">
-        <div className="text-center space-y-1 mt-4">
+      <div className="nst-isolated-modal fixed inset-0 z-[9999] bg-slate-950/98 backdrop-blur-xl flex flex-col items-center justify-between px-5 pt-[max(2.2rem,env(safe-area-inset-top))] pb-[max(2.2rem,env(safe-area-inset-bottom))] text-white select-none overflow-y-auto">
+        <div className="text-center space-y-1 mt-2">
           <p className="text-xs font-bold uppercase tracking-widest text-emerald-400">
-            {isVideoCall ? "NSTA Video Call" : "NSTA Voice Call"}
+            {gpMeta ? "NSTA Gate Pass AI Call" : isVideoCall ? "NSTA Video Call" : "NSTA Voice Call"}
           </p>
           {call.remoteSchoolName && (
             <p className="text-xs font-bold text-indigo-300">{call.remoteSchoolName}</p>
@@ -348,68 +411,132 @@ export const NstaCallModal: React.FC = () => {
           <p className="text-xs text-slate-400">{call.remoteSubtitle}</p>
         </div>
 
-        <div className="flex flex-col items-center text-center space-y-5 my-auto">
+        <div className="flex flex-col items-center text-center space-y-4 my-auto w-full max-w-sm">
           <div className="relative">
-            {call.remoteAvatar ? (
+            {visitorPhoto ? (
               <img
-                src={call.remoteAvatar}
-                alt={call.remoteName}
-                className="w-28 h-28 sm:w-32 sm:h-32 rounded-full object-cover border-4 border-emerald-500/50 shadow-2xl"
+                src={visitorPhoto}
+                alt={gpMeta?.visitorName || call.remoteName}
+                className={
+                  gpMeta
+                    ? "w-36 h-36 sm:w-44 sm:h-44 rounded-2xl object-cover border-4 border-amber-400/70 shadow-2xl"
+                    : "w-28 h-28 sm:w-32 sm:h-32 rounded-full object-cover border-4 border-emerald-500/50 shadow-2xl"
+                }
               />
             ) : (
               <div className="w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-emerald-600/20 border-4 border-emerald-500/40 text-emerald-300 font-black text-3xl flex items-center justify-center shadow-2xl">
-                {getInitials(call.remoteName)}
+                {getInitials(gpMeta?.visitorName || call.remoteName)}
               </div>
             )}
-          </div>
-          <div className="space-y-1.5 max-w-xs">
-            <h2 className="text-2xl font-black tracking-tight text-white break-words">
-              {call.remoteName}
-            </h2>
-            {call.remoteRoleLabel && (
-              <p className="text-xs font-bold uppercase tracking-wider text-emerald-300">
-                {call.remoteRoleLabel}
-              </p>
+            {gpMeta?.gatePassNumber && (
+              <span className="absolute -bottom-2 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black shadow">
+                {gpMeta.gatePassNumber}
+              </span>
             )}
-            <p className="text-sm font-medium text-slate-300">
-              {isVideoCall
-                ? "NSTA Messenger par video call aa rahi hai"
-                : "NSTA Messenger par voice call aa rahi hai"}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                const next = !callerVoiceOn;
-                setCallerVoiceAnnounceEnabled(next);
-                setCallerVoiceOn(next);
-                refreshIncomingRingtoneMode();
-              }}
-              className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700 text-[11px] font-bold text-slate-200 hover:bg-slate-800 cursor-pointer transition"
-            >
-              {callerVoiceOn ? (
-                <>
-                  <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Caller Name Voice: ON</span>
-                </>
-              ) : (
-                <>
-                  <VolumeX className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Ringtone Only (Voice OFF)</span>
-                </>
-              )}
-            </button>
           </div>
+
+          {gpMeta ? (
+            <div className="w-full rounded-2xl border border-amber-500/40 bg-slate-900/90 p-3.5 text-left space-y-2 shadow-xl">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-lg font-black text-white truncate">
+                  {gpMeta.visitorName || call.remoteName}
+                </h2>
+                {gpMeta.visitorRelation && (
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[10px] font-bold shrink-0">
+                    {gpMeta.visitorRelation}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-amber-200 font-semibold">
+                Student: <span className="text-white font-bold">{gpMeta.studentName}</span>
+                {gpMeta.className ? ` (${gpMeta.className})` : ""}
+              </p>
+              {gpMeta.visitorReason && (
+                <p className="text-xs text-slate-300">Reason: {gpMeta.visitorReason}</p>
+              )}
+              {gpMeta.visitorPhone && (
+                <p className="text-[11px] text-slate-400 font-mono">Visitor Mob: {gpMeta.visitorPhone}</p>
+              )}
+              <div className="grid grid-cols-2 gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={Boolean(gatePassBusy)}
+                  onClick={() => void handleGatePassAction("APPROVED")}
+                  className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-lg cursor-pointer"
+                >
+                  {gatePassBusy === "APPROVED" ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  <span>Approve Gate Pass</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(gatePassBusy)}
+                  onClick={() => void handleGatePassAction("REJECTED")}
+                  className="py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-lg cursor-pointer"
+                >
+                  {gatePassBusy === "REJECTED" ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <XCircle className="w-4 h-4" />
+                  )}
+                  <span>Reject</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-1.5 max-w-xs">
+              <h2 className="text-2xl font-black tracking-tight text-white break-words">
+                {call.remoteName}
+              </h2>
+              {call.remoteRoleLabel && (
+                <p className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                  {call.remoteRoleLabel}
+                </p>
+              )}
+              <p className="text-sm font-medium text-slate-300">
+                {isVideoCall
+                  ? "NSTA Messenger par video call aa rahi hai"
+                  : "NSTA Messenger par voice call aa rahi hai"}
+              </p>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !callerVoiceOn;
+              setCallerVoiceAnnounceEnabled(next);
+              setCallerVoiceOn(next);
+              refreshIncomingRingtoneMode();
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700 text-[11px] font-bold text-slate-200 hover:bg-slate-800 cursor-pointer transition"
+          >
+            {callerVoiceOn ? (
+              <>
+                <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Caller Name Voice: ON</span>
+              </>
+            ) : (
+              <>
+                <VolumeX className="w-3.5 h-3.5 text-slate-400" />
+                <span>Ringtone Only (Voice OFF)</span>
+              </>
+            )}
+          </button>
         </div>
 
-        <div className="w-full max-w-xs flex items-center justify-around gap-6 mb-4">
+        <div className="w-full max-w-xs flex items-center justify-around gap-6 mt-3 mb-2">
           <button
             type="button"
             onClick={() => void rejectIncomingCall()}
-            className="group flex flex-col items-center gap-2.5 p-3 rounded-2xl touch-manipulation cursor-pointer select-none focus:outline-none"
+            className="group flex flex-col items-center gap-2 p-2.5 rounded-2xl touch-manipulation cursor-pointer select-none focus:outline-none"
             aria-label="Decline Call"
           >
-            <span className="w-16 h-16 rounded-full bg-rose-600 group-hover:bg-rose-500 group-active:scale-95 text-white flex items-center justify-center shadow-xl shadow-rose-900/40 transition">
-              <PhoneOff className="w-7 h-7" />
+            <span className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-rose-600 group-hover:bg-rose-500 group-active:scale-95 text-white flex items-center justify-center shadow-xl shadow-rose-900/40 transition">
+              <PhoneOff className="w-6 h-6 sm:w-7 sm:h-7" />
             </span>
             <span className="text-xs font-bold text-rose-300">Decline</span>
           </button>
@@ -417,13 +544,13 @@ export const NstaCallModal: React.FC = () => {
           <button
             type="button"
             onClick={() => void acceptIncomingCall()}
-            className="group flex flex-col items-center gap-2.5 p-3 rounded-2xl touch-manipulation cursor-pointer select-none focus:outline-none"
+            className="group flex flex-col items-center gap-2 p-2.5 rounded-2xl touch-manipulation cursor-pointer select-none focus:outline-none"
             aria-label="Accept Call"
           >
-            <span className="w-16 h-16 rounded-full bg-emerald-600 group-hover:bg-emerald-500 group-active:scale-95 text-white flex items-center justify-center shadow-xl shadow-emerald-900/40 transition animate-pulse">
-              {isVideoCall ? <Video className="w-7 h-7" /> : <Phone className="w-7 h-7" />}
+            <span className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-emerald-600 group-hover:bg-emerald-500 group-active:scale-95 text-white flex items-center justify-center shadow-xl shadow-emerald-900/40 transition animate-pulse">
+              {isVideoCall ? <Video className="w-6 h-6 sm:w-7 sm:h-7" /> : <Phone className="w-6 h-6 sm:w-7 sm:h-7" />}
             </span>
-            <span className="text-xs font-bold text-emerald-300">Accept</span>
+            <span className="text-xs font-bold text-emerald-300">{gpMeta ? "Hear Call" : "Accept"}</span>
           </button>
         </div>
       </div>
@@ -528,7 +655,73 @@ export const NstaCallModal: React.FC = () => {
                     : "Voice Call Active"}
                 </p>
               </div>
-              {call.agentMetadata && (
+              {call.agentMetadata && isGatePassVerifyCall ? (
+                <div className="max-w-md w-full rounded-2xl border border-amber-500/40 bg-slate-900/95 p-4 text-left space-y-3 shadow-2xl">
+                  <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                    <span className="text-amber-300 inline-flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>Gate Pass Verification Call</span>
+                    </span>
+                    {call.agentMetadata.gatePassNumber && (
+                      <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono">
+                        {call.agentMetadata.gatePassNumber}
+                      </span>
+                    )}
+                  </div>
+                  {call.agentMetadata.visitorPhotoUrl && (
+                    <div className="flex justify-center">
+                      <img
+                        src={call.agentMetadata.visitorPhotoUrl}
+                        alt={call.agentMetadata.visitorName || "Visitor"}
+                        className="w-36 h-36 rounded-2xl object-cover border-2 border-amber-400/60 shadow-lg"
+                      />
+                    </div>
+                  )}
+                  <div className="space-y-1 text-xs">
+                    <p className="text-white font-bold">
+                      Visitor: {call.agentMetadata.visitorName} ({call.agentMetadata.visitorRelation || "Guardian"})
+                    </p>
+                    <p className="text-emerald-300 font-semibold">
+                      Student: {call.agentMetadata.studentName}
+                      {call.agentMetadata.className ? ` · ${call.agentMetadata.className}` : ""}
+                    </p>
+                    {call.agentMetadata.visitorReason && (
+                      <p className="text-slate-300">Reason: {call.agentMetadata.visitorReason}</p>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-200 leading-relaxed bg-slate-950/70 rounded-xl p-2.5 border border-slate-800">
+                    {call.agentMetadata.scriptText}
+                  </p>
+                  <div className="grid grid-cols-2 gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      disabled={Boolean(gatePassBusy)}
+                      onClick={() => void handleGatePassAction("APPROVED")}
+                      className="py-3 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-lg cursor-pointer"
+                    >
+                      {gatePassBusy === "APPROVED" ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4" />
+                      )}
+                      <span>Approve Gate Pass</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(gatePassBusy)}
+                      onClick={() => void handleGatePassAction("REJECTED")}
+                      className="py-3 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-lg cursor-pointer"
+                    >
+                      {gatePassBusy === "REJECTED" ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <XCircle className="w-4 h-4" />
+                      )}
+                      <span>Reject Pass</span>
+                    </button>
+                  </div>
+                </div>
+              ) : call.agentMetadata ? (
                 <div className="max-w-md w-full rounded-xl border border-emerald-500/30 bg-slate-900/90 p-3.5 text-left space-y-2">
                   <div className="flex items-center justify-between gap-2 text-xs font-semibold">
                     <span className="text-emerald-400">
@@ -547,7 +740,7 @@ export const NstaCallModal: React.FC = () => {
                     Call katte hi recording automatic Admin inbox me bhej di jayegi.
                   </p>
                 </div>
-              )}
+              ) : null}
             </div>
           )}
 
@@ -786,7 +979,32 @@ export const NstaCallPortalHost: React.FC<{ identity: CallIdentity | null }> = (
       });
     };
     window.addEventListener("android-incoming-call-action", onNativeCallAction);
-    return () => window.removeEventListener("android-incoming-call-action", onNativeCallAction);
+
+    const onForegroundCallNotification = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail || {};
+      const fType = String(detail.type || "").trim().toUpperCase();
+      const rawPayload = detail.payload || {};
+      const dataObj = rawPayload.data || rawPayload.extraData || rawPayload || {};
+      const cid = String(dataObj.callId || rawPayload.callId || "").trim();
+      if (!cid) return;
+      if (fType === "CALL_INCOMING") {
+        void checkAndJoinCallFromNotification(cid, {
+          autoAccept: String(dataObj.callAction || "").toLowerCase() === "accept",
+        });
+      } else if (fType === "CALL_CANCELLED") {
+        handleRemoteCallControlAction(cid, "remote_cancelled");
+      } else if (fType === "CALL_ENDED") {
+        handleRemoteCallControlAction(cid, "remote_ended");
+      } else if (fType === "CALL_ACCEPTED") {
+        handleRemoteCallControlAction(cid, "remote_accepted");
+      }
+    };
+    window.addEventListener("nst_foreground_notification", onForegroundCallNotification);
+
+    return () => {
+      window.removeEventListener("android-incoming-call-action", onNativeCallAction);
+      window.removeEventListener("nst_foreground_notification", onForegroundCallNotification);
+    };
   }, [identity?.schoolId, identity?.userId]);
 
   if (!isPrimary) return null;

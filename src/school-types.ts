@@ -1213,6 +1213,7 @@ export interface TeacherPermissions {
   canManageLibrary: boolean;
   canSchedulePtm: boolean;
   canUseAdmissionJsonHelper?: boolean;
+  canApproveGatePass?: boolean;
 }
 
 export interface SchoolTeacher {
