@@ -48,7 +48,8 @@ import {
   setLocalAttendance,
   getLocalExams,
   getNotices,
-  getSchoolExpenseVouchers
+  getSchoolExpenseVouchers,
+  batchRestoreSchoolData
 } from "../../school-firebase";
 import { speakNotification } from "../../utils/voiceNotifyEngine";
 import {
@@ -484,55 +485,27 @@ export const SchoolBackupManager: React.FC<Props> = ({
       ]);
 
       const targetSchoolId = school?.id || "SCH-001";
+      const totalToRestore =
+        extractedClasses.length +
+        extractedStudents.length +
+        extractedTeachers.length +
+        extractedFees.length +
+        extractedAttendance.length;
 
-      // 1. Restore Classes
-      if (extractedClasses.length > 0) {
-        setImportProgress(`कक्षाएं रीस्टोर हो रही हैं (${extractedClasses.length})...`);
-        const mapped = extractedClasses.map((c) => ({ ...c, schoolId: targetSchoolId }));
-        setLocalClasses(targetSchoolId, mapped);
-        for (const cls of mapped) {
-          try { await saveClass(cls); } catch {}
-        }
-      }
+      setImportProgress(
+        `फास्ट बैच रीस्टोर शुरू (${totalToRestore} कुल रिकॉर्ड्स: ${extractedStudents.length} छात्र, ${extractedFees.length} फीस)...`
+      );
 
-      // 2. Restore Students
-      if (extractedStudents.length > 0) {
-        setImportProgress(`छात्र रीस्टोर हो रहे हैं (${extractedStudents.length})...`);
-        const mapped = extractedStudents.map((s) => ({ ...s, schoolId: targetSchoolId }));
-        setLocalStudents(targetSchoolId, mapped);
-        for (const st of mapped) {
-          try { await saveStudent(st); } catch {}
-        }
-      }
-
-      // 3. Restore Teachers
-      if (extractedTeachers.length > 0) {
-        setImportProgress(`शिक्षक व फैकल्टी रीस्टोर हो रहे हैं (${extractedTeachers.length})...`);
-        const mapped = extractedTeachers.map((t) => ({ ...t, schoolId: targetSchoolId }));
-        for (const tch of mapped) {
-          try { await saveTeacher(tch); } catch {}
-        }
-      }
-
-      // 4. Restore Fees
-      if (extractedFees.length > 0) {
-        setImportProgress(`फीस रिकॉर्ड्स रीस्टोर हो रहे हैं (${extractedFees.length})...`);
-        const mapped = extractedFees.map((f) => ({ ...f, schoolId: targetSchoolId }));
-        setLocalFees(targetSchoolId, mapped);
-        for (const fee of mapped) {
-          try { await saveFee(fee); } catch {}
-        }
-      }
-
-      // 5. Restore Attendance
-      if (extractedAttendance.length > 0) {
-        setImportProgress(`उपस्थिति रिकॉर्ड्स रीस्टोर हो रहे हैं (${extractedAttendance.length})...`);
-        const mapped = extractedAttendance.map((a) => ({ ...a, schoolId: targetSchoolId }));
-        setLocalAttendance(targetSchoolId, mapped);
-        for (const att of mapped) {
-          try { await saveAttendance(att); } catch {}
-        }
-      }
+      await batchRestoreSchoolData({
+        schoolId: targetSchoolId,
+        sessionId: activeSession?.id,
+        classes: extractedClasses,
+        students: extractedStudents,
+        teachers: extractedTeachers,
+        fees: extractedFees,
+        attendance: extractedAttendance,
+        onProgress: (msg) => setImportProgress(msg),
+      });
 
       // Also persist restored keys in encrypted IndexedDB cache (avoid leaking sensitive keys to plaintext localStorage)
       for (const [key, value] of Object.entries(rawDatabase)) {

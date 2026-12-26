@@ -624,6 +624,24 @@ export async function syncSchoolDataToWhatsAppBot(
       "नए भाई-बहन (Sibling) खाते में डिफ़ॉल्ट कोई छूट चालू नहीं रहती (OFF)। एडमिन द्वारा स्वीकृत भाई-बहन छूट (10% / 25% / 50% / Custom) केवल महीने की 5 तारीख तक जमा करने पर ही मिलती है — 5 तारीख के बाद कोई छूट नहीं, पूरा 100% शुल्क देय होता है।",
   };
 
+  // Check live config first for schoolOpeningDate / schoolOpeningNote so bot AI & 0-AI always receive it
+  let loadedBotConfig: any = null;
+  try {
+    const cfgList = await loadSchoolSubcollection<any>(
+      schoolId,
+      "whatsapp_bot_config",
+      `school_whatsapp_bot_cfg_${schoolId}`
+    );
+    loadedBotConfig = Array.isArray(cfgList) ? cfgList.find((x) => x.id === "main") || cfgList[0] : null;
+  } catch {}
+
+  const openingDate = String(
+    loadedBotConfig?.schoolOpeningDate || (school as any).schoolOpeningDate || ""
+  ).trim();
+  const openingNote = String(
+    loadedBotConfig?.schoolOpeningNote || (school as any).schoolOpeningNote || ""
+  ).trim();
+
   await saveSchoolSubdoc(schoolId, "whatsapp_bot_directory", {
     id: "main",
     schoolId,
@@ -644,18 +662,15 @@ export async function syncSchoolDataToWhatsAppBot(
       name: school.name || "Life Maker Public School",
       address: school.address || "Affour, Nagra, Saran",
       phone: school.phone || "9525400122, 9835763641",
+      schoolOpeningDate: openingDate,
+      schoolOpeningNote: openingNote,
     },
     syncedAt,
   });
 
   // Update config metadata counts if config doc exists
   try {
-    const cfgList = await loadSchoolSubcollection<any>(
-      schoolId,
-      "whatsapp_bot_config",
-      `school_whatsapp_bot_cfg_${schoolId}`
-    );
-    const mainCfg = Array.isArray(cfgList) ? cfgList.find((x) => x.id === "main") || cfgList[0] : null;
+    const mainCfg = loadedBotConfig;
     if (mainCfg) {
       const nextCfg = {
         ...mainCfg,
@@ -690,8 +705,41 @@ export async function syncSchoolDataToWhatsAppBot(
   };
 }
 
-const AUTO_SYNC_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
+const AUTO_SYNC_INTERVAL_MS = 4 * 60 * 1000; // 4 minutes fallback
 let activeAutoSyncPromise: Promise<void> | null = null;
+const instantBotSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * Trigger an immediate debounced WhatsApp Bot directory sync whenever
+ * students, fees, notices, or settings change in APK or Web.
+ */
+export function scheduleInstantWhatsAppBotSync(schoolId: string, delayMs = 2500): void {
+  if (!schoolId || isDemoSchoolId(schoolId)) return;
+  const prev = instantBotSyncTimers.get(schoolId);
+  if (prev) clearTimeout(prev);
+
+  const timer = setTimeout(() => {
+    instantBotSyncTimers.delete(schoolId);
+    void (async () => {
+      try {
+        const [{ whenSchoolIdbReady }, schoolFb] = await Promise.all([
+          import("./schoolIndexedDb"),
+          import("../school-firebase"),
+        ]);
+        await whenSchoolIdbReady();
+        const schoolObj =
+          schoolFb.getLocalSchools().find((s) => s.id === schoolId) ||
+          ({ id: schoolId, name: "Life Maker Public School" } as any);
+        const students = schoolFb.getLocalStudents(schoolId).filter((s: any) => s && s.active !== false);
+        if (students.length > 0) {
+          await syncSchoolDataToWhatsAppBot(schoolObj, students);
+        }
+      } catch {}
+    })();
+  }, delayMs);
+
+  instantBotSyncTimers.set(schoolId, timer);
+}
 
 export async function maybeAutoSyncWhatsAppBotDirectory(
   school: School | null | undefined,

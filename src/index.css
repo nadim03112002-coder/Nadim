@@ -80,6 +80,49 @@
   animation: lmPulseRing 2.6s ease-in-out infinite;
 }
 
+/* Flagship Luxury NSTA AI Orb Animations (Android WebView GPU-smooth) */
+@keyframes nstaSheenRotate {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes nstaAuraBreathe {
+  0%, 100% {
+    transform: scale(0.95);
+    opacity: 0.35;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.62;
+  }
+}
+
+@keyframes nstaCoreBreath {
+  0%, 100% {
+    transform: scale(0.94);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+.nsta-orb-spin {
+  animation: nstaSheenRotate 7s linear infinite;
+  will-change: transform;
+}
+
+.nsta-orb-breathe {
+  animation: nstaAuraBreathe 3.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.nsta-core-breath {
+  animation: nstaCoreBreath 2.8s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
 
 /* Print Styles for Official School Documents & DPS Fee Receipts */
 @media print {

@@ -3098,23 +3098,62 @@ export interface VehicleFitnessRecord {
 }
 
 // ── Visitor & Main Gate Security Desk ───────────────────────────────────────
+export type VisitorTrustTier = "TRUSTED_REGULAR" | "FAMILIAR" | "FIRST_TIME" | "CAUTION" | "BLOCKED";
+
+export interface VisitorLinkedStudent {
+  studentId: string;
+  studentName: string;
+  className?: string;
+  relation?: string;
+}
+
+export interface VisitorFaceProfile {
+  id: string;
+  schoolId: string;
+  visitorName: string;
+  phone: string;
+  relation?: string;
+  visitorType: "PARENT" | "VENDOR" | "OFFICIAL" | "GUEST" | "ALUMNI";
+  photoUrl?: string;
+  faceDescriptor?: number[]; // 512-D ArcFace biometric vector
+  linkedStudents: VisitorLinkedStudent[];
+  trustStatus: "APPROVED" | "CAUTION" | "BLOCKED";
+  trustNote?: string;
+  totalVisitsThisYear: number;
+  totalVisitsAllTime: number;
+  lastVisitAt?: string;
+  lastVisitDateYmd?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SecurityVisitorPass {
   id: string;
   passNumber: string; // e.g. "VP-2026-042"
   schoolId: string;
+  visitorProfileId?: string;
   visitorName: string;
   visitorPhone: string;
   visitorPhotoUrl?: string;
   visitorType: "PARENT" | "VENDOR" | "OFFICIAL" | "GUEST" | "ALUMNI";
+  relation?: string;
   purpose: string;
   personToMeet: string;
+  studentId?: string;
   studentName?: string;
   studentClass?: string;
   inTime: string;
   outTime?: string;
+  visitDateYmd?: string; // YYYY-MM-DD
+  createdAt?: string; // ISO timestamp
   idProofType?: string;
   status: "CHECKED_IN" | "CHECKED_OUT";
   guardName: string;
+  faceVerified?: boolean;
+  faceMatchScore?: number;
+  visitCountAtCheckIn?: number;
+  trustTierAtCheckIn?: VisitorTrustTier;
 }
 
 export interface StudentEarlyGatePass {

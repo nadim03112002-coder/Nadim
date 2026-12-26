@@ -126,6 +126,8 @@ import { handleSchoolKvSync, handleSchoolKvQuery } from "./api/_schoolSync.js";
 import { handleGetSchoolCryptoKey } from "./api/_schoolCrypto.js";
 import { handleGetObjectiveBook, handleExpandObjectiveBook } from "./api/_boardObjectiveBook.js";
 import { handleAnalyzeNstaAgentRecording } from "./api/_nstaAgentAnalyze.js";
+import { getGroqKeysStatus, saveGroqKeysPool, testGroqKeyPool } from "./api/_groqKeys.js";
+import { handleNstaAiChat, handleNstaAiTranscribe } from "./api/_nstaAiEngine.js";
 
 function sanitizePushUrl(raw?: unknown): string {
   const s = String(raw || "/").trim();
@@ -3683,6 +3685,72 @@ async function startServer() {
 
   app.post("/api/nsta-agent/analyze-recording", async (req, res) => {
     return await handleAnalyzeNstaAgentRecording(req, res);
+  });
+
+  // NSTA AI (Groq + Zero-API Hybrid) & SuperAdmin Groq Key Pool
+  app.post("/api/nsta-ai/chat", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      return await handleNstaAiChat(req, res);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "NSTA AI chat failed" });
+    }
+  });
+
+  app.post("/api/nsta-ai/transcribe", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      return await handleNstaAiTranscribe(req, res);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "NSTA AI transcribe failed" });
+    }
+  });
+
+  app.get("/api/nsta-ai/keys", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous || !caller.isSuperAdmin) {
+        return res.status(403).json({ ok: false, error: "Super Admin access required" });
+      }
+      const statuses = await getGroqKeysStatus(true);
+      return res.status(200).json({ ok: true, totalKeys: statuses.length, keys: statuses });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to load Groq keys" });
+    }
+  });
+
+  app.post("/api/nsta-ai/keys", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous || !caller.isSuperAdmin) {
+        return res.status(403).json({ ok: false, error: "Super Admin access required" });
+      }
+      const body = req.body || {};
+      const action = String(body?.action || "save").trim().toLowerCase();
+      if (action === "test") {
+        const testRes = await testGroqKeyPool();
+        const statuses = await getGroqKeysStatus(true);
+        return res.status(testRes.ok ? 200 : 502).json({
+          ...testRes,
+          totalKeys: statuses.length,
+          keys: statuses,
+        });
+      }
+      const result = await saveGroqKeysPool(
+        body?.keys ?? body?.rawKeys ?? "",
+        caller.email || caller.uid
+      );
+      return res.status(200).json({
+        ok: true,
+        savedCount: result.savedCount,
+        totalKeys: result.statuses.length,
+        keys: result.statuses,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Failed to save Groq keys" });
+    }
   });
 
   const isSpaHtmlNavigationRequest = (req: express.Request): boolean => {

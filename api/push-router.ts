@@ -134,6 +134,15 @@ import {
 } from "./_schoolAutomation.js";
 import { handleSchoolKvSync, handleSchoolKvQuery } from "./_schoolSync.js";
 import { handleGetSchoolCryptoKey } from "./_schoolCrypto.js";
+import {
+  getGroqKeysStatus,
+  saveGroqKeysPool,
+  testGroqKeyPool,
+} from "./_groqKeys.js";
+import {
+  handleNstaAiChat,
+  handleNstaAiTranscribe,
+} from "./_nstaAiEngine.js";
 
 function sanitizePushUrl(raw?: unknown): string {
   const s = String(raw || "/").trim();
@@ -2867,6 +2876,62 @@ export default async function handler(req: any, res: any) {
       }
       const summary = await runAllSchoolsCron(buildAutomationDispatcher());
       return res.status(200).json(summary);
+    }
+
+    // ── NSTA AI (GROQ + ZERO-API HYBRID) & SUPERADMIN GROQ KEY POOL ──────────
+    if (method === "POST" && rawPath === "nsta-ai/chat") {
+      res.setHeader("Cache-Control", "no-store");
+      if (!req.body || typeof req.body !== "object") {
+        req.body = await readJsonObjectFromRequest(req).catch(() => ({}));
+      }
+      return handleNstaAiChat(req, res);
+    }
+
+    if (method === "POST" && rawPath === "nsta-ai/transcribe") {
+      res.setHeader("Cache-Control", "no-store");
+      if (!req.body || typeof req.body !== "object") {
+        req.body = await readJsonObjectFromRequest(req).catch(() => ({}));
+      }
+      return handleNstaAiTranscribe(req, res);
+    }
+
+    if (method === "GET" && rawPath === "nsta-ai/keys") {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous || !caller.isSuperAdmin) {
+        return res.status(403).json({ ok: false, error: "Super Admin access required" });
+      }
+      const statuses = await getGroqKeysStatus(true);
+      return res.status(200).json({ ok: true, totalKeys: statuses.length, keys: statuses });
+    }
+
+    if (method === "POST" && rawPath === "nsta-ai/keys") {
+      res.setHeader("Cache-Control", "no-store");
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous || !caller.isSuperAdmin) {
+        return res.status(403).json({ ok: false, error: "Super Admin access required" });
+      }
+      const body = await readJsonObjectFromRequest(req);
+      const action = String(body?.action || "save").trim().toLowerCase();
+      if (action === "test") {
+        const testRes = await testGroqKeyPool();
+        const statuses = await getGroqKeysStatus(true);
+        return res.status(testRes.ok ? 200 : 502).json({
+          ...testRes,
+          totalKeys: statuses.length,
+          keys: statuses,
+        });
+      }
+      const result = await saveGroqKeysPool(
+        body?.keys ?? body?.rawKeys ?? "",
+        caller.email || caller.uid
+      );
+      return res.status(200).json({
+        ok: true,
+        savedCount: result.savedCount,
+        totalKeys: result.statuses.length,
+        keys: result.statuses,
+      });
     }
 
     return res.status(404).json({ error: `Unknown push endpoint: ${rawPath}` });

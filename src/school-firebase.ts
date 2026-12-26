@@ -285,7 +285,13 @@ import {
   setPersistedSchoolSyncVersions,
 } from "./utils/schoolIndexedDb";
 import { uploadImageToImgBB } from "./services/imgbbService";
-import { enqueueOfflineSyncItem, isNetworkOfflineImmediate } from "./services/offlineSyncService";
+import {
+  applyPendingSchoolEntityOverlay,
+  enqueueOfflineSyncItem,
+  getOfflineSyncSnapshot,
+  isNetworkOfflineImmediate,
+} from "./services/offlineSyncService";
+import { scheduleInstantWhatsAppBotSync } from "./utils/whatsappBotSync";
 
 export const isDemoSessionId = (sessionId?: string | null): boolean => {
   if (!sessionId) return false;
@@ -3181,10 +3187,11 @@ export const saveStudent = async (
     prepared.photoUrl = await ensureCloudImageUrl(prepared.photoUrl, `std_${student.schoolId}_${student.id}`);
   }
   const sanitized = sanitizeForFirestore(prepared);
+  const localOptimistic = { ...sanitized, __pendingCloudSync: true };
 
   // 1. Immediately cache in IndexedDB + RAM so scans and queries resolve in 0ms
   const current = getLocalStudents(student.schoolId);
-  const next = [sanitized, ...current.filter((s: any) => s.id !== student.id)];
+  const next = [localOptimistic, ...current.filter((s: any) => s.id !== student.id)];
   setLocalStudents(student.schoolId, next);
   markSchoolCacheFresh(`${LOCAL_STUDENTS_PREFIX}${student.schoolId}`);
 
@@ -3193,56 +3200,64 @@ export const saveStudent = async (
     try {
       window.dispatchEvent(
         new CustomEvent("student-updated", {
-          detail: { schoolId: student.schoolId, studentId: student.id },
+          detail: { schoolId: student.schoolId, studentId: student.id, data: sanitized },
         })
       );
     } catch {}
   }
 
-  if (rtdb) {
-    try { await withTimeout(set(ref(rtdb, `schools/${student.schoolId}/students/${student.id}`), sanitized), 2000); } catch {}
+  let rtdbSaved = false;
+  let dbSaved = false;
+
+  if (rtdb && !isNetworkOfflineImmediate()) {
+    try {
+      await withTimeout(set(ref(rtdb, `schools/${student.schoolId}/students/${student.id}`), sanitized), 4500);
+      rtdbSaved = true;
+    } catch {}
     // Sync non-sensitive QR Verification Registry node + opaque revocable token index
     try {
-      await withTimeout(
-        set(
-          ref(rtdb, `schools/${student.schoolId}/qr_verifications/${student.id}`),
-          sanitizeForFirestore({
-            studentId: sanitized.id,
-            schoolId: sanitized.schoolId,
-            name: sanitized.name,
-            admissionNo: sanitized.admissionNo || "",
-            rollNo: sanitized.rollNo || "",
-            className: sanitized.className || "",
-            sessionId: sanitized.sessionId || "",
-            verificationToken: ver.token,
-            qrIssuedAt: ver.issuedAt,
-            qrExpiresAt: ver.expiresAt,
-            qrStatus: sanitized.active !== false ? "ACTIVE" : "REVOKED",
-            active: sanitized.active !== false,
-            welcomeAcknowledgedAt: sanitized.welcomeAcknowledgedAt || undefined,
-            welcomeAcknowledgedBy: sanitized.welcomeAcknowledgedBy || undefined,
-            activationHistory: sanitized.activationHistory || [],
-            updatedAt: nowIso,
-          })
+      await Promise.allSettled([
+        withTimeout(
+          set(
+            ref(rtdb, `schools/${student.schoolId}/qr_verifications/${student.id}`),
+            sanitizeForFirestore({
+              studentId: sanitized.id,
+              schoolId: sanitized.schoolId,
+              name: sanitized.name,
+              admissionNo: sanitized.admissionNo || "",
+              rollNo: sanitized.rollNo || "",
+              className: sanitized.className || "",
+              sessionId: sanitized.sessionId || "",
+              verificationToken: ver.token,
+              qrIssuedAt: ver.issuedAt,
+              qrExpiresAt: ver.expiresAt,
+              qrStatus: sanitized.active !== false ? "ACTIVE" : "REVOKED",
+              active: sanitized.active !== false,
+              welcomeAcknowledgedAt: sanitized.welcomeAcknowledgedAt || undefined,
+              welcomeAcknowledgedBy: sanitized.welcomeAcknowledgedBy || undefined,
+              activationHistory: sanitized.activationHistory || [],
+              updatedAt: nowIso,
+            })
+          ),
+          3500
         ),
-        2000
-      );
-      await withTimeout(
-        set(
-          ref(rtdb, `schools/${student.schoolId}/qr_tokens/${sanitizeRtdbTokenKey(ver.token)}`),
-          sanitizeForFirestore({
-            token: ver.token,
-            studentId: sanitized.id,
-            schoolId: sanitized.schoolId,
-            sessionId: sanitized.sessionId || "",
-            issuedAt: ver.issuedAt,
-            expiresAt: ver.expiresAt,
-            status: sanitized.active !== false ? "ACTIVE" : "REVOKED",
-            updatedAt: nowIso,
-          })
+        withTimeout(
+          set(
+            ref(rtdb, `schools/${student.schoolId}/qr_tokens/${sanitizeRtdbTokenKey(ver.token)}`),
+            sanitizeForFirestore({
+              token: ver.token,
+              studentId: sanitized.id,
+              schoolId: sanitized.schoolId,
+              sessionId: sanitized.sessionId || "",
+              issuedAt: ver.issuedAt,
+              expiresAt: ver.expiresAt,
+              status: sanitized.active !== false ? "ACTIVE" : "REVOKED",
+              updatedAt: nowIso,
+            })
+          ),
+          3500
         ),
-        2000
-      );
+      ]);
     } catch {}
   }
   if (options?.revokePreviousToken && options.revokePreviousToken !== ver.token) {
@@ -3254,14 +3269,44 @@ export const saveStudent = async (
       ver.token
     );
   }
-  if (db) {
-    try { await withTimeout(setDoc(d(`schools/${student.schoolId}/students/${student.id}`), sanitized, { merge: true }), 3000); } catch {}
-    try { await withTimeout(deleteDoc(d(`schools/${student.schoolId}/deleted_students/${student.id}`)), 1500); } catch {}
+  if (db && !isNetworkOfflineImmediate()) {
+    try {
+      await withTimeout(setDoc(d(`schools/${student.schoolId}/students/${student.id}`), sanitized, { merge: true }), 9000);
+      dbSaved = true;
+    } catch {}
+    try { await withTimeout(deleteDoc(d(`schools/${student.schoolId}/deleted_students/${student.id}`)), 2500); } catch {}
   }
-  if (rtdb) {
-    try { await withTimeout(remove(ref(rtdb, `schools/${student.schoolId}/deleted_students/${student.id}`)), 1500); } catch {}
+  if (rtdb && !isNetworkOfflineImmediate()) {
+    try { await withTimeout(remove(ref(rtdb, `schools/${student.schoolId}/deleted_students/${student.id}`)), 2500); } catch {}
   }
+
+  if (dbSaved || rtdbSaved) {
+    // Strip pending flag now that cloud write is confirmed
+    const freshList = getLocalStudents(student.schoolId);
+    setLocalStudents(student.schoolId, [sanitized, ...freshList.filter((s: any) => s.id !== student.id)]);
+  } else {
+    // Guarantee persistent offline retry so new students NEVER disappear days later
+    enqueueOfflineSyncItem({
+      coalesceKey: `BRIDGE_SET_DOC:schools/${student.schoolId}/students/${student.id}`,
+      kind: "CUSTOM_ACTION",
+      category: "Student",
+      label: `Student: ${sanitized.name || student.id}`,
+      schoolId: student.schoolId,
+      entityCollection: "students",
+      entityId: student.id,
+      customAction: {
+        type: "BRIDGE_SET_DOC",
+        payload: {
+          path: `schools/${student.schoolId}/students/${student.id}`,
+          data: sanitized,
+          merge: true,
+        },
+      },
+    });
+  }
+
   touchSchoolSyncVersion(student.schoolId, "students");
+  scheduleInstantWhatsAppBotSync(student.schoolId);
 
   // Auto-dispatch official welcome message to NSTA Messenger School Desk when ID is created
   if (!options?.skipAutoWelcome) {
@@ -3698,7 +3743,7 @@ export const getActiveCloudStudents = async (
       (async () => {
         if (!db) return;
         try {
-          const snap: any = await withTimeout(getDocs(col(`schools/${schoolId}/students`)), 3500);
+          const snap: any = await withTimeout(getDocs(col(`schools/${schoolId}/students`)), 5500);
           fsOk = true;
           (snap?.docs || []).forEach((docSnap: any) => {
             const data = docSnap.data() as SchoolStudent;
@@ -3712,7 +3757,7 @@ export const getActiveCloudStudents = async (
         try {
           const res = await withTimeout(
             serverSchoolKvQuery({ kind: "collection", path: `schools/${schoolId}/students`, schoolId }),
-            3200
+            4500
           );
           if (res?.ok && Array.isArray(res.rows) && res.rows.length > 0) {
             serverOk = true;
@@ -3728,8 +3773,8 @@ export const getActiveCloudStudents = async (
         if (rtdb) {
           try {
             const [snap, delSnap] = await Promise.allSettled([
-              withTimeout(get(ref(rtdb, `schools/${schoolId}/students`)), 3200),
-              withTimeout(get(ref(rtdb, `schools/${schoolId}/deleted_students`)), 1800),
+              withTimeout(get(ref(rtdb, `schools/${schoolId}/students`)), 4200),
+              withTimeout(get(ref(rtdb, `schools/${schoolId}/deleted_students`)), 2200),
             ]);
             if (delSnap.status === "fulfilled") {
               const delVal = (delSnap.value as any)?.val?.();
@@ -3751,7 +3796,7 @@ export const getActiveCloudStudents = async (
           } catch {}
         }
         try {
-          const sbVal = await withTimeout(sbRtdbGet<Record<string, any>>(`schools/${schoolId}/students`), 2200);
+          const sbVal = await withTimeout(sbRtdbGet<Record<string, any>>(`schools/${schoolId}/students`), 3200);
           if (sbVal && typeof sbVal === "object") {
             rtdbOk = true;
             Object.entries(sbVal).forEach(([k, v]: [string, any]) => {
@@ -3765,27 +3810,50 @@ export const getActiveCloudStudents = async (
     ]);
 
     const cloudVerified = fsOk || rtdbOk || serverOk;
-    // Preserve recently saved local active students (last 15 min) not marked deleted in cloud and retry sync
+    // Collect any pending local offline student IDs so they are NEVER overwritten/deleted by a stale cloud fetch
+    const pendingOfflineIds = new Set<string>();
+    try {
+      const snap = getOfflineSyncSnapshot();
+      for (const qItem of snap.items) {
+        if (qItem.schoolId === schoolId && qItem.entityCollection === "students" && qItem.entityId) {
+          pendingOfflineIds.add(qItem.entityId);
+        }
+      }
+    } catch {}
+
+    // Preserve local active students marked __pendingCloudSync, queued offline, or recently created (< 15 min)
     const nowMs = Date.now();
     for (const loc of localActive) {
       if (remoteDeletedIds.has(loc.id)) continue;
       const inRaw = rawMap.get(loc.id);
+      const isLocallyPending = Boolean((loc as any).__pendingCloudSync) || pendingOfflineIds.has(loc.id);
       if (!inRaw) {
         const ts = Date.parse((loc as any).updatedAt || loc.createdAt || "") || 0;
-        if (!cloudVerified || (ts > 0 && nowMs - ts < 15 * 60 * 1000)) {
+        if (!cloudVerified || isLocallyPending || (ts > 0 && nowMs - ts < 15 * 60 * 1000)) {
           mergeIntoRawMap(loc.id, loc);
           if (cloudVerified) {
             void saveStudent(loc, { skipAutoWelcome: true }).catch(() => {});
           }
         }
+      } else if (isLocallyPending) {
+        const locTs = Date.parse((loc as any).updatedAt || "") || 0;
+        const rawTs = Date.parse((inRaw as any).updatedAt || "") || 0;
+        if (locTs >= rawTs) {
+          mergeIntoRawMap(loc.id, loc);
+        }
       }
     }
 
     const rawAllRecords = Array.from(rawMap.values());
-    const activeCloud = rawAllRecords.filter((s) => isActiveSchoolStudentRecord(s) && !remoteDeletedIds.has(s.id));
+    const activeBeforeOverlay = rawAllRecords.filter((s) => isActiveSchoolStudentRecord(s) && !remoteDeletedIds.has(s.id));
+    const activeCloud = applyPendingSchoolEntityOverlay<SchoolStudent>(
+      schoolId,
+      "students",
+      activeBeforeOverlay
+    ).filter((s) => isActiveSchoolStudentRecord(s) && !remoteDeletedIds.has(s.id));
 
     if (cloudVerified) {
-      if (activeCloud.length > 0) {
+      if (activeCloud.length > 0 || localActive.length === 0) {
         setLocalStudents(schoolId, activeCloud);
         markSchoolCacheFresh(cacheKey, remoteVer);
       }
@@ -3891,15 +3959,57 @@ export const subscribeToStudents = (schoolId: string, classId: string, cb: (stud
     cb(matchingLocal.sort((a, b) => (a.rollNo || "").localeCompare(b.rollNo || "", undefined, { numeric: true })));
   };
 
+  let unsubCloudSnapshot: (() => void) | null = null;
+  let lastCloudRefreshAt = 0;
+
+  const refreshFromCloud = (force = false) => {
+    if (!active || useDemo) return;
+    if (!force && Date.now() - lastCloudRefreshAt < 10000) return;
+    lastCloudRefreshAt = Date.now();
+    getActiveCloudStudents(schoolId)
+      .then(() => {
+        if (active) deliverLocal();
+      })
+      .catch(() => {});
+  };
+
   void whenSchoolIdbReady().then(() => {
     if (!active) return;
     deliverLocal();
     if (!useDemo) {
-      getActiveCloudStudents(schoolId)
-        .then(() => {
-          if (active) deliverLocal();
-        })
-        .catch(() => {});
+      refreshFromCloud(true);
+      try {
+        unsubCloudSnapshot = onSnapshot(col(`schools/${schoolId}/students`), (snap: any) => {
+          if (!active) return;
+          const rows: SchoolStudent[] = [];
+          (snap?.docs || []).forEach((docSnap: any) => {
+            const data = docSnap?.data?.() as SchoolStudent;
+            if (data && typeof data === "object") {
+              rows.push({ ...data, id: data.id || docSnap.id });
+            }
+          });
+          if (rows.length > 0) {
+            const existingMap = new Map<string, SchoolStudent>();
+            for (const cur of getLocalStudents(schoolId)) {
+              if (cur?.id && (cur as any).__pendingCloudSync) existingMap.set(cur.id, cur);
+            }
+            for (const r of rows) {
+              const cur = existingMap.get(r.id);
+              if (!cur || (Date.parse((r as any).updatedAt || "") || 0) >= (Date.parse((cur as any).updatedAt || "") || 0)) {
+                existingMap.set(r.id, r);
+              }
+            }
+            const overlaid = applyPendingSchoolEntityOverlay<SchoolStudent>(
+              schoolId,
+              "students",
+              Array.from(existingMap.values())
+            ).filter((s) => isActiveSchoolStudentRecord(s) && !isDemoRecord(s));
+            setLocalStudents(schoolId, overlaid);
+            markSchoolCacheFresh(`${LOCAL_STUDENTS_PREFIX}${schoolId}`);
+            deliverLocal();
+          }
+        });
+      } catch {}
     }
   });
 
@@ -3907,21 +4017,34 @@ export const subscribeToStudents = (schoolId: string, classId: string, cb: (stud
     if (e?.detail?.schoolId && e.detail.schoolId !== schoolId) return;
     deliverLocal();
   };
+  const onCloudReconnect = () => refreshFromCloud(true);
+  const onVisibilityChange = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      refreshFromCloud(false);
+    }
+  };
 
   if (typeof window !== "undefined") {
     window.addEventListener("school-idb-hydrated", deliverLocal);
     window.addEventListener("student-updated", onLocalStudentSync);
     window.addEventListener("student-deleted", onLocalStudentSync);
     window.addEventListener("student-restored", onLocalStudentSync);
+    window.addEventListener("nst-offline-sync-completed", onCloudReconnect);
+    window.addEventListener("online", onCloudReconnect);
+    document.addEventListener("visibilitychange", onVisibilityChange);
   }
 
   return () => {
     active = false;
+    try { unsubCloudSnapshot?.(); } catch {}
     if (typeof window !== "undefined") {
       window.removeEventListener("school-idb-hydrated", deliverLocal);
       window.removeEventListener("student-updated", onLocalStudentSync);
       window.removeEventListener("student-deleted", onLocalStudentSync);
       window.removeEventListener("student-restored", onLocalStudentSync);
+      window.removeEventListener("nst-offline-sync-completed", onCloudReconnect);
+      window.removeEventListener("online", onCloudReconnect);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     }
   };
 };
@@ -3929,6 +4052,8 @@ export const subscribeToStudents = (schoolId: string, classId: string, cb: (stud
 export const subscribeToAllStudents = (schoolId: string, cb: (students: SchoolStudent[]) => void) => {
   const useDemo = shouldUseDemoForSchool(schoolId);
   let active = true;
+  let unsubCloudSnapshot: (() => void) | null = null;
+  let lastCloudRefreshAt = 0;
 
   const deliverLocal = () => {
     if (!active) return;
@@ -3947,15 +4072,54 @@ export const subscribeToAllStudents = (schoolId: string, cb: (students: SchoolSt
     }
   };
 
+  const refreshFromCloud = (force = false) => {
+    if (!active || useDemo) return;
+    if (!force && Date.now() - lastCloudRefreshAt < 10000) return;
+    lastCloudRefreshAt = Date.now();
+    getActiveCloudStudents(schoolId)
+      .then(() => {
+        if (active) deliverLocal();
+      })
+      .catch(() => {});
+  };
+
   void whenSchoolIdbReady().then(() => {
     if (!active) return;
     deliverLocal();
     if (!useDemo) {
-      getActiveCloudStudents(schoolId)
-        .then(() => {
-          if (active) deliverLocal();
-        })
-        .catch(() => {});
+      refreshFromCloud(true);
+      try {
+        unsubCloudSnapshot = onSnapshot(col(`schools/${schoolId}/students`), (snap: any) => {
+          if (!active) return;
+          const rows: SchoolStudent[] = [];
+          (snap?.docs || []).forEach((docSnap: any) => {
+            const data = docSnap?.data?.() as SchoolStudent;
+            if (data && typeof data === "object") {
+              rows.push({ ...data, id: data.id || docSnap.id });
+            }
+          });
+          if (rows.length > 0) {
+            const existingMap = new Map<string, SchoolStudent>();
+            for (const cur of getLocalStudents(schoolId)) {
+              if (cur?.id && (cur as any).__pendingCloudSync) existingMap.set(cur.id, cur);
+            }
+            for (const r of rows) {
+              const cur = existingMap.get(r.id);
+              if (!cur || (Date.parse((r as any).updatedAt || "") || 0) >= (Date.parse((cur as any).updatedAt || "") || 0)) {
+                existingMap.set(r.id, r);
+              }
+            }
+            const overlaid = applyPendingSchoolEntityOverlay<SchoolStudent>(
+              schoolId,
+              "students",
+              Array.from(existingMap.values())
+            ).filter((s) => isActiveSchoolStudentRecord(s) && !isDemoRecord(s));
+            setLocalStudents(schoolId, overlaid);
+            markSchoolCacheFresh(`${LOCAL_STUDENTS_PREFIX}${schoolId}`);
+            deliverLocal();
+          }
+        });
+      } catch {}
     }
   });
 
@@ -3963,21 +4127,34 @@ export const subscribeToAllStudents = (schoolId: string, cb: (students: SchoolSt
     if (e?.detail?.schoolId && e.detail.schoolId !== schoolId) return;
     deliverLocal();
   };
+  const onCloudReconnect = () => refreshFromCloud(true);
+  const onVisibilityChange = () => {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      refreshFromCloud(false);
+    }
+  };
 
   if (typeof window !== "undefined") {
     window.addEventListener("school-idb-hydrated", onLocalStudentSync);
     window.addEventListener("student-deleted", onLocalStudentSync);
     window.addEventListener("student-restored", onLocalStudentSync);
     window.addEventListener("student-updated", onLocalStudentSync);
+    window.addEventListener("nst-offline-sync-completed", onCloudReconnect);
+    window.addEventListener("online", onCloudReconnect);
+    document.addEventListener("visibilitychange", onVisibilityChange);
   }
 
   return () => {
     active = false;
+    try { unsubCloudSnapshot?.(); } catch {}
     if (typeof window !== "undefined") {
       window.removeEventListener("school-idb-hydrated", onLocalStudentSync);
       window.removeEventListener("student-deleted", onLocalStudentSync);
       window.removeEventListener("student-restored", onLocalStudentSync);
       window.removeEventListener("student-updated", onLocalStudentSync);
+      window.removeEventListener("nst-offline-sync-completed", onCloudReconnect);
+      window.removeEventListener("online", onCloudReconnect);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     }
   };
 };
@@ -4145,7 +4322,7 @@ export const updateStudent = async (schoolId: string, studentId: string, data: P
     if (local && local.length > 0) {
       const next = local.map((s: any) => {
         if (s.id === studentId || s.admissionNo === studentId) {
-          updatedRecord = { ...s, ...sanitized };
+          updatedRecord = { ...s, ...sanitized, __pendingCloudSync: true };
           return updatedRecord;
         }
         return s;
@@ -4164,13 +4341,60 @@ export const updateStudent = async (schoolId: string, studentId: string, data: P
     );
   }
 
-  if (rtdb) {
-    try { await withTimeout(update(ref(rtdb, `schools/${schoolId}/students/${studentId}`), sanitized), 2000); } catch {}
+  let rtdbSaved = false;
+  let dbSaved = false;
+  if (rtdb && !isNetworkOfflineImmediate()) {
+    try {
+      await withTimeout(update(ref(rtdb, `schools/${schoolId}/students/${studentId}`), sanitized), 4500);
+      rtdbSaved = true;
+    } catch {}
   }
-  if (db) {
-    try { await withTimeout(setDoc(d(`schools/${schoolId}/students/${studentId}`), sanitized, { merge: true }), 3000); } catch {}
+  if (db && !isNetworkOfflineImmediate()) {
+    try {
+      await withTimeout(setDoc(d(`schools/${schoolId}/students/${studentId}`), sanitized, { merge: true }), 9000);
+      dbSaved = true;
+    } catch {}
   }
+
+  if (dbSaved || rtdbSaved) {
+    try {
+      const cur = getLocalStudents(schoolId);
+      setLocalStudents(
+        schoolId,
+        cur.map((s: any) => {
+          if (s.id === studentId && s.__pendingCloudSync) {
+            const cleaned = { ...s };
+            delete cleaned.__pendingCloudSync;
+            return cleaned;
+          }
+          return s;
+        })
+      );
+    } catch {}
+  } else {
+    const payloadToQueue = updatedRecord ? { ...updatedRecord } : sanitized;
+    delete (payloadToQueue as any).__pendingCloudSync;
+    enqueueOfflineSyncItem({
+      coalesceKey: `BRIDGE_SET_DOC:schools/${schoolId}/students/${studentId}`,
+      kind: "CUSTOM_ACTION",
+      category: "Student",
+      label: `Update Student: ${(updatedRecord as any)?.name || studentId}`,
+      schoolId,
+      entityCollection: "students",
+      entityId: studentId,
+      customAction: {
+        type: "BRIDGE_SET_DOC",
+        payload: {
+          path: `schools/${schoolId}/students/${studentId}`,
+          data: payloadToQueue,
+          merge: true,
+        },
+      },
+    });
+  }
+
   touchSchoolSyncVersion(schoolId, "students");
+  scheduleInstantWhatsAppBotSync(schoolId);
   const st = typeof (data as any)?.status === "string" ? (data as any).status.toLowerCase() : "";
   if (
     data?.active === false ||
@@ -4201,15 +4425,15 @@ export const deleteStudent = async (schoolId: string, studentId: string) => {
   try {
     studentSnapshot = getLocalStudents(schoolId).find((s) => s.id === studentId) || null;
   } catch {}
-  if (!studentSnapshot && rtdb) {
+  if (!studentSnapshot && rtdb && !isNetworkOfflineImmediate()) {
     try {
-      const snap = await withTimeout(get(ref(rtdb, `schools/${schoolId}/students/${studentId}`)), 1500);
+      const snap = await withTimeout(get(ref(rtdb, `schools/${schoolId}/students/${studentId}`)), 2500);
       if (snap && snap.exists()) studentSnapshot = snap.val();
     } catch {}
   }
-  if (!studentSnapshot && db) {
+  if (!studentSnapshot && db && !isNetworkOfflineImmediate()) {
     try {
-      const snap = await withTimeout(getDoc(d(`schools/${schoolId}/students/${studentId}`)), 1500);
+      const snap = await withTimeout(getDoc(d(`schools/${schoolId}/students/${studentId}`)), 2500);
       if (snap && snap.exists()) studentSnapshot = snap.data();
     } catch {}
   }
@@ -4237,28 +4461,255 @@ export const deleteStudent = async (schoolId: string, studentId: string) => {
     window.dispatchEvent(new CustomEvent("student-deleted", { detail: { schoolId, studentId } }));
     window.dispatchEvent(new CustomEvent("recycle-bin-updated", { detail: { schoolId, type: "student", id: studentId } }));
   }
-  if (rtdb) {
+
+  let rtdbDeleted = false;
+  let dbDeleted = false;
+  if (rtdb && !isNetworkOfflineImmediate()) {
     try {
-      await Promise.allSettled([
-        withTimeout(set(ref(rtdb, `schools/${schoolId}/recycle_bin_students/${studentId}`), binRecord), 2500),
-        withTimeout(update(ref(rtdb, `schools/${schoolId}/students/${studentId}`), deletePatch), 2000),
-        withTimeout(set(ref(rtdb, `schools/${schoolId}/deleted_students/${studentId}`), { id: studentId, deletedAt }), 2000),
+      const res = await Promise.allSettled([
+        withTimeout(set(ref(rtdb, `schools/${schoolId}/recycle_bin_students/${studentId}`), binRecord), 4000),
+        withTimeout(update(ref(rtdb, `schools/${schoolId}/students/${studentId}`), deletePatch), 4000),
+        withTimeout(set(ref(rtdb, `schools/${schoolId}/deleted_students/${studentId}`), { id: studentId, deletedAt }), 3000),
       ]);
+      if (res[1].status === "fulfilled") rtdbDeleted = true;
     } catch {}
   }
-  if (db) {
+  if (db && !isNetworkOfflineImmediate()) {
     try {
-      await Promise.allSettled([
-        withTimeout(setDoc(d(`schools/${schoolId}/recycle_bin_students/${studentId}`), binRecord), 2500),
-        withTimeout(setDoc(d(`schools/${schoolId}/students/${studentId}`), deletePatch, { merge: true }), 2500),
+      const res = await Promise.allSettled([
+        withTimeout(setDoc(d(`schools/${schoolId}/recycle_bin_students/${studentId}`), binRecord), 5000),
+        withTimeout(setDoc(d(`schools/${schoolId}/students/${studentId}`), deletePatch, { merge: true }), 8000),
       ]);
+      if (res[1].status === "fulfilled") dbDeleted = true;
     } catch {}
+  }
+  if (!rtdbDeleted && !dbDeleted) {
+    enqueueOfflineSyncItem({
+      coalesceKey: `BRIDGE_SET_DOC:schools/${schoolId}/students/${studentId}`,
+      kind: "CUSTOM_ACTION",
+      category: "Student",
+      label: `Delete Student: ${(studentSnapshot as any)?.name || studentId}`,
+      schoolId,
+      entityCollection: "students",
+      entityId: studentId,
+      customAction: {
+        type: "BRIDGE_SET_DOC",
+        payload: {
+          path: `schools/${schoolId}/students/${studentId}`,
+          data: deletePatch,
+          merge: true,
+        },
+      },
+    });
   }
   touchSchoolSyncVersion(schoolId, "students");
   touchSchoolSyncVersion(schoolId, "recycle_bin");
+  scheduleInstantWhatsAppBotSync(schoolId);
   import("./utils/faceRecognitionEngineV2")
     .then((m) => m.deleteFaceDescriptor(studentId, schoolId))
     .catch(() => {});
+};
+
+/**
+ * High-speed chunked Backup ZIP Restore (100 docs per batch).
+ * Replaces 20-45 minute sequential loops with fast parallel batched commits,
+ * preserves QR tokens + session assignments, skips welcome popup spam,
+ * and triggers live WhatsApp Bot sync at completion.
+ */
+export const batchRestoreSchoolData = async (params: {
+  schoolId: string;
+  sessionId?: string;
+  classes?: SchoolClass[];
+  students?: SchoolStudent[];
+  teachers?: SchoolTeacher[];
+  fees?: MonthlyFee[];
+  attendance?: AttendanceRecord[];
+  onProgress?: (msg: string) => void;
+}): Promise<{
+  classes: number;
+  students: number;
+  teachers: number;
+  fees: number;
+  attendance: number;
+}> => {
+  const { schoolId, sessionId, onProgress } = params;
+  const nowIso = new Date().toISOString();
+
+  let resolvedSessId = String(sessionId || "").trim();
+  if (!resolvedSessId && typeof localStorage !== "undefined") {
+    try {
+      const s = String(localStorage.getItem(`nst_active_session_${schoolId}`) || "").trim();
+      if (s && !isDemoSessionId(s)) resolvedSessId = s;
+    } catch {}
+  }
+  if (!resolvedSessId) {
+    const locSess = getLocalSessions(schoolId).filter((s) => !isDemoSessionId(s.id));
+    resolvedSessId = locSess.find((s) => s.active)?.id || locSess[0]?.id || "";
+  }
+
+  const classes = (params.classes || []).filter(Boolean).map((c) =>
+    sanitizeForFirestore({
+      ...c,
+      schoolId,
+      sessionId: c.sessionId || resolvedSessId || "",
+      createdAt: c.createdAt || nowIso,
+      updatedAt: nowIso,
+    })
+  );
+
+  const students = (params.students || []).filter(Boolean).map((s) => {
+    const hasVer = Boolean(s.verificationToken && s.qrExpiresAt);
+    const ver = hasVer
+      ? { token: s.verificationToken!, issuedAt: s.qrIssuedAt || s.createdAt || nowIso, expiresAt: s.qrExpiresAt! }
+      : generateRandomVerificationToken({ issuedAt: s.qrIssuedAt || s.createdAt || nowIso });
+    return sanitizeForFirestore({
+      ...s,
+      schoolId,
+      sessionId: s.sessionId || resolvedSessId || "",
+      active: s.active !== false,
+      createdAt: s.createdAt || nowIso,
+      updatedAt: nowIso,
+      verificationToken: ver.token,
+      qrIssuedAt: ver.issuedAt,
+      qrExpiresAt: ver.expiresAt,
+    });
+  });
+
+  const teachers = (params.teachers || []).filter(Boolean).map((t) =>
+    sanitizeForFirestore({
+      ...t,
+      schoolId,
+      active: t.active ?? true,
+      updatedAt: nowIso,
+    })
+  );
+
+  const fees = (params.fees || []).filter(Boolean).map((f) =>
+    sanitizeForFirestore({
+      ...f,
+      schoolId,
+      updatedAt: nowIso,
+    })
+  );
+
+  const attendance = (params.attendance || []).filter(Boolean).map((a) =>
+    sanitizeForFirestore({
+      ...a,
+      schoolId,
+      updatedAt: nowIso,
+    })
+  );
+
+  if (classes.length > 0) {
+    setLocalClasses(schoolId, classes);
+    markSchoolCacheFresh(`${LOCAL_CLASSES_PREFIX}${schoolId}`);
+  }
+  if (students.length > 0) {
+    setLocalStudents(schoolId, students);
+    markSchoolCacheFresh(`${LOCAL_STUDENTS_PREFIX}${schoolId}`);
+  }
+  if (teachers.length > 0) {
+    setLocalTeachers(schoolId, teachers);
+    markSchoolCacheFresh(`${LOCAL_TEACHERS_PREFIX}${schoolId}`);
+  }
+  if (fees.length > 0) {
+    setLocalFees(schoolId, fees);
+    markSchoolCacheFresh(`${LOCAL_FEES_PREFIX}${schoolId}`);
+  }
+  if (attendance.length > 0) {
+    setLocalAttendance(schoolId, attendance);
+    markSchoolCacheFresh(`${LOCAL_ATTENDANCE_PREFIX}${schoolId}`);
+  }
+
+  const docEntries: Array<{ colPath: string; id: string; rtdbPath: string; data: any }> = [];
+  for (const c of classes) {
+    if (!c.id) continue;
+    docEntries.push({ colPath: `schools/${schoolId}/classes`, id: c.id, rtdbPath: `schools/${schoolId}/classes/${c.id}`, data: c });
+  }
+  for (const s of students) {
+    if (!s.id) continue;
+    docEntries.push({ colPath: `schools/${schoolId}/students`, id: s.id, rtdbPath: `schools/${schoolId}/students/${s.id}`, data: s });
+  }
+  for (const t of teachers) {
+    if (!t.id) continue;
+    docEntries.push({ colPath: `schools/${schoolId}/teachers`, id: t.id, rtdbPath: `schools/${schoolId}/teachers/${t.id}`, data: t });
+  }
+  for (const f of fees) {
+    const isAdm = f.feeType === "admission" || f.receiptCategory === "admission";
+    const fid = isAdm
+      ? `${f.studentId}_adm_${f.receiptNo || f.month || Date.now()}`
+      : `${f.studentId}_${f.month || f.receiptNo || Date.now()}`;
+    docEntries.push({ colPath: `schools/${schoolId}/fees`, id: fid, rtdbPath: `schools/${schoolId}/fees/${fid}`, data: f });
+  }
+  for (const a of attendance) {
+    const aid = `${a.classId}_${a.date}`;
+    docEntries.push({ colPath: `schools/${schoolId}/attendance`, id: aid, rtdbPath: `schools/${schoolId}/attendance/${aid}`, data: a });
+  }
+
+  const CHUNK_SIZE = 100;
+  const totalDocs = docEntries.length;
+  for (let i = 0; i < totalDocs; i += CHUNK_SIZE) {
+    const chunk = docEntries.slice(i, i + CHUNK_SIZE);
+    const pct = totalDocs > 0 ? Math.min(99, Math.round(((i + chunk.length) / totalDocs) * 100)) : 100;
+    onProgress?.(`क्लाउड बैच सिंक: ${Math.min(i + chunk.length, totalDocs)}/${totalDocs} रिकॉर्ड्स (${pct}%)...`);
+
+    const tasks: Promise<any>[] = [];
+    if (db) {
+      tasks.push(
+        (async () => {
+          const batch = writeBatch(db);
+          for (const item of chunk) {
+            batch.set(d(`${item.colPath}/${item.id}`), item.data, { merge: true });
+          }
+          await withTimeout(batch.commit(), 25000);
+        })().catch(() => {})
+      );
+    }
+    if (rtdb) {
+      tasks.push(
+        (async () => {
+          const patch: Record<string, any> = {};
+          await Promise.all(
+            chunk.map(async (item) => {
+              const target = extractSchoolEncryptionTarget(item.rtdbPath);
+              patch[item.rtdbPath] =
+                target.encrypted && target.schoolId && !isEncryptedEnvelope(item.data)
+                  ? await encryptSchoolDoc(target.schoolId, item.data)
+                  : item.data;
+            })
+          );
+          await withTimeout(rawRtdbUpdate(ref(rtdb), patch), 18000);
+        })().catch(() => {})
+      );
+    }
+    await Promise.allSettled(tasks);
+  }
+
+  if (classes.length > 0) touchSchoolSyncVersion(schoolId, "classes");
+  if (students.length > 0) touchSchoolSyncVersion(schoolId, "students");
+  if (teachers.length > 0) touchSchoolSyncVersion(schoolId, "teachers");
+  if (fees.length > 0) touchSchoolSyncVersion(schoolId, "fees");
+  if (attendance.length > 0) touchSchoolSyncVersion(schoolId, "attendance");
+
+  if (typeof window !== "undefined") {
+    try {
+      window.dispatchEvent(new CustomEvent("classes-updated", { detail: { schoolId } }));
+      window.dispatchEvent(new CustomEvent("student-updated", { detail: { schoolId } }));
+      window.dispatchEvent(new CustomEvent("teacher-updated", { detail: { schoolId } }));
+      window.dispatchEvent(new CustomEvent("fee-updated", { detail: { schoolId } }));
+      window.dispatchEvent(new CustomEvent("attendance-updated", { detail: { schoolId } }));
+    } catch {}
+  }
+
+  scheduleInstantWhatsAppBotSync(schoolId, 1200);
+
+  return {
+    classes: classes.length,
+    students: students.length,
+    teachers: teachers.length,
+    fees: fees.length,
+    attendance: attendance.length,
+  };
 };
 
 // ── RECYCLE BIN (DELETED TEACHERS & STUDENTS MANAGEMENT) ─────────────────────
@@ -6356,19 +6807,45 @@ export const saveFee = async (fee: MonthlyFee) => {
     );
   }
 
-  if (rtdb) {
+  let rtdbFeeOk = false;
+  let dbFeeOk = false;
+  if (rtdb && !isNetworkOfflineImmediate()) {
     try {
-      await withTimeout(set(ref(rtdb, `schools/${fee.schoolId}/fees/${id}`), sanitized), 2000);
+      await withTimeout(set(ref(rtdb, `schools/${fee.schoolId}/fees/${id}`), sanitized), 4000);
+      rtdbFeeOk = true;
     } catch {}
   }
-  if (db) {
+  if (db && !isNetworkOfflineImmediate()) {
     try {
-      await withTimeout(setDoc(d(`schools/${fee.schoolId}/fees/${id}`), sanitized), 2500);
+      await withTimeout(setDoc(d(`schools/${fee.schoolId}/fees/${id}`), sanitized), 8500);
+      dbFeeOk = true;
     } catch (e) {
       console.warn("[school-firebase] saveFee sync notice:", e);
     }
   }
+  if (!rtdbFeeOk && !dbFeeOk && fee.schoolId) {
+    enqueueOfflineSyncItem({
+      coalesceKey: `BRIDGE_SET_DOC:schools/${fee.schoolId}/fees/${id}`,
+      kind: "CUSTOM_ACTION",
+      category: "Fee",
+      label: `Fee: ${fee.studentId} (${fee.month || "Receipt"})`,
+      schoolId: fee.schoolId,
+      entityCollection: "fees",
+      entityId: id,
+      customAction: {
+        type: "BRIDGE_SET_DOC",
+        payload: {
+          path: `schools/${fee.schoolId}/fees/${id}`,
+          data: sanitized,
+          merge: true,
+        },
+      },
+    });
+  }
   touchSchoolSyncVersion(fee.schoolId, "fees");
+  if (fee.schoolId) {
+    scheduleInstantWhatsAppBotSync(fee.schoolId);
+  }
   if (fee.schoolId && fee.studentId && (fee.paid || Number(fee.balanceDue ?? 1) <= 0)) {
     void markStudentFeePaidForWhatsApp({
       schoolId: fee.schoolId,

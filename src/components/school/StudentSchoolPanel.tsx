@@ -75,6 +75,7 @@ const loadClassroomVideoArchive = () => import("./ClassroomVideoArchive").then(m
 const loadSchoolLucentViewer = () => import("./SchoolLucentViewer").then(m => ({ default: m.SchoolLucentViewer }));
 const loadGroupStudyModal = () => import("../GroupStudyModal").then(m => ({ default: m.GroupStudyModal }));
 const loadNstaMessengerSuite = () => import("./NstaMessengerSuite").then(m => ({ default: m.NstaMessengerSuite }));
+const loadNstaAiWorkspace = () => import("./NstaAiWorkspace").then(m => ({ default: m.NstaAiWorkspace || (m as any).default }));
 const loadStudentSchoolStore = () => import("./StudentSchoolStore").then(m => ({ default: m.StudentSchoolStore }));
 const loadStudentQuestionBankView = () => import("./StudentQuestionBankView").then(m => ({ default: m.StudentQuestionBankView }));
 
@@ -170,6 +171,7 @@ const QrAttendanceScannerModal = lazyWithRetry(() => import("./QrAttendanceScann
 const SchoolCommunityFeed = lazyWithRetry(() => import("./SchoolCommunityFeed").then(m => ({ default: m.SchoolCommunityFeed })), "Community Feed");
 const SchoolClassChannelView = lazyWithRetry(() => import("./SchoolClassChannelView").then(m => ({ default: m.SchoolClassChannelView })), "Class Channel");
 const NstaMessengerSuite = lazyWithRetry(loadNstaMessengerSuite, "NSTA Messenger");
+const NstaAiWorkspace = lazyWithRetry(loadNstaAiWorkspace, "NSTA AI");
 const SchoolWelcomeModal = lazyWithRetry(() => import("./SchoolWelcomeModal").then(m => ({ default: m.SchoolWelcomeModal })), "Welcome Letter");
 const StudentIdCardModal = lazyWithRetry(() => import("./StudentIdCardModal").then(m => ({ default: m.StudentIdCardModal })), "Student ID Card");
 const AnnualActivityPlanManager = lazyWithRetry(() => import("./AnnualActivityPlanManager").then(m => ({ default: m.AnnualActivityPlanManager })), "Annual Activity Plan");
@@ -298,6 +300,7 @@ type TabType =
   | "store"
   | "question_bank"
   | "advance"
+  | "nsta_ai"
   | "profile";
 
 export type StudentAppTheme = "current" | "white" | "black";
@@ -366,12 +369,13 @@ export const StudentSchoolPanel: React.FC<Props> = ({
     if (t === "store" || t === "shop" || t === "school_store") return "store";
     if (t === "question_bank" || t === "questionbank" || t === "papers") return "question_bank";
     if (t === "advance" || t === "classwork" || t === "class_work") return "advance";
+    if (t === "nsta_ai" || t === "ai" || t === "ai_assistant") return "nsta_ai";
     if (t === "profile" || t === "account" || t === "settings") return "profile";
     if ([
       "overview", "channel", "attendance", "fees", "exams", "homework",
       "idcard", "teachers", "videos", "holidays",
       "growth_hub", "health_safety", "ptm", "annual_activity_plan", "gate_pass", "teacher_remarks", "helpdesk",
-      "store", "question_bank", "advance", "profile"
+      "store", "question_bank", "advance", "nsta_ai", "profile"
     ].includes(t)) {
       return t as TabType;
     }
@@ -398,6 +402,21 @@ export const StudentSchoolPanel: React.FC<Props> = ({
   const [classworkSubjectFilter, setClassworkSubjectFilter] = useState<string>("ALL");
   const [communityInitialFilter, setCommunityInitialFilter] = useState<"ALL" | "HOLIDAY" | "NOTICE" | "EVENT_MEDIA" | "HOMEWORK">("ALL");
   const [showBoardPracticeModal, setShowBoardPracticeModal] = useState(false);
+  const advanceSectionRef = useRef<HTMLDivElement | null>(null);
+
+  const openProfileAdvance = (subTab?: "classwork" | "academic" | "online_test" | "question_bank" | "videos") => {
+    if (subTab) setAdvanceTab(subTab);
+    setActiveTab("profile");
+    setTimeout(() => {
+      advanceSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 140);
+  };
+
+  useEffect(() => {
+    if (activeTab === "advance") {
+      openProfileAdvance();
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (!schoolId) return;
@@ -7481,314 +7500,52 @@ export const StudentSchoolPanel: React.FC<Props> = ({
           </Suspense>
         )}
 
-        {/* TAB: ADVANCE LEARNING HUB (CLASS WORK | ACADEMIC CLASS | ONLINE TEST | QUESTION PAPER | LIBRARY) */}
-        {activeTab === "advance" && (() => {
-          const activeSessLabel = activeSessionDisplayName;
-          const lockedClassDisplay = formatClassLabel(selectedClassLevel);
-          const classEmoji = classEmojis[selectedClassLevel] || "🎓";
-          const isEarlyPracticeClass = /^(nursery|lkg|ukg|prep|kg|1|2|class\s*[12])$/i.test(
-            String(selectedClassLevel || studentClassLabel || "").trim()
-          );
-          return (
-            <div className="space-y-4 animate-in fade-in">
-              {/* Advance Header Banner */}
-              <div className={`p-4 sm:p-5 rounded-2xl border shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                studentTheme === "white"
-                  ? "bg-white border-slate-200 text-slate-900"
-                  : studentTheme === "black"
-                  ? "bg-neutral-950 border-neutral-800 text-white"
-                  : "bg-slate-900 border-slate-800 text-white"
-              }`}>
-                <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-600 to-purple-600 text-white flex items-center justify-center text-xl shadow-md shrink-0">
-                    {classEmoji}
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h2 className="text-base sm:text-lg font-black">
-                        Advance Learning Hub
-                      </h2>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30">
-                        {lockedClassDisplay} · Locked
-                      </span>
-                    </div>
-                    <p className={`text-xs mt-0.5 ${
-                      studentTheme === "white" ? "text-slate-500" : "text-slate-400"
-                    }`}>
-                      Class Work Notes, Academic Class, Online Test, Question Paper &amp; Daily Class Videos ({activeSessLabel})
-                    </p>
-                  </div>
-                </div>
-                {(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"].includes(normalizeSchoolClassNumber(selectedClassLevel)) || isSelectedBoardClass) && (
-                  <button
-                    type="button"
-                    onClick={() => setShowBoardPracticeModal(true)}
-                    className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs inline-flex items-center gap-1.5 shadow-sm cursor-pointer shrink-0"
-                  >
-                    <GraduationCap className="w-4 h-4" />
-                    <span>
-                      1st–12th Quiz (Class{" "}
-                      {["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"].includes(normalizeSchoolClassNumber(selectedClassLevel))
-                        ? normalizeSchoolClassNumber(selectedClassLevel)
-                        : "10"}
-                      )
-                    </span>
-                  </button>
-                )}
-              </div>
-
-              {/* 5-Tab Navigation Strip inside Advance */}
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
-                {[
-                  { id: "classwork" as const, label: "Class Work", icon: ImageIcon },
-                  { id: "academic" as const, label: "Academic Class", icon: GraduationCap },
-                  { id: "online_test" as const, label: isEarlyPracticeClass ? "Practice Quiz" : "Online Test", icon: Users },
-                  { id: "question_bank" as const, label: "Question Paper", icon: FileText },
-                  { id: "videos" as const, label: "Class Videos", icon: Youtube },
-                ].map((sub) => {
-                  const SubIcon = sub.icon;
-                  const active = advanceTab === sub.id;
-                  return (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      onClick={() => setAdvanceTab(sub.id)}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 shrink-0 transition cursor-pointer border ${
-                        active
-                          ? "bg-indigo-600 text-white border-indigo-500 shadow-sm"
-                          : studentTheme === "white"
-                          ? "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
-                          : "bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800"
-                      }`}
-                    >
-                      <SubIcon className="w-3.5 h-3.5" />
-                      <span>{sub.label}</span>
-                      {sub.id === "online_test" && matchedClassOnlineRooms.length > 0 && (
-                        <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-black bg-emerald-500 text-white animate-pulse">
-                          {matchedClassOnlineRooms.length}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Sub-tab 1: Class Work (Session-wide Date-wise Notes, Topics & Telegram Pics) */}
-              {advanceTab === "classwork" && (
-                <StudentDatewiseNotesView
-                  schoolId={schoolId}
-                  classId={activeStudent.classId}
-                  className={studentClassLabel}
-                  sessionLabel={activeSessLabel}
-                  initialDateFilter={classworkDateFilter}
-                  initialSubjectFilter={classworkSubjectFilter}
-                  darkSurface={studentTheme !== "white"}
-                />
-              )}
-
-              {/* Sub-tab 2: Academic Class (Strictly Locked to Student's Class — Nursery, LKG, UKG, 1-12) */}
-              {advanceTab === "academic" && (
-                <div className={`rounded-2xl p-5 border shadow-xs space-y-4 ${
-                  studentTheme === "white"
-                    ? "bg-white border-slate-200 text-slate-900"
-                    : "bg-slate-900 border-slate-800 text-white"
-                }`}>
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap mb-1.5">
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${
-                          studentTheme === "white"
-                            ? "bg-indigo-50 text-indigo-700 border-indigo-200"
-                            : "bg-indigo-500/15 text-indigo-300 border-indigo-500/35"
-                        }`}>
-                          {lockedClassDisplay} · School Academic Syllabus
-                        </span>
-                        {isSelectedBoardClass && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400 text-amber-950 flex items-center gap-1">
-                            <Award className="w-3 h-3" />
-                            <span>Board Class</span>
-                          </span>
-                        )}
-                      </div>
-                      <h3 className="text-xl sm:text-2xl font-black">
-                        {lockedClassDisplay}
-                      </h3>
-                      <p className={`text-xs mt-1 ${
-                        studentTheme === "white" ? "text-slate-500" : "text-slate-400"
-                      }`}>
-                        {schoolDisplayName} — Aapki apni kaksha ke subjects, chapter notes, PDF, audio aur MCQs (Class switch locked).
-                      </p>
-                      <div className="flex items-center flex-wrap gap-2 mt-3">
-                        <span className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 ${
-                          studentTheme === "white"
-                            ? "bg-slate-50 border-slate-200 text-slate-700"
-                            : "bg-slate-800 border-slate-700 text-slate-200"
-                        }`}>
-                          <Layers className="w-3.5 h-3.5 text-indigo-500" />
-                          <span>{schoolSubjectsCount} Subjects</span>
-                        </span>
-                        <span className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 ${
-                          studentTheme === "white"
-                            ? "bg-slate-50 border-slate-200 text-slate-700"
-                            : "bg-slate-800 border-slate-700 text-slate-200"
-                        }`}>
-                          <BookOpen className="w-3.5 h-3.5 text-indigo-500" />
-                          <span>{schoolLessonsCount} Lessons</span>
-                        </span>
-                        <span className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 ${
-                          studentTheme === "white"
-                            ? "bg-slate-50 border-slate-200 text-slate-700"
-                            : "bg-slate-800 border-slate-700 text-slate-200"
-                        }`}>
-                          <Zap className="w-3.5 h-3.5 text-emerald-500" />
-                          <span>{schoolMcqCount} MCQs</span>
-                        </span>
-                      </div>
-                    </div>
-                    <div className="w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-2xl shrink-0">
-                      {classEmoji}
-                    </div>
-                  </div>
-
-                  {schoolLessonsCount === 0 && (
-                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300 flex items-center gap-2">
-                      <AlertTriangle className="w-4 h-4 shrink-0" />
-                      <span>
-                        {lockedClassDisplay} ke chapter E-Notes teacher upload karne par yahan turant dikhenge.
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        studentToggledNotesSourceRef.current = true;
-                        setStudentNotesSourceTab("SCHOOL");
-                        handleOpenClassSyllabus(selectedClassLevel);
-                      }}
-                      className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-md cursor-pointer transition active:scale-[0.99]"
-                    >
-                      <BookOpen className="w-4 h-4 shrink-0" />
-                      <span>🏫 School Uploaded Notes ({schoolClassNotes.length})</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        studentToggledNotesSourceRef.current = true;
-                        setStudentNotesSourceTab("DEFAULT");
-                        handleOpenClassSyllabus(selectedClassLevel);
-                      }}
-                      className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-md cursor-pointer transition active:scale-[0.99]"
-                    >
-                      <Layers className="w-4 h-4 shrink-0" />
-                      <span>📚 Default NCERT / SCERT ({defaultClassNotes.length})</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Sub-tab 3: Online Test / Practice Quiz (Embedded Inline — Calm Paper UI) */}
-              {advanceTab === "online_test" && (
-                <div className="space-y-3">
-                  <div className={`p-3.5 rounded-2xl border flex items-start gap-3 ${
-                    isEarlyPracticeClass
-                      ? studentTheme === "white"
-                        ? "bg-emerald-50 border-emerald-200 text-emerald-950"
-                        : "bg-emerald-500/10 border-emerald-500/30 text-emerald-100"
-                      : studentTheme === "white"
-                      ? "bg-indigo-50 border-indigo-200 text-indigo-950"
-                      : "bg-indigo-500/10 border-indigo-500/30 text-indigo-100"
-                  }`}>
-                    <span className="text-lg shrink-0">{isEarlyPracticeClass ? "🌱" : "📝"}</span>
-                    <div className="text-xs leading-relaxed">
-                      <p className="font-black">
-                        {isEarlyPracticeClass
-                          ? `${lockedClassDisplay} Simple Practice Mode (No Timer Stress · No Negative Marks)`
-                          : `${lockedClassDisplay} Online Test · Clean School Format`}
-                      </p>
-                      <p className="opacity-85 mt-0.5">
-                        {isEarlyPracticeClass
-                          ? "Chhote bacchon ke liye bina kisi dar ke aaram se seekhne wala quiz mode — koi negative marking nahi hai."
-                          : "Har sahi jawab par 1 mark milega, koi negative marking nahi hai. Teacher ka test aate hi 1-Tap me join karein."}
-                      </p>
-                    </div>
-                  </div>
-                  <LazyPanelBoundary title={isEarlyPracticeClass ? "Practice Quiz" : "Online Test"}>
-                    <GroupStudyModal
-                      isOpen={true}
-                      embedded={true}
-                      preferredTheme={studentTheme === "black" ? "black" : "white"}
-                      onClose={() => setAdvanceTab("classwork")}
-                      user={{
-                        id: activeStudent.id,
-                        uid: activeStudent.id,
-                        name: activeStudent.name,
-                        role: "STUDENT",
-                        isSchoolHost: false,
-                        schoolId: schoolId,
-                        schoolName: schoolDisplayName,
-                        classLevel: selectedClassLevel,
-                        className: formatClassLabel(selectedClassLevel),
-                        classId: activeStudent.classId,
-                        subscriptionLevel: "ULTRA",
-                      }}
-                      tierTheme={{ primary: "#0d9488" }}
-                      isSchoolHost={false}
-                      schoolId={schoolId}
-                      schoolName={schoolDisplayName}
-                      studentClassLevel={selectedClassLevel}
-                      studentClassLabel={formatClassLabel(selectedClassLevel)}
-                      studentClassId={activeStudent.classId}
-                    />
-                  </LazyPanelBoundary>
-                </div>
-              )}
-
-              {/* Sub-tab 4: Question Paper Library (Strictly Locked to Student's Class) */}
-              {advanceTab === "question_bank" && (
-                <LazyPanelBoundary title="Question Bank">
-                  <StudentQuestionBankView
-                    school={{
-                      ...(school || {}),
-                      id: schoolId,
-                      name: schoolDisplayName,
-                      logoUrl: resolvedSchoolLogo,
-                    }}
-                    studentClassLabel={studentClassLabel}
-                    activeSessionLabel={activeSessLabel}
-                    onBack={() => setAdvanceTab("classwork")}
-                  />
-                </LazyPanelBoundary>
-              )}
-
-              {/* Sub-tab 5: Daily Class Video Lectures (YouTube Archive moved from Attendance) */}
-              {advanceTab === "videos" && activeStudent && (
-                <div className="space-y-3">
-                  <LazyPanelBoundary title="Classroom Videos">
-                    <ClassroomVideoArchive
-                      school={{
-                        ...(school || {}),
-                        id: schoolId,
-                        name: schoolDisplayName,
-                        logoUrl: resolvedSchoolLogo,
-                        address: school?.address || "Institutional Academic Campus, Educational Zone",
-                        affiliation: school?.affiliation || "Affiliated School Campus",
-                        code: getVisibleSchoolRegNo(school),
-                      } as any}
-                      classes={classesList}
-                      teachers={schoolTeachers}
-                      currentUserRole="STUDENT"
-                      studentClassId={activeStudent.classId}
-                      studentClassName={studentClassLabel || activeStudent.className}
-                      onBack={() => setAdvanceTab("classwork")}
-                    />
-                  </LazyPanelBoundary>
-                </div>
-              )}
-            </div>
-          );
-        })()}
+        {/* TAB: NSTA AI SMART ASSISTANT & 1-TAP STUDENT GUIDE ─────────────────── */}
+        {activeTab === "nsta_ai" && (
+          <div className="space-y-4 animate-in fade-in">
+            <LazyPanelBoundary title="NSTA AI">
+              <NstaAiWorkspace
+                mode="student_parent"
+                theme={studentTheme}
+                embedded={true}
+                context={{
+                  schoolId,
+                  schoolName: schoolDisplayName,
+                  schoolPhone: school?.phone || (school as any)?.mobile || "",
+                  schoolAddress: school?.address || "",
+                  sessionLabel: activeSessionDisplayName,
+                  studentName: activeStudent?.name || studentName || "Student",
+                  className: formatClassLabel(studentClassLabel || activeStudent?.className || ""),
+                  rollNo: activeStudent?.rollNo ? String(activeStudent.rollNo) : "",
+                  pendingDues: Number(pendingDues || 0),
+                  totalPaid: Number(feeSummary?.totalDeposited || 0),
+                  todayAttendance: todayEntry?.status
+                    ? `${String(todayEntry.status).toUpperCase()}${todayEntry.inTime ? ` (In ${todayEntry.inTime})` : ""}`
+                    : "Aaj abhi mark nahi hua",
+                  monthAttendanceStats: `${attendanceStats.percentage}% (${attendanceStats.present}/${attendanceStats.total} din)`,
+                  latestHomework: homeworkList?.[0]
+                    ? `${homeworkList[0].subject}: ${homeworkList[0].title}`
+                    : "Aaj ka koi naya homework nahi",
+                  recentNotices: realNotices.slice(0, 3).map((n: any) => n.title || n.message).filter(Boolean),
+                }}
+                onAction={(actionType) => {
+                  if (actionType === "OPEN_FEES") setActiveTab("fees");
+                  else if (actionType === "OPEN_ATTENDANCE") setActiveTab("attendance");
+                  else if (actionType === "OPEN_HOMEWORK") setActiveTab("homework");
+                  else if (actionType === "OPEN_BUS") setShowBusLiveMapModal(true);
+                  else if (actionType === "OPEN_UPDATES" || actionType === "OPEN_CALL_DESK") setActiveTab("channel");
+                  else if (actionType === "OPEN_EXAMS") setActiveTab("exams");
+                  else if (actionType === "OPEN_IDCARD") setActiveTab("idcard");
+                  else if (actionType === "OPEN_TEACHERS") setActiveTab("teachers");
+                  else if (actionType === "OPEN_ADVANCE") openProfileAdvance("classwork");
+                  else if (actionType === "OPEN_PROFILE") setActiveTab("profile");
+                  else if (actionType === "OPEN_WEBSITE" && onVisitWebsite) onVisitWebsite();
+                }}
+                onClose={() => setActiveTab("overview")}
+              />
+            </LazyPanelBoundary>
+          </div>
+        )}
 
         {/* TAB: QUESTION BANK (PUBLISHED SESSION-WISE SCHOOL PAPERS — LEGACY DEEP LINK) ─────────── */}
         {activeTab === "question_bank" && (
@@ -8399,6 +8156,282 @@ export const StudentSchoolPanel: React.FC<Props> = ({
                 </div>
               </div>
 
+              {/* 3B. ADVANCE LEARNING HUB (Moved cleanly into Profile) */}
+              <div ref={advanceSectionRef} className={`rounded-2xl p-4 sm:p-5 border space-y-4 ${surfaceCard}`}>
+                {(() => {
+                  const activeSessLabel = activeSessionDisplayName;
+                  const lockedClassDisplay = formatClassLabel(selectedClassLevel);
+                  const classEmoji = classEmojis[selectedClassLevel] || "🎓";
+                  const isEarlyPracticeClass = /^(nursery|lkg|ukg|prep|kg|1|2|class\s*[12])$/i.test(
+                    String(selectedClassLevel || studentClassLabel || "").trim()
+                  );
+                  return (
+                    <>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-600 to-purple-600 text-white flex items-center justify-center text-xl shadow-md shrink-0">
+                            {classEmoji}
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h3 className="text-sm sm:text-base font-black">
+                                Advance Learning Hub
+                              </h3>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30">
+                                {lockedClassDisplay} · Locked
+                              </span>
+                            </div>
+                            <p className={`text-[11px] mt-0.5 ${mutedText}`}>
+                              Class Work Notes, Academic Class, Online Test, Question Paper &amp; Daily Class Videos ({activeSessLabel})
+                            </p>
+                          </div>
+                        </div>
+                        {(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"].includes(normalizeSchoolClassNumber(selectedClassLevel)) || isSelectedBoardClass) && (
+                          <button
+                            type="button"
+                            onClick={() => setShowBoardPracticeModal(true)}
+                            className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs inline-flex items-center gap-1.5 shadow-sm cursor-pointer shrink-0"
+                          >
+                            <GraduationCap className="w-4 h-4" />
+                            <span>
+                              1st–12th Quiz (Class{" "}
+                              {["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"].includes(normalizeSchoolClassNumber(selectedClassLevel))
+                                ? normalizeSchoolClassNumber(selectedClassLevel)
+                                : "10"}
+                              )
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                        {[
+                          { id: "classwork" as const, label: "Class Work", icon: ImageIcon },
+                          { id: "academic" as const, label: "Academic Class", icon: GraduationCap },
+                          { id: "online_test" as const, label: isEarlyPracticeClass ? "Practice Quiz" : "Online Test", icon: Users },
+                          { id: "question_bank" as const, label: "Question Paper", icon: FileText },
+                          { id: "videos" as const, label: "Class Videos", icon: Youtube },
+                        ].map((sub) => {
+                          const SubIcon = sub.icon;
+                          const active = advanceTab === sub.id;
+                          return (
+                            <button
+                              key={sub.id}
+                              type="button"
+                              onClick={() => setAdvanceTab(sub.id)}
+                              className={`px-3 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 shrink-0 transition cursor-pointer border ${
+                                active
+                                  ? "bg-indigo-600 text-white border-indigo-500 shadow-sm"
+                                  : isWhite
+                                  ? "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                                  : "bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800"
+                              }`}
+                            >
+                              <SubIcon className="w-3.5 h-3.5" />
+                              <span>{sub.label}</span>
+                              {sub.id === "online_test" && matchedClassOnlineRooms.length > 0 && (
+                                <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-black bg-emerald-500 text-white animate-pulse">
+                                  {matchedClassOnlineRooms.length}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {advanceTab === "classwork" && (
+                        <StudentDatewiseNotesView
+                          schoolId={schoolId}
+                          classId={activeStudent.classId}
+                          className={studentClassLabel}
+                          sessionLabel={activeSessLabel}
+                          initialDateFilter={classworkDateFilter}
+                          initialSubjectFilter={classworkSubjectFilter}
+                          darkSurface={studentTheme !== "white"}
+                        />
+                      )}
+
+                      {advanceTab === "academic" && (
+                        <div className={`rounded-2xl p-4 sm:p-5 border space-y-4 ${subtleCell}`}>
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap mb-1.5">
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${
+                                  isWhite
+                                    ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                    : "bg-indigo-500/15 text-indigo-300 border-indigo-500/35"
+                                }`}>
+                                  {lockedClassDisplay} · School Academic Syllabus
+                                </span>
+                                {isSelectedBoardClass && (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400 text-amber-950 flex items-center gap-1">
+                                    <Award className="w-3 h-3" />
+                                    <span>Board Class</span>
+                                  </span>
+                                )}
+                              </div>
+                              <h4 className="text-lg sm:text-xl font-black">{lockedClassDisplay}</h4>
+                              <p className={`text-xs mt-1 ${mutedText}`}>
+                                {schoolDisplayName} — Aapki apni kaksha ke subjects, chapter notes, PDF, audio aur MCQs (Class switch locked).
+                              </p>
+                              <div className="flex items-center flex-wrap gap-2 mt-3">
+                                <span className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 ${actionTile}`}>
+                                  <Layers className="w-3.5 h-3.5 text-indigo-500" />
+                                  <span>{schoolSubjectsCount} Subjects</span>
+                                </span>
+                                <span className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 ${actionTile}`}>
+                                  <BookOpen className="w-3.5 h-3.5 text-indigo-500" />
+                                  <span>{schoolLessonsCount} Lessons</span>
+                                </span>
+                                <span className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 ${actionTile}`}>
+                                  <Zap className="w-3.5 h-3.5 text-emerald-500" />
+                                  <span>{schoolMcqCount} MCQs</span>
+                                </span>
+                              </div>
+                            </div>
+                            <div className="w-11 h-11 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-2xl shrink-0">
+                              {classEmoji}
+                            </div>
+                          </div>
+
+                          {schoolLessonsCount === 0 && (
+                            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300 flex items-center gap-2">
+                              <AlertTriangle className="w-4 h-4 shrink-0" />
+                              <span>
+                                {lockedClassDisplay} ke chapter E-Notes teacher upload karne par yahan turant dikhenge.
+                              </span>
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                studentToggledNotesSourceRef.current = true;
+                                setStudentNotesSourceTab("SCHOOL");
+                                handleOpenClassSyllabus(selectedClassLevel);
+                              }}
+                              className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-md cursor-pointer transition active:scale-[0.99]"
+                            >
+                              <BookOpen className="w-4 h-4 shrink-0" />
+                              <span>🏫 School Uploaded Notes ({schoolClassNotes.length})</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                studentToggledNotesSourceRef.current = true;
+                                setStudentNotesSourceTab("DEFAULT");
+                                handleOpenClassSyllabus(selectedClassLevel);
+                              }}
+                              className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-md cursor-pointer transition active:scale-[0.99]"
+                            >
+                              <Layers className="w-4 h-4 shrink-0" />
+                              <span>📚 Default NCERT / SCERT ({defaultClassNotes.length})</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {advanceTab === "online_test" && (
+                        <div className="space-y-3">
+                          <div className={`p-3.5 rounded-2xl border flex items-start gap-3 ${
+                            isEarlyPracticeClass
+                              ? isWhite
+                                ? "bg-emerald-50 border-emerald-200 text-emerald-950"
+                                : "bg-emerald-500/10 border-emerald-500/30 text-emerald-100"
+                              : isWhite
+                              ? "bg-indigo-50 border-indigo-200 text-indigo-950"
+                              : "bg-indigo-500/10 border-indigo-500/30 text-indigo-100"
+                          }`}>
+                            <span className="text-lg shrink-0">{isEarlyPracticeClass ? "🌱" : "📝"}</span>
+                            <div className="text-xs leading-relaxed">
+                              <p className="font-black">
+                                {isEarlyPracticeClass
+                                  ? `${lockedClassDisplay} Simple Practice Mode (No Timer Stress · No Negative Marks)`
+                                  : `${lockedClassDisplay} Online Test · Clean School Format`}
+                              </p>
+                              <p className="opacity-85 mt-0.5">
+                                {isEarlyPracticeClass
+                                  ? "Chhote bacchon ke liye bina kisi dar ke aaram se seekhne wala quiz mode — koi negative marking nahi hai."
+                                  : "Har sahi jawab par 1 mark milega, koi negative marking nahi hai. Teacher ka test aate hi 1-Tap me join karein."}
+                              </p>
+                            </div>
+                          </div>
+                          <LazyPanelBoundary title={isEarlyPracticeClass ? "Practice Quiz" : "Online Test"}>
+                            <GroupStudyModal
+                              isOpen={true}
+                              embedded={true}
+                              preferredTheme={studentTheme === "black" ? "black" : "white"}
+                              onClose={() => setAdvanceTab("classwork")}
+                              user={{
+                                id: activeStudent.id,
+                                uid: activeStudent.id,
+                                name: activeStudent.name,
+                                role: "STUDENT",
+                                isSchoolHost: false,
+                                schoolId: schoolId,
+                                schoolName: schoolDisplayName,
+                                classLevel: selectedClassLevel,
+                                className: formatClassLabel(selectedClassLevel),
+                                classId: activeStudent.classId,
+                                subscriptionLevel: "ULTRA",
+                              }}
+                              tierTheme={{ primary: "#0d9488" }}
+                              isSchoolHost={false}
+                              schoolId={schoolId}
+                              schoolName={schoolDisplayName}
+                              studentClassLevel={selectedClassLevel}
+                              studentClassLabel={formatClassLabel(selectedClassLevel)}
+                              studentClassId={activeStudent.classId}
+                            />
+                          </LazyPanelBoundary>
+                        </div>
+                      )}
+
+                      {advanceTab === "question_bank" && (
+                        <LazyPanelBoundary title="Question Bank">
+                          <StudentQuestionBankView
+                            school={{
+                              ...(school || {}),
+                              id: schoolId,
+                              name: schoolDisplayName,
+                              logoUrl: resolvedSchoolLogo,
+                            }}
+                            studentClassLabel={studentClassLabel}
+                            activeSessionLabel={activeSessLabel}
+                            onBack={() => setAdvanceTab("classwork")}
+                          />
+                        </LazyPanelBoundary>
+                      )}
+
+                      {advanceTab === "videos" && activeStudent && (
+                        <div className="space-y-3">
+                          <LazyPanelBoundary title="Classroom Videos">
+                            <ClassroomVideoArchive
+                              school={{
+                                ...(school || {}),
+                                id: schoolId,
+                                name: schoolDisplayName,
+                                logoUrl: resolvedSchoolLogo,
+                                address: school?.address || "Institutional Academic Campus, Educational Zone",
+                                affiliation: school?.affiliation || "Affiliated School Campus",
+                                code: getVisibleSchoolRegNo(school),
+                              } as any}
+                              classes={classesList}
+                              teachers={schoolTeachers}
+                              currentUserRole="STUDENT"
+                              studentClassId={activeStudent.classId}
+                              studentClassName={studentClassLabel || activeStudent.className}
+                              onBack={() => setAdvanceTab("classwork")}
+                            />
+                          </LazyPanelBoundary>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+
               {/* 4. Linked Student Accounts, QR Switcher & Logout */}
               <div className={`rounded-2xl p-4 sm:p-5 border space-y-4 ${surfaceCard}`}>
                 <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -8611,7 +8644,7 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       </main>
 
       {/* ── FIXED BOTTOM NAVIGATION BAR (STUDENT PORTAL) ────────────────────── */}
-      <nav className={`fixed bottom-0 left-0 right-0 z-40 h-[calc(60px+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] backdrop-blur-md border-t px-2 py-1 print:hidden ${
+      <nav className={`fixed bottom-0 left-0 right-0 z-40 h-[calc(62px+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] backdrop-blur-md border-t px-2 py-1 print:hidden ${
         studentTheme === "white"
           ? "bg-white/95 border-slate-200"
           : studentTheme === "black"
@@ -8620,14 +8653,100 @@ export const StudentSchoolPanel: React.FC<Props> = ({
       }`}>
         <div className="max-w-xl mx-auto grid grid-cols-5 gap-1 h-full items-center">
           {[
-            { id: "overview", label: "Home", icon: Home },
-            { id: "attendance", label: "Attendance", icon: CalendarCheck },
-            { id: "channel", label: "Updates", icon: Bell },
-            { id: "advance", label: "Advance", icon: Sparkles },
-            { id: "profile", label: "Profile", icon: User },
+            { id: "overview", label: "Home", icon: Home, isCenterOrb: false },
+            { id: "attendance", label: "Attendance", icon: CalendarCheck, isCenterOrb: false },
+            { id: "nsta_ai", label: "NSTA AI", icon: Sparkles, isCenterOrb: true },
+            { id: "channel", label: "Messenger", icon: MessageCircle, isCenterOrb: false },
+            { id: "profile", label: "Profile", icon: User, isCenterOrb: false },
           ].map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
+            if (item.isCenterOrb) {
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab("nsta_ai")}
+                  aria-label="Open NSTA AI Assistant"
+                  className="-mt-4 flex flex-col items-center justify-center cursor-pointer group select-none"
+                >
+                  <div className="relative w-[50px] h-[50px] rounded-full flex items-center justify-center">
+                    {/* Subtle quiet-luxury sapphire ambient halo */}
+                    <span
+                      aria-hidden="true"
+                      className={`nsta-orb-breathe absolute inset-[-3px] rounded-full blur-[7px] pointer-events-none ${
+                        isActive
+                          ? "bg-indigo-500/55"
+                          : "bg-indigo-500/30 group-hover:bg-indigo-400/45"
+                      }`}
+                    />
+                    {/* Fine platinum-sapphire metallic rim with gentle sheen sweep */}
+                    <span
+                      aria-hidden="true"
+                      className="nsta-orb-spin absolute inset-0 rounded-full p-[1.5px] pointer-events-none"
+                      style={{
+                        background:
+                          "conic-gradient(from 0deg, rgba(226,232,240,0.9) 0deg, rgba(129,140,248,0.65) 75deg, rgba(56,189,248,0.22) 160deg, rgba(255,255,255,0.08) 250deg, rgba(226,232,240,0.9) 360deg)",
+                      }}
+                    >
+                      <span
+                        className={`block w-full h-full rounded-full ${
+                          studentTheme === "white" ? "bg-[#091226]" : "bg-[#050b18]"
+                        }`}
+                      />
+                    </span>
+                    {/* Sculpted dark obsidian-sapphire glass sphere */}
+                    <span className="relative z-10 w-[44px] h-[44px] rounded-full bg-gradient-to-b from-[#172546] via-[#0a1329] to-[#040814] flex items-center justify-center shadow-[0_8px_20px_rgba(2,6,23,0.65),inset_0_1px_1px_rgba(255,255,255,0.28)] border border-white/15 overflow-hidden">
+                      {/* Soft 3D glass specular dome highlight */}
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-0 pointer-events-none"
+                        style={{
+                          background:
+                            "radial-gradient(circle at 32% 22%, rgba(255,255,255,0.34) 0%, rgba(129,140,248,0.16) 36%, rgba(15,23,42,0) 70%)",
+                        }}
+                      />
+                      {/* Flagship platinum dual-star AI emblem */}
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        className="nsta-core-breath relative z-10 w-[21px] h-[21px] drop-shadow-[0_1px_4px_rgba(165,180,252,0.55)]"
+                        aria-hidden="true"
+                      >
+                        <defs>
+                          <linearGradient id="nstaStarGrad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stopColor="#FFFFFF" />
+                            <stop offset="55%" stopColor="#E0E7FF" />
+                            <stop offset="100%" stopColor="#93C5FD" />
+                          </linearGradient>
+                        </defs>
+                        <path
+                          d="M11 2.5C11.45 6.85 13.15 8.55 17.5 9C13.15 9.45 11.45 11.15 11 15.5C10.55 11.15 8.85 9.45 4.5 9C8.85 8.55 10.55 6.85 11 2.5Z"
+                          fill="url(#nstaStarGrad)"
+                        />
+                        <path
+                          d="M18 14C18.22 15.95 19.05 16.78 21 17C19.05 17.22 18.22 18.05 18 20C17.78 18.05 16.95 17.22 15 17C16.95 16.78 17.78 15.95 18 14Z"
+                          fill="#BAE6FD"
+                        />
+                      </svg>
+                    </span>
+                  </div>
+                  <span
+                    className={`mt-0.5 text-[10px] font-bold tracking-[0.04em] leading-tight ${
+                      isActive
+                        ? studentTheme === "white"
+                          ? "text-indigo-700"
+                          : "text-indigo-200"
+                        : studentTheme === "white"
+                        ? "text-slate-700"
+                        : "text-slate-300"
+                    }`}
+                  >
+                    {item.label}
+                  </span>
+                </button>
+              );
+            }
             return (
               <button
                 key={item.id}

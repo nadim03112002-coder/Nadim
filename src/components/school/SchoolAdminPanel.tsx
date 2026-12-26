@@ -16,7 +16,7 @@ import {
   permanentDeleteTeacherFromBin, permanentDeleteStudentFromBin,
   subscribeStaffLeaves, autoSendFeeSlipToSchoolDesk, subscribeToFeeCallFollowUps,
   getSchoolPublicInquiries, getPendingFeeFollowUpSyncCount, syncPendingFeeCallFollowUps,
-  subscribeSchoolUpiProofs, isUserAuthorizedUpiReceiver
+  subscribeSchoolUpiProofs, isUserAuthorizedUpiReceiver, DEFAULT_SCHOOL_ID
 } from "../../school-firebase";
 import { NotificationControlCenter } from "./NotificationControlCenter";
 import { SchoolThemeStudioModal } from "./SchoolThemeStudioModal";
@@ -1650,15 +1650,22 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       const primaryFiltered = allDemo.filter(s => s.sessionId === primaryId);
       return primaryFiltered.length > 0 ? primaryFiltered : allDemo;
     }
-    // REAL ACADEMIC SESSION: ZERO DUMMY DATA! Only real students for this school & active session.
+    // REAL ACADEMIC SESSION: ZERO DUMMY DATA! Keep real students for this active session
+    // plus any students whose sessionId is empty or orphaned across APK <-> Web so records never disappear.
     const realStudents = students.filter(s => !isDemoRecord(s));
     if (activeSession?.id) {
+      const knownSessionIds = new Set(
+        (sessions || []).filter((sess) => sess && !isDemoSessionId(sess.id)).map((sess) => sess.id)
+      );
       return realStudents.filter(
-        s => s.sessionId === activeSession.id || (!s.sessionId && Boolean(activeSession.active))
+        (s) =>
+          s.sessionId === activeSession.id ||
+          !s.sessionId ||
+          !knownSessionIds.has(s.sessionId)
       );
     }
     return realStudents;
-  }, [students, schoolDemoActive, activeSession]);
+  }, [students, schoolDemoActive, activeSession, sessions]);
 
   const [studentPresenceMap, setStudentPresenceMap] = useState<
     Record<string, StudentPresenceSnapshot>
@@ -1697,13 +1704,21 @@ export const SchoolAdminPanel: React.FC<Props> = ({
       const primaryFiltered = allDemo.filter(c => c.sessionId === primaryId);
       return primaryFiltered.length > 0 ? primaryFiltered : allDemo;
     }
-    // REAL ACADEMIC SESSION: ZERO DUMMY CLASSES!
+    // REAL ACADEMIC SESSION: ZERO DUMMY CLASSES! Include matching session or empty/orphaned sessionId.
     const realClasses = classes.filter(c => !isDemoRecord(c));
     if (activeSession?.id) {
-      return realClasses.filter(c => c.sessionId === activeSession.id);
+      const knownSessionIds = new Set(
+        (sessions || []).filter((sess) => sess && !isDemoSessionId(sess.id)).map((sess) => sess.id)
+      );
+      return realClasses.filter(
+        (c) =>
+          c.sessionId === activeSession.id ||
+          !c.sessionId ||
+          !knownSessionIds.has(c.sessionId)
+      );
     }
     return realClasses;
-  }, [classes, schoolDemoActive, activeSession]);
+  }, [classes, schoolDemoActive, activeSession, sessions]);
 
   const getClassLabel = React.useCallback(
     (clsId?: string) => {

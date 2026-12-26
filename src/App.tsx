@@ -242,6 +242,14 @@ const InAppNotificationBanner = lazyOptionalOverlay(
   () => import('./components/school/InAppNotificationBanner').then(m => ({ default: m.InAppNotificationBanner || (m as any).default })),
   'InAppNotificationBanner'
 );
+const FullScreenNotificationOverlay = lazyOptionalOverlay(
+  () => import('./components/FullScreenNotificationOverlay').then(m => ({ default: m.FullScreenNotificationOverlay || (m as any).default })),
+  'FullScreenNotificationOverlay'
+);
+const NstaAiModalDrawer = lazyOptionalOverlay(
+  () => import('./components/school/NstaAiWorkspace').then(m => ({ default: m.NstaAiModalDrawer || (m as any).default })),
+  'NstaAiModalDrawer'
+);
 
 const COLD_BOOT_VIDEO_SESSION_KEY = 'nst_cold_boot_video_played_v1';
 
@@ -659,6 +667,7 @@ export function App() {
   const bootSplashTriggeredRef = useRef<boolean>(showBootSplash);
   const [bootSplashSchoolOverride, setBootSplashSchoolOverride] = useState<SchoolEntity | null>(null);
   const [homeRevealActive, setHomeRevealActive] = useState<boolean>(false);
+  const [showTopBarNstaAi, setShowTopBarNstaAi] = useState<boolean>(false);
 
   useEffect(() => {
     if (!homeRevealActive) return;
@@ -2340,6 +2349,7 @@ export function App() {
             onSelectSection={navigateToWebsiteSection}
             onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
             onOpenAccount={handleOpenAccountSection}
+            onOpenAi={() => setShowTopBarNstaAi(true)}
             onSwitchToPortal={() => {
               if (isDriverUser(user)) {
                 setView('DRIVER');
@@ -2381,6 +2391,8 @@ export function App() {
             </Suspense>
           </ErrorBoundary>
         </div>
+        {renderTopBarNstaAiModal()}
+        {renderFullScreenNotificationHost()}
       </div>
     );
   }
@@ -2389,6 +2401,7 @@ export function App() {
   const standaloneQuizParams = getStandaloneQuizParams();
   if (standaloneQuizParams.active || routePath === '/quiz') {
     return (
+      <>
       <ErrorBoundary fallbackLabel="Objective Quiz">
         <Suspense
           fallback={
@@ -2414,6 +2427,8 @@ export function App() {
           />
         </Suspense>
       </ErrorBoundary>
+      {renderFullScreenNotificationHost()}
+      </>
     );
   }
 
@@ -2494,6 +2509,7 @@ export function App() {
             />
           </Suspense>
         </ErrorBoundary>
+        {renderFullScreenNotificationHost()}
       </div>
     );
   }
@@ -2666,6 +2682,53 @@ export function App() {
     </>
   );
 
+  const renderFullScreenNotificationHost = () => (
+    <ErrorBoundary fallback={() => null} fallbackLabel="Full Screen Notification Overlay">
+      <Suspense fallback={null}>
+        <FullScreenNotificationOverlay />
+      </Suspense>
+    </ErrorBoundary>
+  );
+
+  const renderTopBarNstaAiModal = () => {
+    if (!showTopBarNstaAi) return null;
+    return (
+      <ErrorBoundary fallback={() => null} fallbackLabel="NSTA AI">
+        <Suspense fallback={null}>
+          <NstaAiModalDrawer
+            isOpen={showTopBarNstaAi}
+            onClose={() => setShowTopBarNstaAi(false)}
+            mode="public_website"
+            context={{
+              schoolId: activePublicSchool?.id,
+              schoolName: activePublicSchool?.name,
+              schoolPhone: activePublicSchool?.phone || activePublicSchool?.websiteConfig?.contactPhone,
+              schoolAddress: activePublicSchool?.address,
+              admissionsOpen: activePublicSchool?.websiteConfig?.admissionsOpen !== false,
+            }}
+            onAction={(actionType: string) => {
+              if (actionType === 'OPEN_ADMISSION') {
+                setShowBootSplash(false);
+                setShowPublicWebsite(true);
+                navigateToPath('/admission', { clearSearch: true });
+              } else if (actionType === 'OPEN_LOGIN') {
+                handleOpenAccountSection();
+              } else if (actionType === 'OPEN_VERIFY') {
+                navigateToPath('/verify', {
+                  searchParams: activePublicSchool?.id ? { school: activePublicSchool.id } : undefined,
+                });
+              } else if (actionType === 'OPEN_ENTRANCE') {
+                setShowGlobalEntranceTest(true);
+              } else if (actionType === 'OPEN_FEES' || actionType === 'OPEN_WEBSITE') {
+                navigateToWebsiteSection('campus');
+              }
+            }}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  };
+
   const renderPublicAdmissionShell = (loggedInMode: boolean) => {
     const portalBtnLabel =
       isDriverUser(user)
@@ -2713,6 +2776,7 @@ export function App() {
             onSelectSection={navigateToWebsiteSection}
             onSelectSchool={isDomainLocked ? undefined : handleSelectPublicSchool}
             onOpenAccount={handleOpenAccountSection}
+            onOpenAi={() => setShowTopBarNstaAi(true)}
             onSwitchToPortal={() => {
               if (isDriverUser(user)) {
                 setView('DRIVER');
@@ -2751,7 +2815,9 @@ export function App() {
           </ErrorBoundary>
         </div>
       </div>
+      {renderTopBarNstaAiModal()}
       {renderBootSplash()}
+      {renderFullScreenNotificationHost()}
       </>
     );
   };
@@ -2784,6 +2850,12 @@ export function App() {
                   onLogin={handleLogin}
                   appSettings={settings}
                   logActivity={logActivity}
+                  school={activePublicSchool}
+                  onOpenAdmission={() => {
+                    setShowBootSplash(false);
+                    setShowPublicWebsite(!isNativeApk);
+                    navigateToPath('/admission');
+                  }}
                   backLabel={isNativeApk ? 'App Home' : 'Website'}
                   onBackToWebsite={() => {
                     if (isNativeApk) {
@@ -2807,6 +2879,7 @@ export function App() {
             </ErrorBoundary>
           </div>
           {renderBootSplash()}
+          {renderFullScreenNotificationHost()}
         </>
       );
     }
@@ -2862,6 +2935,7 @@ export function App() {
         </div>
         {renderGlobalExamModals()}
         {renderBootSplash()}
+        {renderFullScreenNotificationHost()}
         </>
       );
     }
@@ -2917,6 +2991,7 @@ export function App() {
       </div>
       {renderGlobalExamModals()}
       {renderBootSplash()}
+      {renderFullScreenNotificationHost()}
       </>
     );
   }
@@ -2992,6 +3067,7 @@ export function App() {
         </ErrorBoundary>
       </div>
       {renderBootSplash()}
+      {renderFullScreenNotificationHost()}
       </>
     );
   }
@@ -3082,6 +3158,7 @@ export function App() {
     </div>
     {renderGlobalExamModals()}
     {renderBootSplash()}
+    {renderFullScreenNotificationHost()}
     </>
   );
 }

@@ -65,6 +65,9 @@ import { CustomAlert } from './CustomDialogs';
 const FaceLoginModal = lazy(() =>
   import('./school/FaceLoginModal').then((m) => ({ default: m.FaceLoginModal }))
 );
+const NstaAiModalDrawer = lazy(() =>
+  import('./school/NstaAiWorkspace').then((m) => ({ default: m.NstaAiModalDrawer }))
+);
 import { parseLoginQrToken } from '../services/sessionManager';
 import { isQrVerificationExpired } from '../utils/qrVerifyUrl';
 import { getDemoSchoolDataset } from './school/demoDataStore';
@@ -121,6 +124,8 @@ interface Props {
   onLogin: (user: User) => void;
   logActivity?: (action: string, details: string, user?: User) => void;
   appSettings?: SystemSettings;
+  school?: any;
+  onOpenAdmission?: () => void;
   onBackToWebsite?: () => void;
   backLabel?: string;
 }
@@ -198,7 +203,7 @@ const saveLocalOtpCooldown = (email: string, seconds: number, sendCount = 1, coo
 // Persistent session
 setPersistence(auth, browserLocalPersistence).catch(() => {});
 
-export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBackToWebsite, backLabel = 'Website' }) => {
+export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, school, onOpenAdmission, onBackToWebsite, backLabel = 'Website' }) => {
   const [view, setView] = useState<AuthView>('LOGIN');
   const [generatedId, setGeneratedId] = useState<string>('');
 
@@ -217,6 +222,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
   const [copied, setCopied] = useState(false);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
   const [showGuide, setShowGuide] = useState(false);
+  const [showNstaAiHelp, setShowNstaAiHelp] = useState(false);
   const [alertConfig, setAlertConfig] = useState<{ isOpen: boolean; message: string }>({ isOpen: false, message: '' });
   const [pendingLoginUser, setPendingLoginUser] = useState<User | null>(null);
 
@@ -3611,6 +3617,15 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
+            onClick={() => { triggerAuthHaptic('light'); setShowNstaAiHelp(true); }}
+            className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg bg-gradient-to-r from-cyan-500 to-indigo-600 text-white text-[11.5px] font-bold tracking-tight transition-all cursor-pointer shrink-0 active:scale-95 whitespace-nowrap shadow-sm shadow-indigo-500/25"
+            title="Ask NSTA AI Help"
+          >
+            <Sparkles size={13} className="shrink-0" />
+            <span>NSTA AI</span>
+          </button>
+          <button
+            type="button"
             onClick={() => { triggerAuthHaptic('light'); setShowGuide(true); }}
             className="auth-btn-compact inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border text-[11.5px] font-semibold tracking-tight transition-all cursor-pointer shrink-0 active:scale-95 whitespace-nowrap"
             title="Login Help Guide"
@@ -5077,6 +5092,31 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, onBac
             isOpen={showFaceLoginModal}
             onClose={() => setShowFaceLoginModal(false)}
             onStudentMatched={handleFaceLoginSuccess}
+          />
+        </Suspense>
+      )}
+
+      {showNstaAiHelp && (
+        <Suspense fallback={null}>
+          <NstaAiModalDrawer
+            isOpen={showNstaAiHelp}
+            onClose={() => setShowNstaAiHelp(false)}
+            mode="login_help"
+            context={{
+              schoolId: school?.id,
+              schoolName: school?.name || schoolBrandTitle,
+              schoolPhone: school?.phone || school?.websiteConfig?.contactPhone,
+              admissionsOpen: school?.websiteConfig?.admissionsOpen !== false,
+            }}
+            onAction={(actionType) => {
+              if (actionType === 'OPEN_ADMISSION' && onOpenAdmission) {
+                onOpenAdmission();
+              } else if (actionType === 'OPEN_LOGIN') {
+                setView('LOGIN');
+              } else if (actionType === 'OPEN_WEBSITE' && onBackToWebsite) {
+                onBackToWebsite();
+              }
+            }}
           />
         </Suspense>
       )}

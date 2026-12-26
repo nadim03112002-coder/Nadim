@@ -225,7 +225,14 @@ export const playNotificationTone = () => {
 export const speakNotification = (
   title: string,
   body?: string,
-  options?: { force?: boolean; rate?: number; playTone?: boolean; dedupeKey?: string }
+  options?: {
+    force?: boolean;
+    rate?: number;
+    playTone?: boolean;
+    dedupeKey?: string;
+    onCharIndex?: (charIndex: number, cleanSpeech: string) => void;
+    onSpeechEnd?: () => void;
+  }
 ): boolean => {
   if (typeof window === "undefined") {
     return false;
@@ -301,9 +308,20 @@ export const speakNotification = (
       window.dispatchEvent(new CustomEvent("nst_voice_speaking_state", { detail: { speaking: true, text: cleanSpeech } }));
     };
 
+    utterance.onboundary = (event: any) => {
+      if (typeof event?.charIndex === "number" && event.charIndex >= 0) {
+        try {
+          options?.onCharIndex?.(event.charIndex, cleanSpeech);
+        } catch {}
+      }
+    };
+
     utterance.onend = () => {
       isSpeakingActive = false;
       window.dispatchEvent(new CustomEvent("nst_voice_speaking_state", { detail: { speaking: false } }));
+      try {
+        options?.onSpeechEnd?.();
+      } catch {}
     };
 
     utterance.onerror = (e: any) => {

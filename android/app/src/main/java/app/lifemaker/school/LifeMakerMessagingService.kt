@@ -279,12 +279,35 @@ class LifeMakerMessagingService : FirebaseMessagingService() {
                 )
             }
 
+            val wantsFullScreen =
+                data["fullScreen"].orEmpty().trim().lowercase() in setOf("1", "true", "yes") ||
+                notifType == "FULL_SCREEN_NOTICE" ||
+                notifType == "URGENT_FULL_SCREEN"
+
+            val resolvedDeepLinkUrl = if (wantsFullScreen) {
+                try {
+                    val baseUri = android.net.Uri.parse(targetUrl?.takeIf { it.isNotBlank() } ?: "/?schoolPortal=1")
+                    val b = baseUri.buildUpon()
+                        .appendQueryParameter("fullScreen", "1")
+                        .appendQueryParameter("notifTitle", safeTitle)
+                        .appendQueryParameter("notifBody", safeBody)
+                        .appendQueryParameter("notifType", notifType)
+                    data["imageUrl"]?.takeIf { it.isNotBlank() }?.let { b.appendQueryParameter("notifImage", it) }
+                    data["schoolName"]?.takeIf { it.isNotBlank() }?.let { b.appendQueryParameter("schoolName", it) }
+                    b.build().toString()
+                } catch (_: Exception) {
+                    targetUrl
+                }
+            } else {
+                targetUrl
+            }
+
             NotificationHelper.showVoiceNotification(
                 context = applicationContext,
                 notifKey = msgId,
                 title = safeTitle,
                 body = safeBody,
-                deepLinkUrl = targetUrl
+                deepLinkUrl = resolvedDeepLinkUrl
             )
         }
     }

@@ -15,13 +15,21 @@ import {
   ScanFace,
   Search,
   Send,
+  ShieldAlert,
   ShieldCheck,
+  User,
   UserCheck,
+  Users,
   X,
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
-import type { School, SchoolStudent } from "../../school-types";
+import type {
+  School,
+  SchoolStudent,
+  SecurityVisitorPass,
+  VisitorFaceProfile,
+} from "../../school-types";
 import { loadSchoolSubcollection, syncSchoolSubcollection } from "../../utils/schoolCloudSync";
 import { shouldUseDemoForSchool } from "../../school-firebase";
 import { sendSchoolPushNotification } from "../../utils/schoolPushClient";
@@ -34,6 +42,12 @@ import {
   initArcFaceEngine,
   loadFaceApiModels,
 } from "../../utils/faceRecognitionEngineV2";
+import {
+  computeVisitorStats,
+  doesPassBelongToStudent,
+  extractVisitYear,
+  resolveVisitorDateYmd,
+} from "../../utils/visitorTrustUtils";
 
 export interface DigitalGatePassRequest {
   id: string;
@@ -252,6 +266,31 @@ export const ParentGatePassManager: React.FC<Props> = ({
   const [rejectPassTarget, setRejectPassTarget] = useState<DigitalGatePassRequest | null>(null);
   const [rejectNote, setRejectNote] = useState("");
 
+  // Parent View Tab Switcher (Early Gate Pass vs Gate Visitor Log)
+  const [parentViewTab, setParentViewTab] = useState<"EARLY_PASS" | "VISITOR_LOG">("EARLY_PASS");
+  const [gateVisitors, setGateVisitors] = useState<SecurityVisitorPass[]>(() => {
+    try {
+      const raw = localStorage.getItem(`gate_visitors_${school?.id || "demo"}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [visitorProfiles, setVisitorProfiles] = useState<VisitorFaceProfile[]>(() => {
+    try {
+      const raw = localStorage.getItem(`visitor_face_profiles_${school?.id || "demo"}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  });
+  const [visitorLogSearch, setVisitorLogSearch] = useState("");
+  const currentYear = new Date().getFullYear();
+
   useEffect(() => {
     if (currentStudent?.fatherName && !pickupPersonName) {
       setPickupPersonName(currentStudent.fatherName);
@@ -272,10 +311,94 @@ export const ParentGatePassManager: React.FC<Props> = ({
         }
       })
       .catch(() => {});
+
+    if (mode === "PARENT_STUDENT") {
+      loadSchoolSubcollection<SecurityVisitorPass>(
+        school.id,
+        "gate_visitors",
+        `gate_visitors_${school.id}`,
+        true
+      )
+        .then((cloud) => {
+          if (active && Array.isArray(cloud)) setGateVisitors(cloud);
+        })
+        .catch(() => {});
+
+      loadSchoolSubcollection<VisitorFaceProfile>(
+        school.id,
+        "visitor_face_profiles",
+        `visitor_face_profiles_${school.id}`,
+        true
+      )
+        .then((cloud) => {
+          if (active && Array.isArray(cloud)) setVisitorProfiles(cloud);
+        })
+        .catch(() => {});
+    }
+
     return () => {
       active = false;
     };
-  }, [school?.id, storageKey]);
+  }, [school?.id, storageKey, mode]);
+
+  const studentVisitorPasses = useMemo(() => {
+    if (mode !== "PARENT_STUDENT" || !currentStudent?.id) return [];
+    return gateVisitors
+      .filter((v) => doesPassBelongToStudent(v, currentStudent))
+      .sort((a, b) => resolveVisitorDateYmd(b).localeCompare(resolveVisitorDateYmd(a)));
+  }, [gateVisitors, mode, currentStudent]);
+
+  const studentVisitorPassesThisYear = useMemo(
+    () =>
+      studentVisitorPasses.filter((v) => {
+        const yr = extractVisitYear(v);
+        return yr === null ? true : yr === currentYear;
+      }),
+    [studentVisitorPasses, currentYear]
+  );
+
+  const studentLinkedProfiles = useMemo(() => {
+    if (mode !== "PARENT_STUDENT" || !currentStudent?.id) return [];
+    const referencedProfileIds = new Set(
+      studentVisitorPasses.map((v) => v.visitorProfileId).filter(Boolean) as string[]
+    );
+    return visitorProfiles.filter(
+      (p) =>
+        (p.linkedStudents || []).some((ls) => ls.studentId === currentStudent.id) ||
+        referencedProfileIds.has(p.id)
+    );
+  }, [visitorProfiles, studentVisitorPasses, mode, currentStudent?.id]);
+
+  const handleParentToggleVisitorTrust = useCallback(
+    (profileId: string, nextStatus: VisitorFaceProfile["trustStatus"]) => {
+      const updated = visitorProfiles.map((p) =>
+        p.id === profileId ? { ...p, trustStatus: nextStatus, updatedAt: new Date().toISOString() } : p
+      );
+      setVisitorProfiles(updated);
+      try {
+        localStorage.setItem(`visitor_face_profiles_${school?.id || "demo"}`, JSON.stringify(updated));
+      } catch {}
+      void syncSchoolSubcollection(school?.id, "visitor_face_profiles", updated);
+      toast.success(
+        nextStatus === "BLOCKED"
+          ? "Visitor ko BLOCK kar diya gaya — Gate Guard ko turant laal alert dikhega."
+          : "Visitor ko Trusted / Approved kar diya gaya."
+      );
+    },
+    [visitorProfiles, school?.id]
+  );
+
+  const filteredStudentVisitorTimeline = useMemo(() => {
+    const q = visitorLogSearch.trim().toLowerCase();
+    if (!q) return studentVisitorPasses;
+    return studentVisitorPasses.filter(
+      (v) =>
+        v.visitorName.toLowerCase().includes(q) ||
+        String(v.relation || "").toLowerCase().includes(q) ||
+        String(v.purpose || "").toLowerCase().includes(q) ||
+        resolveVisitorDateYmd(v).includes(q)
+    );
+  }, [studentVisitorPasses, visitorLogSearch]);
 
   const savePasses = useCallback(
     (updated: DigitalGatePassRequest[]) => {
@@ -709,7 +832,12 @@ export const ParentGatePassManager: React.FC<Props> = ({
           </div>
         </div>
 
-        {mode === "PARENT_STUDENT" ? (
+        {mode === "PARENT_STUDENT" && parentViewTab === "VISITOR_LOG" ? (
+          <div className="text-xs text-slate-400 tabular-nums shrink-0">
+            <span>{currentYear} Total Visits: </span>
+            <strong className="text-emerald-300">{studentVisitorPassesThisYear.length}</strong>
+          </div>
+        ) : mode === "PARENT_STUDENT" ? (
           <button
             type="button"
             onClick={() => setShowRequestModal(true)}
@@ -745,6 +873,233 @@ export const ParentGatePassManager: React.FC<Props> = ({
         )}
       </div>
 
+      {/* Parent App Segmented Switcher: Early Gate Pass vs Visitor History */}
+      {mode === "PARENT_STUDENT" && (
+        <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800 w-full sm:w-fit">
+          <button
+            type="button"
+            onClick={() => setParentViewTab("EARLY_PASS")}
+            className={`flex-1 sm:flex-initial px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1.5 ${
+              parentViewTab === "EARLY_PASS"
+                ? "bg-amber-600 text-white"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Early Gate Pass</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setParentViewTab("VISITOR_LOG")}
+            className={`flex-1 sm:flex-initial px-3.5 py-2 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center justify-center gap-1.5 tabular-nums ${
+              parentViewTab === "VISITOR_LOG"
+                ? "bg-emerald-600 text-white"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Visitor History ({studentVisitorPassesThisYear.length})</span>
+          </button>
+        </div>
+      )}
+
+      {/* Parent Visitor History & Trust Log */}
+      {mode === "PARENT_STUDENT" && parentViewTab === "VISITOR_LOG" ? (
+        <div className="space-y-4">
+          {/* Summary Strip */}
+          <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+            <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+              <span className="text-[11px] text-slate-400 block">Visits in {currentYear}</span>
+              <span className="text-xl font-bold text-white tabular-nums mt-0.5 block">
+                {studentVisitorPassesThisYear.length}
+              </span>
+            </div>
+            <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+              <span className="text-[11px] text-slate-400 block">Known Faces</span>
+              <span className="text-xl font-bold text-emerald-400 tabular-nums mt-0.5 block">
+                {studentLinkedProfiles.length}
+              </span>
+            </div>
+            <div className="p-3.5 rounded-xl bg-slate-900 border border-slate-800">
+              <span className="text-[11px] text-slate-400 block">Latest Visit</span>
+              <span className="text-sm font-bold text-sky-300 tabular-nums mt-1 block truncate">
+                {studentVisitorPasses[0] ? resolveVisitorDateYmd(studentVisitorPasses[0]) : "--"}
+              </span>
+            </div>
+          </div>
+
+          {/* Yearly Visitor Breakdown & Trust Controls */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+            <div>
+              <h4 className="text-sm font-bold text-white">
+                साल {currentYear} में कौन कितनी बार मिलने आया (Registered Visitors)
+              </h4>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                स्कूल गेट पर स्कैन हुए सभी चेहरे — अगर कोई अनजान दिखे तो यहीं से Block कर सकते हैं
+              </p>
+            </div>
+
+            {studentLinkedProfiles.length === 0 ? (
+              <p className="text-xs text-slate-400 py-3">
+                अभी तक इस छात्र के लिए कोई Face-Verified विज़िटर प्रोफ़ाइल दर्ज नहीं हुई है।
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {studentLinkedProfiles.map((prof) => {
+                  const stats = computeVisitorStats(
+                    prof,
+                    studentVisitorPasses,
+                    currentYear,
+                    currentStudent?.id
+                  );
+                  const isBlocked = prof.trustStatus === "BLOCKED";
+                  return (
+                    <div
+                      key={prof.id}
+                      className={`p-3.5 rounded-xl bg-slate-950 border flex items-center justify-between gap-3 ${
+                        isBlocked ? "border-rose-500/50" : "border-slate-800"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        {prof.photoUrl ? (
+                          <img
+                            src={prof.photoUrl}
+                            alt={prof.visitorName}
+                            className="w-12 h-12 rounded-lg object-cover border border-slate-700 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-500 shrink-0">
+                            <User className="w-5 h-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="text-sm font-bold text-white truncate">{prof.visitorName}</p>
+                          <p className="text-[11px] text-slate-400 truncate">
+                            {prof.relation || prof.visitorType}
+                            {prof.phone ? ` · ${prof.phone}` : ""}
+                          </p>
+                          <p
+                            className={`text-xs font-semibold tabular-nums ${
+                              isBlocked
+                                ? "text-rose-400"
+                                : stats.yearlyVisits >= 10
+                                ? "text-emerald-400"
+                                : "text-sky-300"
+                            }`}
+                          >
+                            {isBlocked
+                              ? "Blocked by Parent / Admin"
+                              : `${stats.yearlyVisits} visits in ${currentYear}`}
+                            {stats.lastVisitDateYmd ? ` · Last: ${stats.lastVisitDateYmd}` : ""}
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleParentToggleVisitorTrust(prof.id, isBlocked ? "APPROVED" : "BLOCKED")
+                        }
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold shrink-0 cursor-pointer inline-flex items-center gap-1 ${
+                          isBlocked
+                            ? "bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30"
+                            : "bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/30"
+                        }`}
+                      >
+                        {isBlocked ? (
+                          <>
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Allow</span>
+                          </>
+                        ) : (
+                          <>
+                            <ShieldAlert className="w-3.5 h-3.5" />
+                            <span>Block</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Date-Wise Meeting Timeline */}
+          <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h4 className="text-sm font-bold text-white">किस दिन कौन मिलने आया (Date-Wise Log)</h4>
+              <div className="relative sm:w-56">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={visitorLogSearch}
+                  onChange={(e) => setVisitorLogSearch(e.target.value)}
+                  placeholder="नाम या तारीख खोजें..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {filteredStudentVisitorTimeline.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400 space-y-1">
+                <p className="font-semibold text-slate-300">अभी कोई गेट विज़िट लॉग उपलब्ध नहीं है।</p>
+                <p>जब भी स्कूल गेट पर कोई छात्र से मिलने आएगा, तो फोटो और समय के साथ यहाँ दिखेगा।</p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-800">
+                {filteredStudentVisitorTimeline.map((v) => (
+                  <div key={v.id} className="py-3 flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      {v.visitorPhotoUrl ? (
+                        <img
+                          src={v.visitorPhotoUrl}
+                          alt={v.visitorName}
+                          className="w-11 h-11 rounded-lg object-cover border border-slate-700 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center text-slate-500 shrink-0">
+                          <User className="w-5 h-5" />
+                        </div>
+                      )}
+                      <div className="min-w-0 space-y-0.5 text-xs">
+                        <p className="font-bold text-white truncate">
+                          {v.visitorName}
+                          {v.relation ? ` · ${v.relation}` : ""}
+                        </p>
+                        <p className="text-slate-300">{v.purpose}</p>
+                        <p className="text-[11px] text-slate-400 tabular-nums">
+                          <span>{v.inTime}</span>
+                          {v.outTime && (
+                            <>
+                              <span className="mx-1.5 text-slate-600" aria-hidden="true">·</span>
+                              <span>Out: {v.outTime}</span>
+                            </>
+                          )}
+                          <span className="mx-1.5 text-slate-600" aria-hidden="true">·</span>
+                          <span>{v.faceVerified ? "Face AI Verified" : "Gate Manual Entry"}</span>
+                          {v.visitCountAtCheckIn && (
+                            <>
+                              <span className="mx-1.5 text-slate-600" aria-hidden="true">·</span>
+                              <span className="text-emerald-300 font-semibold">
+                                Visit #{v.visitCountAtCheckIn}
+                              </span>
+                            </>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-400 shrink-0 tabular-nums">
+                      {v.passNumber}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+      <>
       {/* Gate Passes List */}
       <div className="space-y-3">
         {displayedPasses.length === 0 ? (
@@ -958,6 +1313,8 @@ export const ParentGatePassManager: React.FC<Props> = ({
           ))
         )}
       </div>
+      </>
+      )}
 
       {/* Parent Request Gate Pass Modal */}
       {showRequestModal && (

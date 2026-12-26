@@ -2,9 +2,10 @@ import crypto from "crypto";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { ThinkingLevel, Type } from "@google/genai";
 import { rtdbAdminFetch, rtdbAdminPut } from "./_firebaseAdminAuth.js";
 import { getKvDocFromSupabase, upsertKvDocInSupabase } from "./_supabaseServer.js";
+import { getGeminiKeyEntries, runWithGeminiKeyRotation } from "./_geminiKeys.js";
 
 export type ObjectiveBookBoard = "cbse" | "bseb";
 
@@ -82,17 +83,8 @@ function checkRateLimit(req: any): boolean {
   return true;
 }
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = String(process.env.GEMINI_API_KEY || "").trim();
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
-      },
-    },
-  });
+function hasGeminiKeys(): boolean {
+  return getGeminiKeyEntries().length > 0;
 }
 
 function sanitizeKey(board: ObjectiveBookBoard, lessonId: string): string {
@@ -344,8 +336,7 @@ async function generateBatchWithGemini(
   existingCached: ObjectiveBookQuestion[],
   neededCount: number
 ): Promise<ObjectiveBookQuestion[]> {
-  const ai = getGeminiClient();
-  if (!ai) {
+  if (!hasGeminiKeys()) {
     throw new Error("GEMINI_API_KEY is not configured on the server.");
   }
 
@@ -461,18 +452,20 @@ Return strictly valid JSON matching the schema with ${neededCount} unique MCQs.`
       await new Promise((r) => setTimeout(r, attempt.delayMs));
     }
     try {
-      response = await ai.models.generateContent({
-        model: attempt.model,
-        contents: userPrompt,
-        config: {
-          systemInstruction,
-          ...(attempt.thinkingLevel
-            ? { thinkingConfig: { thinkingLevel: attempt.thinkingLevel } }
-            : {}),
-          responseMimeType: "application/json",
-          responseSchema,
-        },
-      });
+      response = await runWithGeminiKeyRotation((entry) =>
+        entry.ai.models.generateContent({
+          model: attempt.model,
+          contents: userPrompt,
+          config: {
+            systemInstruction,
+            ...(attempt.thinkingLevel
+              ? { thinkingConfig: { thinkingLevel: attempt.thinkingLevel } }
+              : {}),
+            responseMimeType: "application/json",
+            responseSchema,
+          },
+        })
+      );
       if (response?.text) break;
     } catch (err: any) {
       lastErr = err;

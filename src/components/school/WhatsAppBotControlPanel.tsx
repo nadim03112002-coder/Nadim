@@ -39,7 +39,7 @@ import {
 import { toast } from "sonner";
 import type { School, SchoolStudent, UpiPaymentProofRecord } from "../../school-types";
 import { saveFeeCallFollowUp, saveUpiPaymentProof } from "../../school-firebase";
-import { syncSchoolDataToWhatsAppBot } from "../../utils/whatsappBotSync";
+import { scheduleInstantWhatsAppBotSync, syncSchoolDataToWhatsAppBot } from "../../utils/whatsappBotSync";
 import { loadSchoolSubcollection, saveSchoolSubdoc } from "../../utils/schoolCloudSync";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "../../services/supabaseClient";
 import {
@@ -129,6 +129,35 @@ export interface WhatsAppBotFollowupEntry {
   createdAt?: string;
 }
 
+export interface GeminiKeyStatusEntry {
+  slot: number;
+  label: string;
+  envName: string;
+  keyMask: string;
+  status: "ACTIVE" | "STANDBY" | "COOLDOWN" | "LIMIT_EXHAUSTED" | "INVALID_KEY" | string;
+  isActive: boolean;
+  requestsToday: number;
+  successToday: number;
+  rateLimitsToday: number;
+  cooldownRemainingSec?: number;
+  cooldownReason?: string;
+  lastUsedAt?: string;
+  lastModel?: string;
+  lastError?: string;
+}
+
+export interface GeminiStatusPayload {
+  dateStr?: string;
+  mode?: string;
+  activeKeyIndex: number;
+  activeKeyLabel?: string;
+  totalKeys: number;
+  workingModel?: string;
+  fallbackModel?: string;
+  updatedAt?: string;
+  keys: GeminiKeyStatusEntry[];
+}
+
 export interface WhatsAppBotConfigRecord {
   id: string;
   schoolId?: string;
@@ -175,19 +204,30 @@ export interface WhatsAppBotConfigRecord {
   attendanceWhatsappScope?: "NON_NSTA_ONLY" | "ALL";
   autoLastChanceRemindersEnabled?: boolean;
   autoPromiseRemindersEnabled?: boolean;
+  schoolOpeningDate?: string;
+  schoolOpeningNote?: string;
+  holdFeeSlipsUntilOpening?: boolean;
+  monthlyFeeSlipAutoMode?: "OFF" | "SAFE_4_DAY_30_31_1_2" | "FAST_2_DAY_30_31_1";
+  monthlySlipAppPushAtMidnight?: boolean;
+  allowedOutboxPhones?: string[];
+  primarySchoolOutboxPhone?: string;
+  primarySchoolDailyCap?: number;
+  outboxPerSlotDailyCap?: number;
   slots: Record<string, { enabled: boolean; label: string; phone?: string }>;
   updatedAt?: string;
 }
 
+const DEDICATED_SCHOOL_OUTBOX_PHONE = "9835763641";
+const DEFAULT_SAFE_FEE_SLIP_PHONES = ["9835763641", "9525400122", "8227070298"];
 const MAX_WA_SLOTS = 5;
 const ALL_WA_SLOT_KEYS = ["1", "2", "3", "4", "5"] as const;
 
 const buildDefaultSlots = (primaryPhone = ""): Record<string, { enabled: boolean; label: string; phone?: string }> => ({
-  "1": { enabled: true, label: "Number 1 (Nadim Sir)", phone: primaryPhone },
-  "2": { enabled: true, label: "Number 2 (Bhai / Ehsan Sir)", phone: "" },
-  "3": { enabled: false, label: "Number 3 (School Office)", phone: "" },
-  "4": { enabled: false, label: "Number 4 (Admission Desk)", phone: "" },
-  "5": { enabled: false, label: "Number 5 (Extra Staff)", phone: "" },
+  "1": { enabled: true, label: "Number 1 (Nadim Sir • Light Backup)", phone: primaryPhone || "8227070298" },
+  "2": { enabled: true, label: "Number 2 (Ehsan Sir • Light Backup)", phone: "9525400122" },
+  "3": { enabled: true, label: "Number 3 (School Dedicated SIM • Main)", phone: "9835763641" },
+  "4": { enabled: false, label: "Number 4 (Reply-Only Personal)", phone: "" },
+  "5": { enabled: false, label: "Number 5 (Reply-Only Personal)", phone: "" },
 });
 
 const mergeSlotsWithDefaults = (
@@ -279,23 +319,38 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       staffPhones: [],
       syncParentDirectory: true,
       outboxEnabled: true,
-      outboundSlotId: 2,
-      outboxMinDelaySec: 55,
-      outboxMaxDelaySec: 95,
+      outboundSlotId: 3,
+      outboxMinDelaySec: 80,
+      outboxMaxDelaySec: 130,
       outboxStartMinutes: 510,
       outboxEndMinutes: 1170,
-      outboxDailyCap: 80,
+      outboxDailyCap: 155,
       autoWhatsappReceiptEnabled: true,
       autoWhatsappAttendanceEnabled: true,
       attendanceWhatsappScope: "NON_NSTA_ONLY",
       autoLastChanceRemindersEnabled: true,
       autoPromiseRemindersEnabled: true,
+      schoolOpeningDate: "",
+      schoolOpeningNote: "",
+      holdFeeSlipsUntilOpening: true,
+      monthlyFeeSlipAutoMode: "SAFE_4_DAY_30_31_1_2",
+      monthlySlipAppPushAtMidnight: true,
+      allowedOutboxPhones: DEFAULT_SAFE_FEE_SLIP_PHONES,
+      primarySchoolOutboxPhone: DEDICATED_SCHOOL_OUTBOX_PHONE,
+      primarySchoolDailyCap: 85,
+      outboxPerSlotDailyCap: 35,
       slots: buildDefaultSlots(school?.phone || ""),
     };
   });
 
   const [ignoreInput, setIgnoreInput] = useState(() => (config.ignorePhones || []).join(", "));
   const [staffInput, setStaffInput] = useState(() => (config.staffPhones || []).join(", "));
+  const [allowedPhonesInput, setAllowedPhonesInput] = useState(() =>
+    (Array.isArray(config.allowedOutboxPhones) && config.allowedOutboxPhones.length > 0
+      ? config.allowedOutboxPhones
+      : DEFAULT_SAFE_FEE_SLIP_PHONES
+    ).join(", ")
+  );
   const [showExtraSlots, setShowExtraSlots] = useState(() =>
     Boolean(config.slots?.["3"]?.enabled || config.slots?.["4"]?.enabled || config.slots?.["5"]?.enabled)
   );
@@ -304,6 +359,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
   const [isCheckingLive, setIsCheckingLive] = useState(false);
   const [isRefreshingInsights, setIsRefreshingInsights] = useState(false);
   const [liveServerStatus, setLiveServerStatus] = useState<any>(null);
+  const [geminiStats, setGeminiStats] = useState<GeminiStatusPayload | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [chatLogs, setChatLogs] = useState<WhatsAppBotLogEntry[]>([]);
   const [admissionLeads, setAdmissionLeads] = useState<WhatsAppBotLeadEntry[]>([]);
@@ -328,21 +384,24 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
   const loadLogsAndLeads = async (sid: string, forceRefresh = false) => {
     setIsRefreshingInsights(true);
     try {
-      const [logsDocs, leadsDocs, actionsDocs, followupsDocs, fetchedOutbox] = await Promise.all([
+      const [logsDocs, leadsDocs, actionsDocs, followupsDocs, geminiDocs, fetchedOutbox] = await Promise.all([
         loadSchoolSubcollection<any>(sid, "whatsapp_bot_logs", `school_whatsapp_bot_logs_${sid}`, forceRefresh).catch(() => []),
         loadSchoolSubcollection<any>(sid, "whatsapp_bot_leads", `school_whatsapp_bot_leads_${sid}`, forceRefresh).catch(() => []),
         loadSchoolSubcollection<any>(sid, "whatsapp_bot_actions", `school_whatsapp_bot_actions_${sid}`, forceRefresh).catch(() => []),
         loadSchoolSubcollection<any>(sid, "whatsapp_bot_followups", `school_whatsapp_bot_followups_${sid}`, forceRefresh).catch(() => []),
+        loadSchoolSubcollection<any>(sid, "whatsapp_bot_gemini_stats", `school_whatsapp_bot_gemini_${sid}`, forceRefresh).catch(() => []),
         loadWhatsAppOutboxDoc(sid, forceRefresh).catch(() => null),
       ]);
       const logsMain = Array.isArray(logsDocs) ? logsDocs.find((d) => d.id === "main") || logsDocs[0] : null;
       const leadsMain = Array.isArray(leadsDocs) ? leadsDocs.find((d) => d.id === "main") || leadsDocs[0] : null;
       const actionsMain = Array.isArray(actionsDocs) ? actionsDocs.find((d) => d.id === "main") || actionsDocs[0] : null;
       const followupsMain = Array.isArray(followupsDocs) ? followupsDocs.find((d) => d.id === "main") || followupsDocs[0] : null;
+      const geminiMain = Array.isArray(geminiDocs) ? geminiDocs.find((d) => d.id === "main") || geminiDocs[0] : null;
       if (Array.isArray(logsMain?.logs)) setChatLogs(logsMain.logs);
       if (Array.isArray(leadsMain?.leads)) setAdmissionLeads(leadsMain.leads);
       if (Array.isArray(actionsMain?.actions)) setBotActions(actionsMain.actions);
       if (Array.isArray(followupsMain?.followups)) setBotFollowups(followupsMain.followups);
+      if (geminiMain && Array.isArray(geminiMain.keys)) setGeminiStats(geminiMain as GeminiStatusPayload);
       if (fetchedOutbox) setOutboxDoc(fetchedOutbox);
     } catch {} finally {
       setIsRefreshingInsights(false);
@@ -387,12 +446,33 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             attendanceWhatsappScope: main.attendanceWhatsappScope === "ALL" ? "ALL" : "NON_NSTA_ONLY",
             autoLastChanceRemindersEnabled: main.autoLastChanceRemindersEnabled !== false,
             autoPromiseRemindersEnabled: main.autoPromiseRemindersEnabled !== false,
+            schoolOpeningDate: String(main.schoolOpeningDate || "").trim(),
+            schoolOpeningNote: String(main.schoolOpeningNote || "").trim(),
+            holdFeeSlipsUntilOpening: main.holdFeeSlipsUntilOpening !== false,
+            monthlyFeeSlipAutoMode:
+              main.monthlyFeeSlipAutoMode === "OFF" || main.monthlyFeeSlipAutoMode === "FAST_2_DAY_30_31_1"
+                ? main.monthlyFeeSlipAutoMode
+                : "SAFE_4_DAY_30_31_1_2",
+            monthlySlipAppPushAtMidnight: main.monthlySlipAppPushAtMidnight !== false,
+            allowedOutboxPhones:
+              Array.isArray(main.allowedOutboxPhones) && main.allowedOutboxPhones.length > 0
+                ? main.allowedOutboxPhones
+                : DEFAULT_SAFE_FEE_SLIP_PHONES,
+            primarySchoolOutboxPhone: normalize10(main.primarySchoolOutboxPhone) || DEDICATED_SCHOOL_OUTBOX_PHONE,
+            primarySchoolDailyCap: Number(main.primarySchoolDailyCap) || prev.primarySchoolDailyCap || 85,
+            outboxPerSlotDailyCap: Number(main.outboxPerSlotDailyCap) || prev.outboxPerSlotDailyCap || 35,
           }));
           if (mergedSlots["3"]?.enabled || mergedSlots["4"]?.enabled || mergedSlots["5"]?.enabled) {
             setShowExtraSlots(true);
           }
           setIgnoreInput((main.ignorePhones || []).join(", "));
           setStaffInput((main.staffPhones || []).join(", "));
+          setAllowedPhonesInput(
+            (Array.isArray(main.allowedOutboxPhones) && main.allowedOutboxPhones.length > 0
+              ? main.allowedOutboxPhones
+              : DEFAULT_SAFE_FEE_SLIP_PHONES
+            ).join(", ")
+          );
         }
       })
       .catch(() => {});
@@ -596,14 +676,30 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         .map((s) => normalize10(s))
         .filter((s) => s.length === 10);
 
+      const parsedAllowedOutbox = allowedPhonesInput
+        .split(/[\s,;]+/)
+        .map((s) => normalize10(s))
+        .filter((s) => s.length === 10);
+
+      const baseCfg = overrideCfg || config;
       const nextCfg: WhatsAppBotConfigRecord = {
-        ...(overrideCfg || config),
+        ...baseCfg,
         id: "main",
         schoolId,
-        escalationAlertPhone: normalize10((overrideCfg || config).escalationAlertPhone) || "",
-        schoolLocationUrl: String((overrideCfg || config).schoolLocationUrl || "").trim(),
+        escalationAlertPhone: normalize10(baseCfg.escalationAlertPhone) || "",
+        schoolLocationUrl: String(baseCfg.schoolLocationUrl || "").trim(),
+        schoolOpeningDate: String(baseCfg.schoolOpeningDate || "").trim(),
+        schoolOpeningNote: String(baseCfg.schoolOpeningNote || "").trim(),
+        holdFeeSlipsUntilOpening: baseCfg.holdFeeSlipsUntilOpening !== false,
+        monthlyFeeSlipAutoMode: baseCfg.monthlyFeeSlipAutoMode || "SAFE_4_DAY_30_31_1_2",
+        monthlySlipAppPushAtMidnight: baseCfg.monthlySlipAppPushAtMidnight !== false,
+        allowedOutboxPhones:
+          parsedAllowedOutbox.length > 0 ? Array.from(new Set(parsedAllowedOutbox)) : DEFAULT_SAFE_FEE_SLIP_PHONES,
+        primarySchoolOutboxPhone: normalize10(baseCfg.primarySchoolOutboxPhone) || DEDICATED_SCHOOL_OUTBOX_PHONE,
+        primarySchoolDailyCap: Math.max(20, Math.min(180, Number(baseCfg.primarySchoolDailyCap || 85))),
+        outboxPerSlotDailyCap: Math.max(10, Math.min(80, Number(baseCfg.outboxPerSlotDailyCap || 35))),
         aiSignatureText:
-          String((overrideCfg || config).aiSignatureText || "").trim() || "✨ _Message generated by NSTA AI_",
+          String(baseCfg.aiSignatureText || "").trim() || "✨ _Message generated by NSTA AI_",
         ignorePhones: Array.from(new Set(parsedIgnores)),
         staffPhones: Array.from(new Set(parsedStaff)),
         updatedAt: new Date().toISOString(),
@@ -613,7 +709,10 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         localStorage.setItem(storageKey, JSON.stringify([nextCfg]));
       } catch {}
       await saveSchoolSubdoc(school?.id, "whatsapp_bot_config", nextCfg);
-      toast.success("✅ WhatsApp AI Bot सेटिंग्स क्लाउड पर सेव हो गईं (45 सेकंड में लाइव बोट अपडेट हो जाएगा)!");
+      if (school?.id) {
+        scheduleInstantWhatsAppBotSync(school.id, 400);
+      }
+      toast.success("✅ WhatsApp AI Bot सेटिंग्स क्लाउड पर सेव हो गईं (लाइव बोट कुछ सेकंड में अपडेट हो जाएगा)!");
     } catch {
       toast.error("सेटिंग्स सेव करने में त्रुटि आई।");
     } finally {
@@ -993,9 +1092,9 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
     }
   };
 
-  const handleCheckBotStatus = async () => {
+  const handleCheckBotStatus = async (silent = false) => {
     if (!cleanBotUrl) {
-      toast.error("कृपया पहले अपना Hosted Bot Server URL (Render/Koyeb URL) भरें।");
+      if (!silent) toast.error("कृपया पहले अपना Hosted Bot Server URL (Render/Koyeb URL) भरें।");
       return;
     }
     setIsCheckingLive(true);
@@ -1004,14 +1103,28 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       setLiveServerStatus(json);
-      toast.success("✓ Bot Server ऑनलाइन है!");
+      if (json?.geminiStatus && Array.isArray(json.geminiStatus.keys)) {
+        setGeminiStats(json.geminiStatus as GeminiStatusPayload);
+      }
+      if (!silent) toast.success("✓ Bot Server ऑनलाइन है!");
     } catch {
-      setLiveServerStatus(null);
-      toast.error("Bot Server से कनेक्ट नहीं हो सका। सुनिश्चित करें कि Render/Koyeb URL सही है और चालू है।");
+      if (!silent) {
+        setLiveServerStatus(null);
+        toast.error("Bot Server से कनेक्ट नहीं हो सका। सुनिश्चित करें कि Render/Koyeb URL सही है और चालू है।");
+      }
     } finally {
       setIsCheckingLive(false);
     }
   };
+
+  useEffect(() => {
+    if (!cleanBotUrl) return;
+    const t = setTimeout(() => {
+      void handleCheckBotStatus(true);
+    }, 600);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cleanBotUrl]);
 
   const copyValue = (key: string, value: string) => {
     try {
@@ -1225,7 +1338,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
               />
               <button
                 type="button"
-                onClick={handleCheckBotStatus}
+                onClick={() => handleCheckBotStatus(false)}
                 disabled={isCheckingLive}
                 className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
               >
@@ -1714,6 +1827,182 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
               className="w-4 h-4 accent-purple-500 shrink-0"
             />
           </label>
+        </div>
+
+        {/* School Opening Date Gate & Smart Weighted 3-Number Fee Slip Auto-Scheduler */}
+        <div className="p-3.5 rounded-2xl bg-indigo-950/35 border border-indigo-500/40 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CalendarCheck2 className="w-4 h-4 text-amber-300 shrink-0" />
+              <div>
+                <h5 className="text-xs sm:text-sm font-black text-white">
+                  School Opening Date &amp; Monthly Fee Slip Safe 3-Number Rotation
+                </h5>
+                <p className="text-[10px] text-slate-300">
+                  AI व बोट अभिभावकों को स्कूल खुलने की सही तारीख बताएगा; और Opening Date के बाद ही रात 12:05 AM App अलर्ट व दिन में सुरक्षित WhatsApp स्लिप जाएंगी।
+                </p>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-[10px] font-black flex items-center gap-1">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Ban-Safe SIM Protection</span>
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div>
+              <label className="block font-bold text-amber-200 mb-1">
+                School Opening Date (स्कूल खुलने की तारीख)
+              </label>
+              <input
+                type="date"
+                value={config.schoolOpeningDate || ""}
+                onChange={(e) => setConfig({ ...config, schoolOpeningDate: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-300 mb-1">
+                Opening Timing / Special Note (AI इसे भी बताएगा)
+              </label>
+              <input
+                type="text"
+                value={config.schoolOpeningNote || ""}
+                onChange={(e) => setConfig({ ...config, schoolOpeningNote: e.target.value })}
+                placeholder="जैसे: 8:00 AM से सभी कक्षाएं शुरू होंगी"
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-emerald-300 mb-1">
+                Monthly Slip Delivery Window (30–2 Tarikh)
+              </label>
+              <select
+                value={config.monthlyFeeSlipAutoMode || "SAFE_4_DAY_30_31_1_2"}
+                onChange={(e) =>
+                  setConfig({
+                    ...config,
+                    monthlyFeeSlipAutoMode: e.target.value as WhatsAppBotConfigRecord["monthlyFeeSlipAutoMode"],
+                  })
+                }
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold"
+              >
+                <option value="SAFE_4_DAY_30_31_1_2">4-Day Safe Spread (30, 31, 1, 2) — Recommended</option>
+                <option value="FAST_2_DAY_30_31_1">2-Day Express Spread (30/31 &amp; 1 Tarikh)</option>
+                <option value="OFF">Manual Only (Auto Monthly Slip OFF)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <label className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 cursor-pointer">
+              <div>
+                <p className="font-bold text-amber-300">Opening Date से पहले Fee Slip ऑटो-होल्ड रखें</p>
+                <p className="text-[10px] text-slate-400">
+                  ON रहने पर जब तक ऊपर दी गई Opening Date नहीं आ जाती, मासिक डिमांड स्लिप अपने-आप नहीं जाएगी।
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={config.holdFeeSlipsUntilOpening !== false}
+                onChange={(e) => setConfig({ ...config, holdFeeSlipsUntilOpening: e.target.checked })}
+                className="w-4 h-4 accent-amber-500 shrink-0"
+              />
+            </label>
+
+            <label className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 cursor-pointer">
+              <div>
+                <p className="font-bold text-sky-300">रात 12:05 AM पर Parent App (NSTA Desk) में तुरंत अलर्ट</p>
+                <p className="text-[10px] text-slate-400">
+                  App पुश में WhatsApp बैन का 0% खतरा — रात 12:05 AM पर App अलर्ट जाएगा और WhatsApp PDF दिन (8:30 AM+) में सुरक्षित रूप से बंटकर जाएगा।
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={config.monthlySlipAppPushAtMidnight !== false}
+                onChange={(e) => setConfig({ ...config, monthlySlipAppPushAtMidnight: e.target.checked })}
+                className="w-4 h-4 accent-sky-500 shrink-0"
+              />
+            </label>
+          </div>
+
+          <div className="p-3 rounded-xl bg-slate-950/90 border border-emerald-500/35 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="font-bold text-emerald-300">
+                Smart Weighted 3-Number Fee Slip Protection (9835763641 School SIM Main + 2 Personal Light Backups)
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setAllowedPhonesInput(DEFAULT_SAFE_FEE_SLIP_PHONES.join(", "));
+                  setConfig({
+                    ...config,
+                    primarySchoolOutboxPhone: DEDICATED_SCHOOL_OUTBOX_PHONE,
+                    primarySchoolDailyCap: 85,
+                    outboxPerSlotDailyCap: 35,
+                  });
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 font-bold text-[10px] cursor-pointer"
+              >
+                Reset Safe Preset (9835763641 Primary + Ehsan / Nadim)
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+              <div className="sm:col-span-2">
+                <label className="block font-bold text-slate-300 mb-1 text-[10px]">
+                  Approved Fee-Slip Numbers (Slots 4 &amp; 5 Reply-Only Rahenge)
+                </label>
+                <input
+                  type="text"
+                  value={allowedPhonesInput}
+                  onChange={(e) => setAllowedPhonesInput(e.target.value)}
+                  placeholder="9835763641, 9525400122, 8227070298"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white font-mono"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  <strong className="text-emerald-300">School Dedicated SIM (9835763641)</strong> ~60% main load uthayega; Ehsan Sir (9525400122) व Nadim Sir (8227070298) हल्का सुरक्षित लोड।
+                </p>
+              </div>
+              <div>
+                <label className="block font-bold text-emerald-300 mb-1 text-[10px]">
+                  School SIM Cap/Day (9835763641)
+                </label>
+                <input
+                  type="number"
+                  min={20}
+                  max={180}
+                  value={config.primarySchoolDailyCap ?? 85}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      primarySchoolDailyCap: Math.max(20, Math.min(180, Number(e.target.value) || 85)),
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-emerald-700/60 text-white font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-amber-200 mb-1 text-[10px]">
+                  Personal Cap/Day (Ehsan / Nadim)
+                </label>
+                <input
+                  type="number"
+                  min={10}
+                  max={80}
+                  value={config.outboxPerSlotDailyCap ?? 35}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      outboxPerSlotDailyCap: Math.max(10, Math.min(80, Number(e.target.value) || 35)),
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white font-bold"
+                />
+              </div>
+            </div>
+          </div>
         </div>
 
         <div className="p-2.5 rounded-xl bg-sky-950/30 border border-sky-500/30 text-[11px] text-sky-200 flex flex-wrap items-center justify-between gap-2">
@@ -2821,13 +3110,138 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         )}
       </div>
 
+      {/* Live Gemini API Keys & Sequential Limit Monitor */}
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 text-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+          <div>
+            <h4 className="text-sm font-black text-white flex items-center gap-2 flex-wrap">
+              <Sparkles className="w-4 h-4 text-amber-400" />
+              <span>Gemini API Keys &amp; Limit Status (Key 1, Key 2, Key 3...)</span>
+              {geminiStats && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                  {geminiStats.totalKeys} Keys · Active: {geminiStats.activeKeyLabel || `Key ${geminiStats.activeKeyIndex}`}
+                </span>
+              )}
+            </h4>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              <strong>Sequential Sticky Mode:</strong> एक समय में सिर्फ <strong>1 Key</strong> काम करती है — उसकी limit/429 आते ही bot अपने-आप अगली Key पर shift हो जाता है।
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (school?.id) void loadLogsAndLeads(school.id, true);
+              void handleCheckBotStatus(false);
+            }}
+            disabled={isCheckingLive}
+            className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-auto"
+          >
+            {isCheckingLive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+            <span>Live Key Status रिफ्रेश करें</span>
+          </button>
+        </div>
+
+        {!geminiStats || !Array.isArray(geminiStats.keys) || geminiStats.keys.length === 0 ? (
+          <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-300 leading-relaxed">
+            अभी live key data नहीं मिला है। सुनिश्चित करें कि आपने Render पर <strong>नया Bot Code ZIP</strong> अपडेट करके deploy किया है और{" "}
+            <code className="text-amber-300">GEMINI_API_KEY_1</code>, <code className="text-amber-300">GEMINI_API_KEY_2</code>, <code className="text-amber-300">GEMINI_API_KEY_3</code>... डाली हैं, फिर ऊपर <strong>Live Key Status रिफ्रेश करें</strong> दबाएँ।
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {geminiStats.keys.map((k) => {
+                const isExhausted = k.status === "LIMIT_EXHAUSTED" || k.status === "INVALID_KEY";
+                const isCooldown = k.status === "COOLDOWN";
+                const isActive = k.status === "ACTIVE" || k.isActive;
+                const badgeCls = isExhausted
+                  ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                  : isCooldown
+                  ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                  : isActive
+                  ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                  : "bg-slate-800 text-slate-300 border-slate-700";
+                const statusLabel =
+                  k.status === "LIMIT_EXHAUSTED"
+                    ? "LIMIT KHATAM"
+                    : k.status === "INVALID_KEY"
+                    ? "INVALID KEY"
+                    : k.status === "COOLDOWN"
+                    ? `COOLDOWN (${k.cooldownRemainingSec || 0}s)`
+                    : isActive
+                    ? "ACTIVE NOW"
+                    : "STANDBY";
+                return (
+                  <div
+                    key={`${k.slot}-${k.keyMask}`}
+                    className={`p-3 rounded-xl border space-y-2 ${
+                      isActive
+                        ? "bg-emerald-950/25 border-emerald-500/45"
+                        : isExhausted
+                        ? "bg-rose-950/20 border-rose-500/35"
+                        : "bg-slate-950 border-slate-800"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-black text-white flex items-center gap-1.5">
+                          <span>{k.label || `Key ${k.slot}`}</span>
+                          <span className="text-[10px] font-mono text-slate-400">({k.keyMask})</span>
+                        </p>
+                        <p className="text-[10px] text-slate-500 font-mono truncate">{k.envName}</p>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-full text-[9px] font-black border shrink-0 ${badgeCls}`}>
+                        {statusLabel}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 text-center">
+                      <div className="p-1.5 rounded-lg bg-slate-900/90 border border-slate-800">
+                        <p className="text-[9px] text-slate-400">Replies Today</p>
+                        <p className="text-xs font-black text-emerald-300">{k.successToday || 0}</p>
+                      </div>
+                      <div className="p-1.5 rounded-lg bg-slate-900/90 border border-slate-800">
+                        <p className="text-[9px] text-slate-400">Requests</p>
+                        <p className="text-xs font-black text-sky-300">{k.requestsToday || 0}</p>
+                      </div>
+                      <div className="p-1.5 rounded-lg bg-slate-900/90 border border-slate-800">
+                        <p className="text-[9px] text-slate-400">Limit Hits</p>
+                        <p className={`text-xs font-black ${(k.rateLimitsToday || 0) > 0 ? "text-rose-300" : "text-slate-300"}`}>
+                          {k.rateLimitsToday || 0}
+                        </p>
+                      </div>
+                    </div>
+
+                    {(k.lastModel || k.lastUsedAt || k.lastError) && (
+                      <div className="text-[10px] text-slate-400 space-y-0.5 pt-0.5 border-t border-slate-800/80">
+                        {(k.lastModel || k.lastUsedAt) && (
+                          <p className="truncate">
+                            Model: <span className="text-sky-300">{k.lastModel || geminiStats.workingModel || "-"}</span>
+                            {k.lastUsedAt
+                              ? ` · ${new Date(k.lastUsedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}`
+                              : ""}
+                          </p>
+                        )}
+                        {k.lastError && <p className="text-rose-300/90 truncate" title={k.lastError}>{k.lastError}</p>}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <p className="text-[10px] text-slate-400">
+              नोट: Google Gemini API हर key की सटीक बची हुई free quota संख्या बाहर से नहीं दिखाता, इसलिए यहाँ हर key की आज की असली <strong>Replies Today</strong>, <strong>Limit Hits (429)</strong> और <strong>Active / Limit Khatam</strong> स्थिति लाइव दिखाई जाती है।
+            </p>
+          </>
+        )}
+      </div>
+
       {/* Render / Koyeb Environment Keys Quick Copy */}
       <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 text-xs">
         <h4 className="text-sm font-black text-white">Render.com / Koyeb.com Hosting Keys (1-Click Copy)</h4>
         <p className="text-[11px] text-slate-400">
           ऊपर से <strong>Bot Code ZIP</strong> डाउनलोड करके GitHub repo में डालें, फिर Render Environment Variables में नीचे की keys +{" "}
-          <code className="text-amber-300">GEMINI_API_KEY</code> डाल दें। <strong className="text-emerald-300">Free Limit 5x बढ़ाने के लिए:</strong>{" "}
-          <code className="text-amber-300">GEMINI_API_KEYS</code> में 1–2 अलग Gmail की keys comma (,) से डाल सकते हैं — एक key भरते ही bot अपने-आप अगली key + <code className="text-sky-300">gemini-3.5-flash-lite</code> / active model पर shift हो जाएगा!
+          <code className="text-amber-300">GEMINI_API_KEY_1</code>, <code className="text-amber-300">GEMINI_API_KEY_2</code>, <code className="text-amber-300">GEMINI_API_KEY_3</code>, <code className="text-amber-300">GEMINI_API_KEY_4</code>, <code className="text-amber-300">GEMINI_API_KEY_5</code>...{" "}
+          <strong className="text-emerald-300">जितना मन करे उतनी keys जोड़ सकते हैं</strong> — एक समय में सिर्फ 1 key चलेगी और उसकी limit खत्म होते ही bot अपने-आप अगली key पर shift हो जाएगा!
         </p>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
           {[

@@ -1,35 +1,12 @@
 import type express from "express";
-import { GoogleGenAI } from "@google/genai";
-
-let sharedAi: GoogleGenAI | null = null;
-let sharedAudioAi: GoogleGenAI | null = null;
-let initializedKey = "";
-
-function getGeminiClients(): { ai: GoogleGenAI; audioAi: GoogleGenAI } | null {
-  const apiKey = String(process.env.GEMINI_API_KEY || "").trim();
-  if (!apiKey) return null;
-  if (!sharedAi || !sharedAudioAi || initializedKey !== apiKey) {
-    sharedAi = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-    });
-    sharedAudioAi = new GoogleGenAI({
-      apiKey,
-      apiVersion: "v1beta",
-      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-    });
-    initializedKey = apiKey;
-  }
-  return { ai: sharedAi, audioAi: sharedAudioAi };
-}
+import { getGeminiKeyEntries, runWithGeminiKeyRotation } from "./_geminiKeys.js";
 
 export async function handleAnalyzeNstaAgentRecording(
   req: express.Request,
   res: express.Response
 ) {
   try {
-    const clients = getGeminiClients();
-    if (!clients) {
+    if (getGeminiKeyEntries().length === 0) {
       return res.status(503).json({
         ok: false,
         error: "GEMINI_API_KEY Settings > Secrets me configured nahi hai.",
@@ -80,21 +57,23 @@ export async function handleAnalyzeNstaAgentRecording(
     }
 
     // Step 1: Transcribe the parent's call recording with gemini-3.5-transcribe
-    const transcribeInteraction = await clients.audioAi.interactions.create({
-      model: "gemini-3.5-transcribe",
-      input: [
-        {
-          type: "audio",
-          data: audioBase64,
-          mime_type: mimeType,
-        },
-        {
-          type: "text",
-          text: "Transcribe this Hindi/English parent phone response accurately.",
-        },
-      ],
-      store: false,
-    });
+    const transcribeInteraction = await runWithGeminiKeyRotation((entry) =>
+      entry.v1betaAi.interactions.create({
+        model: "gemini-3.5-transcribe",
+        input: [
+          {
+            type: "audio",
+            data: audioBase64,
+            mime_type: mimeType,
+          },
+          {
+            type: "text",
+            text: "Transcribe this Hindi/English parent phone response accurately.",
+          },
+        ],
+        store: false,
+      })
+    );
 
     const transcript = String(transcribeInteraction.output_text || "").trim();
     if (!transcript) {
@@ -108,37 +87,39 @@ export async function handleAnalyzeNstaAgentRecording(
 
     // Step 2: Summarize response & extract payment/action promise date in structured JSON
     const todayIst = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-    const summaryInteraction = await clients.ai.interactions.create({
-      model: "gemini-helium",
-      system_instruction:
-        "You summarize school-to-parent call recordings in concise Hinglish for the school admin and extract any promised payment/action date.",
-      input: `Today's date (Asia/Kolkata): ${todayIst}
+    const summaryInteraction = await runWithGeminiKeyRotation((entry) =>
+      entry.ai.interactions.create({
+        model: "gemini-helium",
+        system_instruction:
+          "You summarize school-to-parent call recordings in concise Hinglish for the school admin and extract any promised payment/action date.",
+        input: `Today's date (Asia/Kolkata): ${todayIst}
 Trigger: ${triggerTitle} (${triggerCategory})
 Student: ${studentName}${className ? ` (${className})` : ""}${dueAmount > 0 ? `, Pending Fee: ₹${dueAmount}` : ""}
 Agent Script Spoken: ${scriptSpoken}
 Parent Transcript: ${transcript}
 
 Return a 1-2 line Hinglish summary of what the parent said, and if they promised a payment or action date, resolve it to YYYY-MM-DD (otherwise null).`,
-      store: false,
-      response_format: {
-        type: "text",
-        mime_type: "application/json",
-        schema: {
-          type: "object",
-          properties: {
-            summary: {
-              type: "string",
-              description: "Concise 1-2 line Hinglish summary for School Admin.",
+        store: false,
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              summary: {
+                type: "string",
+                description: "Concise 1-2 line Hinglish summary for School Admin.",
+              },
+              promiseDate: {
+                type: ["string", "null"],
+                description: "Resolved YYYY-MM-DD promise date if parent mentioned a date/day, else null.",
+              },
             },
-            promiseDate: {
-              type: ["string", "null"],
-              description: "Resolved YYYY-MM-DD promise date if parent mentioned a date/day, else null.",
-            },
+            required: ["summary", "promiseDate"],
           },
-          required: ["summary", "promiseDate"],
         },
-      },
-    });
+      })
+    );
 
     let summary = transcript;
     let promiseDate: string | null = null;
