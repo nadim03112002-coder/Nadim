@@ -39,6 +39,7 @@ class IncomingSimCallReceiver : BroadcastReceiver() {
 
         if (callState == TelephonyManager.EXTRA_STATE_OFFHOOK) {
             VoiceAnnouncer.stopSpeaking()
+            AppPrefs.markUnknownRingingAnswered(appCtx)
             if (AppPrefs.getActiveRingingCaller(appCtx) != null &&
                 AppPrefs.getActiveRingingCallDirection(appCtx).equals("INCOMING", ignoreCase = true)
             ) {
@@ -101,23 +102,62 @@ class IncomingSimCallReceiver : BroadcastReceiver() {
                                 resolvedCallType = info?.callType ?: "",
                                 resolvedCallDateMs = info?.callDateMs ?: 0L
                             )
-                        } else if (hasReadCallLogPerm(appCtx)) {
-                            // Last-resort fallback: if a matched parent/enquiry call just ended without active cache
-                            val recent = findLatestMatchedCallInLog(
-                                appCtx,
-                                System.currentTimeMillis() - 25_000L,
-                                outgoingOnly = false,
-                                includeStaff = false
-                            )
-                            if (recent != null) {
-                                val match = AppPrefs.findCallerEntry(appCtx, recent.phone)
-                                if (match != null && (match.kind.equals("PARENT", true) || match.kind.equals("ENQUIRY", true))) {
-                                    AppPrefs.setActiveRingingCaller(appCtx, match, direction = recent.direction)
-                                    ParentCallerAlertHelper.handleCallEnded(
+                        } else {
+                            val unknownRinging = AppPrefs.consumeUnknownRingingIfUnanswered(appCtx)
+                            var handledRecent = false
+                            if (hasReadCallLogPerm(appCtx)) {
+                                // Last-resort fallback: if a matched parent/enquiry call just ended without active cache
+                                val recent = findLatestMatchedCallInLog(
+                                    appCtx,
+                                    System.currentTimeMillis() - 25_000L,
+                                    outgoingOnly = false,
+                                    includeStaff = false
+                                )
+                                if (recent != null) {
+                                    handledRecent = true
+                                    val match = AppPrefs.findCallerEntry(appCtx, recent.phone)
+                                    if (match != null && (match.kind.equals("PARENT", true) || match.kind.equals("ENQUIRY", true))) {
+                                        AppPrefs.setActiveRingingCaller(appCtx, match, direction = recent.direction)
+                                        ParentCallerAlertHelper.handleCallEnded(
+                                            context = appCtx,
+                                            durationSec = recent.durationSec,
+                                            resolvedCallType = recent.callType,
+                                            resolvedCallDateMs = recent.callDateMs
+                                        )
+                                    }
+                                }
+                            }
+                            if (!handledRecent && unknownRinging != null && !unknownRinging.second) {
+                                val unknownPhone = unknownRinging.first
+                                val callInfo = if (hasReadCallLogPerm(appCtx)) {
+                                    findCallDetailsForNumber(appCtx, unknownPhone, System.currentTimeMillis() - 60_000L)
+                                } else null
+                                val cType = callInfo?.callType ?: "MISSED"
+                                val dur = callInfo?.durationSec ?: 0
+                                val dir = callInfo?.direction ?: "INCOMING"
+                                SimMissedCallBotDispatcher.dispatchIfEligible(
+                                    context = appCtx,
+                                    rawPhone = unknownPhone,
+                                    callerName = "",
+                                    callerKind = "UNKNOWN",
+                                    callType = cType,
+                                    direction = dir,
+                                    durationSec = dur
+                                )
+                            } else if (!handledRecent && unknownRinging == null && hasReadCallLogPerm(appCtx) &&
+                                AppPrefs.isSimMissedCallBotEnabled(appCtx) &&
+                                AppPrefs.isSimMissedCallBotIncludeUnknown(appCtx)
+                            ) {
+                                val recentMissed = findLatestUnknownMissedCallInLog(appCtx, System.currentTimeMillis() - 25_000L)
+                                if (recentMissed != null && AppPrefs.findCallerEntry(appCtx, recentMissed.phone) == null) {
+                                    SimMissedCallBotDispatcher.dispatchIfEligible(
                                         context = appCtx,
-                                        durationSec = recent.durationSec,
-                                        resolvedCallType = recent.callType,
-                                        resolvedCallDateMs = recent.callDateMs
+                                        rawPhone = recentMissed.phone,
+                                        callerName = "",
+                                        callerKind = "UNKNOWN",
+                                        callType = recentMissed.callType,
+                                        direction = recentMissed.direction,
+                                        durationSec = recentMissed.durationSec
                                     )
                                 }
                             }
@@ -231,6 +271,44 @@ class IncomingSimCallReceiver : BroadcastReceiver() {
                     val typeLabel = mapCallTypeLabel(cType)
                     val dir = if (cType == CallLog.Calls.OUTGOING_TYPE) "OUTGOING" else "INCOMING"
                     return CallLogHit(match.last10, dir, typeLabel, dur, dt)
+                }
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun findLatestUnknownMissedCallInLog(context: Context, sinceMs: Long): CallLogHit? {
+        return try {
+            val projection = arrayOf(
+                CallLog.Calls.NUMBER,
+                CallLog.Calls.DURATION,
+                CallLog.Calls.DATE,
+                CallLog.Calls.TYPE
+            )
+            context.contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                projection,
+                "${CallLog.Calls.DATE} >= ?",
+                arrayOf(sinceMs.coerceAtLeast(0L).toString()),
+                "${CallLog.Calls.DATE} DESC"
+            )?.use { cursor ->
+                val idxNum = cursor.getColumnIndex(CallLog.Calls.NUMBER)
+                val idxDur = cursor.getColumnIndex(CallLog.Calls.DURATION)
+                val idxDate = cursor.getColumnIndex(CallLog.Calls.DATE)
+                val idxType = cursor.getColumnIndex(CallLog.Calls.TYPE)
+                var checked = 0
+                while (cursor.moveToNext() && checked < 6) {
+                    checked++
+                    val cType = if (idxType >= 0) cursor.getInt(idxType) else CallLog.Calls.INCOMING_TYPE
+                    if (cType != CallLog.Calls.MISSED_TYPE && cType != CallLog.Calls.REJECTED_TYPE) continue
+                    val numStr = if (idxNum >= 0) cursor.getString(idxNum).orEmpty() else ""
+                    val key = AppPrefs.normalizePhoneMatchKey(numStr)
+                    if (key.length != 10) continue
+                    val dur = if (idxDur >= 0) cursor.getInt(idxDur).coerceAtLeast(0) else 0
+                    val dt = if (idxDate >= 0) cursor.getLong(idxDate) else System.currentTimeMillis()
+                    return CallLogHit(key, "INCOMING", mapCallTypeLabel(cType), dur, dt)
                 }
                 null
             }

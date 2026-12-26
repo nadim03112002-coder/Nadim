@@ -221,6 +221,7 @@ export interface WhatsAppBotConfigRecord {
   simMissedCallReplyEnabled?: boolean;
   simMissedCallIncludeUnknown?: boolean;
   simMissedCallSlotId?: number;
+  replyLanguageMode?: "AUTO" | "BILINGUAL_INLINE" | "BILINGUAL_PAIRED" | "HINDI_ONLY" | "ENGLISH_ONLY";
   slots: Record<string, { enabled: boolean; label: string; phone?: string }>;
   updatedAt?: string;
 }
@@ -350,6 +351,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       simMissedCallReplyEnabled: false,
       simMissedCallIncludeUnknown: true,
       simMissedCallSlotId: 1,
+      replyLanguageMode: "BILINGUAL_INLINE",
       slots: buildDefaultSlots(school?.phone || ""),
     };
   });
@@ -480,6 +482,13 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             simMissedCallReplyEnabled: Boolean(main.simMissedCallReplyEnabled),
             simMissedCallIncludeUnknown: main.simMissedCallIncludeUnknown !== false,
             simMissedCallSlotId: Math.min(5, Math.max(1, Number(main.simMissedCallSlotId || 1))),
+            replyLanguageMode:
+              main.replyLanguageMode === "AUTO" ||
+              main.replyLanguageMode === "BILINGUAL_PAIRED" ||
+              main.replyLanguageMode === "HINDI_ONLY" ||
+              main.replyLanguageMode === "ENGLISH_ONLY"
+                ? main.replyLanguageMode
+                : "BILINGUAL_INLINE",
           }));
           if (mergedSlots["3"]?.enabled || mergedSlots["4"]?.enabled || mergedSlots["5"]?.enabled) {
             setShowExtraSlots(true);
@@ -742,6 +751,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         simMissedCallReplyEnabled: Boolean(baseCfg.simMissedCallReplyEnabled),
         simMissedCallIncludeUnknown: baseCfg.simMissedCallIncludeUnknown !== false,
         simMissedCallSlotId: Math.min(5, Math.max(1, Number(baseCfg.simMissedCallSlotId || 1))),
+        replyLanguageMode: baseCfg.replyLanguageMode || "BILINGUAL_INLINE",
         updatedAt: new Date().toISOString(),
       };
       setConfig(nextCfg);
@@ -1803,6 +1813,11 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                       ) : (
                         <span className="text-slate-400">Web Browser (Android APK में चालू होगा)</span>
                       )}
+                      {(nativeMissedCallStatus.pendingQueueCount || 0) > 0 && (
+                        <span className="ml-2 text-amber-300 font-bold">
+                          • {nativeMissedCallStatus.pendingQueueCount} Offline Queued
+                        </span>
+                      )}
                     </span>
                     {nativeMissedCallStatus.lastDispatch?.phone && (
                       <span className="text-slate-400">
@@ -2356,6 +2371,48 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             placeholder="स्कूल का समय, एडमिशन डॉक्यूमेंट (आधार, जन्म प्रमाण पत्र, TC), ड्रेस कोड, बुक सेट आदि लिखें — AI इसी से जवाब देगा..."
             className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white leading-relaxed"
           />
+        </div>
+
+        <div className="p-3 rounded-xl bg-indigo-950/35 border border-indigo-500/35 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="font-bold text-indigo-200 flex items-center gap-1.5">
+              <span>🌐 AI Reply Language Mode (हिंदी + English स्टाइल)</span>
+            </label>
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold">
+              Option 2 Recommended
+            </span>
+          </div>
+          <select
+            value={config.replyLanguageMode || "BILINGUAL_INLINE"}
+            onChange={(e) =>
+              setConfig({
+                ...config,
+                replyLanguageMode: e.target.value as WhatsAppBotConfigRecord["replyLanguageMode"],
+              })
+            }
+            className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold"
+          >
+            <option value="BILINGUAL_INLINE">
+              Option 2: हिंदी + (English) Inline — हर लाइन में हिंदी और साथ में English (Compact)
+            </option>
+            <option value="BILINGUAL_PAIRED">
+              Option 1: हर हिंदी लाइन के नीचे अलग English लाइन
+            </option>
+            <option value="AUTO">Auto — जैसा यूज़र पूछे (Hinglish / Hindi / English)</option>
+            <option value="HINDI_ONLY">केवल हिंदी (Devanagari Hindi Only)</option>
+            <option value="ENGLISH_ONLY">English Only</option>
+          </select>
+          {(config.replyLanguageMode || "BILINGUAL_INLINE") === "BILINGUAL_INLINE" && (
+            <p className="text-[11px] text-slate-300 bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 leading-relaxed">
+              <strong className="text-emerald-300">Preview:</strong> • आज छात्र स्कूल में उपस्थित (Present) है। • बकाया फीस (Pending Fee): ₹500
+            </p>
+          )}
+          {(config.replyLanguageMode || "BILINGUAL_INLINE") === "BILINGUAL_PAIRED" && (
+            <p className="text-[11px] text-slate-300 bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 leading-relaxed">
+              <strong className="text-sky-300">Preview:</strong> 1️⃣ आज छात्र स्कूल में उपस्थित है। <br />
+              <em className="text-slate-400">The student is present in school today.</em>
+            </p>
+          )}
         </div>
 
         <div>

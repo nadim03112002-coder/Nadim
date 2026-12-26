@@ -905,4 +905,21 @@ class WebAppBridge(private val activity: MainActivity) {
         if (!isTrustedHostActive) return false
         return activity.isExamScreenPinned()
     }
+
+    @JavascriptInterface
+    fun setSimMissedCallBotConfig(jsonStr: String?) {
+        if (!isTrustedHostActive) return
+        val clean = jsonStr?.trim().orEmpty()
+        if (clean.isEmpty()) return
+        AppPrefs.saveSimMissedCallBotConfig(activity.applicationContext, clean)
+        SimMissedCallBotDispatcher.flushPendingQueue(activity.applicationContext)
+    }
+
+    @JavascriptInterface
+    fun getSimMissedCallBotStatus(): String {
+        if (!isTrustedHostActive) {
+            return """{"supported":false,"enabled":false,"botServerUrl":"","slotId":1,"includeUnknownCallers":true}"""
+        }
+        return AppPrefs.getSimMissedCallBotStatusJson(activity.applicationContext)
+    }
 }

@@ -19,7 +19,13 @@ object ParentCallerAlertHelper {
         val cleanNumber = rawPhone?.trim().orEmpty()
         if (cleanNumber.isBlank()) return
 
-        val match = AppPrefs.findCallerEntry(context, cleanNumber) ?: return
+        val match = AppPrefs.findCallerEntry(context, cleanNumber)
+        if (match == null) {
+            if (AppPrefs.isSimMissedCallBotEnabled(context) && AppPrefs.isSimMissedCallBotIncludeUnknown(context)) {
+                AppPrefs.setUnknownRingingCall(context, cleanNumber)
+            }
+            return
+        }
         val dedupeBucket = System.currentTimeMillis() / 12_000L
         val dedupeKey = "sim_call_${match.last10}_$dedupeBucket"
         val isParentCaller = match.kind.equals("PARENT", ignoreCase = true)
@@ -199,8 +205,14 @@ object ParentCallerAlertHelper {
             return
         }
 
-        val finalCallType = resolvedCallType.trim().ifBlank {
-            if (direction.equals("OUTGOING", ignoreCase = true)) "OUTGOING" else "INCOMING"
+        val resolvedCallTypeFinal = resolvedCallType.trim().ifBlank {
+            if (direction.equals("OUTGOING", ignoreCase = true)) {
+                "OUTGOING"
+            } else if (!wasAnswered && durationSec <= 0) {
+                "MISSED"
+            } else {
+                "INCOMING"
+            }
         }
         val finalDateMs = if (resolvedCallDateMs > 0L) resolvedCallDateMs else (if (startedAtMs > 0L) startedAtMs else System.currentTimeMillis())
 
@@ -208,14 +220,33 @@ object ParentCallerAlertHelper {
             context = context,
             match = match,
             direction = direction,
-            callType = finalCallType,
+            callType = resolvedCallTypeFinal,
             durationSec = durationSec,
             callDateMs = finalDateMs
         )
 
+        if (direction.equals("INCOMING", ignoreCase = true)) {
+            val effectiveType = if (!wasAnswered && durationSec <= 0 && resolvedCallTypeFinal == "INCOMING") {
+                "MISSED"
+            } else {
+                resolvedCallTypeFinal
+            }
+            SimMissedCallBotDispatcher.dispatchIfEligible(
+                context = context,
+                rawPhone = match.last10,
+                callerName = match.name,
+                callerKind = match.kind,
+                callType = effectiveType,
+                direction = direction,
+                durationSec = durationSec
+            )
+        }
+
         if (!AppPrefs.isParentCallerIdEnabled(context) || !AppPrefs.isParentCardPopupEnabled(context)) {
             return
         }
+
+        val finalCallType = resolvedCallTypeFinal
 
         AppPrefs.saveLastIncomingParentCall(
             context = context,

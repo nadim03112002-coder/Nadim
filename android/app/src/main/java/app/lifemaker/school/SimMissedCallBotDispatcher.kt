@@ -1,6 +1,8 @@
 package app.lifemaker.school
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -52,9 +54,50 @@ object SimMissedCallBotDispatcher {
             return
         }
 
+        val cleanCallerName = callerName.trim().take(80)
+        if (!isInternetAvailable(appCtx)) {
+            AppPrefs.enqueuePendingSimMissedCall(appCtx, cleanPhone10, cleanCallerName, kindUpper)
+            AppPrefs.recordSimMissedCallBotDispatchLog(
+                context = appCtx,
+                phone10 = cleanPhone10,
+                callerName = cleanCallerName,
+                status = "QUEUED_OFFLINE",
+                reason = "offline_queued_for_whatsapp"
+            )
+            return
+        }
+
+        executeDispatchAsync(appCtx, cleanPhone10, cleanCallerName, kindUpper, queueOnFailure = true)
+    }
+
+    fun flushPendingQueue(context: Context) {
+        val appCtx = context.applicationContext
+        if (!AppPrefs.isSimMissedCallBotEnabled(appCtx)) return
+        if (!isInternetAvailable(appCtx)) return
+        val pending = AppPrefs.getPendingSimMissedCalls(appCtx)
+        if (pending.isEmpty()) return
+
+        for (item in pending) {
+            val phone10 = item.optString("phone", "")
+            val callerName = item.optString("callerName", "")
+            val callerKind = item.optString("callerKind", "UNKNOWN")
+            if (phone10.length == 10) {
+                executeDispatchAsync(appCtx, phone10, callerName, callerKind, queueOnFailure = false)
+            }
+        }
+    }
+
+    private fun executeDispatchAsync(
+        appCtx: Context,
+        cleanPhone10: String,
+        cleanCallerName: String,
+        callerKind: String,
+        queueOnFailure: Boolean
+    ) {
+        val botUrl = AppPrefs.getSimMissedCallBotUrl(appCtx)
+        if (botUrl.isEmpty()) return
         val pin = AppPrefs.getSimMissedCallBotPin(appCtx)
         val slotId = AppPrefs.getSimMissedCallBotSlotId(appCtx)
-        val cleanCallerName = callerName.trim().take(80)
 
         networkExecutor.execute {
             var conn: HttpURLConnection? = null
@@ -92,24 +135,46 @@ object SimMissedCallBotDispatcher {
                 val respJson = try { JSONObject(respText) } catch (_: Exception) { JSONObject() }
                 val sent = respJson.optBoolean("sent", false) || respJson.optBoolean("ok", false)
                 val reason = respJson.optString("reason", if (sent) "sent" else "http_$code")
+
+                if (code in 200..299 || (code in 400..499 && code != 429)) {
+                    AppPrefs.removePendingSimMissedCall(appCtx, cleanPhone10)
+                } else if (queueOnFailure) {
+                    AppPrefs.enqueuePendingSimMissedCall(appCtx, cleanPhone10, cleanCallerName, callerKind)
+                }
+
                 AppPrefs.recordSimMissedCallBotDispatchLog(
                     context = appCtx,
                     phone10 = cleanPhone10,
                     callerName = cleanCallerName,
-                    status = if (sent) "SENT" else "SKIPPED",
+                    status = if (sent) "SENT" else if (code >= 500 && queueOnFailure) "QUEUED_OFFLINE" else "SKIPPED",
                     reason = reason
                 )
             } catch (e: Exception) {
+                if (queueOnFailure) {
+                    AppPrefs.enqueuePendingSimMissedCall(appCtx, cleanPhone10, cleanCallerName, callerKind)
+                }
                 AppPrefs.recordSimMissedCallBotDispatchLog(
                     context = appCtx,
                     phone10 = cleanPhone10,
                     callerName = cleanCallerName,
-                    status = "FAILED",
+                    status = if (queueOnFailure) "QUEUED_OFFLINE" else "FAILED",
                     reason = e.message?.take(80) ?: "network_error"
                 )
             } finally {
                 try { conn?.disconnect() } catch (_: Exception) {}
             }
+        }
+    }
+
+    private fun isInternetAvailable(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            false
         }
     }
 }

@@ -192,6 +192,7 @@ export interface NativeSimMissedCallBotStatus {
   botServerUrl: string;
   slotId: number;
   includeUnknownCallers: boolean;
+  pendingQueueCount?: number;
   lastDispatch?: {
     phone: string;
     callerName?: string;
@@ -312,6 +313,7 @@ export function getNativeSimMissedCallBotStatus(): NativeSimMissedCallBotStatus 
     botServerUrl: "",
     slotId: 1,
     includeUnknownCallers: true,
+    pendingQueueCount: 0,
   };
   if (typeof window === "undefined") return fallback;
   try {
@@ -327,6 +329,7 @@ export function getNativeSimMissedCallBotStatus(): NativeSimMissedCallBotStatus 
             botServerUrl: String(parsed.botServerUrl || ""),
             slotId: Number(parsed.slotId) || 1,
             includeUnknownCallers: parsed.includeUnknownCallers !== false,
+            pendingQueueCount: Number(parsed.pendingQueueCount || 0),
             lastDispatch:
               parsed.lastDispatch && typeof parsed.lastDispatch === "object"
                 ? {

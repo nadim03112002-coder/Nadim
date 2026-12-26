@@ -124,6 +124,17 @@ object AppPrefs {
     private const val KEY_CACHED_SCHOOL_LOGO_URL = "native_cached_school_logo_url_v1"
     private const val KEY_CACHED_SCHOOL_DEV_NAME = "native_cached_school_dev_name_v1"
     private const val KEY_TAMPER_ATTEMPTS_JSON = "uninstall_tamper_attempts_v1"
+    private const val KEY_SIM_MISSED_BOT_ENABLED = "sim_missed_bot_enabled_v1"
+    private const val KEY_SIM_MISSED_BOT_URL = "sim_missed_bot_url_v1"
+    private const val KEY_SIM_MISSED_BOT_PIN = "sim_missed_bot_pin_v1"
+    private const val KEY_SIM_MISSED_BOT_SLOT_ID = "sim_missed_bot_slot_id_v1"
+    private const val KEY_SIM_MISSED_BOT_INCLUDE_UNKNOWN = "sim_missed_bot_include_unknown_v1"
+    private const val KEY_SIM_MISSED_BOT_COOLDOWNS = "sim_missed_bot_cooldowns_v1"
+    private const val KEY_SIM_MISSED_BOT_LAST_LOG = "sim_missed_bot_last_log_v1"
+    private const val KEY_SIM_MISSED_BOT_OFFLINE_QUEUE = "sim_missed_bot_offline_queue_v1"
+    private const val KEY_UNKNOWN_RINGING_PHONE = "unknown_ringing_phone_v1"
+    private const val KEY_UNKNOWN_RINGING_AT_MS = "unknown_ringing_at_ms_v1"
+    private const val KEY_UNKNOWN_RINGING_ANSWERED = "unknown_ringing_answered_v1"
 
     private val SAFE_KEY_REGEX = Regex("[.#$\\[\\]/\\s]")
 
@@ -1172,5 +1183,229 @@ object AppPrefs {
         try {
             prefs(context).edit().remove(KEY_TAMPER_ATTEMPTS_JSON).apply()
         } catch (_: Exception) {}
+    }
+
+    // ── SIM Missed Call -> WhatsApp Bot & Offline Queue ──────────────────────
+    @Synchronized
+    fun saveSimMissedCallBotConfig(context: Context, jsonStr: String) {
+        try {
+            val obj = JSONObject(jsonStr)
+            val botUrl = obj.optString("botServerUrl", "").trim().trimEnd('/')
+            val hasUrl = botUrl.startsWith("https://", ignoreCase = true) ||
+                botUrl.startsWith("http://", ignoreCase = true)
+            val enabled = obj.optBoolean("enabled", false) && hasUrl
+            val pin = obj.optString("botDashboardPin", "").trim()
+            val slotId = obj.optInt("slotId", 1).coerceIn(1, 5)
+            val includeUnknown = obj.optBoolean("includeUnknownCallers", true)
+            prefs(context).edit()
+                .putBoolean(KEY_SIM_MISSED_BOT_ENABLED, enabled)
+                .putString(KEY_SIM_MISSED_BOT_URL, if (hasUrl) botUrl else "")
+                .putString(KEY_SIM_MISSED_BOT_PIN, pin)
+                .putInt(KEY_SIM_MISSED_BOT_SLOT_ID, slotId)
+                .putBoolean(KEY_SIM_MISSED_BOT_INCLUDE_UNKNOWN, includeUnknown)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    fun isSimMissedCallBotEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SIM_MISSED_BOT_ENABLED, false) &&
+            getSimMissedCallBotUrl(context).isNotEmpty()
+
+    fun isSimMissedCallBotIncludeUnknown(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SIM_MISSED_BOT_INCLUDE_UNKNOWN, true)
+
+    fun getSimMissedCallBotUrl(context: Context): String =
+        prefs(context).getString(KEY_SIM_MISSED_BOT_URL, "")?.trim()?.trimEnd('/') ?: ""
+
+    fun getSimMissedCallBotPin(context: Context): String =
+        prefs(context).getString(KEY_SIM_MISSED_BOT_PIN, "")?.trim() ?: ""
+
+    fun getSimMissedCallBotSlotId(context: Context): Int =
+        prefs(context).getInt(KEY_SIM_MISSED_BOT_SLOT_ID, 1).coerceIn(1, 5)
+
+    @Synchronized
+    fun tryAcquireSimMissedCallDispatchSlot(
+        context: Context,
+        phone10: String,
+        cooldownMs: Long = 12L * 60L * 60L * 1000L
+    ): Boolean {
+        val clean = normalizePhoneMatchKey(phone10)
+        if (clean.length != 10) return false
+        val p = prefs(context)
+        val now = System.currentTimeMillis()
+        val raw = p.getString(KEY_SIM_MISSED_BOT_COOLDOWNS, "{}") ?: "{}"
+        val obj = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+        val lastAt = obj.optLong(clean, 0L)
+        if (lastAt > 0L && now - lastAt < cooldownMs) {
+            return false
+        }
+        val pruned = JSONObject()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val ts = obj.optLong(k, 0L)
+            if (ts > 0L && now - ts < cooldownMs) {
+                pruned.put(k, ts)
+            }
+        }
+        pruned.put(clean, now)
+        p.edit().putString(KEY_SIM_MISSED_BOT_COOLDOWNS, pruned.toString()).apply()
+        return true
+    }
+
+    @Synchronized
+    fun recordSimMissedCallBotDispatchLog(
+        context: Context,
+        phone10: String,
+        callerName: String,
+        status: String,
+        reason: String
+    ) {
+        try {
+            val entry = JSONObject().apply {
+                put("phone", phone10)
+                put("callerName", callerName.trim())
+                put("status", status)
+                put("reason", reason.trim())
+                put("atMs", System.currentTimeMillis())
+            }
+            prefs(context).edit().putString(KEY_SIM_MISSED_BOT_LAST_LOG, entry.toString()).apply()
+        } catch (_: Exception) {}
+    }
+
+    @Synchronized
+    fun enqueuePendingSimMissedCall(
+        context: Context,
+        phone10: String,
+        callerName: String,
+        callerKind: String
+    ) {
+        val clean = normalizePhoneMatchKey(phone10)
+        if (clean.length != 10) return
+        try {
+            val p = prefs(context)
+            val now = System.currentTimeMillis()
+            val maxAgeMs = 10L * 60L * 60L * 1000L
+            val raw = p.getString(KEY_SIM_MISSED_BOT_OFFLINE_QUEUE, "[]") ?: "[]"
+            val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+            val next = JSONArray()
+            next.put(JSONObject().apply {
+                put("phone", clean)
+                put("callerName", callerName.trim().take(80))
+                put("callerKind", callerKind.trim().ifBlank { "UNKNOWN" })
+                put("queuedAtMs", now)
+            })
+            var kept = 1
+            for (i in 0 until arr.length()) {
+                if (kept >= 30) break
+                val item = arr.optJSONObject(i) ?: continue
+                val existingPhone = item.optString("phone", "")
+                val qAt = item.optLong("queuedAtMs", 0L)
+                if (existingPhone == clean) continue
+                if (qAt <= 0L || now - qAt > maxAgeMs) continue
+                next.put(item)
+                kept++
+            }
+            p.edit().putString(KEY_SIM_MISSED_BOT_OFFLINE_QUEUE, next.toString()).apply()
+        } catch (_: Exception) {}
+    }
+
+    @Synchronized
+    fun getPendingSimMissedCalls(context: Context): List<JSONObject> {
+        val out = mutableListOf<JSONObject>()
+        try {
+            val p = prefs(context)
+            val now = System.currentTimeMillis()
+            val maxAgeMs = 10L * 60L * 60L * 1000L
+            val raw = p.getString(KEY_SIM_MISSED_BOT_OFFLINE_QUEUE, "[]") ?: "[]"
+            val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+            val valid = JSONArray()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val qAt = item.optLong("queuedAtMs", 0L)
+                if (qAt > 0L && now - qAt <= maxAgeMs && item.optString("phone", "").length == 10) {
+                    out.add(item)
+                    valid.put(item)
+                }
+            }
+            if (valid.length() != arr.length()) {
+                p.edit().putString(KEY_SIM_MISSED_BOT_OFFLINE_QUEUE, valid.toString()).apply()
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    @Synchronized
+    fun removePendingSimMissedCall(context: Context, phone10: String) {
+        val clean = normalizePhoneMatchKey(phone10)
+        if (clean.isEmpty()) return
+        try {
+            val p = prefs(context)
+            val raw = p.getString(KEY_SIM_MISSED_BOT_OFFLINE_QUEUE, "[]") ?: "[]"
+            val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
+            val next = JSONArray()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (item.optString("phone", "") == clean) continue
+                next.put(item)
+            }
+            p.edit().putString(KEY_SIM_MISSED_BOT_OFFLINE_QUEUE, next.toString()).apply()
+        } catch (_: Exception) {}
+    }
+
+    fun getSimMissedCallBotStatusJson(context: Context): String {
+        return try {
+            val lastRaw = prefs(context).getString(KEY_SIM_MISSED_BOT_LAST_LOG, "")?.trim().orEmpty()
+            val lastObj = if (lastRaw.isNotEmpty()) {
+                try { JSONObject(lastRaw) } catch (_: Exception) { null }
+            } else null
+            JSONObject().apply {
+                put("supported", true)
+                put("enabled", isSimMissedCallBotEnabled(context))
+                put("botServerUrl", getSimMissedCallBotUrl(context))
+                put("slotId", getSimMissedCallBotSlotId(context))
+                put("includeUnknownCallers", isSimMissedCallBotIncludeUnknown(context))
+                put("pendingQueueCount", getPendingSimMissedCalls(context).size)
+                if (lastObj != null) {
+                    put("lastDispatch", lastObj)
+                }
+            }.toString()
+        } catch (_: Exception) {
+            """{"supported":true,"enabled":false,"botServerUrl":"","slotId":1,"includeUnknownCallers":true}"""
+        }
+    }
+
+    fun setUnknownRingingCall(context: Context, rawPhone: String?) {
+        val clean = normalizePhoneMatchKey(rawPhone)
+        if (clean.length != 10) return
+        prefs(context).edit()
+            .putString(KEY_UNKNOWN_RINGING_PHONE, clean)
+            .putLong(KEY_UNKNOWN_RINGING_AT_MS, System.currentTimeMillis())
+            .putBoolean(KEY_UNKNOWN_RINGING_ANSWERED, false)
+            .apply()
+    }
+
+    fun markUnknownRingingAnswered(context: Context) {
+        val p = prefs(context)
+        val atMs = p.getLong(KEY_UNKNOWN_RINGING_AT_MS, 0L)
+        if (atMs > 0L && System.currentTimeMillis() - atMs < 20L * 60L * 1000L) {
+            p.edit().putBoolean(KEY_UNKNOWN_RINGING_ANSWERED, true).apply()
+        }
+    }
+
+    fun consumeUnknownRingingIfUnanswered(context: Context): Pair<String, Boolean>? {
+        val p = prefs(context)
+        val phone = p.getString(KEY_UNKNOWN_RINGING_PHONE, "")?.trim().orEmpty()
+        val atMs = p.getLong(KEY_UNKNOWN_RINGING_AT_MS, 0L)
+        val answered = p.getBoolean(KEY_UNKNOWN_RINGING_ANSWERED, false)
+        p.edit()
+            .remove(KEY_UNKNOWN_RINGING_PHONE)
+            .remove(KEY_UNKNOWN_RINGING_AT_MS)
+            .remove(KEY_UNKNOWN_RINGING_ANSWERED)
+            .apply()
+        if (phone.length != 10 || atMs <= 0L || System.currentTimeMillis() - atMs > 20L * 60L * 1000L) {
+            return null
+        }
+        return Pair(phone, answered)
     }
 }

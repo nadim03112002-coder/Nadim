@@ -811,6 +811,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         isAppInForeground = true
         fetchAndRegisterFcmTokenIfConfigured()
+        SimMissedCallBotDispatcher.flushPendingQueue(applicationContext)
         if (AppPrefs.isVoiceGuardEnabled(applicationContext) &&
             (AppPrefs.getInboxKeys(applicationContext).isNotEmpty() || AppPrefs.getSchoolId(applicationContext).isNotEmpty())
         ) {
@@ -887,6 +888,7 @@ class MainActivity : AppCompatActivity() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                SimMissedCallBotDispatcher.flushPendingQueue(applicationContext)
                 runOnUiThread {
                     applyOfflineAwareCacheMode()
                     if (::webView.isInitialized && webAppBridge.isTrustedHostActive) {
