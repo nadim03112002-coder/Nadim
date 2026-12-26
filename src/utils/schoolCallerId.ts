@@ -5,6 +5,7 @@ import type {
   SimCallLogRecord,
 } from "../school-types";
 import { saveMatchedSimCallLogsBatch } from "../school-firebase";
+import { loadSchoolSubcollection } from "./schoolCloudSync";
 
 /**
  * Smart Caller Name Announcement & Offline School Caller ID Bridge
@@ -173,6 +174,31 @@ interface CallerIdAndroidBridge {
   clearAllMissedSchoolCalls?: () => void;
   isParentFeeAmountVoiceEnabled?: () => boolean;
   setParentFeeAmountVoiceEnabled?: (enabled: boolean) => void;
+  setSimMissedCallBotConfig?: (jsonStr: string) => void;
+  getSimMissedCallBotStatus?: () => string;
+}
+
+export interface SimMissedCallBotConfigPayload {
+  enabled: boolean;
+  botServerUrl: string;
+  botDashboardPin?: string;
+  slotId?: number;
+  includeUnknownCallers?: boolean;
+}
+
+export interface NativeSimMissedCallBotStatus {
+  supported: boolean;
+  enabled: boolean;
+  botServerUrl: string;
+  slotId: number;
+  includeUnknownCallers: boolean;
+  lastDispatch?: {
+    phone: string;
+    callerName?: string;
+    status: string;
+    reason?: string;
+    atMs: number;
+  };
 }
 
 function getBridge(): CallerIdAndroidBridge | undefined {
@@ -256,6 +282,107 @@ export function syncParentCallerOptionsToAndroid(opts?: ParentCallerIdOptions): 
       bridge.setParentCallerIdOptions(JSON.stringify(resolved));
     }
   } catch {}
+}
+
+export function syncSimMissedCallBotToAndroid(payload: SimMissedCallBotConfigPayload): boolean {
+  if (typeof window === "undefined") return false;
+  const cleanUrl = String(payload.botServerUrl || "").trim().replace(/\/+$/, "");
+  const hasValidUrl = /^https?:\/\/.+/i.test(cleanUrl);
+  const normalized: SimMissedCallBotConfigPayload = {
+    enabled: Boolean(payload.enabled && hasValidUrl),
+    botServerUrl: hasValidUrl ? cleanUrl : "",
+    botDashboardPin: String(payload.botDashboardPin || "").trim(),
+    slotId: Math.min(5, Math.max(1, Number(payload.slotId) || 1)),
+    includeUnknownCallers: payload.includeUnknownCallers !== false,
+  };
+  try {
+    const bridge = getBridge();
+    if (bridge && typeof bridge.setSimMissedCallBotConfig === "function") {
+      bridge.setSimMissedCallBotConfig(JSON.stringify(normalized));
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+export function getNativeSimMissedCallBotStatus(): NativeSimMissedCallBotStatus {
+  const fallback: NativeSimMissedCallBotStatus = {
+    supported: false,
+    enabled: false,
+    botServerUrl: "",
+    slotId: 1,
+    includeUnknownCallers: true,
+  };
+  if (typeof window === "undefined") return fallback;
+  try {
+    const bridge = getBridge();
+    if (bridge && typeof bridge.getSimMissedCallBotStatus === "function") {
+      const raw = bridge.getSimMissedCallBotStatus();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          return {
+            supported: Boolean(parsed.supported),
+            enabled: Boolean(parsed.enabled),
+            botServerUrl: String(parsed.botServerUrl || ""),
+            slotId: Number(parsed.slotId) || 1,
+            includeUnknownCallers: parsed.includeUnknownCallers !== false,
+            lastDispatch:
+              parsed.lastDispatch && typeof parsed.lastDispatch === "object"
+                ? {
+                    phone: String(parsed.lastDispatch.phone || ""),
+                    callerName: String(parsed.lastDispatch.callerName || ""),
+                    status: String(parsed.lastDispatch.status || ""),
+                    reason: String(parsed.lastDispatch.reason || ""),
+                    atMs: Number(parsed.lastDispatch.atMs || 0),
+                  }
+                : undefined,
+          };
+        }
+      }
+    }
+  } catch {}
+  return fallback;
+}
+
+export async function syncStoredWhatsAppMissedCallBotToAndroid(
+  schoolId?: string | null
+): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  const sid = String(schoolId || "").trim();
+  if (!sid) return false;
+  const storageKey = `school_whatsapp_bot_cfg_${sid}`;
+  const applyDoc = (doc: Record<string, any> | null | undefined): boolean => {
+    if (!doc || typeof doc !== "object") return false;
+    return syncSimMissedCallBotToAndroid({
+      enabled: Boolean(doc.enabled !== false && doc.simMissedCallReplyEnabled),
+      botServerUrl: String(doc.botServerUrl || ""),
+      botDashboardPin: String(doc.botDashboardPin || ""),
+      slotId: Number(doc.simMissedCallSlotId || doc.outboundSlotId || 1),
+      includeUnknownCallers: doc.simMissedCallIncludeUnknown !== false,
+    });
+  };
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const localDoc = Array.isArray(parsed)
+        ? parsed.find((x) => x?.id === "main") || parsed[0]
+        : parsed;
+      if (localDoc) applyDoc(localDoc);
+    }
+  } catch {}
+  try {
+    const docs = await loadSchoolSubcollection<{ id: string } & Record<string, any>>(
+      sid,
+      "whatsapp_bot_config",
+      storageKey,
+      false
+    );
+    const main = Array.isArray(docs) ? docs.find((d) => d.id === "main") || docs[0] : null;
+    if (main) return applyDoc(main);
+  } catch {}
+  return false;
 }
 
 export function setParentCallerIdOptions(

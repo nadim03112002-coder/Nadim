@@ -160,6 +160,7 @@ import { EliteFeatureLockCard } from "./EliteFeatureLockCard";
 import { useSchoolWalkieChannel } from "../../utils/schoolWalkieService";
 import {
   syncSchoolDirectoryToAndroid,
+  syncStoredWhatsAppMissedCallBotToAndroid,
   extractTodayAbsentStudentIds,
   getTodayLocalYmd,
 } from "../../utils/schoolCallerId";
@@ -2148,6 +2149,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
         absentStudentIds: allowParentCaller ? todayAbsentStudentIds : [],
         inquiries: allowParentCaller ? inquiries : [],
       });
+      void syncStoredWhatsAppMissedCallBotToAndroid(schoolId);
     }, 2000);
     return () => window.clearTimeout(timer);
   }, [
