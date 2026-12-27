@@ -357,9 +357,14 @@ export async function syncStoredWhatsAppMissedCallBotToAndroid(
   const storageKey = `school_whatsapp_bot_cfg_${sid}`;
   const applyDoc = (doc: Record<string, any> | null | undefined): boolean => {
     if (!doc || typeof doc !== "object") return false;
+    const rawUrl = String(doc.botServerUrl || "").trim();
+    const simEnabled =
+      doc.simMissedCallReplyEnabled !== undefined
+        ? Boolean(doc.simMissedCallReplyEnabled)
+        : Boolean(rawUrl);
     return syncSimMissedCallBotToAndroid({
-      enabled: Boolean(doc.enabled !== false && doc.simMissedCallReplyEnabled),
-      botServerUrl: String(doc.botServerUrl || ""),
+      enabled: Boolean(doc.enabled !== false && simEnabled),
+      botServerUrl: rawUrl,
       botDashboardPin: String(doc.botDashboardPin || ""),
       slotId: Number(doc.simMissedCallSlotId || doc.outboundSlotId || 1),
       includeUnknownCallers: doc.simMissedCallIncludeUnknown !== false,

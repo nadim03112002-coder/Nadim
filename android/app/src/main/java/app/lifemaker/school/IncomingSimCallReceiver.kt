@@ -83,8 +83,9 @@ class IncomingSimCallReceiver : BroadcastReceiver() {
             }
 
             val pending = goAsync()
-            mainHandler.postDelayed({
+            fun evaluateIdleCallEnd(allowRetry: Boolean) {
                 ioExecutor.execute {
+                    var scheduledRetry = false
                     try {
                         val active = AppPrefs.getActiveRingingCaller(appCtx)
                         val startedAt = AppPrefs.getActiveRingingCallStartedAtMs(appCtx)
@@ -106,17 +107,16 @@ class IncomingSimCallReceiver : BroadcastReceiver() {
                             val unknownRinging = AppPrefs.consumeUnknownRingingIfUnanswered(appCtx)
                             var handledRecent = false
                             if (hasReadCallLogPerm(appCtx)) {
-                                // Last-resort fallback: if a matched parent/enquiry call just ended without active cache
                                 val recent = findLatestMatchedCallInLog(
                                     appCtx,
-                                    System.currentTimeMillis() - 25_000L,
+                                    System.currentTimeMillis() - 35_000L,
                                     outgoingOnly = false,
                                     includeStaff = false
                                 )
                                 if (recent != null) {
-                                    handledRecent = true
                                     val match = AppPrefs.findCallerEntry(appCtx, recent.phone)
                                     if (match != null && (match.kind.equals("PARENT", true) || match.kind.equals("ENQUIRY", true))) {
+                                        handledRecent = true
                                         AppPrefs.setActiveRingingCaller(appCtx, match, direction = recent.direction)
                                         ParentCallerAlertHelper.handleCallEnded(
                                             context = appCtx,
@@ -145,30 +145,40 @@ class IncomingSimCallReceiver : BroadcastReceiver() {
                                     durationSec = dur
                                 )
                             } else if (!handledRecent && unknownRinging == null && hasReadCallLogPerm(appCtx) &&
-                                AppPrefs.isSimMissedCallBotEnabled(appCtx) &&
-                                AppPrefs.isSimMissedCallBotIncludeUnknown(appCtx)
+                                AppPrefs.isSimMissedCallBotEnabled(appCtx)
                             ) {
-                                val recentMissed = findLatestUnknownMissedCallInLog(appCtx, System.currentTimeMillis() - 25_000L)
-                                if (recentMissed != null && AppPrefs.findCallerEntry(appCtx, recentMissed.phone) == null) {
-                                    SimMissedCallBotDispatcher.dispatchIfEligible(
-                                        context = appCtx,
-                                        rawPhone = recentMissed.phone,
-                                        callerName = "",
-                                        callerKind = "UNKNOWN",
-                                        callType = recentMissed.callType,
-                                        direction = recentMissed.direction,
-                                        durationSec = recentMissed.durationSec
-                                    )
+                                var dispatchedUnknown = false
+                                if (AppPrefs.isSimMissedCallBotIncludeUnknown(appCtx)) {
+                                    val recentMissed = findLatestUnknownMissedCallInLog(appCtx, System.currentTimeMillis() - 35_000L)
+                                    if (recentMissed != null && AppPrefs.findCallerEntry(appCtx, recentMissed.phone) == null) {
+                                        dispatchedUnknown = true
+                                        SimMissedCallBotDispatcher.dispatchIfEligible(
+                                            context = appCtx,
+                                            rawPhone = recentMissed.phone,
+                                            callerName = "",
+                                            callerKind = "UNKNOWN",
+                                            callType = recentMissed.callType,
+                                            direction = recentMissed.direction,
+                                            durationSec = recentMissed.durationSec
+                                        )
+                                    }
+                                }
+                                if (!dispatchedUnknown && allowRetry) {
+                                    scheduledRetry = true
+                                    mainHandler.postDelayed({ evaluateIdleCallEnd(false) }, 1250L)
                                 }
                             }
                         }
                     } catch (_: Exception) {
                         ParentCallerAlertHelper.handleCallEnded(appCtx)
                     } finally {
-                        try { pending.finish() } catch (_: Exception) {}
+                        if (!scheduledRetry) {
+                            try { pending.finish() } catch (_: Exception) {}
+                        }
                     }
                 }
-            }, 650L)
+            }
+            mainHandler.postDelayed({ evaluateIdleCallEnd(true) }, 650L)
             return
         }
 

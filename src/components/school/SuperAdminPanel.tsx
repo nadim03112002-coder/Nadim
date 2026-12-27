@@ -1414,6 +1414,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
     mergedUrl?: string;
     fullUrl: string;
     liteUrl: string;
+    botZipUrl?: string;
     workflowFileUrl?: string;
     expiresInMinutes?: number;
   } | null>(null);
@@ -1905,6 +1906,7 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
           mergedUrl: data.mergedUrl,
           fullUrl: data.fullUrl,
           liteUrl: data.liteUrl,
+          botZipUrl: data.botZipUrl || "/api/download-whatsapp-bot-zip",
           workflowFileUrl: data.workflowFileUrl,
           expiresInMinutes: data.expiresInMinutes || 15,
         });
@@ -4175,15 +4177,25 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                     Updated code ko GitHub/Vercel par upload karne ke liye direct `.zip` link generate karein (15 min valid, `.env`/secrets excluded).
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleGenerateSourceZipLink}
-                  disabled={generatingZipLink}
-                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60 cursor-pointer"
-                >
-                  {generatingZipLink ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                  <span>{generatingZipLink ? "Generating Link..." : "Generate ZIP Link"}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <a
+                    href="/api/download-whatsapp-bot-zip"
+                    download="lmps-whatsapp-bot.zip"
+                    className="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Bot ZIP</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={handleGenerateSourceZipLink}
+                    disabled={generatingZipLink}
+                    className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60 cursor-pointer"
+                  >
+                    {generatingZipLink ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    <span>{generatingZipLink ? "Generating Link..." : "Generate ZIP Link"}</span>
+                  </button>
+                </div>
               </div>
 
               {sourceZipLinks && (
@@ -4194,6 +4206,9 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                       : []),
                     { label: "Full Project ZIP (~44 MB — All Code + Face Attendance Models/WASM + Android)", url: sourceZipLinks.fullUrl },
                     { label: "Lite Source ZIP (~23 MB — Fast upload, skips large ML models)", url: sourceZipLinks.liteUrl },
+                    ...(sourceZipLinks.botZipUrl
+                      ? [{ label: "WhatsApp Bot Code ZIP (lmps-whatsapp-bot.zip — Render par deploy karne ke liye)", url: sourceZipLinks.botZipUrl }]
+                      : []),
                     ...(sourceZipLinks.workflowFileUrl
                       ? [{ label: "GitHub Workflow File Only (build-android-apk.yml — .github/workflows/ ke liye)", url: sourceZipLinks.workflowFileUrl }]
                       : []),

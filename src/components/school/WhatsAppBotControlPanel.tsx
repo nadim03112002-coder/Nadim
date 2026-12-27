@@ -47,6 +47,7 @@ import {
   type NativeSimMissedCallBotStatus,
 } from "../../utils/schoolCallerId";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "../../services/supabaseClient";
+import { authFetch } from "../../utils/authFetch";
 import {
   loadWhatsAppOutboxDoc,
   updateOutboxItemPromiseConfirmation,
@@ -348,10 +349,10 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       primarySchoolOutboxPhone: DEDICATED_SCHOOL_OUTBOX_PHONE,
       primarySchoolDailyCap: 85,
       outboxPerSlotDailyCap: 35,
-      simMissedCallReplyEnabled: false,
+      simMissedCallReplyEnabled: true,
       simMissedCallIncludeUnknown: true,
       simMissedCallSlotId: 1,
-      replyLanguageMode: "BILINGUAL_INLINE",
+      replyLanguageMode: "BILINGUAL_PAIRED",
       slots: buildDefaultSlots(school?.phone || ""),
     };
   });
@@ -398,6 +399,84 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
   );
   const [simMissedCallTestPhone, setSimMissedCallTestPhone] = useState("");
   const [isTestingSimMissedCall, setIsTestingSimMissedCall] = useState(false);
+  const [groqKeysList, setGroqKeysList] = useState<Array<{ keyMask: string; source: string; status: string; cooldownSec?: number; lastError?: string; requestCount?: number }>>([]);
+  const [groqInput, setGroqInput] = useState("");
+  const [isLoadingGroq, setIsLoadingGroq] = useState(false);
+  const [isSavingGroq, setIsSavingGroq] = useState(false);
+  const [isTestingGroq, setIsTestingGroq] = useState(false);
+  const [groqTestMsg, setGroqTestMsg] = useState<string | null>(null);
+
+  const loadGroqKeysStatus = async () => {
+    setIsLoadingGroq(true);
+    try {
+      const resp = await authFetch("/api/nsta-ai/keys");
+      if (!resp.ok) return;
+      const data = await resp.json().catch(() => null);
+      if (data?.ok && Array.isArray(data.keys)) {
+        setGroqKeysList(data.keys);
+      }
+    } catch {} finally {
+      setIsLoadingGroq(false);
+    }
+  };
+
+  const handleSaveGroqKeys = async () => {
+    const clean = groqInput.trim();
+    if (!clean) {
+      toast.error("कम से कम 1 Groq API Key (gsk_...) पेस्ट करें।");
+      return;
+    }
+    setIsSavingGroq(true);
+    setGroqTestMsg(null);
+    try {
+      const resp = await authFetch("/api/nsta-ai/keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "save", keys: clean }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.ok) {
+        setGroqKeysList(Array.isArray(data.keys) ? data.keys : []);
+        setGroqInput("");
+        toast.success(`✅ ${data.savedCount || 0} Groq Key(s) सेव हो गईं!`);
+      } else {
+        toast.error(data?.error || "Groq Key सेव नहीं हो सकी (SuperAdmin लॉगिन ज़रूरी)।");
+      }
+    } catch {
+      toast.error("नेटवर्क त्रुटि: Groq Key सेव नहीं हो सकी।");
+    } finally {
+      setIsSavingGroq(false);
+    }
+  };
+
+  const handleTestGroqKeys = async () => {
+    setIsTestingGroq(true);
+    setGroqTestMsg(null);
+    try {
+      const resp = await authFetch("/api/nsta-ai/keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "test" }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (Array.isArray(data?.keys)) {
+        setGroqKeysList(data.keys);
+      }
+      if (data?.ok) {
+        const msg = `✅ Groq AI चालू है! Key: ${data.keyMask || "Env"} (${data.latencyMs || 0}ms, Model: ${data.model || "llama-3.3-70b"})`;
+        setGroqTestMsg(msg);
+        toast.success(msg);
+      } else {
+        const msg = `❌ Groq टेस्ट फेल: ${data?.error || "कोई मान्य Key नहीं मिली"}`;
+        setGroqTestMsg(msg);
+        toast.error(msg);
+      }
+    } catch {
+      setGroqTestMsg("❌ नेटवर्क त्रुटि: Groq टेस्ट नहीं हो सका।");
+    } finally {
+      setIsTestingGroq(false);
+    }
+  };
 
   const loadLogsAndLeads = async (sid: string, forceRefresh = false) => {
     setIsRefreshingInsights(true);
@@ -479,16 +558,19 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             primarySchoolOutboxPhone: normalize10(main.primarySchoolOutboxPhone) || DEDICATED_SCHOOL_OUTBOX_PHONE,
             primarySchoolDailyCap: Number(main.primarySchoolDailyCap) || prev.primarySchoolDailyCap || 85,
             outboxPerSlotDailyCap: Number(main.outboxPerSlotDailyCap) || prev.outboxPerSlotDailyCap || 35,
-            simMissedCallReplyEnabled: Boolean(main.simMissedCallReplyEnabled),
+            simMissedCallReplyEnabled:
+              main.simMissedCallReplyEnabled !== undefined
+                ? Boolean(main.simMissedCallReplyEnabled)
+                : Boolean(String(main.botServerUrl || "").trim() || prev.simMissedCallReplyEnabled),
             simMissedCallIncludeUnknown: main.simMissedCallIncludeUnknown !== false,
             simMissedCallSlotId: Math.min(5, Math.max(1, Number(main.simMissedCallSlotId || 1))),
             replyLanguageMode:
               main.replyLanguageMode === "AUTO" ||
-              main.replyLanguageMode === "BILINGUAL_PAIRED" ||
+              main.replyLanguageMode === "BILINGUAL_INLINE" ||
               main.replyLanguageMode === "HINDI_ONLY" ||
               main.replyLanguageMode === "ENGLISH_ONLY"
                 ? main.replyLanguageMode
-                : "BILINGUAL_INLINE",
+                : "BILINGUAL_PAIRED",
           }));
           if (mergedSlots["3"]?.enabled || mergedSlots["4"]?.enabled || mergedSlots["5"]?.enabled) {
             setShowExtraSlots(true);
@@ -505,6 +587,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       })
       .catch(() => {});
     void loadLogsAndLeads(school.id, true);
+    void loadGroqKeysStatus();
     return () => {
       active = false;
     };
@@ -751,7 +834,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         simMissedCallReplyEnabled: Boolean(baseCfg.simMissedCallReplyEnabled),
         simMissedCallIncludeUnknown: baseCfg.simMissedCallIncludeUnknown !== false,
         simMissedCallSlotId: Math.min(5, Math.max(1, Number(baseCfg.simMissedCallSlotId || 1))),
-        replyLanguageMode: baseCfg.replyLanguageMode || "BILINGUAL_INLINE",
+        replyLanguageMode: baseCfg.replyLanguageMode || "BILINGUAL_PAIRED",
         updatedAt: new Date().toISOString(),
       };
       setConfig(nextCfg);
@@ -1142,6 +1225,9 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         toast.success(
           `✅ ${result.parentCount} Parents (Attendance, Fees, Receipts, Homework, Exam Results), ${result.feeChartCount} Class Fees, ${result.busRouteCount} Bus Routes व ${result.noticeCount} नोटिस सिंक हो गए!`
         );
+      }
+      if (cleanBotUrl) {
+        setTimeout(() => void handleCheckBotStatus(true), 2500);
       }
     } catch {
       if (!silent) toast.error("Live App Data सिंक नहीं हो सका।");
@@ -1739,6 +1825,47 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                   <span>Sync Live App Data &amp; Parent List</span>
                 </button>
               </div>
+              {liveServerStatus && (
+                <div
+                  className={`mt-2 p-2.5 rounded-lg border text-[11px] leading-relaxed ${
+                    liveServerStatus.schoolId && liveServerStatus.schoolId !== schoolId
+                      ? "bg-rose-950/60 border-rose-500/50 text-rose-200"
+                      : liveServerStatus.hasServiceRoleKey === false || Number(liveServerStatus.parentsSynced || 0) === 0
+                      ? "bg-amber-950/60 border-amber-500/50 text-amber-200"
+                      : "bg-emerald-950/50 border-emerald-500/40 text-emerald-200"
+                  }`}
+                >
+                  {liveServerStatus.schoolId && liveServerStatus.schoolId !== schoolId ? (
+                    <>
+                      <strong className="text-rose-300">⚠️ School ID Mismatch:</strong> Live Bot Server par{" "}
+                      <code>SCHOOL_ID={liveServerStatus.schoolId}</code> set hai, jabki is school ki ID{" "}
+                      <code>{schoolId}</code> hai. Render/Koyeb Environment me <code>SCHOOL_ID</code> update karein.
+                    </>
+                  ) : liveServerStatus.hasServiceRoleKey === false ? (
+                    <>
+                      <strong className="text-amber-300">⚠️ Bot Server Database Permission Missing:</strong> Live Bot par{" "}
+                      <strong>{Number(liveServerStatus.parentsSynced || 0)} Parents</strong> दिख रहे हैं क्योंकि Render/Koyeb par{" "}
+                      <code className="text-white">SUPABASE_SERVICE_ROLE_KEY</code> सेट नहीं है (Supabase RLS{" "}
+                      <code>ANON_KEY</code> को student/fee डेटा पढ़ने से रोकता है)। नीचे से{" "}
+                      <code>SUPABASE_SERVICE_ROLE_KEY</code> सेट करके Bot Redeploy करें।
+                    </>
+                  ) : Number(liveServerStatus.parentsSynced || 0) === 0 ? (
+                    <>
+                      <strong className="text-amber-300">⚠️ Live Bot me abhi 0 Parents synced hain:</strong> Upar{" "}
+                      <strong>&quot;Sync Live App Data &amp; Parent List&quot;</strong> button dabayein (45 second me bot par data aa jayega).
+                    </>
+                  ) : (
+                    <>
+                      <strong className="text-emerald-300">✓ Live Bot Server Synced:</strong>{" "}
+                      {liveServerStatus.parentsSynced} Parents
+                      {typeof liveServerStatus.studentsIndexed === "number"
+                        ? ` · ${liveServerStatus.studentsIndexed} Students Indexed`
+                        : ""}{" "}
+                      · Notice: {liveServerStatus.noticesSynced ?? 0}
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Normal SIM Phone Missed Call -> WhatsApp AI Auto-Reply */}
@@ -1750,7 +1877,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                     <span>Normal SIM Missed Call → WhatsApp AI Auto-Reply</span>
                   </p>
                   <p className="text-[10px] text-slate-300 mt-0.5">
-                    जब Admin Android App वाले फोन पर सामान्य (SIM) कॉल मिस या कट हो, तो Bot उस नंबर पर अपने-आप WhatsApp पर स्कूल जानकारी भेज देगा (12h एंटी-स्पैम, सुबह 7–रात 8:30, स्टाफ को छोड़कर)।
+                    जब Admin Android App वाले फोन पर सामान्य (SIM) कॉल मिस या कट हो, तो Bot उस नंबर पर अपने-आप WhatsApp पर स्कूल जानकारी भेज देगा (12h एंटी-स्पैम, सुबह 6:30–रात 10:00, ऑफलाइन होने पर बैकग्राउंड में इंटरनेट आते ही अपने-आप डिलीवर होगा)।
                   </p>
                 </div>
                 <label className="inline-flex items-center gap-1.5 font-bold text-emerald-200 cursor-pointer shrink-0">
@@ -2379,11 +2506,11 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
               <span>🌐 AI Reply Language Mode (हिंदी + English स्टाइल)</span>
             </label>
             <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold">
-              Option 2 Recommended
+              Recommended: English + Pure Hindi
             </span>
           </div>
           <select
-            value={config.replyLanguageMode || "BILINGUAL_INLINE"}
+            value={config.replyLanguageMode || "BILINGUAL_PAIRED"}
             onChange={(e) =>
               setConfig({
                 ...config,
@@ -2392,25 +2519,25 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             }
             className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold"
           >
-            <option value="BILINGUAL_INLINE">
-              Option 2: हिंदी + (English) Inline — हर लाइन में हिंदी और साथ में English (Compact)
-            </option>
             <option value="BILINGUAL_PAIRED">
-              Option 1: हर हिंदी लाइन के नीचे अलग English लाइन
+              Option 1: पहले English लाइन, फिर नीचे शुद्ध हिंदी (बिना मिक्स — Recommended)
+            </option>
+            <option value="BILINGUAL_INLINE">
+              Option 2: एक ही लाइन में हिंदी + (English) Inline
             </option>
             <option value="AUTO">Auto — जैसा यूज़र पूछे (Hinglish / Hindi / English)</option>
             <option value="HINDI_ONLY">केवल हिंदी (Devanagari Hindi Only)</option>
             <option value="ENGLISH_ONLY">English Only</option>
           </select>
-          {(config.replyLanguageMode || "BILINGUAL_INLINE") === "BILINGUAL_INLINE" && (
+          {(config.replyLanguageMode || "BILINGUAL_PAIRED") === "BILINGUAL_INLINE" && (
             <p className="text-[11px] text-slate-300 bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 leading-relaxed">
               <strong className="text-emerald-300">Preview:</strong> • आज छात्र स्कूल में उपस्थित (Present) है। • बकाया फीस (Pending Fee): ₹500
             </p>
           )}
-          {(config.replyLanguageMode || "BILINGUAL_INLINE") === "BILINGUAL_PAIRED" && (
+          {(config.replyLanguageMode || "BILINGUAL_PAIRED") === "BILINGUAL_PAIRED" && (
             <p className="text-[11px] text-slate-300 bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2 leading-relaxed">
-              <strong className="text-sky-300">Preview:</strong> 1️⃣ आज छात्र स्कूल में उपस्थित है। <br />
-              <em className="text-slate-400">The student is present in school today.</em>
+              <strong className="text-sky-300">Preview:</strong> • The student is present in school today. <br />
+              छात्र आज विद्यालय में उपस्थित है।
             </p>
           )}
         </div>
@@ -3503,6 +3630,89 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         )}
       </div>
 
+      {/* School+ App NSTA AI (Groq API Keys Live Status, Save & Test) */}
+      <div className="bg-slate-900 border border-cyan-500/30 rounded-2xl p-4 sm:p-5 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-cyan-400" />
+            <div>
+              <h4 className="text-sm font-black text-white">
+                School+ App NSTA AI — Groq API Keys (Live Check &amp; Pool)
+              </h4>
+              <p className="text-[11px] text-slate-400">
+                App और वेबसाइट के अंदर चलने वाले NSTA AI (चैट + वॉइस Whisper) के लिए Server Env (<code className="text-cyan-300">GROQ_API_KEY_1</code>) या यहाँ से सेव Keys चेक व टेस्ट करें।
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void loadGroqKeysStatus()}
+              disabled={isLoadingGroq}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+            >
+              {isLoadingGroq ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+              <span>Refresh</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleTestGroqKeys()}
+              disabled={isTestingGroq}
+              className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-black text-[11px] flex items-center gap-1.5 cursor-pointer"
+            >
+              {isTestingGroq ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle2 className="w-3 h-3" />}
+              <span>Test Groq AI</span>
+            </button>
+          </div>
+        </div>
+
+        {groqKeysList.length > 0 ? (
+          <div className="flex flex-wrap gap-2">
+            {groqKeysList.map((gk, idx) => (
+              <span
+                key={`${gk.keyMask}-${idx}`}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                  gk.status === "ready"
+                    ? "bg-emerald-950/50 border-emerald-500/40 text-emerald-300"
+                    : "bg-amber-950/50 border-amber-500/40 text-amber-300"
+                }`}
+              >
+                {gk.keyMask} ({gk.source === "env" ? "Env" : "Saved"}) · {gk.status === "ready" ? "Ready" : `Cooldown ${gk.cooldownSec || 0}s`}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="text-[11px] text-amber-300 font-semibold">
+            अभी कोई Groq Key सक्रिय नहीं दिख रही (या SuperAdmin लॉगिन करके नीचे अपनी Key सेव करें / Vercel पर GROQ_API_KEY_1 के बाद Redeploy करें)।
+          </p>
+        )}
+
+        {groqTestMsg && (
+          <p className={`text-[11px] font-bold ${groqTestMsg.startsWith("✅") ? "text-emerald-300" : "text-rose-300"}`}>
+            {groqTestMsg}
+          </p>
+        )}
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="password"
+            value={groqInput}
+            onChange={(e) => setGroqInput(e.target.value)}
+            placeholder="gsk_... (1 या अधिक Keys कॉमा से अलग करके यहाँ सेव करें)"
+            className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-[11px]"
+          />
+          <button
+            type="button"
+            onClick={() => void handleSaveGroqKeys()}
+            disabled={isSavingGroq}
+            className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-[11px] flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+          >
+            {isSavingGroq ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+            <span>Save Groq Key Pool</span>
+          </button>
+        </div>
+      </div>
+
       {/* Render / Koyeb Environment Keys Quick Copy */}
       <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3 text-xs">
         <h4 className="text-sm font-black text-white">Render.com / Koyeb.com Hosting Keys (1-Click Copy)</h4>
@@ -3535,6 +3745,12 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
               </button>
             </div>
           ))}
+        </div>
+        <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-500/40 text-[11px] text-amber-100 leading-relaxed">
+          <strong className="text-amber-300">🔐 Student Fee / Parent Lookup ke liye Zaroori Key:</strong>{" "}
+          Render / Koyeb ke Environment Variables me{" "}
+          <code className="px-1 py-0.5 rounded bg-slate-950 text-emerald-300 font-mono">SUPABASE_SERVICE_ROLE_KEY</code>{" "}
+          zaroor jodein (Supabase Dashboard → Project Settings → API → <strong>service_role (secret)</strong> key). Iske bina security rules (RLS) Bot server ko student aur fee data padhne nahi dete.
         </div>
       </div>
     </div>

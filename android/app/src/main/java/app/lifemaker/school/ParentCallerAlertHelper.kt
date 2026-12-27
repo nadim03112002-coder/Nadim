@@ -32,9 +32,12 @@ object ParentCallerAlertHelper {
         val isEnquiryCaller = match.kind.equals("ENQUIRY", ignoreCase = true)
 
         if (isParentCaller || isEnquiryCaller) {
-            if (!AppPrefs.isParentCallerIdEnabled(context)) return
+            val callerIdEnabled = AppPrefs.isParentCallerIdEnabled(context)
+            val simMissedBotEnabled = AppPrefs.isSimMissedCallBotEnabled(context)
+            if (!callerIdEnabled && !simMissedBotEnabled) return
 
             AppPrefs.setActiveRingingCaller(context, match, direction = "INCOMING")
+            if (!callerIdEnabled) return
 
             if (AppPrefs.isCallerVoiceAnnounceEnabled(context)) {
                 val spoken = if (isEnquiryCaller) {

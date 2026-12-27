@@ -37,6 +37,7 @@ export interface WhatsAppShareModalProps {
   paidAmount?: number;
   balanceDue?: number;
   generatePdfBlob?: () => Promise<{ blob: Blob; filename: string }>;
+  onSendViaBot?: (cleanPhone10: string) => Promise<{ ok: boolean; message: string }>;
 }
 
 export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
@@ -57,12 +58,14 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
   paidAmount,
   balanceDue,
   generatePdfBlob,
+  onSendViaBot,
 }) => {
   const [parentPhone, setParentPhone] = useState(initialParentPhone || "");
   const [copiedPhone, setCopiedPhone] = useState(false);
   const [copiedMessage, setCopiedMessage] = useState(false);
   const [isSharingFile, setIsSharingFile] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [isSendingViaBot, setIsSendingViaBot] = useState(false);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
 
   // Keep phone in sync when initialParentPhone updates
@@ -187,6 +190,25 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
   const handleOpenWhatsAppSearch = () => {
     // Open WhatsApp Web or app
     safeOpenExternalUrl("https://web.whatsapp.com");
+  };
+
+  // 7. Send directly via School WhatsApp Bot Outbox
+  const handleSendViaSchoolBot = async () => {
+    if (!onSendViaBot) return;
+    if (!hasValidPhone) {
+      setShareFeedback("❌ कृपया ऊपर अभिभावक का सही 10 अंकों का WhatsApp नंबर दर्ज करें।");
+      return;
+    }
+    setIsSendingViaBot(true);
+    setShareFeedback(null);
+    try {
+      const res = await onSendViaBot(cleanPhone);
+      setShareFeedback(res.message);
+    } catch (err: any) {
+      setShareFeedback(`❌ Bot Outbox में जोड़ने में त्रुटि: ${err?.message || "Unknown error"}`);
+    } finally {
+      setIsSendingViaBot(false);
+    }
   };
 
   const resolvedTitle =
@@ -378,6 +400,27 @@ export const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({
               </p>
 
               <div className="grid grid-cols-1 gap-2">
+                {onSendViaBot && !isDueDemand && (
+                  <button
+                    type="button"
+                    onClick={handleSendViaSchoolBot}
+                    disabled={isSendingViaBot || !hasValidPhone}
+                    className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center justify-center gap-2 shadow-md transition cursor-pointer disabled:opacity-50"
+                  >
+                    {isSendingViaBot ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Bot Outbox में भेजा जा रहा है...</span>
+                      </>
+                    ) : (
+                      <>
+                        <MessageCircle className="w-4 h-4" />
+                        <span>🤖 School WhatsApp Bot से PDF भेजें (+91 {cleanPhone || "Number"})</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
                 {/* Direct Share Document */}
                 <button
                   type="button"

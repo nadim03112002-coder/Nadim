@@ -14,7 +14,9 @@ import type {
 } from "../school-types";
 import {
   getAllSchoolAttendance,
+  getAllSchoolFeeReceiptsRaw,
   getAdmitCardConfigs,
+  getClassLectures,
   getClasses,
   getExams,
   getHomework,
@@ -23,6 +25,7 @@ import {
   getNotices,
   getSchoolFeeHistory,
   getSchoolHolidays,
+  getStudentAcknowledgedLeaves,
   getTeachers,
   isDemoSchoolId,
   todayStr,
@@ -47,30 +50,69 @@ const normalize10 = (raw?: string | null): string => {
   return digits.length >= 10 ? digits.slice(-10) : "";
 };
 
+export interface SyncedBotReceiptDetail {
+  receiptNo: string;
+  month?: string;
+  monthLabel?: string;
+  amount: number;
+  balanceDue: number;
+  paidDate?: string;
+  paymentMode?: string;
+  receiptCategory?: "admission" | "monthly" | "store_fee_sync";
+  feeItems?: Array<{ label: string; amount: number }>;
+}
+
 export interface SyncedBotStudentSummary {
   id: string;
   name: string;
   classId?: string;
   className: string;
+  section?: string;
   fatherName?: string;
   motherName?: string;
   dob?: string;
+  gender?: string;
   admissionNo?: string;
   rollNo?: string;
+  address?: string;
+  joinDate?: string;
+  bloodGroup?: string;
+  category?: string;
+  apaarId?: string;
+  aadhaarLast4?: string;
+  monthlyFeeRate?: number;
   phoneLast4?: string[];
   todayAttendance?: string;
   monthlyAttendanceSummary?: string;
+  recentAttendanceDates?: string[];
   feeStatus?: string;
   pendingDueAmount?: number;
   monthlyAmount?: number;
   oldArrears?: number;
   feeMonth?: string;
+  pendingMonths?: string[];
+  totalPaidThisSession?: number;
+  admissionDueBalance?: number;
+  previousSessionDue?: number;
+  previousClassName?: string;
+  concessionReason?: string;
+  isFreeEducation?: boolean;
   latestReceiptInfo?: string;
   recentReceipts?: string[];
+  latestPaidReceipt?: SyncedBotReceiptDetail;
+  latestAdmissionReceipt?: SyncedBotReceiptDetail;
   latestHomework?: string;
   homeworkList?: string[];
+  recentLectures?: string[];
   latestExamResult?: string;
+  allExamResults?: string[];
+  upcomingExamSchedule?: string;
+  recentLeaves?: string[];
+  classTeacherName?: string;
+  subjectTeachers?: string[];
   busInfo?: string;
+  busRoute?: string;
+  busStop?: string;
   isSiblingDiscountAccount?: boolean;
   siblingDiscountSummary?: string;
   siblingCutoffDay?: number;
@@ -111,9 +153,13 @@ export async function syncSchoolDataToWhatsAppBot(
     holidayRecords,
     teacherRecords,
     rawTimetables,
+    studentLeaveRecords,
+    classLectureRecords,
   ] = await Promise.all([
     getAllSchoolAttendance(schoolId).catch(() => getLocalAttendance(schoolId) || []),
-    getSchoolFeeHistory(schoolId).catch(() => getLocalFees(schoolId) || []),
+    getAllSchoolFeeReceiptsRaw(schoolId).catch(() =>
+      getSchoolFeeHistory(schoolId).catch(() => getLocalFees(schoolId) || [])
+    ),
     getHomework(schoolId).catch(() => [] as SchoolHomework[]),
     getNotices(schoolId).catch(() => [] as SchoolNotice[]),
     getExams(schoolId).catch(() => [] as ExamEntry[]),
@@ -128,6 +174,8 @@ export async function syncSchoolDataToWhatsAppBot(
       `nst_school_timetable_${schoolId}`,
       {}
     ).catch(() => ({} as Record<string, Record<string, TimetablePeriod[]>>)),
+    getStudentAcknowledgedLeaves(schoolId).catch(() => []),
+    getClassLectures(schoolId).catch(() => []),
   ]);
 
   const classById = new Map<string, SchoolClass>();
@@ -135,9 +183,10 @@ export async function syncSchoolDataToWhatsAppBot(
     if (c?.id) classById.set(c.id, c);
   }
 
-  // 1. Attendance map (today + monthly count per studentId)
+  // 1. Attendance map (today + monthly count + last 10 dates per studentId)
   const todayAttMap = new Map<string, string>();
   const monthlyAttCounts = new Map<string, { present: number; absent: number; total: number }>();
+  const recentAttDatesByStudent = new Map<string, Array<{ date: string; line: string }>>();
 
   for (const rec of (attRecords || []) as AttendanceRecord[]) {
     if (!rec?.students) continue;
@@ -157,13 +206,20 @@ export async function syncSchoolDataToWhatsAppBot(
         monthlyAttCounts.set(stuId, cur);
       }
 
+      let statusLabel = entry.present ? "Present ✓" : "Absent ✗";
+      if (st === "late") statusLabel = `Present (Late${entry.inTime ? ` - ${entry.inTime}` : ""})`;
+      else if (st === "half_day") statusLabel = "Half Day";
+      else if (st === "leave") statusLabel = "On Leave";
+      else if (entry.present && entry.inTime) statusLabel = `Present ✓ (${entry.inTime})`;
+
+      if (rec.date) {
+        const dArr = recentAttDatesByStudent.get(stuId) || [];
+        dArr.push({ date: rec.date, line: `${rec.date}: ${statusLabel}` });
+        recentAttDatesByStudent.set(stuId, dArr);
+      }
+
       if (isToday) {
-        let label = entry.present ? "Present ✓" : "Absent ✗";
-        if (st === "late") label = `Present (Late${entry.inTime ? ` - ${entry.inTime}` : ""})`;
-        else if (st === "half_day") label = "Half Day";
-        else if (st === "leave") label = "On Leave";
-        else if (entry.present && entry.inTime) label = `Present ✓ (${entry.inTime})`;
-        todayAttMap.set(stuId, label);
+        todayAttMap.set(stuId, statusLabel);
       }
     }
   }
@@ -179,14 +235,31 @@ export async function syncSchoolDataToWhatsAppBot(
 
   const buildFeeNumericSummary = (studentId: string) => {
     const list = feesByStudent.get(studentId) || [];
+    let totalPaidThisSession = 0;
+    for (const f of list) {
+      totalPaidThisSession += getFeeCollectedAmount(f);
+    }
     const unpaidList = list.filter((f) => !isFeePaidRecord(f) || Number(f.balanceDue || 0) > 0);
     if (unpaidList.length === 0) {
-      return { pendingDueAmount: 0, monthlyAmount: 0, oldArrears: 0, feeMonth: "" };
+      return {
+        pendingDueAmount: 0,
+        monthlyAmount: 0,
+        oldArrears: 0,
+        feeMonth: "",
+        pendingMonths: [] as string[],
+        totalPaidThisSession,
+      };
     }
     let totalDue = 0;
+    const pendingMonths: string[] = [];
     for (const f of unpaidList) {
       const bal = Number(f.balanceDue || 0);
-      totalDue += bal > 0 ? bal : (f.paid ? 0 : Number(f.amount || 0));
+      const dueAmt = bal > 0 ? bal : (f.paid ? 0 : Number(f.amount || 0));
+      totalDue += dueAmt;
+      if (dueAmt > 0) {
+        const tag = f.feeType === "admission" || f.receiptCategory === "admission" ? "Admission Due" : f.month || "Due";
+        pendingMonths.push(`${tag}: ₹${dueAmt.toLocaleString("en-IN")}`);
+      }
     }
     const latestUnpaid = unpaidList[unpaidList.length - 1];
     const monthly = Number(latestUnpaid?.monthlyAmount || latestUnpaid?.amount || 0);
@@ -196,6 +269,8 @@ export async function syncSchoolDataToWhatsAppBot(
       monthlyAmount: monthly,
       oldArrears: arrears,
       feeMonth: String(latestUnpaid?.month || ""),
+      pendingMonths: pendingMonths.slice(-6),
+      totalPaidThisSession,
     };
   };
 
@@ -230,6 +305,40 @@ export async function syncSchoolDataToWhatsAppBot(
     return "Fee clear ✓";
   };
 
+  const toStructuredReceipt = (r: MonthlyFee): SyncedBotReceiptDetail | undefined => {
+    const amt = getFeeCollectedAmount(r);
+    const dt = getFeePaidDateStr(r);
+    const isAdm = r.feeType === "admission" || r.receiptCategory === "admission";
+    const recNo = String(r.receiptNo || (r as any).receiptNumber || "").trim();
+    if (!recNo && amt <= 0) return undefined;
+    const rawItems = Array.isArray(r.items)
+      ? r.items
+          .map((it: any) => ({
+            label: String(it?.description || it?.label || it?.name || "School Fee").trim(),
+            amount: Number(it?.paid ?? it?.due ?? it?.amount ?? 0),
+          }))
+          .filter((it: { label: string; amount: number }) => it.label && it.amount > 0)
+          .slice(0, 6)
+      : undefined;
+    return {
+      receiptNo: recNo || (isAdm ? "ADM-PAID" : "PAID"),
+      ...(r.month ? { month: String(r.month) } : {}),
+      monthLabel: isAdm
+        ? String((r as any).paymentPlanLabel || "Admission Fee")
+        : String(r.month || "Monthly Fee"),
+      amount: amt,
+      balanceDue: Math.max(0, Number(r.balanceDue || 0)),
+      ...(dt ? { paidDate: dt } : {}),
+      paymentMode: String(r.payModeInfo?.payMode || "Paid"),
+      ...(isAdm
+        ? { receiptCategory: "admission" as const }
+        : r.receiptCategory
+        ? { receiptCategory: r.receiptCategory }
+        : {}),
+      ...(rawItems && rawItems.length > 0 ? { feeItems: rawItems } : {}),
+    };
+  };
+
   const buildRecentReceipts = (studentId: string): string[] => {
     const list = feesByStudent.get(studentId) || [];
     const paidSorted = [...list]
@@ -242,11 +351,29 @@ export async function syncSchoolDataToWhatsAppBot(
     return paidSorted.map((r) => {
       const amt = getFeeCollectedAmount(r);
       const dt = getFeePaidDateStr(r);
+      const isAdm = r.feeType === "admission" || r.receiptCategory === "admission";
       const rNo = r.receiptNo ? `#${r.receiptNo}` : "Paid";
-      return `${rNo}${r.month ? ` (${r.month})` : ""}${amt > 0 ? `: ₹${amt.toLocaleString("en-IN")}` : ""}${
+      return `${isAdm ? "Admission " : ""}${rNo}${r.month ? ` (${r.month})` : ""}${amt > 0 ? `: ₹${amt.toLocaleString("en-IN")}` : ""}${
         dt ? ` on ${dt}` : ""
       }`;
     });
+  };
+
+  const getLatestReceiptsStructured = (studentId: string) => {
+    const list = feesByStudent.get(studentId) || [];
+    const paidSorted = [...list]
+      .filter((f) => isFeePaidRecord(f) || getFeeCollectedAmount(f) > 0)
+      .sort((a, b) =>
+        String(b.paidDate || b.month || "").localeCompare(String(a.paidDate || a.month || ""))
+      );
+    const latestPaidRaw = paidSorted[0];
+    const latestAdmRaw = paidSorted.find(
+      (f) => f.feeType === "admission" || f.receiptCategory === "admission"
+    );
+    return {
+      latestPaidReceipt: latestPaidRaw ? toStructuredReceipt(latestPaidRaw) : undefined,
+      latestAdmissionReceipt: latestAdmRaw ? toStructuredReceipt(latestAdmRaw) : undefined,
+    };
   };
 
   // 3. Homework per classId (up to 3 latest items)
@@ -301,17 +428,73 @@ export async function syncSchoolDataToWhatsAppBot(
     }
   }
 
-  const getLatestExamSummary = (stuId: string): string | undefined => {
+  const getAllExamSummaries = (stuId: string): { latest?: string; all: string[] } => {
     const map = examBucketsByStudent.get(stuId);
-    if (!map || map.size === 0) return undefined;
-    const latest = Array.from(map.values()).sort((a, b) =>
+    if (!map || map.size === 0) return { all: [] };
+    const sorted = Array.from(map.values()).sort((a, b) =>
       String(b.latestDate || "").localeCompare(String(a.latestDate || ""))
-    )[0];
-    if (!latest) return undefined;
-    const pct = latest.max > 0 ? Math.round((latest.obtained / latest.max) * 100) : 0;
-    const subjText = latest.subjects.slice(0, 6).join(", ");
-    return `${latest.examName}: Total ${latest.obtained}/${latest.max} (${pct}%) [${subjText}]`;
+    );
+    const all = sorted.slice(0, 5).map((ex) => {
+      const pct = ex.max > 0 ? Math.round((ex.obtained / ex.max) * 100) : 0;
+      const subjText = ex.subjects.slice(0, 7).join(", ");
+      return `${ex.examName}${ex.latestDate ? ` (${ex.latestDate})` : ""}: Total ${ex.obtained}/${ex.max} (${pct}%) [${subjText}]`;
+    });
+    return { latest: all[0], all };
   };
+
+  // 4b. Class Lectures, Student Leaves, Exam Schedules & Teacher Maps
+  const lecturesByClass = new Map<string, string[]>();
+  const sortedLectures = [...((classLectureRecords || []) as any[])].sort((a, b) =>
+    String(b?.date || b?.createdAt || "").localeCompare(String(a?.date || a?.createdAt || ""))
+  );
+  for (const lec of sortedLectures) {
+    if (!lec?.classId) continue;
+    const arr = lecturesByClass.get(lec.classId) || [];
+    if (arr.length >= 3) continue;
+    const topicText = lec.topic || lec.title || lec.summary || lec.content || "";
+    if (!topicText) continue;
+    arr.push(`${lec.subjectName ? `${lec.subjectName}: ` : ""}${String(topicText).slice(0, 75)}${lec.date ? ` (${lec.date})` : ""}`);
+    lecturesByClass.set(lec.classId, arr);
+  }
+
+  const leavesByStudent = new Map<string, string[]>();
+  const sortedLeaves = [...((studentLeaveRecords || []) as any[])].sort((a, b) =>
+    String(b?.appliedAt || b?.fromDate || "").localeCompare(String(a?.appliedAt || a?.fromDate || ""))
+  );
+  for (const lv of sortedLeaves) {
+    if (!lv?.studentId) continue;
+    const arr = leavesByStudent.get(lv.studentId) || [];
+    if (arr.length >= 3) continue;
+    const stTag = String(lv.status || "PENDING").toUpperCase();
+    arr.push(`${lv.fromDate || ""}${lv.toDate && lv.toDate !== lv.fromDate ? ` to ${lv.toDate}` : ""}: ${lv.reasonText || lv.reasonType || "Leave"} [${stTag}]`);
+    leavesByStudent.set(lv.studentId, arr);
+  }
+
+  const admitScheduleByClass = new Map<string, string>();
+  for (const cfg of (admitConfigs || []) as SchoolAdmitCardConfig[]) {
+    if (!cfg?.classId || admitScheduleByClass.has(cfg.classId)) continue;
+    const subs = (cfg.timetable || []).slice(0, 6).map((t) => `${t.date}: ${t.subject} (${t.time || ""})`).join(" | ");
+    admitScheduleByClass.set(cfg.classId, `${cfg.examName} (${cfg.examStartDate || ""} to ${cfg.examEndDate || ""})${subs ? `: ${subs}` : ""}`);
+  }
+
+  const classTeacherByClassId = new Map<string, string>();
+  const subjectTeachersByClassId = new Map<string, string[]>();
+  for (const t of (teacherRecords || []) as SchoolTeacher[]) {
+    if (!t || t.active === false || !t.name) continue;
+    if (t.assignedClassId) {
+      classTeacherByClassId.set(t.assignedClassId, t.name);
+    }
+    if (Array.isArray((t as any).classIds)) {
+      for (const cid of (t as any).classIds) {
+        const arr = subjectTeachersByClassId.get(cid) || [];
+        const label = `${t.name}${Array.isArray(t.subjects) && t.subjects.length ? ` (${t.subjects.slice(0, 3).join(", ")})` : ""}`;
+        if (!arr.includes(label) && arr.length < 6) {
+          arr.push(label);
+          subjectTeachersByClassId.set(cid, arr);
+        }
+      }
+    }
+  }
 
   // 5. Build Parent Directory + Student Lookup Index + Staff Summary
   const parentMap: Record<string, { parentName: string; students: SyncedBotStudentSummary[] }> = {};
@@ -351,9 +534,12 @@ export async function syncSchoolDataToWhatsAppBot(
       (stu as any).whatsappNo,
       (stu as any).parentPhone,
       (stu as any).mobile,
+      stu.fatherPhone,
       (stu as any).fatherWhatsapp,
-      (stu as any).motherPhone,
+      stu.motherPhone,
+      (stu as any).motherWhatsapp,
       (stu as any).emergencyPhone,
+      (stu as any).emergencyWhatsapp,
     ];
     for (const rp of rawPhones) {
       const p10 = normalize10(rp);
@@ -361,23 +547,31 @@ export async function syncSchoolDataToWhatsAppBot(
     }
 
     const recentReceipts = buildRecentReceipts(stu.id);
+    const { latestPaidReceipt, latestAdmissionReceipt } = getLatestReceiptsStructured(stu.id);
     const hwItems = hwListByClass.get(stu.classId) || [];
+    const lectureItems = lecturesByClass.get(stu.classId) || [];
+    const leaveItems = leavesByStudent.get(stu.id) || [];
     const mAtt = monthlyAttCounts.get(stu.id);
     const monthlyAttendanceSummary = mAtt
       ? `Is mahine ${mAtt.present}/${mAtt.total} din Present (${mAtt.absent} Absent)`
       : undefined;
-    const latestExamResult = getLatestExamSummary(stu.id);
+    const recentAttendanceDates = (recentAttDatesByStudent.get(stu.id) || [])
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 8)
+      .map((x) => x.line);
+    const examPack = getAllExamSummaries(stu.id);
+    const latestExamResult = examPack.latest;
 
     let busInfo: string | undefined;
     if (stu.usesBus) {
       const stuBusId = (stu as any).busId || (stu as any).busRouteId || (stu as any).routeId;
       const rt = stuBusId ? routesById.get(stuBusId) : undefined;
       if (rt) {
-        busInfo = `${rt.routeName || rt.busNumber} (Driver: ${rt.driverName || "Staff"}, ${
+        busInfo = `${rt.routeName || rt.busNumber}${stu.busStop ? ` | Stop: ${stu.busStop}` : ""} (Driver: ${rt.driverName || "Staff"}, ${
           rt.driverPhone || ""
         }${stu.busFee ? `, Bus Fee: ₹${stu.busFee}/mo` : rt.monthlyFee ? `, Bus Fee: ₹${rt.monthlyFee}/mo` : ""})`;
-      } else if (stu.busFee) {
-        busInfo = `School Bus Active (₹${stu.busFee}/month)`;
+      } else if (stu.busFee || stu.busRoute || stu.busStop) {
+        busInfo = `${stu.busRoute || "School Bus Active"}${stu.busStop ? ` | Stop: ${stu.busStop}` : ""}${stu.busFee ? ` (₹${stu.busFee}/month)` : ""}`;
       } else {
         busInfo = "School Bus Active";
       }
@@ -388,17 +582,24 @@ export async function syncSchoolDataToWhatsAppBot(
 
     const isPaidSibAccount = hasPaidSiblingConcession(stu);
     const sibDiscountLabel = formatSiblingConcessionLabel(stu);
+    const cleanAadhaarLast4 = String(stu.aadhaarNo || "").replace(/\D/g, "").slice(-4);
+    const resolvedAddress = [stu.homeAddress || stu.address, stu.city, stu.pincode].filter(Boolean).join(", ");
+    const classTeacherName = classTeacherByClassId.get(stu.classId);
+    const subjectTeachers = subjectTeachersByClassId.get(stu.classId);
+    const upcomingExamSchedule = admitScheduleByClass.get(stu.classId);
 
     const stuSummary: SyncedBotStudentSummary = {
       id: stu.id,
       name: stu.name || "Student",
       ...(stu.classId ? { classId: stu.classId } : {}),
       className: clsName,
+      ...(stu.section ? { section: stu.section } : {}),
       ...(stu.fatherName ? { fatherName: stu.fatherName } : {}),
       ...(stu.motherName ? { motherName: stu.motherName } : {}),
       ...((stu.dateOfBirth || (stu as any).dob)
         ? { dob: String(stu.dateOfBirth || (stu as any).dob).trim() }
         : {}),
+      ...(stu.gender ? { gender: stu.gender } : {}),
       ...((stu.admissionNo || (stu as any).registrationNo || (stu as any).applicationNo)
         ? {
             admissionNo: String(
@@ -407,19 +608,44 @@ export async function syncSchoolDataToWhatsAppBot(
           }
         : {}),
       ...(stu.rollNo ? { rollNo: String(stu.rollNo) } : {}),
+      ...(resolvedAddress ? { address: resolvedAddress } : {}),
+      ...(stu.joinDate ? { joinDate: stu.joinDate } : {}),
+      ...(stu.bloodGroup ? { bloodGroup: stu.bloodGroup } : {}),
+      ...(stu.category ? { category: stu.category } : {}),
+      ...(stu.apaarId ? { apaarId: stu.apaarId } : {}),
+      ...(cleanAadhaarLast4.length === 4 ? { aadhaarLast4: cleanAadhaarLast4 } : {}),
+      ...(Number(stu.monthlyFee || 0) > 0 ? { monthlyFeeRate: Number(stu.monthlyFee) } : {}),
       todayAttendance: attStr || "Aaj attendance mark nahi hui hai",
       ...(monthlyAttendanceSummary ? { monthlyAttendanceSummary } : {}),
+      ...(recentAttendanceDates.length > 0 ? { recentAttendanceDates } : {}),
       feeStatus: buildFeeStatusText(stu.id),
       pendingDueAmount: feeNumeric.pendingDueAmount,
       ...(feeNumeric.monthlyAmount > 0 ? { monthlyAmount: feeNumeric.monthlyAmount } : {}),
       ...(feeNumeric.oldArrears > 0 ? { oldArrears: feeNumeric.oldArrears } : {}),
       ...(feeNumeric.feeMonth ? { feeMonth: feeNumeric.feeMonth } : {}),
+      ...(feeNumeric.pendingMonths.length > 0 ? { pendingMonths: feeNumeric.pendingMonths } : {}),
+      ...(feeNumeric.totalPaidThisSession > 0 ? { totalPaidThisSession: feeNumeric.totalPaidThisSession } : {}),
+      ...(Number(stu.admissionDueBalance || 0) > 0 ? { admissionDueBalance: Number(stu.admissionDueBalance) } : {}),
+      ...(Number(stu.previousSessionDue || 0) > 0 ? { previousSessionDue: Number(stu.previousSessionDue) } : {}),
+      ...(stu.previousClassName ? { previousClassName: stu.previousClassName } : {}),
+      ...(stu.concessionReason ? { concessionReason: stu.concessionReason } : {}),
+      ...(stu.isFreeEducation ? { isFreeEducation: true } : {}),
       ...(recentReceipts[0] ? { latestReceiptInfo: recentReceipts[0] } : {}),
       ...(recentReceipts.length > 0 ? { recentReceipts } : {}),
+      ...(latestPaidReceipt ? { latestPaidReceipt } : {}),
+      ...(latestAdmissionReceipt ? { latestAdmissionReceipt } : {}),
       latestHomework: hwItems[0] || "Aaj ka koi naya homework darj nahi hai",
       ...(hwItems.length > 0 ? { homeworkList: hwItems } : {}),
+      ...(lectureItems.length > 0 ? { recentLectures: lectureItems } : {}),
       ...(latestExamResult ? { latestExamResult } : {}),
+      ...(examPack.all.length > 0 ? { allExamResults: examPack.all } : {}),
+      ...(upcomingExamSchedule ? { upcomingExamSchedule } : {}),
+      ...(leaveItems.length > 0 ? { recentLeaves: leaveItems } : {}),
+      ...(classTeacherName ? { classTeacherName } : {}),
+      ...(subjectTeachers && subjectTeachers.length > 0 ? { subjectTeachers } : {}),
       ...(busInfo ? { busInfo } : {}),
+      ...(stu.busRoute ? { busRoute: stu.busRoute } : {}),
+      ...(stu.busStop ? { busStop: stu.busStop } : {}),
       ...(isPaidSibAccount
         ? {
             isSiblingDiscountAccount: true,

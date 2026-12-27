@@ -17,6 +17,10 @@ class BootReceiver : BroadcastReceiver() {
                     BusGpsForegroundService.startOrUpdate(context)
                 }
             } catch (_: Exception) {}
+            try {
+                PendingMissedCallFlushJobService.scheduleIfPending(context)
+                SimMissedCallBotDispatcher.flushPendingQueue(context)
+            } catch (_: Exception) {}
         }
     }
 }

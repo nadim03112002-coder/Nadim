@@ -65,6 +65,9 @@ export interface WhatsAppOutboxItem {
   discountSlabs?: FeeDiscountSlab[];
   dueDate?: string;
   receiptNo?: string;
+  receiptCategory?: "admission" | "monthly" | "store_fee_sync";
+  receiptTitle?: string;
+  paidDate?: string;
   paymentMode?: string;
   payLink?: string;
   upiId?: string;
@@ -72,6 +75,7 @@ export interface WhatsAppOutboxItem {
   schoolAddress?: string;
   schoolPhone?: string;
   customRemark?: string;
+  sendImmediately?: boolean;
   attendanceStatus?: string;
   attendanceDate?: string;
   messageText?: string;
@@ -388,7 +392,8 @@ export async function saveWhatsAppOutboxDoc(
 
 export async function enqueueWhatsAppOutboxItems(
   schoolId: string,
-  newItems: WhatsAppOutboxItem[]
+  newItems: WhatsAppOutboxItem[],
+  options?: { forceResend?: boolean }
 ): Promise<{ queued: number; totalPending: number }> {
   if (!schoolId || newItems.length === 0) {
     return { queued: 0, totalPending: 0 };
@@ -405,12 +410,14 @@ export async function enqueueWhatsAppOutboxItems(
     return true;
   });
 
-  // Skip items that were already SENT for the exact same transactional receipt key
-  const alreadySentKeys = new Set(
-    filtered
-      .filter((i) => i.status === "SENT" && i.kind === "FEE_RECEIPT_PDF")
-      .map((i) => i.dedupeKey)
-  );
+  // Skip items that were already SENT for the exact same transactional receipt key (unless forceResend is requested)
+  const alreadySentKeys = options?.forceResend
+    ? new Set<string>()
+    : new Set(
+        filtered
+          .filter((i) => i.status === "SENT" && i.kind === "FEE_RECEIPT_PDF")
+          .map((i) => i.dedupeKey)
+      );
 
   const accepted: WhatsAppOutboxItem[] = [];
   for (const item of newItems) {
@@ -816,14 +823,23 @@ export async function enqueueWhatsAppPaidReceipt(params: {
   amount: number;
   balanceDue: number;
   receiptNo?: string;
+  receiptCategory?: "admission" | "monthly" | "store_fee_sync";
+  receiptTitle?: string;
+  paidDate?: string;
   feeItems?: Array<{ label: string; amount: number }>;
   paymentMode?: string;
   phone?: string;
+  forceResend?: boolean;
+  sendImmediately?: boolean;
+  allowWhenAutoDisabled?: boolean;
 }): Promise<boolean> {
   if (!params.schoolId || !params.studentId) return false;
   try {
     const cfg = await loadWhatsAppBotConfigLive(params.schoolId);
-    if (!cfg || cfg.enabled === false || cfg.autoWhatsappReceiptEnabled === false) {
+    if (!cfg || cfg.enabled === false) {
+      return false;
+    }
+    if (!params.allowWhenAutoDisabled && cfg.autoWhatsappReceiptEnabled === false) {
       return false;
     }
 
@@ -833,6 +849,7 @@ export async function enqueueWhatsAppPaidReceipt(params: {
 
     const schMeta = readLocalSchoolMeta(params.schoolId);
     const nowIso = new Date().toISOString();
+    const isAdmission = params.receiptCategory === "admission";
     const item: WhatsAppOutboxItem = {
       id: `wa_rcp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       dedupeKey: `receipt__${params.studentId}__${params.receiptNo || params.month}`,
@@ -851,6 +868,10 @@ export async function enqueueWhatsAppPaidReceipt(params: {
       amount: Number(params.amount || 0),
       balanceDue: Math.max(0, Number(params.balanceDue || 0)),
       receiptNo: params.receiptNo || `RCP-${Date.now().toString().slice(-6)}`,
+      ...(isAdmission ? { receiptCategory: "admission" as const } : params.receiptCategory ? { receiptCategory: params.receiptCategory } : {}),
+      ...(params.receiptTitle ? { receiptTitle: params.receiptTitle } : isAdmission ? { receiptTitle: "OFFICIAL ADMISSION FEE RECEIPT" } : {}),
+      ...(params.paidDate ? { paidDate: params.paidDate } : {}),
+      ...(params.sendImmediately ? { sendImmediately: true } : {}),
       paymentMode: params.paymentMode || "Paid",
       schoolName: schMeta?.name || cfg.schoolName || "School",
       schoolAddress: schMeta?.address || cfg.schoolAddress || "",
@@ -874,8 +895,10 @@ export async function enqueueWhatsAppPaidReceipt(params: {
       updatedAt: nowIso,
     };
 
-    await enqueueWhatsAppOutboxItems(params.schoolId, [item]);
-    return true;
+    const res = await enqueueWhatsAppOutboxItems(params.schoolId, [item], {
+      forceResend: params.forceResend,
+    });
+    return res.queued > 0 || res.totalPending > 0;
   } catch {
     return false;
   }

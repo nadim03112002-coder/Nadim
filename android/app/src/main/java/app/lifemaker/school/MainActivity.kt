@@ -889,6 +889,9 @@ class MainActivity : AppCompatActivity() {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 SimMissedCallBotDispatcher.flushPendingQueue(applicationContext)
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    SimMissedCallBotDispatcher.flushPendingQueue(applicationContext)
+                }, 2000L)
                 runOnUiThread {
                     applyOfflineAwareCacheMode()
                     if (::webView.isInitialized && webAppBridge.isTrustedHostActive) {

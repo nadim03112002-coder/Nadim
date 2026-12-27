@@ -2908,6 +2908,7 @@ async function startServer() {
       fullUrl: `${origin}/api/download-merged-zip?dlToken=${encodeURIComponent(dlToken)}`,
       liteUrl: `${origin}/api/download-merged-zip?dlToken=${encodeURIComponent(dlToken)}&mode=lite`,
       androidUrl: `${origin}/api/download-merged-zip?dlToken=${encodeURIComponent(dlToken)}&mode=android`,
+      botZipUrl: `${origin}/api/download-whatsapp-bot-zip`,
       workflowFileUrl: `${origin}/api/school-apk/workflow-file?dlToken=${encodeURIComponent(dlToken)}`,
     });
   });

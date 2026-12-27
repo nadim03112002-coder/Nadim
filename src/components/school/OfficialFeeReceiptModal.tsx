@@ -31,6 +31,8 @@ import {
   type DpsReceiptData,
 } from "./feeReceiptUtils";
 import { getStudentFees } from "../../school-firebase";
+import { scheduleInstantWhatsAppBotSync } from "../../utils/whatsappBotSync";
+import { enqueueWhatsAppPaidReceipt } from "../../utils/whatsappOutbox";
 import {
   downloadFeeDocument,
   shareFeeReceiptOnWhatsApp,
@@ -745,6 +747,56 @@ export const OfficialFeeReceiptModal: React.FC<Props> = ({
         paidAmount={totalPaid > 0 ? totalPaid : (fee.paid ? grandTotal : 0)}
         balanceDue={balanceDue}
         generatePdfBlob={() => generateFeeDocumentPdfBlob(feeDocumentOptions)}
+        onSendViaBot={
+          !isStudentView && !isDueDemand && school?.id
+            ? async (cleanPhone10) => {
+                const paidVal = totalPaid > 0 ? totalPaid : (fee.paid ? grandTotal : Number(fee.paidAmount || fee.amount || 0));
+                const feeItemsList = items
+                  .map((it) => ({
+                    label: String(it.description || "School Fee").trim(),
+                    amount: Number(it.paid || it.due || 0),
+                  }))
+                  .filter((it) => it.label && it.amount > 0);
+                const ok = await enqueueWhatsAppPaidReceipt({
+                  schoolId: school.id,
+                  studentId: student?.id || fee.studentId || "",
+                  studentName,
+                  className: resolvedClass,
+                  rollNo,
+                  admissionNo,
+                  month: fee.month || new Date().toISOString().slice(0, 7),
+                  monthLabel: isAdmissionReceipt
+                    ? (fee.paymentPlanLabel || "Admission Fee")
+                    : installment,
+                  amount: paidVal,
+                  balanceDue,
+                  receiptNo,
+                  receiptCategory: isAdmissionReceipt ? "admission" : "monthly",
+                  receiptTitle: isAdmissionReceipt
+                    ? "OFFICIAL ADMISSION FEE RECEIPT"
+                    : "OFFICIAL FEE PAYMENT RECEIPT",
+                  paidDate: fee.paidDate || new Date().toISOString(),
+                  feeItems: feeItemsList.length > 0 ? feeItemsList : undefined,
+                  paymentMode: payMode,
+                  phone: cleanPhone10,
+                  forceResend: true,
+                  sendImmediately: true,
+                  allowWhenAutoDisabled: true,
+                });
+                scheduleInstantWhatsAppBotSync(school.id);
+                if (ok) {
+                  return {
+                    ok: true,
+                    message: `✅ ${isAdmissionReceipt ? "Admission Receipt" : "Fee Receipt"} (#${receiptNo}) +91 ${cleanPhone10} के लिए WhatsApp Bot Outbox में कतारबद्ध हो गई! (बॉट ऑनलाइन व सिंक होने पर तुरंत भेजी जाएगी)`,
+                  };
+                }
+                return {
+                  ok: false,
+                  message: "⚠️ Bot Outbox में नहीं जुड़ सकी — कृपया WhatsApp Bot Settings में Bot ON व Cloud Sync जांचें।",
+                };
+              }
+            : undefined
+        }
       />
 
       {showTemplateStudio && (

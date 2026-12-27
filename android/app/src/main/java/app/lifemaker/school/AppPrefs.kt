@@ -1285,7 +1285,7 @@ object AppPrefs {
         try {
             val p = prefs(context)
             val now = System.currentTimeMillis()
-            val maxAgeMs = 10L * 60L * 60L * 1000L
+            val maxAgeMs = 20L * 60L * 60L * 1000L
             val raw = p.getString(KEY_SIM_MISSED_BOT_OFFLINE_QUEUE, "[]") ?: "[]"
             val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
             val next = JSONArray()
@@ -1316,7 +1316,7 @@ object AppPrefs {
         try {
             val p = prefs(context)
             val now = System.currentTimeMillis()
-            val maxAgeMs = 10L * 60L * 60L * 1000L
+            val maxAgeMs = 20L * 60L * 60L * 1000L
             val raw = p.getString(KEY_SIM_MISSED_BOT_OFFLINE_QUEUE, "[]") ?: "[]"
             val arr = try { JSONArray(raw) } catch (_: Exception) { JSONArray() }
             val valid = JSONArray()

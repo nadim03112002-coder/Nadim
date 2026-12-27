@@ -6856,6 +6856,36 @@ export const saveFee = async (fee: MonthlyFee) => {
       remainingBalance: Math.max(0, Number(fee.balanceDue ?? 0)),
     }).catch(() => {});
   }
+  const admPaidAmount = Number((fee as any).lastPaidAmount || fee.paidAmount || (fee.paid ? fee.amount : 0) || 0);
+  if (fee.schoolId && fee.studentId && isAdmissionFee && !(fee as any).cancelled && admPaidAmount > 0) {
+    const mappedAdmItems = Array.isArray((fee as any).items)
+      ? (fee as any).items
+          .map((it: any) => ({
+            label: String(it?.description || it?.label || it?.name || "Admission Fee").trim(),
+            amount: Number(it?.paid ?? it?.due ?? it?.amount ?? 0),
+          }))
+          .filter((it: { label: string; amount: number }) => it.label && it.amount > 0)
+      : undefined;
+    void enqueueWhatsAppPaidReceipt({
+      schoolId: fee.schoolId,
+      studentId: fee.studentId,
+      studentName: fee.studentName || "Student",
+      className: fee.className,
+      rollNo: fee.rollNo,
+      admissionNo: (fee as any).admissionNo,
+      month: fee.month || todayStr().slice(0, 7),
+      monthLabel: (fee as any).paymentPlanLabel || "Admission Fee",
+      amount: admPaidAmount,
+      balanceDue: Math.max(0, Number(fee.balanceDue ?? 0)),
+      receiptNo: fee.receiptNo,
+      receiptCategory: "admission",
+      receiptTitle: "OFFICIAL ADMISSION FEE RECEIPT",
+      paidDate: fee.paidDate || new Date().toISOString(),
+      feeItems: mappedAdmItems && mappedAdmItems.length > 0 ? mappedAdmItems : undefined,
+      paymentMode: fee.payModeInfo?.payMode || "Paid",
+      phone: (fee as any).phone,
+    }).catch(() => {});
+  }
 };
 
 export const subscribeToStudentFees = (

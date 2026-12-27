@@ -9,6 +9,10 @@ import {
   sbQueryCollection,
   sbSetDocument,
 } from "../services/supabaseDbAdapter";
+import {
+  serverSchoolKvQuery,
+  serverSchoolKvSync,
+} from "../services/supabaseSchoolBridge";
 
 const sanitizeCloudPayload = (val: unknown): unknown => {
   if (val === null || val === undefined) return null;
@@ -79,23 +83,42 @@ export async function loadSchoolSubcollection<T extends { id: string }>(
     return localItems;
   }
 
-  // 1. Primary: Supabase Unlimited Read/Write Store
+  // 1. Primary: Supabase Unlimited Read/Write Store (with authenticated server proxy fallback for RLS collections)
   try {
     if (await isSupabaseSchemaReady()) {
       const sbItems = await withCloudTimeout(
         sbQueryCollection<T>(`schools/${schoolId}/${subcollection}`, { schoolId }),
         4000
       );
-      if (Array.isArray(sbItems)) {
+      if (Array.isArray(sbItems) && sbItems.length > 0) {
         markSubcollectionCacheFresh(localKey);
-        if (sbItems.length > 0) {
-          try {
-            localStorage.setItem(localKey, JSON.stringify(sbItems));
-          } catch (err) {
-            console.warn(`[schoolCloudSync] Failed caching ${localKey}:`, err);
-          }
-          return sbItems;
+        try {
+          localStorage.setItem(localKey, JSON.stringify(sbItems));
+        } catch (err) {
+          console.warn(`[schoolCloudSync] Failed caching ${localKey}:`, err);
         }
+        return sbItems;
+      }
+
+      // RLS blocks anon client reads on staff/bot subcollections -> check authenticated service-role proxy
+      const srvRes = await serverSchoolKvQuery({
+        kind: "collection",
+        path: `schools/${schoolId}/${subcollection}`,
+        schoolId,
+      }).catch(() => null);
+      if (srvRes?.ok && Array.isArray(srvRes.rows) && srvRes.rows.length > 0) {
+        const srvItems = srvRes.rows.map((r) => r.data as T);
+        markSubcollectionCacheFresh(localKey);
+        try {
+          localStorage.setItem(localKey, JSON.stringify(srvItems));
+        } catch (err) {
+          console.warn(`[schoolCloudSync] Failed caching ${localKey}:`, err);
+        }
+        return srvItems;
+      }
+
+      if (Array.isArray(sbItems) || srvRes?.ok) {
+        markSubcollectionCacheFresh(localKey);
         // One-time auto-seed from Firebase or local cache if Supabase subcollection is empty
         if (db) {
           try {
@@ -183,7 +206,7 @@ export async function syncSchoolSubcollection<T extends { id: string }>(
       localStorage.setItem(idsStorageKey, JSON.stringify(Array.from(nextIds)));
     } catch {}
 
-    // Primary: Write batch to Supabase (unlimited writes)
+    // Primary: Write batch to Supabase (direct anon first, then authenticated service-role proxy if RLS blocks)
     if (await isSupabaseSchemaReady()) {
       const entries = items.map((item) => ({
         path: `schools/${schoolId}/${subcollection}/${String(item.id)}`,
@@ -195,6 +218,16 @@ export async function syncSchoolSubcollection<T extends { id: string }>(
         delPaths.length > 0 ? withCloudTimeout(sbBatchDeleteDocuments(delPaths), 4000) : Promise.resolve(true),
       ]);
       if (upOk && delOk) return;
+
+      const [srvUpOk, srvDelOk] = await Promise.all([
+        !upOk && entries.length > 0
+          ? serverSchoolKvSync({ op: "batch_set", schoolId, items: entries })
+          : Promise.resolve(upOk),
+        !delOk && delPaths.length > 0
+          ? serverSchoolKvSync({ op: "batch_delete", schoolId, items: delPaths })
+          : Promise.resolve(delOk),
+      ]);
+      if (srvUpOk && srvDelOk) return;
     }
 
     if (!db) return;
@@ -229,13 +262,22 @@ export async function saveSchoolSubdoc<T extends { id: string }>(
       updatedAt: new Date().toISOString(),
     }) as Record<string, unknown>;
 
+    const docPath = `schools/${schoolId}/${subcollection}/${String(item.id)}`;
     if (await isSupabaseSchemaReady()) {
       const ok = await withCloudTimeout(
-        sbSetDocument(`schools/${schoolId}/${subcollection}/${String(item.id)}`, payload, true),
+        sbSetDocument(docPath, payload, true),
         4000
       );
       if (ok) return;
     }
+
+    const srvOk = await serverSchoolKvSync({
+      op: "set",
+      path: docPath,
+      schoolId,
+      data: payload,
+    }).catch(() => false);
+    if (srvOk) return;
 
     if (!db) return;
     await withCloudTimeout(
@@ -254,13 +296,21 @@ export async function deleteSchoolSubdoc(
 ): Promise<void> {
   if (!schoolId || isDemoSchoolId(schoolId)) return;
   try {
+    const docPath = `schools/${schoolId}/${subcollection}/${String(docId)}`;
     if (await isSupabaseSchemaReady()) {
       const ok = await withCloudTimeout(
-        sbDeleteDocument(`schools/${schoolId}/${subcollection}/${String(docId)}`),
+        sbDeleteDocument(docPath),
         4000
       );
       if (ok) return;
     }
+
+    const srvOk = await serverSchoolKvSync({
+      op: "delete",
+      path: docPath,
+      schoolId,
+    }).catch(() => false);
+    if (srvOk) return;
 
     if (!db) return;
     await withCloudTimeout(
@@ -295,18 +345,32 @@ export async function loadSchoolSettingBlob<T>(
   if (!forceRefresh && hasLocal && isSubcollectionCacheFresh(localKey)) return localVal;
 
   try {
+    const blobPath = `schools/${schoolId}/erp_settings/${settingKey}`;
     if (await isSupabaseSchemaReady()) {
       const sbData = await withCloudTimeout(
-        sbGetDocument<{ value?: T }>(`schools/${schoolId}/erp_settings/${settingKey}`),
+        sbGetDocument<{ value?: T }>(blobPath),
         3500
       );
-      markSubcollectionCacheFresh(localKey);
       if (sbData && sbData.value !== undefined) {
+        markSubcollectionCacheFresh(localKey);
         try {
           localStorage.setItem(localKey, JSON.stringify(sbData.value));
         } catch {}
         return sbData.value;
       }
+      const srvRes = await serverSchoolKvQuery({
+        kind: "doc",
+        path: blobPath,
+        schoolId,
+      }).catch(() => null);
+      if (srvRes?.ok && srvRes.data?.value !== undefined) {
+        markSubcollectionCacheFresh(localKey);
+        try {
+          localStorage.setItem(localKey, JSON.stringify(srvRes.data.value));
+        } catch {}
+        return srvRes.data.value as T;
+      }
+      markSubcollectionCacheFresh(localKey);
     }
   } catch {}
 
@@ -351,13 +415,22 @@ export async function saveSchoolSettingBlob<T>(
       updatedAt: new Date().toISOString(),
     }) as Record<string, unknown>;
 
+    const blobPath = `schools/${schoolId}/erp_settings/${settingKey}`;
     if (await isSupabaseSchemaReady()) {
       const ok = await withCloudTimeout(
-        sbSetDocument(`schools/${schoolId}/erp_settings/${settingKey}`, payload, true),
+        sbSetDocument(blobPath, payload, true),
         4000
       );
       if (ok) return;
     }
+
+    const srvOk = await serverSchoolKvSync({
+      op: "set",
+      path: blobPath,
+      schoolId,
+      data: payload,
+    }).catch(() => false);
+    if (srvOk) return;
 
     if (!db) return;
     await withCloudTimeout(

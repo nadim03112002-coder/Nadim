@@ -2890,7 +2890,7 @@ export default async function handler(req: any, res: any) {
     // ── NSTA AI (GROQ + ZERO-API HYBRID) & SUPERADMIN GROQ KEY POOL ──────────
     if (method === "POST" && rawPath === "nsta-ai/chat") {
       res.setHeader("Cache-Control", "no-store");
-      if (!req.body || typeof req.body !== "object") {
+      if (!req.body || typeof req.body !== "object" || Buffer.isBuffer(req.body)) {
         req.body = await readJsonObjectFromRequest(req).catch(() => ({}));
       }
       return handleNstaAiChat(req, res);
@@ -2898,7 +2898,7 @@ export default async function handler(req: any, res: any) {
 
     if (method === "POST" && rawPath === "nsta-ai/transcribe") {
       res.setHeader("Cache-Control", "no-store");
-      if (!req.body || typeof req.body !== "object") {
+      if (!req.body || typeof req.body !== "object" || Buffer.isBuffer(req.body)) {
         req.body = await readJsonObjectFromRequest(req).catch(() => ({}));
       }
       return handleNstaAiTranscribe(req, res);
