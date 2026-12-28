@@ -4,7 +4,7 @@ import QRCode from "react-qr-code";
 import { resolveSchoolSignatory, type School, type SchoolClass, type SchoolStudent, type SchoolSession } from "../../school-types";
 import {
   FileText, Printer, ChevronLeft, Plus, Trash2, Calendar, Clock,
-  CheckSquare, Square, Award, AlertCircle, Building2, Layers, Edit3, User, Shield, ShieldCheck, Sparkles, UserPlus, PenTool, Palette, Download, Loader2, Save, Bell, Scissors, Users
+  CheckSquare, Square, Award, AlertCircle, Building2, Layers, Edit3, User, Shield, ShieldCheck, Sparkles, UserPlus, PenTool, Palette, Download, Loader2, Save, Bell, Scissors, Users, CheckCircle2, Send, Ban
 } from "lucide-react";
 import { toast } from "sonner";
 import { SchoolHeaderEditorModal, type SchoolHeaderDetails } from "./SchoolHeaderEditorModal";
@@ -12,6 +12,7 @@ import { QuickAddStudentModal } from "./QuickAddStudentModal";
 import { TeacherSignatureModal } from "./TeacherSignatureModal";
 import { getPublishedAdmitSchedule, savePublishedAdmitSchedule, updateSchool } from "../../school-firebase";
 import { runSchoolAutomationRuleClient } from "../../utils/schoolAutomationEngine";
+import { scheduleInstantWhatsAppBotSync } from "../../utils/whatsappBotSync";
 import { cleanLogoUrl, isAppLogo, getSavedSchoolLogo, getVisibleSchoolRegNo, formatAcademicSession } from "./feeReceiptUtils";
 import { buildAdmitCardQrUrl } from "../../utils/qrVerifyUrl";
 import { DocumentTemplateStudioModal } from "./DocumentTemplateStudioModal";
@@ -241,8 +242,15 @@ export const AdmitCardManager: React.FC<Props> = ({
     { id: "tt_5", subject: "Hindi / Regional Lang.", date: "2026-11-21", time: "09:30 AM - 12:30 PM", room: "Hall A", sitting: "1st", reportingTime: "09:00 AM" },
   ]);
   const [savingSchedule, setSavingSchedule] = useState(false);
+  const [unpublishingSchedule, setUnpublishingSchedule] = useState(false);
   const [sendingExamAlert, setSendingExamAlert] = useState(false);
+  const [admitPublished, setAdmitPublished] = useState(false);
+  const [hasDraftChanges, setHasDraftChanges] = useState(false);
   const [lastPublishedAt, setLastPublishedAt] = useState<string | null>(null);
+
+  const hasValidTimetableDates = timetable.some(
+    (row) => Boolean(row.subject?.trim() && row.date?.trim())
+  );
 
   useEffect(() => {
     if (!school?.id || !selectedClassId) return;
@@ -250,7 +258,11 @@ export const AdmitCardManager: React.FC<Props> = ({
     getPublishedAdmitSchedule(school.id, selectedClassId)
       .then((saved) => {
         if (!active || !saved) {
-          if (active) setLastPublishedAt(null);
+          if (active) {
+            setAdmitPublished(false);
+            setLastPublishedAt(null);
+            setHasDraftChanges(false);
+          }
           return;
         }
         if (saved.examName) setExamName(saved.examName);
@@ -259,7 +271,10 @@ export const AdmitCardManager: React.FC<Props> = ({
         if (Array.isArray(saved.timetable) && saved.timetable.length > 0) {
           setTimetable(saved.timetable as TimetableItem[]);
         }
-        setLastPublishedAt(saved.updatedAt || null);
+        const isPub = saved.published === true;
+        setAdmitPublished(isPub);
+        setLastPublishedAt(isPub ? (saved.publishedAt || saved.updatedAt || null) : null);
+        setHasDraftChanges(false);
       })
       .catch(() => {});
     return () => {
@@ -267,31 +282,79 @@ export const AdmitCardManager: React.FC<Props> = ({
     };
   }, [school?.id, selectedClassId]);
 
-  const handleSavePublishSchedule = async () => {
+  const saveScheduleRecord = async (publishNow: boolean) => {
+    if (!school?.id || !selectedClassId) {
+      toast.error("Please select a class first.");
+      return null;
+    }
+    const nowIso = new Date().toISOString();
+    const saved = await savePublishedAdmitSchedule({
+      id: selectedClassId,
+      schoolId: school.id,
+      classId: selectedClassId,
+      className: currentClass?.name || candidateClass || "Class",
+      examName: examName.trim() || "Examination",
+      sessionName: sessionName.trim() || "2026-27",
+      centerName: centerName.trim(),
+      timetable,
+      published: publishNow,
+      publishedAt: publishNow ? nowIso : "",
+      updatedAt: nowIso,
+      publishedBy: schoolDetails.principalName || "Admin",
+    });
+    setAdmitPublished(publishNow);
+    setHasDraftChanges(false);
+    setLastPublishedAt(publishNow ? (saved.publishedAt || saved.updatedAt || nowIso) : null);
+    scheduleInstantWhatsAppBotSync(school.id, 500);
+    return saved;
+  };
+
+  const handleSaveDraftSchedule = async () => {
     if (!school?.id || !selectedClassId) {
       toast.error("Please select a class first.");
       return;
     }
     setSavingSchedule(true);
     try {
-      const saved = await savePublishedAdmitSchedule({
-        id: selectedClassId,
-        schoolId: school.id,
-        classId: selectedClassId,
-        className: currentClass?.name || candidateClass || "Class",
-        examName: examName.trim() || "Examination",
-        sessionName: sessionName.trim() || "2026-27",
-        centerName: centerName.trim(),
-        timetable,
-        updatedAt: new Date().toISOString(),
-        publishedBy: schoolDetails.principalName || "Admin",
-      });
-      setLastPublishedAt(saved.updatedAt);
-      toast.success("Admit Card Timetable & Sitting Schedule cloud par save ho gaya! Shaam ko 6:00 PM auto reminder isi hisab se jayega.");
+      await saveScheduleRecord(false);
+      toast.success("Exam Dates draft me save ho gayi! Jab ready ho to 'Publish Admit Card' button dabayein.");
     } catch {
-      toast.error("Exam schedule save karne me samasya aayi.");
+      toast.error("Exam dates save karne me samasya aayi.");
     } finally {
       setSavingSchedule(false);
+    }
+  };
+
+  const handlePublishAdmitCard = async () => {
+    if (!school?.id || !selectedClassId) {
+      toast.error("Please select a class first.");
+      return;
+    }
+    if (!hasValidTimetableDates) {
+      toast.error("Publish karne se pehle kam se kam ek exam date aur subject set karein.");
+      return;
+    }
+    setSavingSchedule(true);
+    try {
+      await saveScheduleRecord(true);
+      toast.success("📢 Admit Card Publish ho gaya! Ab WhatsApp AI Bot aur NSTA App dono par Admit Card PDF milega.");
+    } catch {
+      toast.error("Admit Card publish karne me samasya aayi.");
+    } finally {
+      setSavingSchedule(false);
+    }
+  };
+
+  const handleUnpublishAdmitCard = async () => {
+    if (!school?.id || !selectedClassId) return;
+    setUnpublishingSchedule(true);
+    try {
+      await saveScheduleRecord(false);
+      toast.info("Admit Card Hold/Unpublish kar diya gaya — ab AI Bot Admit Card nahi bhejega.");
+    } catch {
+      toast.error("Unpublish karne me error aaya.");
+    } finally {
+      setUnpublishingSchedule(false);
     }
   };
 
@@ -299,7 +362,7 @@ export const AdmitCardManager: React.FC<Props> = ({
     if (!school?.id) return;
     setSendingExamAlert(true);
     try {
-      await handleSavePublishSchedule();
+      await saveScheduleRecord(admitPublished);
       const res = await runSchoolAutomationRuleClient({
         schoolId: school.id,
         ruleKey: "admitExamReminder",
@@ -424,15 +487,18 @@ export const AdmitCardManager: React.FC<Props> = ({
       ...prev,
       { id: newId, subject: "New Subject", date: "2026-11-25", time: "09:30 AM - 12:30 PM", room: "Hall A", sitting: "1st", reportingTime: "09:00 AM" }
     ]);
+    setHasDraftChanges(true);
   };
 
   const updateTimetableRow = (id: string, field: keyof TimetableItem, value: string) => {
     setTimetable(prev => prev.map(t => t.id === id ? { ...t, [field]: value } : t));
+    setHasDraftChanges(true);
   };
 
   const removeTimetableRow = (id: string) => {
     if (timetable.length <= 1) return;
     setTimetable(prev => prev.filter(t => t.id !== id));
+    setHasDraftChanges(true);
   };
 
   const addRule = () => {
@@ -2525,6 +2591,55 @@ export const AdmitCardManager: React.FC<Props> = ({
                   />
                 </div>
               </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {admitPublished ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-black">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Admit Card Published ✓ (WhatsApp AI + App Live)</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[11px] font-black">
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>Draft Mode — Publish karne par hi AI Bot Admit Card bhejega</span>
+                    </span>
+                  )}
+                  {lastPublishedAt && admitPublished && (
+                    <span className="text-[11px] text-slate-500 font-semibold">
+                      ({new Date(lastPublishedAt).toLocaleString("en-IN")})
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("timetable")}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Edit Exam Dates ({timetable.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePublishAdmitCard}
+                    disabled={savingSchedule || !hasValidTimetableDates}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    {savingSchedule ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    <span>{admitPublished ? (hasDraftChanges ? "Update & Re-Publish" : "Published ✓") : "Publish Admit Card"}</span>
+                  </button>
+                  {admitPublished && (
+                    <button
+                      type="button"
+                      onClick={handleUnpublishAdmitCard}
+                      disabled={unpublishingSchedule}
+                      className="px-2.5 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-lg text-[11px] font-black flex items-center gap-1 cursor-pointer"
+                    >
+                      <Ban className="w-3 h-3" />
+                      <span>{unpublishingSchedule ? "..." : "Hold"}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
@@ -2535,24 +2650,58 @@ export const AdmitCardManager: React.FC<Props> = ({
                 <div>
                   <span className="text-xs font-black text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                     <Edit3 className="w-3.5 h-3.5 text-indigo-600" />
-                    Har Row ka Subject, Date, Sitting (1st / 2nd / Both), Timing aur Room edit karke Save &amp; Publish karein:
+                    Har Row ka Subject, Date, Sitting (1st / 2nd / Both) aur Timing set karein, phir Publish button dabayein:
                   </span>
-                  {lastPublishedAt && (
-                    <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 block mt-0.5">
-                      Cloud Published: {new Date(lastPublishedAt).toLocaleString("en-IN")} (Auto 6:00 PM Exam Alerts Active)
-                    </span>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2 mt-1">
+                    {admitPublished ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>Published on WhatsApp AI &amp; App {lastPublishedAt ? `(${new Date(lastPublishedAt).toLocaleString("en-IN")})` : ""}</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-black">
+                        <Clock className="w-3 h-3" />
+                        <span>Draft Only — Jab tak Publish nahi hoga, AI Bot "Admit Card publish nahi hua" bolega</span>
+                      </span>
+                    )}
+                    {hasDraftChanges && admitPublished && (
+                      <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
+                        • Unsaved date edits — Re-Publish karein
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={handleSavePublishSchedule}
+                    onClick={handleSaveDraftSchedule}
                     disabled={savingSchedule}
-                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer"
+                    className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-60 text-slate-900 dark:text-white rounded-lg text-xs font-black flex items-center gap-1.5 shadow-xs cursor-pointer"
                   >
-                    {savingSchedule ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                    <span>{savingSchedule ? "Saving..." : "Save & Publish Schedule"}</span>
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Save Draft Dates</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={handlePublishAdmitCard}
+                    disabled={savingSchedule || !hasValidTimetableDates}
+                    className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg text-xs font-black flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    {savingSchedule ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    <span>{savingSchedule ? "Publishing..." : admitPublished ? (hasDraftChanges ? "Update & Publish Admit Card" : "Published ✓") : "📢 Publish Admit Card"}</span>
+                  </button>
+                  {admitPublished && (
+                    <button
+                      type="button"
+                      onClick={handleUnpublishAdmitCard}
+                      disabled={unpublishingSchedule}
+                      className="px-2.5 py-1.5 bg-rose-100 hover:bg-rose-200 text-rose-800 rounded-lg text-xs font-black flex items-center gap-1 cursor-pointer"
+                      title="Admit card ko draft me wapas daalein (AI Bot bhejna band karega)"
+                    >
+                      <Ban className="w-3.5 h-3.5" />
+                      <span>Hold / Unpublish</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleSendTomorrowExamReminder}

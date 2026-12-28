@@ -755,8 +755,11 @@ export const OfficialFeeReceiptModal: React.FC<Props> = ({
                   .map((it) => ({
                     label: String(it.description || "School Fee").trim(),
                     amount: Number(it.paid || it.due || 0),
+                    due: Number(it.due || 0),
+                    con: Number(it.con || 0),
+                    paid: Number(it.paid || 0),
                   }))
-                  .filter((it) => it.label && it.amount > 0);
+                  .filter((it) => it.label && (it.amount > 0 || it.due > 0));
                 const ok = await enqueueWhatsAppPaidReceipt({
                   schoolId: school.id,
                   studentId: student?.id || fee.studentId || "",
@@ -778,6 +781,12 @@ export const OfficialFeeReceiptModal: React.FC<Props> = ({
                   paidDate: fee.paidDate || new Date().toISOString(),
                   feeItems: feeItemsList.length > 0 ? feeItemsList : undefined,
                   paymentMode: payMode,
+                  collectedByRole: fee.collectedByRole || "accountant",
+                  collectedByName: fee.collectedByName,
+                  lastPaidAmount: fee.lastPaidAmount !== undefined ? fee.lastPaidAmount : historySummary.lastPaidAmount,
+                  lastPaidDate: fee.lastPaidDate || historySummary.lastPaidDate,
+                  lastDueAmount: fee.lastDueAmount !== undefined ? fee.lastDueAmount : historySummary.lastDueAmount,
+                  lastDueDate: fee.lastDueDate || historySummary.lastDueDate,
                   phone: cleanPhone10,
                   forceResend: true,
                   sendImmediately: true,

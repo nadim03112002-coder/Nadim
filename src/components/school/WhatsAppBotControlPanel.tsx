@@ -181,6 +181,7 @@ export interface WhatsAppBotConfigRecord {
   botServerUrl: string;
   botDashboardPin?: string;
   portalUrl: string;
+  appDownloadUrl?: string;
   schoolLocationUrl?: string;
   escalationAlertPhone?: string;
   liveNotice: string;
@@ -223,7 +224,7 @@ export interface WhatsAppBotConfigRecord {
   simMissedCallIncludeUnknown?: boolean;
   simMissedCallSlotId?: number;
   replyLanguageMode?: "AUTO" | "BILINGUAL_INLINE" | "BILINGUAL_PAIRED" | "HINDI_ONLY" | "ENGLISH_ONLY";
-  slots: Record<string, { enabled: boolean; label: string; phone?: string }>;
+  slots: Record<string, { enabled: boolean; label: string; ownerName?: string; phone?: string; hasAdminPower?: boolean }>;
   updatedAt?: string;
 }
 
@@ -232,26 +233,51 @@ const DEFAULT_SAFE_FEE_SLIP_PHONES = ["9835763641", "9525400122", "8227070298"];
 const MAX_WA_SLOTS = 5;
 const ALL_WA_SLOT_KEYS = ["1", "2", "3", "4", "5"] as const;
 
-const buildDefaultSlots = (primaryPhone = ""): Record<string, { enabled: boolean; label: string; phone?: string }> => ({
-  "1": { enabled: true, label: "Number 1 (Nadim Sir • Light Backup)", phone: primaryPhone || "8227070298" },
-  "2": { enabled: true, label: "Number 2 (Ehsan Sir • Light Backup)", phone: "9525400122" },
-  "3": { enabled: true, label: "Number 3 (School Dedicated SIM • Main)", phone: "9835763641" },
-  "4": { enabled: false, label: "Number 4 (Reply-Only Personal)", phone: "" },
-  "5": { enabled: false, label: "Number 5 (Reply-Only Personal)", phone: "" },
+const inferOwnerNameFromSlotLabel = (slotKey: string, label = ""): string => {
+  const clean = String(label || "").trim();
+  const paren = clean.match(/\(([^)]+)\)/);
+  const inside = paren?.[1]?.split(/[•|]/)[0]?.trim() || clean;
+  if (inside && !/^number\s*\d+$/i.test(inside) && !/^reply-only/i.test(inside) && !/^school dedicated/i.test(inside)) {
+    return inside;
+  }
+  if (slotKey === "1") return "Nadim Sir";
+  if (slotKey === "2") return "Ehsan Sir";
+  if (slotKey === "3") return "Shahid Sir";
+  if (slotKey === "4") return "Admin";
+  return "";
+};
+
+const buildDefaultSlots = (
+  primaryPhone = ""
+): Record<string, { enabled: boolean; label: string; ownerName?: string; phone?: string; hasAdminPower?: boolean }> => ({
+  "1": { enabled: true, label: "Number 1 (Nadim Sir)", ownerName: "Nadim Sir", phone: primaryPhone || "8227070298", hasAdminPower: true },
+  "2": { enabled: true, label: "Number 2 (Ehsan Sir)", ownerName: "Ehsan Sir", phone: "9525400122", hasAdminPower: true },
+  "3": { enabled: true, label: "Number 3 (Shahid Sir)", ownerName: "Shahid Sir", phone: "9835763641", hasAdminPower: true },
+  "4": { enabled: true, label: "Number 4 (Admin)", ownerName: "Admin", phone: "", hasAdminPower: true },
+  "5": { enabled: false, label: "Number 5 (Extra Teacher)", ownerName: "", phone: "", hasAdminPower: false },
 });
 
 const mergeSlotsWithDefaults = (
-  incoming?: Record<string, { enabled: boolean; label: string; phone?: string }> | null,
+  incoming?: Record<string, { enabled: boolean; label: string; ownerName?: string; phone?: string; hasAdminPower?: boolean }> | null,
   primaryPhone = ""
 ) => {
   const defaults = buildDefaultSlots(primaryPhone);
-  const out: Record<string, { enabled: boolean; label: string; phone?: string }> = {};
+  const out: Record<string, { enabled: boolean; label: string; ownerName?: string; phone?: string; hasAdminPower?: boolean }> = {};
   for (const key of ALL_WA_SLOT_KEYS) {
     const inc = incoming?.[key];
+    const resolvedLabel = inc?.label || defaults[key].label;
     out[key] = {
       enabled: inc ? Boolean(inc.enabled) : defaults[key].enabled,
-      label: inc?.label || defaults[key].label,
-      phone: inc?.phone || defaults[key].phone || "",
+      label: resolvedLabel,
+      ownerName:
+        typeof inc?.ownerName === "string" && inc.ownerName.trim()
+          ? inc.ownerName.trim()
+          : defaults[key].ownerName || inferOwnerNameFromSlotLabel(key, resolvedLabel),
+      phone: inc?.phone ?? defaults[key].phone ?? "",
+      hasAdminPower:
+        typeof inc?.hasAdminPower === "boolean"
+          ? inc.hasAdminPower
+          : defaults[key].hasAdminPower,
     };
   }
   return out;
@@ -318,6 +344,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       botServerUrl: "",
       botDashboardPin: "",
       portalUrl: "https://lmps27.vercel.app",
+      appDownloadUrl: "",
       schoolLocationUrl: "",
       escalationAlertPhone: "",
       liveNotice: "",
@@ -521,6 +548,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             dailyRoutineChart: main.dailyRoutineChart ?? prev.dailyRoutineChart ?? "",
             schoolFaqKnowledge: main.schoolFaqKnowledge ?? prev.schoolFaqKnowledge ?? "",
             escalationAlertPhone: main.escalationAlertPhone ?? prev.escalationAlertPhone ?? "",
+            appDownloadUrl: main.appDownloadUrl ?? prev.appDownloadUrl ?? "",
             schoolLocationUrl: main.schoolLocationUrl ?? prev.schoolLocationUrl ?? "",
             aiSignatureText: main.aiSignatureText || prev.aiSignatureText || "✨ _Message generated by NSTA AI_",
             sirLiveStatus: main.sirLiveStatus || prev.sirLiveStatus || { mode: "AUTO", customText: "", untilMs: 0 },
@@ -833,6 +861,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         schoolId,
         escalationAlertPhone: normalize10(baseCfg.escalationAlertPhone) || "",
         botServerUrl: normalizeHostedBotUrl(baseCfg.botServerUrl || ""),
+        appDownloadUrl: String(baseCfg.appDownloadUrl || "").trim(),
         schoolLocationUrl: String(baseCfg.schoolLocationUrl || "").trim(),
         schoolOpeningDate: String(baseCfg.schoolOpeningDate || "").trim(),
         schoolOpeningNote: String(baseCfg.schoolOpeningNote || "").trim(),
@@ -1453,19 +1482,29 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             </label>
           </div>
 
-          <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-0.5">
-            {(showExtraSlots ? ALL_WA_SLOT_KEYS : (["1", "2"] as const)).map((slotKey) => {
-              const slot = config.slots?.[slotKey] || { enabled: false, label: `Number ${slotKey}`, phone: "" };
+          <div className="space-y-2.5 max-h-[600px] overflow-y-auto pr-0.5">
+            {(showExtraSlots ? ALL_WA_SLOT_KEYS : (["1", "2", "3", "4"] as const)).map((slotKey) => {
+              const slot = config.slots?.[slotKey] || { enabled: false, label: `Number ${slotKey}`, ownerName: "", phone: "", hasAdminPower: slotKey !== "5" };
               const liveSlot = liveServerStatus?.slots?.[slotKey];
+              const displayOwner = (slot.ownerName || inferOwnerNameFromSlotLabel(slotKey, slot.label) || `Slot ${slotKey}`).trim();
               return (
                 <div
                   key={slotKey}
                   className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-xs font-black text-sky-300 flex items-center gap-1.5">
                       <Phone className="w-3.5 h-3.5" />
-                      <span>WhatsApp Slot #{slotKey}</span>
+                      <span>QR #{slotKey}: {displayOwner}</span>
+                      {slot.hasAdminPower !== false ? (
+                        <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 text-[9px] font-bold border border-violet-500/30">
+                          Power Account
+                        </span>
+                      ) : (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 text-[9px] font-bold">
+                          Parent Reply Only
+                        </span>
+                      )}
                       {liveSlot?.status && (
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
@@ -1478,26 +1517,65 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                         </span>
                       )}
                     </span>
-                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={slot.enabled}
-                        onChange={(e) =>
-                          setConfig({
-                            ...config,
-                            slots: {
-                              ...config.slots,
-                              [slotKey]: { ...slot, enabled: e.target.checked },
-                            },
-                          })
-                        }
-                        className="accent-emerald-500"
-                      />
-                      <span>Active</span>
-                    </label>
+                    <div className="flex items-center gap-3">
+                      <label className="inline-flex items-center gap-1 text-[10px] font-semibold text-violet-300 cursor-pointer" title="ON = Admin/Staff commands & internal Fee reports enabled">
+                        <input
+                          type="checkbox"
+                          checked={slot.hasAdminPower !== false}
+                          onChange={(e) =>
+                            setConfig({
+                              ...config,
+                              slots: {
+                                ...config.slots,
+                                [slotKey]: { ...slot, hasAdminPower: e.target.checked },
+                              },
+                            })
+                          }
+                          className="accent-violet-500"
+                        />
+                        <span>Admin Power</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={slot.enabled}
+                          onChange={(e) =>
+                            setConfig({
+                              ...config,
+                              slots: {
+                                ...config.slots,
+                                [slotKey]: { ...slot, enabled: e.target.checked },
+                              },
+                            })
+                          }
+                          className="accent-emerald-500"
+                        />
+                        <span>Active</span>
+                      </label>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                    <input
+                      type="text"
+                      value={slot.ownerName ?? inferOwnerNameFromSlotLabel(slotKey, slot.label)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setConfig({
+                          ...config,
+                          slots: {
+                            ...config.slots,
+                            [slotKey]: {
+                              ...slot,
+                              ownerName: val,
+                              label: val.trim() ? `Number ${slotKey} (${val.trim()})` : slot.label,
+                            },
+                          },
+                        });
+                      }}
+                      placeholder={`Personal Name (e.g. ${slotKey === "1" ? "Nadim Sir" : slotKey === "2" ? "Ehsan Sir" : slotKey === "3" ? "Shahid Sir" : "Admin"})`}
+                      className="px-3 py-2 rounded-lg bg-slate-900 border border-cyan-500/40 text-white font-semibold"
+                    />
                     <input
                       type="text"
                       value={slot.label}
@@ -1510,8 +1588,8 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                           },
                         })
                       }
-                      placeholder={`नाम (जैसे: Sir ${slotKey})`}
-                      className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white"
+                      placeholder={`Slot Label (Number ${slotKey})`}
+                      className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-200"
                     />
                     <input
                       type="tel"
@@ -1535,7 +1613,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                       <span className="text-[11px] text-slate-400">
                         {liveSlot?.phone
                           ? `Connected: +91 ${liveSlot.phone} (${liveSlot.repliedCount || 0} replies)`
-                          : "QR / 8-Digit Code से जोड़ने के लिए दाईं ओर क्लिक करें"}
+                          : `QR #${slotKey} (${displayOwner}) से जोड़ने के लिए दाईं ओर क्लिक करें`}
                       </span>
                       <a
                         href={`${cleanBotUrl}/qr/${slotKey}${pinQuery}`}
@@ -1544,7 +1622,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                         className="px-2.5 py-1 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1"
                       >
                         <QrCode className="w-3 h-3" />
-                        <span>QR #{slotKey} स्कैन करें</span>
+                        <span>QR #{slotKey} ({displayOwner})</span>
                         <ExternalLink className="w-2.5 h-2.5" />
                       </a>
                     </div>
@@ -1560,10 +1638,22 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
               onClick={() => setShowExtraSlots((prev) => !prev)}
               className="px-3 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/30 text-sky-300 text-[11px] font-bold cursor-pointer"
             >
-              {showExtraSlots ? "▲ Slot 3–5 छुपाएँ" : "+ Slot 3, 4, 5 जोड़ें (Max 5 WhatsApp)"}
+              {showExtraSlots ? "▲ Slot #5 छुपाएँ" : "+ Slot #5 जोड़ें (Extra Teacher)"}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setConfig((prev) => ({
+                  ...prev,
+                  slots: buildDefaultSlots(school?.phone || ""),
+                }))
+              }
+              className="px-3 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/30 text-violet-300 text-[11px] font-bold cursor-pointer"
+            >
+              4 Power Names सेट करें (Nadim / Ehsan / Shahid / Admin)
             </button>
             <span className="text-[10px] text-slate-400">
-              Free Render (512MB) पर 2–4 active रखें; 5 के लिए unused slots Active बंद रखें।
+              जिस नंबर से जो QR लॉगिन होगा, 1st message उसी के Personal Name से जाएगा।
             </span>
           </div>
 
@@ -1796,6 +1886,22 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                   className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"
                 />
               </div>
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-cyan-500/30 space-y-1.5">
+              <label className="block font-bold text-cyan-300 text-xs">
+                📱 School+ App Download Link (APK / Play Store / Install Link)
+              </label>
+              <input
+                type="url"
+                value={config.appDownloadUrl || ""}
+                onChange={(e) => setConfig({ ...config, appDownloadUrl: e.target.value })}
+                placeholder="https://play.google.com/store/apps/... ya APK / App Link daalein (khali = Portal Link)"
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs"
+              />
+              <p className="text-[10px] text-slate-400">
+                Yahan jo App link daalenge, NSTA AI 1st message me wahi link bhejega — aur jab bhi koi parent "app link / download app" maangega, AI turant yeh link bhej dega।
+              </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

@@ -2,17 +2,18 @@
 import React, { useState, useEffect } from "react";
 import {
   getStudents, getExams, saveExam, deleteExam, generateId, todayStr,
-  saveSubject, getSchool, getTeachers, getClasses
+  saveSubject, getSchool, getTeachers, getClasses, markExamCyclePublished, unmarkExamCyclePublished
 } from "../../school-firebase";
 import type { School, SchoolTeacher, SchoolStudent, SchoolSubject, ExamEntry } from "../../school-types";
 import {
   Plus, ChevronLeft, Save, Trash2, Award, FileText, Printer,
-  BookOpen, Check, X, BarChart2, Users, AlertCircle, ArrowLeft, Sparkles, Send, Loader2
+  BookOpen, Check, X, BarChart2, Users, AlertCircle, ArrowLeft, Sparkles, Send, Loader2, CheckCircle2, EyeOff
 } from "lucide-react";
 import { printHtmlInIframe } from "./AdmissionFormPrintModal";
 import { formatAcademicSession } from "./feeReceiptUtils";
 import { PremiumLoadingState } from "./PremiumLoadingState";
 import { publishClassResultNotifications } from "../../utils/schoolAutomationEngine";
+import { scheduleInstantWhatsAppBotSync } from "../../utils/whatsappBotSync";
 
 interface Props {
   schoolId: string;
@@ -84,6 +85,11 @@ export const ExamResultsPanel: React.FC<Props> = ({
   });
   const [saving, setSaving] = useState(false);
   const [publishingResult, setPublishingResult] = useState(false);
+  const [unpublishingResult, setUnpublishingResult] = useState(false);
+  const [publishedExamCycles, setPublishedExamCycles] = useState<Record<string, any>>(
+    () => initialSchool?.publishedExamCycles || {}
+  );
+  const [justSavedExamName, setJustSavedExamName] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [isCustomSubject, setIsCustomSubject] = useState(false);
@@ -92,6 +98,17 @@ export const ExamResultsPanel: React.FC<Props> = ({
   const showStatus = (msg: string) => {
     setStatusMsg(msg);
     setTimeout(() => setStatusMsg(null), 3500);
+  };
+
+  const isExamPublished = (name?: string) => {
+    const normTarget = String(name || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    if (!normTarget) return false;
+    return Object.values(publishedExamCycles || {}).some((entry: any) => {
+      if (!entry || entry.published === false) return false;
+      const entryNorm = String(entry.examName || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+      const classMatches = !entry.classId || entry.classId === "all" || entry.classId === classId;
+      return entryNorm === normTarget && classMatches;
+    });
   };
 
   const handlePublishResult = async (examTitle?: string) => {
@@ -107,11 +124,33 @@ export const ExamResultsPanel: React.FC<Props> = ({
         students,
         publishedBy: adminId,
       });
-      showStatus(`✅ ${resolvedTitle} result publish ho gaya (${res.notified} students ko NSTA + Push bheja gaya)!`);
+      await markExamCyclePublished({ schoolId, examName: resolvedTitle, classId, publishedBy: adminId }).catch(() => {});
+      const latestSch = await getSchool(schoolId).catch(() => null);
+      if (latestSch?.publishedExamCycles) setPublishedExamCycles(latestSch.publishedExamCycles);
+      setJustSavedExamName(null);
+      scheduleInstantWhatsAppBotSync(schoolId, 600);
+      showStatus(`✅ ${resolvedTitle} Marksheet & Result publish ho gaya (${res.notified} alerts + WhatsApp AI Bot live)!`);
     } catch {
       showStatus("⚠️ Result publish alert bhejne me error aaya.");
     } finally {
       setPublishingResult(false);
+    }
+  };
+
+  const handleUnpublishResult = async (examTitle?: string) => {
+    const resolvedTitle = examTitle || exams[0]?.examName || "";
+    if (!resolvedTitle) return;
+    setUnpublishingResult(true);
+    try {
+      await unmarkExamCyclePublished({ schoolId, examName: resolvedTitle, classId });
+      const latestSch = await getSchool(schoolId).catch(() => null);
+      if (latestSch?.publishedExamCycles) setPublishedExamCycles(latestSch.publishedExamCycles);
+      scheduleInstantWhatsAppBotSync(schoolId, 600);
+      showStatus(`⏸️ "${resolvedTitle}" unpublish/hold ho gaya — ab AI Bot iska Marksheet nahi bhejega.`);
+    } catch {
+      showStatus("⚠️ Result unpublish karne me error aaya.");
+    } finally {
+      setUnpublishingResult(false);
     }
   };
 
@@ -139,7 +178,10 @@ export const ExamResultsPanel: React.FC<Props> = ({
     ]);
     setStudents(sts.sort((a, b) => (parseInt(a.rollNo) || 0) - (parseInt(b.rollNo) || 0)));
     setExams(exs.sort((a, b) => b.examDate.localeCompare(a.examDate)));
-    if (sch) setSchoolInfo(sch);
+    if (sch) {
+      setSchoolInfo(sch);
+      if (sch.publishedExamCycles) setPublishedExamCycles(sch.publishedExamCycles);
+    }
     if (tchs) setTeachersList(tchs);
     const matchedClass = (cls || []).find((c) => c.id === classId);
     if (matchedClass?.classTeacherId) setClassTeacherId(matchedClass.classTeacherId);
@@ -178,7 +220,8 @@ export const ExamResultsPanel: React.FC<Props> = ({
     await loadData();
     setSelectedExam(prev => ({ ...prev!, studentMarks }));
     setSaving(false);
-    showStatus("✅ Marks save ho gaye!");
+    setJustSavedExamName(selectedExam.examName);
+    showStatus("✅ Marks save ho gaye! Niche ya List view se 'Publish Marksheet & Result' karein.");
   };
 
   const handleAddExam = async () => {
@@ -241,6 +284,7 @@ export const ExamResultsPanel: React.FC<Props> = ({
     setIsCustomSubject(false);
     setView("list");
     setSaving(false);
+    setJustSavedExamName(exam.examName);
   };
 
   const handleDeleteExam = async (examId: string) => {
@@ -455,6 +499,44 @@ export const ExamResultsPanel: React.FC<Props> = ({
           <div className="px-3.5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold shadow-md flex items-center justify-between">
             <span>{statusMsg}</span>
             <button type="button" onClick={() => setStatusMsg(null)} className="text-slate-400 hover:text-white ml-2">✕</button>
+          </div>
+        </div>
+      )}
+
+      {justSavedExamName && (view === "list" || view === "entry" || view === "class_result") && (
+        <div className="max-w-2xl mx-auto px-4 pt-3">
+          <div className="bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-700 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xs">
+            <div className="space-y-0.5">
+              <p className="text-xs font-black text-indigo-950 dark:text-indigo-100 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  {justSavedExamName} Marks Saved — Status: {isExamPublished(justSavedExamName) ? "Published ✓" : "Draft (AI Bot Blocked)"}
+                </span>
+              </p>
+              <p className="text-[11px] text-indigo-700 dark:text-indigo-300 font-medium">
+                {isExamPublished(justSavedExamName)
+                  ? "Publish hai — naye marks update karne ke liye Re-Publish karein."
+                  : "Jab tak Publish nahi karenge, WhatsApp AI Bot Marksheet nahi bhejega."}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handlePublishResult(justSavedExamName)}
+                disabled={publishingResult}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+              >
+                {publishingResult ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                <span>{publishingResult ? "Publishing..." : isExamPublished(justSavedExamName) ? "Re-Publish" : "📢 Publish Marksheet"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setJustSavedExamName(null)}
+                className="p-1.5 rounded-lg text-indigo-500 hover:bg-indigo-100 dark:hover:bg-indigo-900/40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -704,6 +786,13 @@ export const ExamResultsPanel: React.FC<Props> = ({
                   </p>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
+                  <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                    exams[0] && isExamPublished(exams[0].examName)
+                      ? "bg-emerald-100 text-emerald-700"
+                      : "bg-amber-100 text-amber-800"
+                  }`}>
+                    {exams[0] && isExamPublished(exams[0].examName) ? "Published ✓" : "Draft (Bot Blocked)"}
+                  </span>
                   <button
                     type="button"
                     disabled={publishingResult || exams.length === 0}
@@ -711,8 +800,19 @@ export const ExamResultsPanel: React.FC<Props> = ({
                     className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
                     {publishingResult ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                    <span>{publishingResult ? "Publishing..." : "Publish & Notify"}</span>
+                    <span>{publishingResult ? "Publishing..." : "📢 Publish Marksheet"}</span>
                   </button>
+                  {exams[0] && isExamPublished(exams[0].examName) && (
+                    <button
+                      type="button"
+                      disabled={unpublishingResult}
+                      onClick={() => handleUnpublishResult(exams[0].examName)}
+                      className="px-2.5 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <EyeOff className="w-3.5 h-3.5" />
+                      <span>Hold</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setView("list")}
@@ -840,7 +940,16 @@ export const ExamResultsPanel: React.FC<Props> = ({
                             {allMarked ? <Check className="w-5 h-5 text-green-600" /> : <BookOpen className="w-5 h-5 text-blue-600" />}
                           </div>
                           <div className="flex-1 min-w-0">
-                            <p className="font-bold text-slate-800 dark:text-white text-sm truncate">{exam.examName}</p>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className="font-bold text-slate-800 dark:text-white text-sm truncate">{exam.examName}</p>
+                              <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                                isExamPublished(exam.examName)
+                                  ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                  : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                              }`}>
+                                {isExamPublished(exam.examName) ? "Published ✓" : "Draft"}
+                              </span>
+                            </div>
                             <p className="text-xs text-slate-500 font-medium">
                               {exam.subjectName} • {new Date(exam.examDate).toLocaleDateString("en-IN")} • Max: {exam.maxMarks}
                             </p>
@@ -849,6 +958,27 @@ export const ExamResultsPanel: React.FC<Props> = ({
                             </p>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
+                            {isExamPublished(exam.examName) ? (
+                              <button
+                                type="button"
+                                onClick={() => handleUnpublishResult(exam.examName)}
+                                disabled={unpublishingResult}
+                                className="px-2 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-xl text-[11px] font-black transition cursor-pointer"
+                                title="Hold / Unpublish Marksheet"
+                              >
+                                Hold
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handlePublishResult(exam.examName)}
+                                disabled={publishingResult}
+                                className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-black transition cursor-pointer"
+                                title="Publish Marksheet & Result"
+                              >
+                                Publish
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openExam(exam)}

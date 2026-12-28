@@ -36,7 +36,11 @@ export interface WhatsAppOutboxChildDetail {
   discountLabel?: string;
   isSiblingDiscountAccount?: boolean;
   siblingDiscountSummary?: string;
-  feeItems?: Array<{ label: string; amount: number }>;
+  lastPaidAmount?: number;
+  lastPaidDate?: string;
+  lastDueAmount?: number;
+  lastDueDate?: string;
+  feeItems?: Array<{ label: string; amount: number; due?: number; con?: number; paid?: number }>;
 }
 
 export interface WhatsAppOutboxItem {
@@ -58,6 +62,10 @@ export interface WhatsAppOutboxItem {
   balanceDue: number;
   monthlyAmount?: number;
   oldArrears?: number;
+  lastPaidAmount?: number;
+  lastPaidDate?: string;
+  lastDueAmount?: number;
+  lastDueDate?: string;
   earlyDiscount?: number;
   netPayableWithDiscount?: number;
   discountLabel?: string;
@@ -70,6 +78,8 @@ export interface WhatsAppOutboxItem {
   receiptTitle?: string;
   paidDate?: string;
   paymentMode?: string;
+  collectedByRole?: string;
+  collectedByName?: string;
   payLink?: string;
   upiId?: string;
   schoolName?: string;
@@ -454,7 +464,11 @@ export interface DemandSlipQueueStudentInput {
   discountLabel?: string;
   isSiblingDiscountAccount?: boolean;
   siblingDiscountSummary?: string;
-  feeItems?: Array<{ label: string; amount: number }>;
+  lastPaidAmount?: number;
+  lastPaidDate?: string;
+  lastDueAmount?: number;
+  lastDueDate?: string;
+  feeItems?: Array<{ label: string; amount: number; due?: number; con?: number; paid?: number }>;
 }
 
 export async function queueWhatsAppFeeDemandSlips(params: {
@@ -569,6 +583,10 @@ export async function queueWhatsAppFeeDemandSlips(params: {
         discountLabel: g.discountLabel,
         isSiblingDiscountAccount: g.isSiblingDiscountAccount,
         siblingDiscountSummary: g.siblingDiscountSummary,
+        ...(g.lastPaidAmount !== undefined ? { lastPaidAmount: g.lastPaidAmount } : {}),
+        ...(g.lastPaidDate ? { lastPaidDate: g.lastPaidDate } : {}),
+        ...(g.lastDueAmount !== undefined ? { lastDueAmount: g.lastDueAmount } : {}),
+        ...(g.lastDueDate ? { lastDueDate: g.lastDueDate } : {}),
         feeItems: g.feeItems,
       }));
 
@@ -591,6 +609,10 @@ export async function queueWhatsAppFeeDemandSlips(params: {
         balanceDue: sumDue,
         monthlyAmount: sumMonthly,
         oldArrears: sumArrears,
+        ...(first.lastPaidAmount !== undefined ? { lastPaidAmount: first.lastPaidAmount } : {}),
+        ...(first.lastPaidDate ? { lastPaidDate: first.lastPaidDate } : {}),
+        ...(first.lastDueAmount !== undefined ? { lastDueAmount: first.lastDueAmount } : {}),
+        ...(first.lastDueDate ? { lastDueDate: first.lastDueDate } : {}),
         earlyDiscount: sumDiscount,
         netPayableWithDiscount: sumNet,
         discountLabel: first.discountLabel,
@@ -607,7 +629,7 @@ export async function queueWhatsAppFeeDemandSlips(params: {
         schoolPhone,
         customRemark: params.customRemark,
         children,
-        includeNstaPrompt: params.scope === "NON_NSTA_ONLY" || !installedIds.has(first.studentId),
+        includeNstaPrompt: !group.some((g) => installedIds.has(g.studentId)),
         createdAt: nowIso,
         updatedAt: nowIso,
       });
@@ -634,6 +656,10 @@ export async function queueWhatsAppFeeDemandSlips(params: {
         balanceDue: st.balanceDue,
         monthlyAmount: st.monthlyAmount,
         oldArrears: st.oldArrears,
+        ...(st.lastPaidAmount !== undefined ? { lastPaidAmount: st.lastPaidAmount } : {}),
+        ...(st.lastPaidDate ? { lastPaidDate: st.lastPaidDate } : {}),
+        ...(st.lastDueAmount !== undefined ? { lastDueAmount: st.lastDueAmount } : {}),
+        ...(st.lastDueDate ? { lastDueDate: st.lastDueDate } : {}),
         earlyDiscount: 0,
         netPayableWithDiscount: net,
         discountLabel: st.discountLabel,
@@ -666,10 +692,14 @@ export async function queueWhatsAppFeeDemandSlips(params: {
             discountLabel: st.discountLabel,
             isSiblingDiscountAccount: st.isSiblingDiscountAccount,
             siblingDiscountSummary: st.siblingDiscountSummary,
+            ...(st.lastPaidAmount !== undefined ? { lastPaidAmount: st.lastPaidAmount } : {}),
+            ...(st.lastPaidDate ? { lastPaidDate: st.lastPaidDate } : {}),
+            ...(st.lastDueAmount !== undefined ? { lastDueAmount: st.lastDueAmount } : {}),
+            ...(st.lastDueDate ? { lastDueDate: st.lastDueDate } : {}),
             feeItems: st.feeItems,
           },
         ],
-        includeNstaPrompt: true,
+        includeNstaPrompt: !installedIds.has(st.studentId),
         createdAt: nowIso,
         updatedAt: nowIso,
       });
@@ -871,8 +901,14 @@ export async function enqueueWhatsAppPaidReceipt(params: {
   receiptCategory?: "admission" | "monthly" | "store_fee_sync";
   receiptTitle?: string;
   paidDate?: string;
-  feeItems?: Array<{ label: string; amount: number }>;
+  feeItems?: Array<{ label: string; amount: number; due?: number; con?: number; paid?: number }>;
   paymentMode?: string;
+  collectedByRole?: string;
+  collectedByName?: string;
+  lastPaidAmount?: number;
+  lastPaidDate?: string;
+  lastDueAmount?: number;
+  lastDueDate?: string;
   phone?: string;
   forceResend?: boolean;
   sendImmediately?: boolean;
@@ -931,6 +967,12 @@ export async function enqueueWhatsAppPaidReceipt(params: {
       ...(params.receiptTitle ? { receiptTitle: params.receiptTitle } : isAdmission ? { receiptTitle: "OFFICIAL ADMISSION FEE RECEIPT" } : {}),
       ...(params.paidDate ? { paidDate: params.paidDate } : {}),
       ...(params.sendImmediately ? { sendImmediately: true } : {}),
+      ...(params.collectedByRole ? { collectedByRole: params.collectedByRole } : {}),
+      ...(params.collectedByName ? { collectedByName: params.collectedByName } : {}),
+      ...(params.lastPaidAmount !== undefined ? { lastPaidAmount: params.lastPaidAmount } : {}),
+      ...(params.lastPaidDate ? { lastPaidDate: params.lastPaidDate } : {}),
+      ...(params.lastDueAmount !== undefined ? { lastDueAmount: params.lastDueAmount } : {}),
+      ...(params.lastDueDate ? { lastDueDate: params.lastDueDate } : {}),
       ...(uploadedRef ? uploadedRef : {}),
       paymentMode: params.paymentMode || "Paid",
       schoolName: schMeta?.name || cfg.schoolName || "School",
@@ -948,6 +990,10 @@ export async function enqueueWhatsAppPaidReceipt(params: {
           monthlyAmount: Number(params.amount || 0),
           oldArrears: 0,
           balanceDue: Math.max(0, Number(params.balanceDue || 0)),
+          ...(params.lastPaidAmount !== undefined ? { lastPaidAmount: params.lastPaidAmount } : {}),
+          ...(params.lastPaidDate ? { lastPaidDate: params.lastPaidDate } : {}),
+          ...(params.lastDueAmount !== undefined ? { lastDueAmount: params.lastDueAmount } : {}),
+          ...(params.lastDueDate ? { lastDueDate: params.lastDueDate } : {}),
           feeItems: params.feeItems,
         },
       ],
@@ -1033,7 +1079,10 @@ export async function enqueueWhatsAppAttendanceAlertsForNonNsta(params: {
               )
               .join("\n");
 
-      const nstaLine = `\n\n📱 _NSTA School App install karein taaki fee slip, receipt, homework aur attendance ki turant notification (awaaz ke saath) mile: ${cfg.portalUrl || "https://lmps27.vercel.app"}_`;
+      const anyChildHasApp = group.some((g) => installedIds.has(g.studentId));
+      const nstaLine = anyChildHasApp
+        ? ""
+        : `\n\n📱 _NSTA School App install karein taaki fee slip, receipt, homework aur attendance ki turant notification (awaaz ke saath) mile: ${cfg.appDownloadUrl || cfg.portalUrl || "https://lmps27.vercel.app"}_`;
 
       outboxItems.push({
         id: `wa_att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -1051,7 +1100,7 @@ export async function enqueueWhatsAppAttendanceAlertsForNonNsta(params: {
         amount: 0,
         balanceDue: 0,
         messageText: `${combinedText}${nstaLine}`,
-        includeNstaPrompt: true,
+        includeNstaPrompt: !anyChildHasApp,
         createdAt: nowIso,
         updatedAt: nowIso,
       });

@@ -600,6 +600,8 @@ export interface PublishedAdmitSchedule {
   sessionName: string;
   centerName?: string;
   timetable: AdmitCardPaperItem[];
+  published?: boolean;
+  publishedAt?: string;
   updatedAt: string;
   publishedBy?: string;
 }
@@ -772,7 +774,7 @@ export interface School {
   activeAdminProfileId?: string;
   googleMapsApiKey?: string;
   notificationRules?: Partial<Record<SchoolNotificationRuleKey, Partial<SchoolNotificationRuleConfig>>>;
-  publishedExamCycles?: Record<string, { examName: string; publishedAt: string; classId?: string; publishedBy?: string }>;
+  publishedExamCycles?: Record<string, { examName: string; publishedAt: string; published?: boolean; unpublishedAt?: string; classId?: string; publishedBy?: string }>;
   brandTheme?: SchoolBrandThemeConfig;
   annualActivityPlan?: AnnualActivityPlanConfig;
   activeSessionId?: string;

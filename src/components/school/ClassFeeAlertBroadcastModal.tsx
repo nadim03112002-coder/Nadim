@@ -35,6 +35,7 @@ import {
 } from "../../utils/feeDiscountSlabs";
 import { queueWhatsAppFeeDemandSlips, type DemandSlipQueueStudentInput } from "../../utils/whatsappOutbox";
 import { formatSiblingConcessionLabel, hasPaidSiblingConcession } from "../../utils/familyFeeEngine";
+import { computeStudentFeeHistorySummary } from "./feeReceiptUtils";
 
 export interface ClassFeeAlertBroadcastModalProps {
   isOpen: boolean;
@@ -386,7 +387,25 @@ export const ClassFeeAlertBroadcastModal: React.FC<ClassFeeAlertBroadcastModalPr
               const oldArrears = Math.max(0, Number(feeObj?.previousDue || Math.max(0, dueBalance - currentMonthFee)));
               const isPaidSibAcc = hasPaidSiblingConcession(studentObj);
               const sibDiscSummary = formatSiblingConcessionLabel(studentObj) || undefined;
-              const feeBreakdown = (feeObj as any)?.items || (feeObj as any)?.breakdown || undefined;
+              const rawBreakdown = (feeObj as any)?.items || (feeObj as any)?.breakdown;
+              const feeBreakdown = Array.isArray(rawBreakdown)
+                ? rawBreakdown
+                    .map((it: any) => ({
+                      label: String(it?.description || it?.label || it?.name || "School Fee").trim(),
+                      amount: Number(it?.due ?? it?.amount ?? it?.paid ?? 0),
+                      due: Number(it?.due ?? it?.amount ?? 0),
+                      con: Number(it?.con ?? it?.concession ?? 0),
+                      paid: Number(it?.paid ?? 0),
+                    }))
+                    .filter((it: any) => it.label && (it.amount > 0 || it.due > 0))
+                : undefined;
+              const hist = computeStudentFeeHistorySummary({
+                studentId: stId,
+                schoolId: school?.id,
+                currentMonth,
+                currentFee: feeObj,
+                feeHistory: fees,
+              });
 
               return {
                 studentId: stId,
@@ -404,7 +423,11 @@ export const ClassFeeAlertBroadcastModal: React.FC<ClassFeeAlertBroadcastModalPr
                 discountLabel: isPaidSibAcc ? "भाई-बहन छूट केवल 5 तारीख तक" : (slabNoticeLine || "10 तारीख तक 5% डिस्काउंट"),
                 isSiblingDiscountAccount: isPaidSibAcc,
                 siblingDiscountSummary: sibDiscSummary,
-                feeItems: Array.isArray(feeBreakdown) ? feeBreakdown : undefined,
+                lastPaidAmount: (feeObj as any)?.lastPaidAmount !== undefined ? (feeObj as any).lastPaidAmount : hist.lastPaidAmount,
+                lastPaidDate: (feeObj as any)?.lastPaidDate || hist.lastPaidDate,
+                lastDueAmount: (feeObj as any)?.lastDueAmount !== undefined ? (feeObj as any).lastDueAmount : hist.lastDueAmount,
+                lastDueDate: (feeObj as any)?.lastDueDate || hist.lastDueDate,
+                feeItems: feeBreakdown && feeBreakdown.length > 0 ? feeBreakdown : undefined,
               } as DemandSlipQueueStudentInput;
             })
             .filter(Boolean) as DemandSlipQueueStudentInput[];

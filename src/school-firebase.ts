@@ -6863,8 +6863,11 @@ export const saveFee = async (fee: MonthlyFee) => {
           .map((it: any) => ({
             label: String(it?.description || it?.label || it?.name || "Admission Fee").trim(),
             amount: Number(it?.paid ?? it?.due ?? it?.amount ?? 0),
+            due: Number(it?.due ?? it?.amount ?? 0),
+            con: Number(it?.con ?? it?.concession ?? 0),
+            paid: Number(it?.paid ?? (fee.paid ? it?.due : 0) ?? 0),
           }))
-          .filter((it: { label: string; amount: number }) => it.label && it.amount > 0)
+          .filter((it: { label: string; amount: number; due?: number }) => it.label && (it.amount > 0 || Number(it.due || 0) > 0))
       : undefined;
     void enqueueWhatsAppPaidReceipt({
       schoolId: fee.schoolId,
@@ -6883,6 +6886,8 @@ export const saveFee = async (fee: MonthlyFee) => {
       paidDate: fee.paidDate || new Date().toISOString(),
       feeItems: mappedAdmItems && mappedAdmItems.length > 0 ? mappedAdmItems : undefined,
       paymentMode: fee.payModeInfo?.payMode || "Paid",
+      collectedByRole: (fee as any).collectedByRole,
+      collectedByName: (fee as any).collectedByName,
       phone: (fee as any).phone,
     }).catch(() => {});
   }
@@ -12752,8 +12757,18 @@ export const autoSendFeeSlipToSchoolDesk = async (payload: {
       amount: payload.amount,
       balanceDue: payload.balanceDue,
       receiptNo: payload.receiptNo,
-      feeItems: payload.feeItems as any,
+      feeItems: Array.isArray(payload.feeItems)
+        ? payload.feeItems.map((fi: any) => ({
+            label: String(fi?.description || fi?.label || fi?.name || "School Fee"),
+            amount: Number(fi?.paid ?? fi?.amount ?? fi?.due ?? 0),
+            due: Number(fi?.due ?? fi?.amount ?? 0),
+            con: Number(fi?.con ?? fi?.concession ?? 0),
+            paid: Number(fi?.paid ?? fi?.amount ?? 0),
+          }))
+        : undefined,
       paymentMode: payload.paymentMode,
+      collectedByRole: (payload as any).collectedByRole,
+      collectedByName: (payload as any).collectedByName,
       phone: payload.phone,
     }).catch(() => {});
   }
@@ -16002,6 +16017,7 @@ export const markExamCyclePublished = async (params: {
     ...prev,
     [cycleKey]: {
       examName: cleanName,
+      published: true,
       publishedAt: new Date().toISOString(),
       ...(classId ? { classId } : {}),
       ...(publishedBy ? { publishedBy } : {}),
@@ -16009,4 +16025,39 @@ export const markExamCyclePublished = async (params: {
   };
   await updateSchool(schoolId, { publishedExamCycles: next } as Partial<School>).catch(() => {});
 };
+
+export const unmarkExamCyclePublished = async (params: {
+  schoolId: string;
+  examName: string;
+  classId?: string;
+}): Promise<void> => {
+  const { schoolId, examName, classId } = params;
+  const cleanName = String(examName || "").trim();
+  if (!schoolId || !cleanName) return;
+  const norm = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+  const sch = await getSchool(schoolId).catch(() => null);
+  const prev = { ...(sch?.publishedExamCycles || {}) };
+  const nowIso = new Date().toISOString();
+  const targetKeys = Object.keys(prev).filter((k) => {
+    const entry = prev[k];
+    if (!entry) return false;
+    const entryNorm = String(entry.examName || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    const classMatches = !classId || !entry.classId || entry.classId === classId;
+    return (k === `${classId || "all"}__${norm}` || entryNorm === norm) && classMatches;
+  });
+  if (targetKeys.length === 0) {
+    targetKeys.push(`${classId || "all"}__${norm}`);
+  }
+  for (const k of targetKeys) {
+    prev[k] = {
+      ...(prev[k] || { examName: cleanName, publishedAt: nowIso }),
+      examName: prev[k]?.examName || cleanName,
+      published: false,
+      unpublishedAt: nowIso,
+      ...(classId ? { classId } : {}),
+    };
+  }
+  await updateSchool(schoolId, { publishedExamCycles: prev } as Partial<School>).catch(() => {});
+};
+
 

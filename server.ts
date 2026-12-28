@@ -2630,13 +2630,24 @@ async function startServer() {
         return res.status(404).type("text/plain").send("whatsapp-bot directory not found");
       }
       const zip = new JSZip();
-      for (const fileName of fs.readdirSync(botDir)) {
-        const fullPath = path.join(botDir, fileName);
-        if (fs.statSync(fullPath).isFile()) {
-          zip.file(fileName, fs.readFileSync(fullPath));
+      const skipNames = new Set(["node_modules", ".git", ".env"]);
+      const walkBotDir = (dir: string, relBase = "") => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.isSymbolicLink()) continue;
+          if (skipNames.has(entry.name) || entry.name.startsWith("auth_info") || (entry.name.startsWith(".env") && entry.name !== ".env.example")) {
+            continue;
+          }
+          const fullPath = path.join(dir, entry.name);
+          const relPath = relBase ? `${relBase}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) {
+            walkBotDir(fullPath, relPath);
+          } else if (entry.isFile()) {
+            zip.file(relPath, fs.readFileSync(fullPath));
+          }
         }
-      }
-      const buf = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+      };
+      walkBotDir(botDir);
+      const buf = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 9 } });
       res.setHeader("Content-Type", "application/zip");
       res.setHeader("Content-Disposition", 'attachment; filename="lmps-whatsapp-bot.zip"');
       res.setHeader("Cache-Control", "no-store");
