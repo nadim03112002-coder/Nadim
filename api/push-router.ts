@@ -58,6 +58,7 @@ import {
   readTelegramStagingChunks,
   saveTelegramStagingChunk,
   supabaseServerKeepalive,
+  uploadWhatsAppTempPdfToSupabase,
   upsertFcmTokenInSupabase,
   upsertServerSecretDoc,
   upsertWebpushDueInSupabase,
@@ -112,6 +113,7 @@ import {
   triggerSchoolApkBuild,
 } from "./_apkBuilder.js";
 import { getLatestApkWorkflowYaml } from "./_apkWorkflowTemplate.js";
+import { handleAdminFeeRegisterScan, handleAdminFaceVerify } from "./_adminGeminiAi.js";
 import {
   bindDeviceSessionHandler,
   clearSchoolDeviceAlertsHandler,
@@ -977,6 +979,78 @@ export default async function handler(req: any, res: any) {
         return res.redirect(302, "/lmps-whatsapp-bot.zip");
       } catch (err: any) {
         return res.status(500).type("text/plain").send(err?.message || "Failed to bundle bot ZIP");
+      }
+    }
+
+    if (method === "POST" && rawPath === "whatsapp-bot/status-proxy") {
+      try {
+        const caller = await authenticateRequest(req);
+        if (!caller || caller.isAnonymous) {
+          return res.status(401).json({ ok: false, error: "Authentication required" });
+        }
+        const rawUrl = String(req.body?.url || "").trim();
+        const normalized = rawUrl && !/^https?:\/\//i.test(rawUrl) ? `https://${rawUrl}` : rawUrl.replace(/^http:\/\//i, "https://");
+        let parsed: URL;
+        try {
+          parsed = new URL(normalized);
+        } catch {
+          return res.status(400).json({ ok: false, error: "Invalid bot server URL" });
+        }
+        const host = parsed.hostname.toLowerCase();
+        if (
+          parsed.protocol !== "https:" ||
+          !host ||
+          host === "localhost" ||
+          host.endsWith(".local") ||
+          host.endsWith(".internal") ||
+          /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[::1\])/.test(host)
+        ) {
+          return res.status(400).json({ ok: false, error: "Only public HTTPS bot URLs are allowed" });
+        }
+        const upstream = await fetch(`${parsed.origin}/`, {
+          method: "GET",
+          signal: AbortSignal.timeout(45000),
+        });
+        const text = await upstream.text();
+        let data: any = null;
+        try {
+          data = JSON.parse(text);
+        } catch {
+          return res.status(502).json({ ok: false, error: `Bot server returned non-JSON (HTTP ${upstream.status})` });
+        }
+        return res.status(upstream.ok ? 200 : upstream.status).json(data);
+      } catch (err: any) {
+        return res.status(502).json({ ok: false, error: err?.message || "Failed to reach hosted bot server" });
+      }
+    }
+
+    if (method === "POST" && rawPath === "whatsapp-bot/upload-temp-pdf") {
+      try {
+        const caller = await authenticateRequest(req);
+        if (!caller || caller.isAnonymous) {
+          return res.status(401).json({ ok: false, error: "Authentication required" });
+        }
+        const body = req.body && typeof req.body === "object" ? req.body : {};
+        const schoolId = String(body.schoolId || caller.schoolId || "").trim();
+        const storagePath = String(body.storagePath || "").trim().replace(/^\/+/, "");
+        const pdfBase64 = String(body.pdfBase64 || "").trim();
+        if (!schoolId || !storagePath || !pdfBase64) {
+          return res.status(400).json({ ok: false, error: "schoolId, storagePath, pdfBase64 required" });
+        }
+        if (!(await isAuthorizedSchoolMember(caller, schoolId))) {
+          return res.status(403).json({ ok: false, error: "Not authorized for school" });
+        }
+        const buf = Buffer.from(pdfBase64, "base64");
+        if (buf.length > 4 * 1024 * 1024) {
+          return res.status(413).json({ ok: false, error: "PDF too large" });
+        }
+        const up = await uploadWhatsAppTempPdfToSupabase(storagePath, buf);
+        if (!up.ok) {
+          return res.status(502).json({ ok: false, error: up.error || "Temp PDF upload failed" });
+        }
+        return res.status(200).json({ ok: true, bucket: up.bucket, path: up.path });
+      } catch (err: any) {
+        return res.status(500).json({ ok: false, error: err?.message || "Temp PDF upload error" });
       }
     }
 
@@ -2902,6 +2976,23 @@ export default async function handler(req: any, res: any) {
         req.body = await readJsonObjectFromRequest(req).catch(() => ({}));
       }
       return handleNstaAiTranscribe(req, res);
+    }
+
+    // ── ADMIN GEMINI AI (FEE REGISTER OCR & FACE ATTENDANCE VERIFY) ──────────
+    if (method === "POST" && rawPath === "admin-ai/fee-register-scan") {
+      res.setHeader("Cache-Control", "no-store");
+      if (!req.body || typeof req.body !== "object" || Buffer.isBuffer(req.body)) {
+        req.body = await readJsonObjectFromRequest(req).catch(() => ({}));
+      }
+      return handleAdminFeeRegisterScan(req, res);
+    }
+
+    if (method === "POST" && rawPath === "admin-ai/face-verify") {
+      res.setHeader("Cache-Control", "no-store");
+      if (!req.body || typeof req.body !== "object" || Buffer.isBuffer(req.body)) {
+        req.body = await readJsonObjectFromRequest(req).catch(() => ({}));
+      }
+      return handleAdminFaceVerify(req, res);
     }
 
     if (method === "GET" && rawPath === "nsta-ai/keys") {

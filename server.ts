@@ -128,6 +128,7 @@ import { handleGetObjectiveBook, handleExpandObjectiveBook } from "./api/_boardO
 import { handleAnalyzeNstaAgentRecording } from "./api/_nstaAgentAnalyze.js";
 import { getGroqKeysStatus, saveGroqKeysPool, testGroqKeyPool } from "./api/_groqKeys.js";
 import { handleNstaAiChat, handleNstaAiTranscribe } from "./api/_nstaAiEngine.js";
+import { handleAdminFeeRegisterScan, handleAdminFaceVerify } from "./api/_adminGeminiAi.js";
 import {
   handleGatePassSchoolInfo,
   handleGatePassPhoto,
@@ -2645,6 +2646,81 @@ async function startServer() {
     }
   });
 
+  app.post("/api/whatsapp-bot/status-proxy", async (req, res) => {
+    try {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "Authentication required" });
+      }
+      const rawUrl = String(req.body?.url || "").trim();
+      const normalized = rawUrl && !/^https?:\/\//i.test(rawUrl) ? `https://${rawUrl}` : rawUrl.replace(/^http:\/\//i, "https://");
+      let parsed: URL;
+      try {
+        parsed = new URL(normalized);
+      } catch {
+        return res.status(400).json({ ok: false, error: "Invalid bot server URL" });
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (
+        parsed.protocol !== "https:" ||
+        !host ||
+        host === "localhost" ||
+        host.endsWith(".local") ||
+        host.endsWith(".internal") ||
+        /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[::1\])/.test(host)
+      ) {
+        return res.status(400).json({ ok: false, error: "Only public HTTPS bot URLs are allowed" });
+      }
+      const targetOrigin = parsed.origin;
+      const upstream = await fetch(`${targetOrigin}/`, {
+        method: "GET",
+        signal: AbortSignal.timeout(45000),
+      });
+      const text = await upstream.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        return res.status(502).json({ ok: false, error: `Bot server returned non-JSON (HTTP ${upstream.status})` });
+      }
+      return res.status(upstream.ok ? 200 : upstream.status).json(data);
+    } catch (err: any) {
+      return res.status(502).json({ ok: false, error: err?.message || "Failed to reach hosted bot server" });
+    }
+  });
+
+  app.post("/api/whatsapp-bot/upload-temp-pdf", async (req, res) => {
+    try {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "Authentication required" });
+      }
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const schoolId = String(body.schoolId || caller.schoolId || "").trim();
+      const storagePath = String(body.storagePath || "").trim().replace(/^\/+/, "");
+      const pdfBase64 = String(body.pdfBase64 || "").trim();
+      if (!schoolId || !storagePath || !pdfBase64) {
+        return res.status(400).json({ ok: false, error: "schoolId, storagePath, pdfBase64 required" });
+      }
+      const { isAuthorizedSchoolMember } = await import("./api/_firebaseAdminAuth.js");
+      if (!(await isAuthorizedSchoolMember(caller, schoolId))) {
+        return res.status(403).json({ ok: false, error: "Not authorized for school" });
+      }
+      const { uploadWhatsAppTempPdfToSupabase } = await import("./api/_supabaseServer.js");
+      const buf = Buffer.from(pdfBase64, "base64");
+      if (buf.length > 4 * 1024 * 1024) {
+        return res.status(413).json({ ok: false, error: "PDF too large" });
+      }
+      const up = await uploadWhatsAppTempPdfToSupabase(storagePath, buf);
+      if (!up.ok) {
+        return res.status(502).json({ ok: false, error: up.error || "Temp PDF upload failed" });
+      }
+      return res.status(200).json({ ok: true, bucket: up.bucket, path: up.path });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Temp PDF upload error" });
+    }
+  });
+
   app.get("/api/download-merged-zip", async (req, res) => {
     if (isProduction) {
       return res.status(403).type("text/plain").send("Source export is disabled in production");
@@ -3713,6 +3789,24 @@ async function startServer() {
       return await handleNstaAiTranscribe(req, res);
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "NSTA AI transcribe failed" });
+    }
+  });
+
+  app.post("/api/admin-ai/fee-register-scan", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      return await handleAdminFeeRegisterScan(req, res);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Fee register scan failed" });
+    }
+  });
+
+  app.post("/api/admin-ai/face-verify", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      return await handleAdminFaceVerify(req, res);
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Face AI verify failed" });
     }
   });
 

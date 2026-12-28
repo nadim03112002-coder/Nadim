@@ -57,14 +57,20 @@ export type NstaAiActionType =
   | "OPEN_LOGIN"
   | "OPEN_VERIFY"
   | "OPEN_ENTRANCE"
-  | "OPEN_WEBSITE";
+  | "OPEN_WEBSITE"
+  | "OPEN_FEE_SCANNER"
+  | "OPEN_WHATSAPP_BOT"
+  | "OPEN_FEE_TAGADA"
+  | "OPEN_ABSENTEE"
+  | "OPEN_STORE"
+  | "OPEN_FACE_KIOSK";
 
 export interface NstaAiChatMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
   speechText?: string;
-  engine?: "zero_api" | "groq" | "local_fallback";
+  engine?: "zero_api" | "gemini" | "groq" | "local_fallback";
   action?: {
     type: NstaAiActionType;
     label: string;
@@ -120,6 +126,16 @@ export interface NstaAiContextSnapshot {
   monthAttendanceStats?: string;
   latestHomework?: string;
   busInfo?: string;
+  adminName?: string;
+  adminTotalStudents?: number;
+  adminPresentToday?: number;
+  adminAbsentToday?: number;
+  adminCollectedToday?: number;
+  adminTotalPendingDues?: number;
+  adminPendingUpiCount?: number;
+  adminLowStockCount?: number;
+  adminBotConfigured?: boolean;
+  adminTopDefaulters?: string[];
 }
 
 interface WorkspaceProps {
@@ -160,6 +176,15 @@ function getActionIcon(actionType: NstaAiActionType) {
       return ShieldCheck;
     case "OPEN_ENTRANCE":
       return GraduationCap;
+    case "OPEN_FEE_SCANNER":
+    case "OPEN_FEE_TAGADA":
+      return CreditCard;
+    case "OPEN_WHATSAPP_BOT":
+    case "OPEN_ABSENTEE":
+    case "OPEN_STORE":
+      return Bell;
+    case "OPEN_FACE_KIOSK":
+      return CalendarCheck;
     default:
       return ArrowRight;
   }
@@ -180,6 +205,10 @@ export const NstaAiWorkspace: React.FC<WorkspaceProps> = ({
   const studentLabel = String(context.studentName || "").trim();
 
   const initialGreeting = (() => {
+    if (mode === "school_admin") {
+      const adminLabel = String(context.adminName || "Principal").trim();
+      return `Namaste ${adminLabel}! Main ${schoolLabel} ka Gemini Admin AI hoon. Aap offline fee copy photo scan karke bolkar sun sakte hain aur confirm par sabka fee auto-jama kar sakte hain, ya aaj ki collection, bakaya, attendance aur WhatsApp bot ke baare me kuch bhi poochhein.`;
+    }
     if (mode === "student_parent") {
       return `Namaste${studentLabel ? ` (${studentLabel})` : ""}! Main ${schoolLabel} ka NSTA AI hoon. Fee dues, aaj ki haziri, homework, bus location ya call ke liye neeche button dabaye ya bolkar poochhein.`;
     }
@@ -189,7 +218,7 @@ export const NstaAiWorkspace: React.FC<WorkspaceProps> = ({
     return `Namaste! ${schoolLabel} ke NSTA AI me swagat hai. School ki fees, online admission, classes, bus route ya portal login ke baare me kuch bhi poochhein.`;
   })();
 
-  const sessionKey = `${mode}::${context.schoolId || "default"}::${context.studentName || "guest"}`;
+  const sessionKey = `${mode}::${context.schoolId || "default"}::${context.adminName || context.studentName || "guest"}`;
 
   const [messages, setMessages] = useState<NstaAiChatMessage[]>(() => {
     const saved = nstaSessionStore.get(sessionKey);
@@ -375,7 +404,55 @@ export const NstaAiWorkspace: React.FC<WorkspaceProps> = ({
     directAction?: NstaAiActionType;
     badge?: string;
   }> =
-    mode === "student_parent"
+    mode === "school_admin"
+      ? [
+          {
+            label: "Fee Copy Scan (AI)",
+            prompt: "offline fee copy scan",
+            actionType: "OPEN_FEE_SCANNER",
+            directAction: "OPEN_FEE_SCANNER",
+          },
+          {
+            label: "Aaj Collection & Bakaya",
+            prompt: "aaj collection aur bakaya batao",
+            actionType: "OPEN_FEES",
+            badge:
+              Number(context.adminPendingUpiCount || 0) > 0
+                ? `${Number(context.adminPendingUpiCount)} UPI`
+                : undefined,
+          },
+          {
+            label: "Aaj Haziri & Absent",
+            prompt: "aaj ki attendance aur absent batao",
+            actionType: "OPEN_ATTENDANCE",
+            badge:
+              Number(context.adminAbsentToday || 0) > 0
+                ? `${Number(context.adminAbsentToday)} Absent`
+                : undefined,
+          },
+          {
+            label: "AI Face Kiosk Kholein",
+            prompt: "face attendance kiosk",
+            actionType: "OPEN_FACE_KIOSK",
+            directAction: "OPEN_FACE_KIOSK",
+          },
+          {
+            label: "WhatsApp Bot & Render",
+            prompt: "whatsapp bot status batao",
+            actionType: "OPEN_WHATSAPP_BOT",
+          },
+          {
+            label: "Fee Tagada List",
+            prompt: "top fee defaulters batao",
+            actionType: "OPEN_FEE_TAGADA",
+          },
+          {
+            label: "Store Stock Status",
+            prompt: "store stock status",
+            actionType: "OPEN_STORE",
+          },
+        ]
+      : mode === "student_parent"
       ? [
           { label: "Aaj ka Homework?", prompt: "homework", actionType: "OPEN_HOMEWORK" },
           { label: "Aaj ki Attendance?", prompt: "attendance", actionType: "OPEN_ATTENDANCE" },
@@ -866,7 +943,9 @@ export const NstaAiWorkspace: React.FC<WorkspaceProps> = ({
                         isWhite ? "text-slate-400" : "text-slate-400/80"
                       }`}
                     >
-                      {msg.engine === "groq"
+                      {msg.engine === "gemini"
+                        ? "Gemini AI"
+                        : msg.engine === "groq"
                         ? "Groq AI"
                         : msg.engine === "zero_api"
                         ? "Instant"
@@ -928,7 +1007,9 @@ export const NstaAiWorkspace: React.FC<WorkspaceProps> = ({
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder={
-            mode === "student_parent"
+            mode === "school_admin"
+              ? "Aaj collection, bakaya, absent students ya fee copy ke baare me poochhein..."
+              : mode === "student_parent"
               ? "Fee, haziri, homework ya bus ke baare me poochhein..."
               : mode === "login_help"
               ? "Login problem ya ID ke baare me poochhein..."

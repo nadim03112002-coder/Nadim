@@ -905,3 +905,69 @@ export async function readMediaVaultSlice(opts: {
     isPartial,
   };
 }
+
+export async function uploadWhatsAppTempPdfToSupabase(
+  storagePath: string,
+  pdfBuffer: Buffer
+): Promise<{ ok: boolean; bucket: string; path: string; error?: string }> {
+  const bucket = "whatsapp-slips";
+  const cleanPath = String(storagePath || "")
+    .trim()
+    .replace(/^\/+/, "")
+    .replace(/\.\./g, "");
+  if (!cleanPath || !Buffer.isBuffer(pdfBuffer) || pdfBuffer.length < 1200) {
+    return { ok: false, bucket, path: cleanPath, error: "Invalid PDF payload" };
+  }
+  if (pdfBuffer.subarray(0, 5).toString("ascii") !== "%PDF-") {
+    return { ok: false, bucket, path: cleanPath, error: "Payload is not a valid PDF" };
+  }
+
+  const { url, apiKey } = getServerSupabaseConfig();
+  if (!url || !apiKey) {
+    return { ok: false, bucket, path: cleanPath, error: "Supabase credentials missing" };
+  }
+
+  const tryUpload = async (): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      return await fetch(`${url}/storage/v1/object/${bucket}/${cleanPath}`, {
+        method: "POST",
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/pdf",
+          "x-upsert": "true",
+        },
+        body: new Uint8Array(pdfBuffer),
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  try {
+    let res = await tryUpload();
+    if (!res.ok && res.status === 404) {
+      await fetch(`${url}/storage/v1/bucket`, {
+        method: "POST",
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ id: bucket, name: bucket, public: false }),
+      }).catch(() => {});
+      res = await tryUpload();
+    }
+    if (!res.ok) {
+      const txt = await res.text().catch(() => "");
+      return { ok: false, bucket, path: cleanPath, error: txt || `HTTP ${res.status}` };
+    }
+    return { ok: true, bucket, path: cleanPath };
+  } catch (err: any) {
+    return { ok: false, bucket, path: cleanPath, error: err?.message || "Upload failed" };
+  }
+}
+

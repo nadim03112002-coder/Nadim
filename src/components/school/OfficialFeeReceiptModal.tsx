@@ -782,6 +782,10 @@ export const OfficialFeeReceiptModal: React.FC<Props> = ({
                   forceResend: true,
                   sendImmediately: true,
                   allowWhenAutoDisabled: true,
+                  generatePdfBlob: () =>
+                    generateFeeDocumentPdfBlob(feeDocumentOptions)
+                      .then((r) => r?.blob || null)
+                      .catch(() => null),
                 });
                 scheduleInstantWhatsAppBotSync(school.id);
                 if (ok) {

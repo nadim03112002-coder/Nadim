@@ -44,6 +44,7 @@ import {
   loadSchoolSubcollection,
   saveSchoolSubdoc,
 } from "./schoolCloudSync";
+import { getSavedSchoolLogo } from "./schoolLogoUtils";
 
 const normalize10 = (raw?: string | null): string => {
   const digits = String(raw || "").replace(/\D/g, "");
@@ -116,6 +117,7 @@ export interface SyncedBotStudentSummary {
   isSiblingDiscountAccount?: boolean;
   siblingDiscountSummary?: string;
   siblingCutoffDay?: number;
+  photoUrl?: string;
 }
 
 export interface SyncedBotDirectoryResult {
@@ -653,6 +655,11 @@ export async function syncSchoolDataToWhatsAppBot(
             siblingCutoffDay: SIBLING_CONCESSION_CUTOFF_DAY,
           }
         : {}),
+      ...(stu.photoUrl &&
+      (String(stu.photoUrl).startsWith("https://") ||
+        (String(stu.photoUrl).startsWith("data:image/") && String(stu.photoUrl).length <= 28000))
+        ? { photoUrl: String(stu.photoUrl).trim() }
+        : {}),
     };
 
     studentLookup.push({
@@ -882,6 +889,22 @@ export async function syncSchoolDataToWhatsAppBot(
     loadedBotConfig?.schoolOpeningNote || (school as any).schoolOpeningNote || ""
   ).trim();
 
+  const rawSchoolLogo = getSavedSchoolLogo(school.logoUrl, schoolId);
+  const safeSchoolLogoUrl =
+    rawSchoolLogo &&
+    (rawSchoolLogo.startsWith("https://") ||
+      (rawSchoolLogo.startsWith("data:image/") && rawSchoolLogo.length <= 65000))
+      ? rawSchoolLogo
+      : "";
+
+  const rawPrincipalSig = String(school.principalSignatureUrl || "").trim();
+  const safePrincipalSigUrl =
+    rawPrincipalSig &&
+    (rawPrincipalSig.startsWith("https://") ||
+      (rawPrincipalSig.startsWith("data:image/") && rawPrincipalSig.length <= 40000))
+      ? rawPrincipalSig
+      : "";
+
   await saveSchoolSubdoc(schoolId, "whatsapp_bot_directory", {
     id: "main",
     schoolId,
@@ -902,6 +925,10 @@ export async function syncSchoolDataToWhatsAppBot(
       name: school.name || "Life Maker Public School",
       address: school.address || "Affour, Nagra, Saran",
       phone: school.phone || "9525400122, 9835763641",
+      ...(safeSchoolLogoUrl ? { logoUrl: safeSchoolLogoUrl } : {}),
+      ...(safePrincipalSigUrl ? { principalSignatureUrl: safePrincipalSigUrl } : {}),
+      ...(school.affiliation ? { affiliation: String(school.affiliation).trim() } : {}),
+      ...(school.principalName ? { principalName: String(school.principalName).trim() } : {}),
       schoolOpeningDate: openingDate,
       schoolOpeningNote: openingNote,
     },

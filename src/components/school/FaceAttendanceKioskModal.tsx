@@ -76,6 +76,7 @@ import { speakNotification } from "../../utils/voiceNotifyEngine";
 import { hapticStrong, hapticMedium } from "../../utils/haptic";
 import { FaceEnrollmentModal } from "./FaceEnrollmentModal";
 import { UniversalFaceIdStudioModal } from "./UniversalFaceIdStudioModal";
+import { authFetch } from "../../utils/authFetch";
 
 export interface FaceAttendanceKioskModalProps {
   isOpen: boolean;
@@ -181,6 +182,24 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
   const [currentLighting, setCurrentLighting] = useState<FaceLightingAssessment | null>(null);
   const [isLowLightWarning, setIsLowLightWarning] = useState<boolean>(false);
   const [isAmbiguousMatchNotice, setIsAmbiguousMatchNotice] = useState<string | null>(null);
+
+  // On-demand Hybrid Gemini AI Face Verify Fallback (silent in normal mode; runs ONLY on tap)
+  const [aiVerifying, setAiVerifying] = useState<boolean>(false);
+  const [aiVerifyResult, setAiVerifyResult] = useState<{
+    matched: boolean;
+    candidate?: {
+      studentId: string;
+      name: string;
+      role?: "STUDENT" | "TEACHER" | "STAFF";
+      rollNo?: string;
+      classId?: string;
+      className?: string;
+      photoUrl?: string;
+    };
+    confidencePercent: number;
+    reason: string;
+  } | null>(null);
+  const [aiVerifyError, setAiVerifyError] = useState<string | null>(null);
 
   // 25s Cooldown Guard tracker: studentId -> timestamp
   const scanCooldownsRef = useRef<Map<string, number>>(new Map());
@@ -792,6 +811,181 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
     }
   };
 
+  // On-Demand Gemini Vision Hybrid Face Verification (runs ONLY when admin taps "AI Verify")
+  const runOnDemandAiFaceVerify = useCallback(async () => {
+    if (aiVerifying) return;
+    const video = videoRef.current;
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+      setAiVerifyError("कैमरा अभी तैयार नहीं है। कृपया चेहरे को कैमरे के सामने रखें।");
+      return;
+    }
+
+    setAiVerifyError(null);
+    setAiVerifyResult(null);
+    setAiVerifying(true);
+
+    try {
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const maxSide = 640;
+      const scale = Math.min(1, maxSide / Math.max(vw, vh));
+      const snapCanvas = document.createElement("canvas");
+      snapCanvas.width = Math.max(1, Math.round(vw * scale));
+      snapCanvas.height = Math.max(1, Math.round(vh * scale));
+      const sctx = snapCanvas.getContext("2d");
+      if (!sctx) throw new Error("Canvas capture failed");
+      if (facingMode === "user") {
+        sctx.translate(snapCanvas.width, 0);
+        sctx.scale(-1, 1);
+      }
+      sctx.drawImage(video, 0, 0, snapCanvas.width, snapCanvas.height);
+      const liveFrameBase64 = snapCanvas.toDataURL("image/jpeg", 0.85);
+
+      const poolMap = new Map<string, {
+        id: string;
+        name: string;
+        role: "STUDENT" | "TEACHER" | "STAFF";
+        rollNo?: string;
+        classId?: string;
+        className?: string;
+        photoUrl: string;
+        score: number;
+      }>();
+
+      const liveDesc = lastLiveDescriptorRef.current;
+      const addPersonToPool = (person: any, role: "STUDENT" | "TEACHER" | "STAFF") => {
+        if (!person?.id || !person?.name || !isActiveRosterPerson(person)) return;
+        const enrolledRec = enrolledMap[person.id];
+        const photoUrl = String(enrolledRec?.photoUrl || person.photoUrl || "").trim();
+        if (!photoUrl || (!photoUrl.startsWith("http") && !photoUrl.startsWith("data:image/"))) return;
+
+        let score = 0;
+        if (lowConfidenceCandidate?.studentId === person.id) score += 120;
+        if (pendingBlinkStudent?.studentId === person.id) score += 110;
+        if (classId && person.classId === classId) score += 15;
+        if (enrolledRec) score += 5;
+
+        if (liveDesc && enrolledRec?.descriptor?.length) {
+          if (liveDesc.length === 512 && enrolledRec.descriptor.length === 512) {
+            score += calculateArcFaceCosineSimilarity(liveDesc, enrolledRec.descriptor) * 100;
+          } else if (liveDesc.length === enrolledRec.descriptor.length) {
+            score += calculateCosineSimilarity(liveDesc, enrolledRec.descriptor) * 100;
+          }
+        }
+
+        poolMap.set(person.id, {
+          id: person.id,
+          name: person.name,
+          role,
+          rollNo: person.rollNo ? String(person.rollNo) : undefined,
+          classId: person.classId || enrolledRec?.classId,
+          className: person.className || enrolledRec?.className || (role === "TEACHER" ? "Faculty" : className),
+          photoUrl,
+          score,
+        });
+      };
+
+      (students || []).forEach((s) => addPersonToPool(s, "STUDENT"));
+      (teachers || []).forEach((t) => addPersonToPool(t, "TEACHER"));
+      Object.values(enrolledMap || {}).forEach((rec) => {
+        if (!poolMap.has(rec.studentId) && rec.photoUrl) {
+          addPersonToPool(
+            {
+              id: rec.studentId,
+              name: rec.name,
+              rollNo: rec.rollNo,
+              classId: rec.classId,
+              className: rec.className,
+              photoUrl: rec.photoUrl,
+            },
+            (rec.role as any) || "STUDENT"
+          );
+        }
+      });
+
+      const topCandidates = Array.from(poolMap.values())
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 5);
+
+      if (topCandidates.length === 0) {
+        setAiVerifyError("कैंपस डेटाबेस में किसी भी छात्र या शिक्षक की सेव की हुई फोटो नहीं मिली।");
+        return;
+      }
+
+      const resp = await authFetch("/api/admin-ai/face-verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          schoolId,
+          liveFrameBase64,
+          liveMimeType: "image/jpeg",
+          candidates: topCandidates.map((c) => ({
+            id: c.id,
+            name: c.name,
+            role: c.role,
+            className: c.className || "",
+            rollNo: c.rollNo || "",
+            photoUrl: c.photoUrl,
+          })),
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json?.ok) {
+        throw new Error(json?.error || "Gemini AI चेहरा मिलान असफल रहा।");
+      }
+
+      if (json.matched && json.matchedCandidateId) {
+        const matchedCand = topCandidates.find((c) => c.id === json.matchedCandidateId);
+        if (matchedCand) {
+          setAiVerifyResult({
+            matched: true,
+            candidate: {
+              studentId: matchedCand.id,
+              name: matchedCand.name,
+              role: matchedCand.role,
+              rollNo: matchedCand.rollNo,
+              classId: matchedCand.classId,
+              className: matchedCand.className,
+              photoUrl: matchedCand.photoUrl,
+            },
+            confidencePercent: Number(json.confidencePercent || 85),
+            reason: String(json.reason || "Gemini AI द्वारा चेहरा पहचान लिया गया।"),
+          });
+          playAttendanceSuccessChime();
+          try {
+            speakNotification(`AI मिलान: ${matchedCand.name}`, undefined, {
+              force: true,
+              playTone: false,
+              dedupeKey: `ai_face_match_${matchedCand.id}_${Date.now()}`,
+            });
+          } catch {}
+          return;
+        }
+      }
+
+      setAiVerifyResult({
+        matched: false,
+        confidencePercent: Number(json.confidencePercent || 0),
+        reason: String(json.reason || "डेटाबेस फोटो से साफ मिलान नहीं हो सका। कृपया नाम से चुनें।"),
+      });
+    } catch (err: any) {
+      setAiVerifyError(err?.message || "AI जांच करने में नेटवर्क समस्या आई।");
+    } finally {
+      setAiVerifying(false);
+    }
+  }, [
+    aiVerifying,
+    facingMode,
+    enrolledMap,
+    lowConfidenceCandidate,
+    pendingBlinkStudent,
+    classId,
+    className,
+    students,
+    teachers,
+    schoolId,
+  ]);
+
   // Handle successful attendance marking (With 2-Second Crisp Auto Fade-Out)
   const handleMarkAttendanceSuccess = useCallback(
     async (match: {
@@ -822,6 +1016,8 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
       setActiveCooldownInfo(null);
       setPendingBlinkStudent(null);
       setLowConfidenceCandidate(null);
+      setAiVerifyResult(null);
+      setAiVerifyError(null);
 
       const timeFormatted = new Date().toLocaleTimeString("en-IN", {
         hour: "2-digit",
@@ -2407,10 +2603,120 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
           </div>
         </div>
 
+        {/* On-Demand Gemini AI Face Verification Result / Error Overlay */}
+        {(aiVerifying || aiVerifyResult || aiVerifyError) && (
+          <div className="absolute top-16 sm:top-20 left-1/2 -translate-x-1/2 z-40 max-w-md w-[94%] pointer-events-auto animate-in fade-in slide-in-from-top-3 duration-200">
+            {aiVerifying ? (
+              <div className="bg-slate-950/95 border-2 border-indigo-400 rounded-2xl p-3.5 shadow-2xl backdrop-blur-md flex items-center gap-3 text-white">
+                <RefreshCw className="w-5 h-5 text-indigo-400 animate-spin shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-black text-indigo-200">✨ Gemini AI चेहरा मिला रहा है...</p>
+                  <p className="text-[11px] text-slate-300">कृपया 2 सेकंड कैमरे की ओर देखें</p>
+                </div>
+              </div>
+            ) : aiVerifyError ? (
+              <div className="bg-rose-950/95 border border-rose-400/80 rounded-2xl p-3 shadow-2xl backdrop-blur-md flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-rose-200">AI Verify समस्या</p>
+                  <p className="text-[11px] text-rose-100/90 leading-snug">{aiVerifyError}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAiVerifyError(null)}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white shrink-0 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            ) : aiVerifyResult?.matched && aiVerifyResult.candidate ? (
+              <div className="bg-gradient-to-r from-indigo-950/95 via-slate-900/95 to-emerald-950/95 border-2 border-emerald-400 rounded-2xl p-3 shadow-2xl backdrop-blur-md flex items-center justify-between gap-2.5">
+                <div className="min-w-0 flex items-center gap-2.5">
+                  <div className="w-11 h-11 rounded-xl bg-emerald-500/20 border border-emerald-400/50 overflow-hidden shrink-0 flex items-center justify-center text-white font-bold text-xs">
+                    {aiVerifyResult.candidate.photoUrl ? (
+                      <img src={aiVerifyResult.candidate.photoUrl} alt="" className="w-full h-full object-cover" />
+                    ) : (
+                      <span>{aiVerifyResult.candidate.name.slice(0, 2).toUpperCase()}</span>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-black text-emerald-300 flex items-center gap-1">
+                      <Sparkles className="w-3 h-3 shrink-0" />
+                      <span>Gemini AI Match · {aiVerifyResult.confidencePercent}%</span>
+                    </p>
+                    <p className="text-xs font-extrabold text-white truncate">
+                      {aiVerifyResult.candidate.name}
+                      {aiVerifyResult.candidate.className ? ` (${aiVerifyResult.candidate.className})` : ""}
+                    </p>
+                    <p className="text-[10px] text-slate-300 truncate">{aiVerifyResult.reason}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cand = aiVerifyResult.candidate!;
+                      void handleMarkAttendanceSuccess({
+                        studentId: cand.studentId,
+                        name: cand.name,
+                        rollNo: cand.rollNo,
+                        classId: cand.classId,
+                        className: cand.className,
+                        photoUrl: cand.photoUrl,
+                        similarityPercent: aiVerifyResult.confidencePercent,
+                      });
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs active:scale-95 shadow-lg cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>हाजिरी लगाएं</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiVerifyResult(null)}
+                    className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+                    aria-label="Close AI result"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ) : aiVerifyResult ? (
+              <div className="bg-slate-900/95 border border-amber-400/80 rounded-2xl p-3 shadow-2xl backdrop-blur-md flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-amber-300 flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>AI मिलान पक्का नहीं हुआ ({aiVerifyResult.confidencePercent}%)</span>
+                  </p>
+                  <p className="text-[11px] text-slate-200 leading-snug">{aiVerifyResult.reason}</p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiVerifyResult(null);
+                      setShowManualSearch(true);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs cursor-pointer"
+                  >
+                    नाम खोजें
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiVerifyResult(null)}
+                    className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        )}
+
         {/* Dedicated Unregistered Face Help Banner */}
-        {isFaceUnregistered && !activeCooldownInfo && (
+        {isFaceUnregistered && !activeCooldownInfo && !aiVerifyResult && !aiVerifying && (
           <div className="absolute top-16 sm:top-20 left-1/2 -translate-x-1/2 z-30 max-w-sm w-[92%] pointer-events-auto animate-in fade-in slide-in-from-top-3 duration-200">
-            <div className="bg-gradient-to-r from-amber-950/95 via-slate-900/95 to-amber-950/95 border-2 border-amber-400/90 rounded-2xl p-3 shadow-2xl backdrop-blur-md flex items-center justify-between gap-3">
+            <div className="bg-gradient-to-r from-amber-950/95 via-slate-900/95 to-amber-950/95 border-2 border-amber-400/90 rounded-2xl p-3 shadow-2xl backdrop-blur-md flex items-center justify-between gap-2.5">
               <div className="min-w-0 flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center justify-center shrink-0">
                   <ShieldAlert className="w-5 h-5 text-amber-400" />
@@ -2420,25 +2726,36 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
                     <span>अज्ञात / नया चेहरा (Unregistered Face)</span>
                   </p>
                   <p className="text-[11px] text-slate-200 leading-snug">
-                    यह चेहरा सिस्टम में सेव नहीं है। <b>नीचे अपने नाम पर 1 बार टैप करें</b> — चेहरा तुरंत सेव होकर हाजिरी लग जाएगी!
+                    पहचान न हो तो <b>AI Verify</b> दबाएं या नीचे नाम खोजें।
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowManualSearch(true)}
-                className="px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs shrink-0 active:scale-95 shadow cursor-pointer whitespace-nowrap"
-              >
-                नाम खोजें
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void runOnDemandAiFaceVerify()}
+                  disabled={aiVerifying}
+                  className="px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 hover:opacity-95 text-white font-black text-xs shrink-0 active:scale-95 shadow cursor-pointer whitespace-nowrap flex items-center gap-1"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>AI</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowManualSearch(true)}
+                  className="px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs shrink-0 active:scale-95 shadow cursor-pointer whitespace-nowrap"
+                >
+                  खोजें
+                </button>
+              </div>
             </div>
           </div>
         )}
 
         {/* 1-Tap Low-Confidence Assisted Attendance Help (when 52% - 87% match in low light/angle) */}
-        {lowConfidenceCandidate && !activeCooldownInfo && (
+        {lowConfidenceCandidate && !activeCooldownInfo && !aiVerifyResult && !aiVerifying && (
           <div className="absolute top-20 left-1/2 -translate-x-1/2 z-30 max-w-sm w-[90%] pointer-events-auto animate-in fade-in slide-in-from-top-3 duration-200">
-            <div className="bg-amber-950/90 border border-amber-400/80 rounded-2xl p-3 shadow-2xl backdrop-blur-md flex items-center justify-between gap-3">
+            <div className="bg-amber-950/90 border border-amber-400/80 rounded-2xl p-3 shadow-2xl backdrop-blur-md flex items-center justify-between gap-2.5">
               <div className="min-w-0 flex items-center gap-2">
                 <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center justify-center font-bold text-xs shrink-0 overflow-hidden">
                   {lowConfidenceCandidate.photoUrl ? (
@@ -2456,17 +2773,29 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  void handleMarkAttendanceSuccess(lowConfidenceCandidate);
-                  setLowConfidenceCandidate(null);
-                }}
-                className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shrink-0 active:scale-95 transition shadow-lg shadow-emerald-500/30 cursor-pointer flex items-center gap-1"
-              >
-                <Check className="w-3.5 h-3.5" />
-                <span>हाँ, हाजिरी लगाएं</span>
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void runOnDemandAiFaceVerify()}
+                  disabled={aiVerifying}
+                  className="px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs shrink-0 active:scale-95 shadow cursor-pointer flex items-center gap-1"
+                  title="Gemini AI से कन्फर्म करें"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>AI</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleMarkAttendanceSuccess(lowConfidenceCandidate);
+                    setLowConfidenceCandidate(null);
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shrink-0 active:scale-95 transition shadow-lg shadow-emerald-500/30 cursor-pointer flex items-center gap-1"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>हाँ</span>
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -2670,6 +2999,22 @@ export const FaceAttendanceKioskModal: React.FC<FaceAttendanceKioskModalProps> =
 
         {/* Viewfinder Floating Tool Buttons (Compact, Touch-friendly) */}
         <div className="absolute right-3 bottom-20 sm:bottom-24 flex flex-col gap-2 z-20">
+          <button
+            type="button"
+            onClick={() => void runOnDemandAiFaceVerify()}
+            disabled={aiVerifying}
+            className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-gradient-to-br from-indigo-600 to-cyan-600 hover:opacity-95 disabled:opacity-60 text-white border border-cyan-300/50 shadow-lg flex flex-col items-center justify-center transition active:scale-95 cursor-pointer backdrop-blur-md"
+            title="AI Face Verify — जब चेहरा मैच न हो तो Gemini AI से पहचानें (Normal mode मे शांत रहता है)"
+          >
+            {aiVerifying ? (
+              <RefreshCw className="w-4 h-4 animate-spin" />
+            ) : (
+              <>
+                <Sparkles className="w-4 h-4" />
+                <span className="text-[8px] font-black leading-none mt-0.5">AI</span>
+              </>
+            )}
+          </button>
           <button
             type="button"
             onClick={() => setFacingMode((prev) => (prev === "user" ? "environment" : "user"))}

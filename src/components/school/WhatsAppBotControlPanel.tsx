@@ -607,7 +607,23 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [school?.id, students.length]);
 
-  const cleanBotUrl = useMemo(() => String(config.botServerUrl || "").trim().replace(/\/+$/, ""), [config.botServerUrl]);
+  const normalizeHostedBotUrl = (raw: string) => {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return "";
+    const withProto = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed.replace(/^\/+/, "")}`;
+    try {
+      const u = new URL(withProto);
+      const isLocal = /^(localhost|127\.0\.0\.1)$/i.test(u.hostname);
+      if (!isLocal && u.protocol === "http:") u.protocol = "https:";
+      return u.origin;
+    } catch {
+      return withProto.replace(/\/(qr|health|status)(\/.*)?$/i, "").replace(/\/+$/, "");
+    }
+  };
+
+  const cleanBotUrl = useMemo(() => normalizeHostedBotUrl(config.botServerUrl || ""), [config.botServerUrl]);
 
   useEffect(() => {
     syncSimMissedCallBotToAndroid({
@@ -816,6 +832,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         id: "main",
         schoolId,
         escalationAlertPhone: normalize10(baseCfg.escalationAlertPhone) || "",
+        botServerUrl: normalizeHostedBotUrl(baseCfg.botServerUrl || ""),
         schoolLocationUrl: String(baseCfg.schoolLocationUrl || "").trim(),
         schoolOpeningDate: String(baseCfg.schoolOpeningDate || "").trim(),
         schoolOpeningNote: String(baseCfg.schoolOpeningNote || "").trim(),
@@ -1243,18 +1260,56 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
     }
     setIsCheckingLive(true);
     try {
-      const res = await fetch(`${cleanBotUrl}/`, { method: "GET" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
+      let json: any = null;
+      let directErrMsg = "";
+      try {
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 32000) : null;
+        try {
+          const res = await fetch(`${cleanBotUrl}/`, {
+            method: "GET",
+            ...(ctrl ? { signal: ctrl.signal } : {}),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          json = await res.json();
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      } catch (directErr: any) {
+        directErrMsg = String(directErr?.message || directErr || "");
+        if (!silent) {
+          toast.info("⏳ Bot Server (Render) sleep mode se jaag raha hai, proxy se dobara connect kar rahe hain...", { duration: 4000 });
+        }
+        const runProxyCheck = async () => {
+          const proxyRes = await authFetch("/api/whatsapp-bot/status-proxy", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: cleanBotUrl }),
+          });
+          const proxyJson = await proxyRes.json().catch(() => null);
+          return { proxyRes, proxyJson };
+        };
+        let { proxyRes, proxyJson } = await runProxyCheck();
+        // Render free tier cold-start retry once if 502/503/504 or timeout
+        if ((!proxyRes.ok || !proxyJson?.ok) && [502, 503, 504].includes(proxyRes.status)) {
+          await new Promise((r) => setTimeout(r, 3500));
+          ({ proxyRes, proxyJson } = await runProxyCheck());
+        }
+        if (!proxyRes.ok || !proxyJson?.ok) {
+          throw new Error(proxyJson?.error || `Proxy HTTP ${proxyRes.status}${directErrMsg ? ` (${directErrMsg})` : ""}`);
+        }
+        json = proxyJson;
+      }
       setLiveServerStatus(json);
       if (json?.geminiStatus && Array.isArray(json.geminiStatus.keys)) {
         setGeminiStats(json.geminiStatus as GeminiStatusPayload);
       }
       if (!silent) toast.success("✓ Bot Server ऑनलाइन है!");
-    } catch {
+    } catch (err: any) {
       if (!silent) {
         setLiveServerStatus(null);
-        toast.error("Bot Server से कनेक्ट नहीं हो सका। सुनिश्चित करें कि Render/Koyeb URL सही है और चालू है।");
+        const detail = err?.message ? ` (${err.message})` : "";
+        toast.error(`Bot Server से कनेक्ट नहीं हो सका। सुनिश्चित करें कि Render/Koyeb URL सही है और चालू है।${detail}`);
       }
     } finally {
       setIsCheckingLive(false);
@@ -1520,6 +1575,12 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                 type="url"
                 value={config.botServerUrl}
                 onChange={(e) => setConfig({ ...config, botServerUrl: e.target.value })}
+                onBlur={(e) => {
+                  const fixed = normalizeHostedBotUrl(e.target.value);
+                  if (fixed && fixed !== config.botServerUrl) {
+                    setConfig((prev) => ({ ...prev, botServerUrl: fixed }));
+                  }
+                }}
                 placeholder="https://lmps-whatsapp-bot.onrender.com"
                 className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"
               />

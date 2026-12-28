@@ -47,6 +47,7 @@ const ReceiptCancellationModal = lazyWithRetry(() => import("./ReceiptCancellati
 const RazorpaySettingsModal = lazyWithRetry(() => import("./RazorpaySettingsModal").then(m => ({ default: m.RazorpaySettingsModal })), "Razorpay Settings");
 const PendingUpiApprovalsPanel = lazyWithRetry(() => import("./PendingUpiApprovalsPanel").then(m => ({ default: m.PendingUpiApprovalsPanel })), "UPI Approvals");
 const SessionMonthlyFeeRegister = lazyWithRetry(() => import("./SessionMonthlyFeeRegister").then(m => ({ default: m.SessionMonthlyFeeRegister })), "Session Monthly Register");
+const OfflineFeeRegisterScannerModal = lazyWithRetry(() => import("./OfflineFeeRegisterScannerModal").then(m => ({ default: m.OfflineFeeRegisterScannerModal })), "AI Offline Fee Copy Scanner");
 import {
   generateDpsReceiptHtml,
   generateSingleA6SlipHtml,
@@ -129,7 +130,7 @@ interface Props {
   allowDiscountOverride?: boolean;
   maxDiscountLimitPct?: number;
   onBack?: () => void;
-  initialTool?: "qr_scanner" | "bus" | "admission_receipt" | "class_rates" | "fee_alert" | "header" | "razorpay" | "cancel_receipt" | "term_scheduler" | "fee_tagada" | "session_register";
+  initialTool?: "qr_scanner" | "bus" | "admission_receipt" | "class_rates" | "fee_alert" | "header" | "razorpay" | "cancel_receipt" | "term_scheduler" | "fee_tagada" | "session_register" | "fee_copy_scanner";
   exitOnToolClose?: boolean;
   initialStudentId?: string;
   initialStudentAction?: "collect_fee" | "fee_update";
@@ -268,6 +269,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
   const [admissionKitInitialStudentId, setAdmissionKitInitialStudentId] = useState<string>("");
   const [showFeeTagadaModal, setShowFeeTagadaModal] = useState<boolean>(false);
   const [showSessionRegisterModal, setShowSessionRegisterModal] = useState<boolean>(false);
+  const [showFeeCopyScannerModal, setShowFeeCopyScannerModal] = useState<boolean>(false);
   const [showUpiApprovals, setShowUpiApprovals] = useState<boolean>(false);
   const [upiProofs, setUpiProofs] = useState<UpiPaymentProofRecord[]>([]);
   const [feeCallFollowUps, setFeeCallFollowUps] = useState<FeeCallFollowUpRecord[]>([]);
@@ -482,6 +484,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     else if (initialTool === "term_scheduler") setShowTermSchedulerModal(true);
     else if (initialTool === "fee_tagada") setShowFeeTagadaModal(true);
     else if (initialTool === "session_register") setShowSessionRegisterModal(true);
+    else if (initialTool === "fee_copy_scanner") setShowFeeCopyScannerModal(true);
     else if (getPendingActiveTagadaCall(schoolId)) setShowFeeTagadaModal(true);
 
     const handleOpenTool = (e: any) => {
@@ -497,6 +500,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       else if (tool === "term_scheduler") setShowTermSchedulerModal(true);
       else if (tool === "fee_tagada") setShowFeeTagadaModal(true);
       else if (tool === "session_register") setShowSessionRegisterModal(true);
+      else if (tool === "fee_copy_scanner") setShowFeeCopyScannerModal(true);
     };
     window.addEventListener("open-fee-tool", handleOpenTool);
     return () => window.removeEventListener("open-fee-tool", handleOpenTool);
@@ -4149,6 +4153,17 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
             <span className="hidden sm:inline">Discount Report</span>
           </button>
 
+          {/* AI Offline Fee Copy Register Scanner */}
+          <button
+            type="button"
+            onClick={() => setShowFeeCopyScannerModal(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 hover:opacity-95 text-white text-xs font-black transition-all active:scale-95 cursor-pointer whitespace-nowrap shadow-xs"
+            title="ऑफलाइन फीस कॉपी की फोटो स्कैन करें — AI नाम पढ़कर सुनाएगा और Confirm पर सबका फीस जमा कर देगा"
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">AI Copy Scan</span>
+          </button>
+
           {/* Quick Excel Export */}
           <button
             type="button"
@@ -5431,6 +5446,27 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
               qrSwappedToStudentModalRef.current = true;
               setDpsReceiptFee(fee);
             }}
+          />
+        )}
+        {showFeeCopyScannerModal && (
+          <OfflineFeeRegisterScannerModal
+            isOpen={showFeeCopyScannerModal}
+            onClose={() => {
+              setShowFeeCopyScannerModal(false);
+              if (exitOnToolClose && onBack) onBack();
+            }}
+            schoolId={schoolId}
+            schoolName={schoolName || schoolDetails.schoolName}
+            school={liveSchool || school}
+            sessionId={sessionId}
+            adminId={adminId}
+            actorName={collectorCustomName.trim() || actorName}
+            students={students}
+            classes={rawClasses}
+            existingFees={fees}
+            feeHistory={feeHistory}
+            defaultMonth={month}
+            onCompleted={() => loadData(true)}
           />
         )}
         {showBusModal && (

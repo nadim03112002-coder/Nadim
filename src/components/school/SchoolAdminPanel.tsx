@@ -156,6 +156,8 @@ import { ApkUpdateBanner } from "./ApkUpdateBanner";
 import { IncomingParentCallModal } from "./IncomingParentCallModal";
 import { TodayCommandDigestCard } from "./TodayCommandDigestCard";
 const WalkieTalkieModal = lazyWithRetry(() => import("./WalkieTalkieModal").then(m => ({ default: m.WalkieTalkieModal })), "Walkie Talkie");
+const NstaAiModalDrawer = lazyWithRetry(() => import("./NstaAiWorkspace").then(m => ({ default: m.NstaAiModalDrawer })), "Admin Gemini AI");
+const OfflineFeeRegisterScannerModal = lazyWithRetry(() => import("./OfflineFeeRegisterScannerModal").then(m => ({ default: m.OfflineFeeRegisterScannerModal })), "Offline Fee Copy Scanner");
 import { EliteFeatureLockCard } from "./EliteFeatureLockCard";
 import { useSchoolWalkieChannel } from "../../utils/schoolWalkieService";
 import {
@@ -1425,6 +1427,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   const [showSchoolLocationModal, setShowSchoolLocationModal] = useState(false);
   const [showDeviceAdminModal, setShowDeviceAdminModal] = useState(false);
   const [showWalkieModal, setShowWalkieModal] = useState(false);
+  const [showAdminAiDrawer, setShowAdminAiDrawer] = useState(false);
+  const [showAdminFeeCopyScanner, setShowAdminFeeCopyScanner] = useState(false);
   const [showFaceKioskModal, setShowFaceKioskModal] = useState(false);
   const [faceKioskInitialTestMode, setFaceKioskInitialTestMode] = useState(false);
   const [enrolledFaceIds, setEnrolledFaceIds] = useState<Record<string, boolean>>({});
@@ -1443,6 +1447,8 @@ export const SchoolAdminPanel: React.FC<Props> = ({
   useBackHandler(showUniversalScannerModal, () => setShowUniversalScannerModal(false), 30);
   useBackHandler(showFaceKioskModal, () => setShowFaceKioskModal(false), 30);
   useBackHandler(showFaceStudioModal, () => setShowFaceStudioModal(false), 30);
+  useBackHandler(showAdminFeeCopyScanner, () => setShowAdminFeeCopyScanner(false), 29);
+  useBackHandler(showAdminAiDrawer, () => setShowAdminAiDrawer(false), 28);
   useBackHandler(showWalkieModal, () => setShowWalkieModal(false), 26);
   useBackHandler(Boolean(signatureTargetTeacher), () => setSignatureTargetTeacher(null), 25);
   useBackHandler(Boolean(appointmentLetterTeacher), () => setAppointmentLetterTeacher(null), 23);
@@ -1695,6 +1701,26 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     }, 6000);
     return () => clearTimeout(t);
   }, [school, schoolDemoActive, displayedStudents]);
+
+  useEffect(() => {
+    if (!school?.id || schoolDemoActive) return;
+    let cleanup: (() => void) | undefined;
+    let cancelled = false;
+    import("../../utils/whatsappDocBridge")
+      .then(({ startWhatsAppDocTriggerBridge }) => {
+        if (cancelled) return;
+        cleanup = startWhatsAppDocTriggerBridge({
+          school,
+          students: displayedStudents,
+          classes,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (cleanup) cleanup();
+    };
+  }, [school, schoolDemoActive, displayedStudents, classes]);
 
   const displayedClasses = React.useMemo(() => {
     if (schoolDemoActive) {
@@ -5118,6 +5144,18 @@ export const SchoolAdminPanel: React.FC<Props> = ({
               <span className="hidden lg:inline">Search</span>
             </button>
 
+            {/* Gemini Admin AI Copilot Button */}
+            <button
+              type="button"
+              onClick={() => setShowAdminAiDrawer(true)}
+              className="inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-600 hover:opacity-95 text-white font-extrabold text-xs transition cursor-pointer active:scale-95 shrink-0 shadow-sm"
+              title="Gemini Admin AI — ऑफलाइन फीस कॉपी स्कैन, हाजिरी व स्कूल रिपोर्ट पूछें"
+              aria-label="Open Gemini Admin AI"
+            >
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Admin AI</span>
+            </button>
+
             <QuickExamLauncherButton
               onOpenEntranceExam={onOpenEntranceExam}
               onOpenBoardTest={onOpenBoardTest}
@@ -5526,6 +5564,21 @@ export const SchoolAdminPanel: React.FC<Props> = ({
                       >
                         <AlertCircle className="w-3.5 h-3.5 text-sky-500 shrink-0" />
                         <span className="truncate">Page Guide</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowHeaderSettingsMenu(false);
+                          setShowAdminFeeCopyScanner(true);
+                        }}
+                        className={`min-h-[40px] px-2.5 py-2 rounded-xl border text-left flex items-center gap-2 text-xs font-bold cursor-pointer ${
+                          isWhite
+                            ? "bg-indigo-50 border-indigo-200 text-indigo-800"
+                            : "bg-indigo-500/15 border-indigo-500/30 text-indigo-200"
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                        <span className="truncate">AI Fee Copy Scan</span>
                       </button>
                       <button
                         type="button"
@@ -11250,6 +11303,115 @@ export const SchoolAdminPanel: React.FC<Props> = ({
           schedule={walkieSchedule}
           onUpgradeToElite={() => setView("subscription")}
         />
+        {showAdminAiDrawer && (
+          <Suspense fallback={null}>
+            <NstaAiModalDrawer
+              isOpen={showAdminAiDrawer}
+              onClose={() => setShowAdminAiDrawer(false)}
+              mode="school_admin"
+              theme={appTheme}
+              context={(() => {
+                const pendingDuesRows = displayedStudents
+                  .map((st) => {
+                    const due =
+                      Math.max(0, Number(st.admissionDueBalance || 0)) +
+                      Math.max(0, Number(st.previousSessionDue || 0)) +
+                      (st.advanceMonthlyFeePaid === false
+                        ? Math.max(0, Number(st.advanceMonthlyFeeDue || st.monthlyFee || 0))
+                        : 0);
+                    return { st, due };
+                  })
+                  .filter((item) => item.due > 0)
+                  .sort((a, b) => b.due - a.due);
+                const totalPendingDues = pendingDuesRows.reduce((s, r) => s + r.due, 0);
+                const pendingUpiCnt = upiProofs.filter((p) => p.status === "PENDING").length;
+                let botUrl = String(school?.whatsappBotUrl || "").trim();
+                if (!botUrl && typeof window !== "undefined") {
+                  try {
+                    botUrl = String(localStorage.getItem(`nst_whatsapp_bot_url_${schoolId}`) || "").trim();
+                  } catch {}
+                }
+                return {
+                  schoolId,
+                  schoolName: school?.name || "SCHOOL+",
+                  schoolPhone: school?.phone || school?.mobile || "",
+                  schoolAddress: school?.address || "",
+                  sessionLabel: activeSession?.name || "",
+                  adminName: activeAdminDisplayName || school?.adminName || "Admin",
+                  adminTotalStudents: displayedStudents.length,
+                  adminPresentToday: sevenDayAttendanceData[6]?.presentCount ?? 0,
+                  adminAbsentToday: Math.max(sevenDayAttendanceData[6]?.absentCount ?? 0, todayAbsentStudentIds.length),
+                  adminCollectedToday: sevenDayFeeData[6]?.amount ?? 0,
+                  adminTotalPendingDues: totalPendingDues,
+                  adminPendingUpiCount: pendingUpiCnt,
+                  adminBotConfigured: Boolean(botUrl),
+                  adminTopDefaulters: pendingDuesRows.slice(0, 5).map(
+                    ({ st, due }) => `${st.name} (${st.className || "Class"}): Rs ${due}`
+                  ),
+                };
+              })()}
+              onAction={(actionType) => {
+                if (actionType === "OPEN_FEE_SCANNER") {
+                  setShowAdminFeeCopyScanner(true);
+                } else if (actionType === "OPEN_FEES") {
+                  setView("fees");
+                } else if (actionType === "OPEN_FEE_TAGADA") {
+                  setView("fee_tagada");
+                } else if (actionType === "OPEN_ATTENDANCE") {
+                  setView("attendance");
+                } else if (actionType === "OPEN_FACE_KIOSK") {
+                  setFaceKioskInitialTestMode(false);
+                  setShowFaceKioskModal(true);
+                } else if (actionType === "OPEN_ABSENTEE") {
+                  setView("absentee");
+                } else if (actionType === "OPEN_WHATSAPP_BOT") {
+                  setView("whatsapp_bot");
+                } else if (actionType === "OPEN_STORE") {
+                  setView("inventory_store");
+                } else if (actionType === "OPEN_BUS") {
+                  setView("live_bus_map");
+                } else if (actionType === "OPEN_UPDATES") {
+                  setView("nsta_broadcast");
+                } else if (actionType === "OPEN_TEACHERS") {
+                  setView("teachers");
+                } else if (actionType === "OPEN_EXAMS") {
+                  setView("marks");
+                } else if (actionType === "OPEN_ADMISSION") {
+                  setView("online_admissions");
+                }
+              }}
+            />
+          </Suspense>
+        )}
+        {showAdminFeeCopyScanner && (
+          <Suspense fallback={null}>
+            <OfflineFeeRegisterScannerModal
+              isOpen={showAdminFeeCopyScanner}
+              onClose={() => setShowAdminFeeCopyScanner(false)}
+              schoolId={schoolId}
+              schoolName={school?.name || "School"}
+              school={school}
+              sessionId={activeSession?.id || ""}
+              adminId={adminUid || "STAFF_ADMIN"}
+              actorName={activeAdminDisplayName || "School Admin"}
+              students={displayedStudents}
+              classes={classes}
+              existingFees={allFees}
+              feeHistory={mergedRealFees}
+              defaultMonth={currentMonthStr()}
+              onCompleted={() => {
+                getSchoolFeeHistory(schoolId, activeSession?.id)
+                  .then((fees) => {
+                    if (Array.isArray(fees)) setDashboardFeeHistory(fees);
+                  })
+                  .catch(() => {});
+                getAllMonthlyFees(schoolId, feeMonth, undefined, activeSession?.id)
+                  .then((fees) => setAllFees(fees))
+                  .catch(() => {});
+              }}
+            />
+          </Suspense>
+        )}
         <UpiProofVerificationPopup
           schoolId={schoolId}
           school={school}

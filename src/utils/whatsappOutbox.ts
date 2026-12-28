@@ -1,6 +1,7 @@
 import { auth } from "../firebase";
 import type { FeeDiscountSlab, School, SchoolStudent } from "../school-types";
 import { supabase } from "../services/supabaseClient";
+import { authFetch } from "./authFetch";
 import { loadSchoolSubcollection, saveSchoolSubdoc } from "./schoolCloudSync";
 
 export type WhatsAppOutboxKind =
@@ -811,6 +812,50 @@ export async function markStudentFeePaidForWhatsApp(params: {
   }
 }
 
+export async function uploadOutboxPdfBlob(
+  schoolId: string,
+  dedupeKey: string,
+  blob: Blob | null | undefined,
+  folderPrefix = "outbox"
+): Promise<{ pdfStorageBucket: string; pdfStoragePath: string } | null> {
+  if (!blob || blob.size < 1200) return null;
+  const safeSlug = String(dedupeKey || "receipt").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+  const storagePath = `${folderPrefix}/${schoolId}/${safeSlug}_${Date.now()}.pdf`;
+  if (supabase) {
+    try {
+      const { error } = await supabase.storage
+        .from("whatsapp-slips")
+        .upload(storagePath, blob, { contentType: "application/pdf", upsert: true });
+      if (!error) {
+        return { pdfStorageBucket: "whatsapp-slips", pdfStoragePath: storagePath };
+      }
+    } catch {}
+  }
+  // Fallback through authenticated server proxy (uses SUPABASE_SERVICE_ROLE_KEY & auto-creates bucket)
+  try {
+    const ab = await blob.arrayBuffer();
+    const bytes = new Uint8Array(ab);
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    const pdfBase64 = btoa(binary);
+    const resp = await authFetch("/api/whatsapp-bot/upload-temp-pdf", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ schoolId, storagePath, pdfBase64 }),
+    });
+    if (resp.ok) {
+      const j = await resp.json().catch(() => null);
+      if (j?.ok && j?.path) {
+        return { pdfStorageBucket: j.bucket || "whatsapp-slips", pdfStoragePath: j.path };
+      }
+    }
+  } catch {}
+  return null;
+}
+
 export async function enqueueWhatsAppPaidReceipt(params: {
   schoolId: string;
   studentId: string;
@@ -832,6 +877,8 @@ export async function enqueueWhatsAppPaidReceipt(params: {
   forceResend?: boolean;
   sendImmediately?: boolean;
   allowWhenAutoDisabled?: boolean;
+  pdfBlob?: Blob;
+  generatePdfBlob?: () => Promise<Blob | null | undefined>;
 }): Promise<boolean> {
   if (!params.schoolId || !params.studentId) return false;
   try {
@@ -850,9 +897,21 @@ export async function enqueueWhatsAppPaidReceipt(params: {
     const schMeta = readLocalSchoolMeta(params.schoolId);
     const nowIso = new Date().toISOString();
     const isAdmission = params.receiptCategory === "admission";
+    const dedupeKey = `receipt__${params.studentId}__${params.receiptNo || params.month}`;
+
+    let uploadedRef: { pdfStorageBucket: string; pdfStoragePath: string } | null = null;
+    try {
+      const renderedBlob = params.pdfBlob || (params.generatePdfBlob ? await params.generatePdfBlob() : null);
+      if (renderedBlob && renderedBlob.size >= 1200) {
+        uploadedRef = await uploadOutboxPdfBlob(params.schoolId, dedupeKey, renderedBlob);
+      }
+    } catch {
+      uploadedRef = null;
+    }
+
     const item: WhatsAppOutboxItem = {
       id: `wa_rcp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      dedupeKey: `receipt__${params.studentId}__${params.receiptNo || params.month}`,
+      dedupeKey,
       kind: "FEE_RECEIPT_PDF",
       status: "PENDING",
       priority: 1, // Instant 1-to-1 transactional receipt priority
@@ -872,6 +931,7 @@ export async function enqueueWhatsAppPaidReceipt(params: {
       ...(params.receiptTitle ? { receiptTitle: params.receiptTitle } : isAdmission ? { receiptTitle: "OFFICIAL ADMISSION FEE RECEIPT" } : {}),
       ...(params.paidDate ? { paidDate: params.paidDate } : {}),
       ...(params.sendImmediately ? { sendImmediately: true } : {}),
+      ...(uploadedRef ? uploadedRef : {}),
       paymentMode: params.paymentMode || "Paid",
       schoolName: schMeta?.name || cfg.schoolName || "School",
       schoolAddress: schMeta?.address || cfg.schoolAddress || "",

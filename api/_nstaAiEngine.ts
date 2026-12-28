@@ -1,5 +1,6 @@
 import type express from "express";
-import { authenticateRequest } from "./_firebaseAdminAuth.js";
+import { authenticateRequest, isAuthorizedSchoolStaff } from "./_firebaseAdminAuth.js";
+import { collectGeminiKeysFromEnv, runWithGeminiKeyRotation } from "./_geminiKeys.js";
 import { getGroqKeyEntries, runWithGroqKeyRotation } from "./_groqKeys.js";
 
 export type NstaAiMode =
@@ -25,7 +26,13 @@ export type NstaAiActionType =
   | "OPEN_LOGIN"
   | "OPEN_VERIFY"
   | "OPEN_ENTRANCE"
-  | "OPEN_WEBSITE";
+  | "OPEN_WEBSITE"
+  | "OPEN_FEE_SCANNER"
+  | "OPEN_WHATSAPP_BOT"
+  | "OPEN_FEE_TAGADA"
+  | "OPEN_ABSENTEE"
+  | "OPEN_STORE"
+  | "OPEN_FACE_KIOSK";
 
 export interface NstaAiResponsePayload {
   ok: true;
@@ -35,7 +42,7 @@ export interface NstaAiResponsePayload {
     type: NstaAiActionType;
     label: string;
   };
-  engine: "zero_api" | "groq" | "local_fallback";
+  engine: "zero_api" | "gemini" | "groq" | "local_fallback";
   model?: string;
 }
 
@@ -57,6 +64,12 @@ const VALID_ACTIONS = new Set<NstaAiActionType>([
   "OPEN_VERIFY",
   "OPEN_ENTRANCE",
   "OPEN_WEBSITE",
+  "OPEN_FEE_SCANNER",
+  "OPEN_WHATSAPP_BOT",
+  "OPEN_FEE_TAGADA",
+  "OPEN_ABSENTEE",
+  "OPEN_STORE",
+  "OPEN_FACE_KIOSK",
 ]);
 
 function sanitizeMode(raw: unknown): NstaAiMode {
@@ -247,6 +260,80 @@ function tryZeroApiShortcut(
     }
   }
 
+  if (mode === "school_admin") {
+    const totalStudents = Number(ctx.adminTotalStudents || 0);
+    const presentToday = Number(ctx.adminPresentToday || 0);
+    const absentToday = Number(ctx.adminAbsentToday || 0);
+    const collectedToday = Number(ctx.adminCollectedToday || 0);
+    const pendingDues = Number(ctx.adminTotalPendingDues || 0);
+    const pendingUpi = Number(ctx.adminPendingUpiCount || 0);
+
+    if (/(copy|register|scan|handwrit|offline fee)/i.test(q)) {
+      const reply = `${schoolName} offline fee copy scan karne ke liye neeche button dabaye — Gemini AI saare bachchon ka naam aur amount padh kar bol kar sunayega aur confirm karte hi jama ho jayega.`;
+      return {
+        ok: true,
+        reply,
+        speechText: reply,
+        action: { type: "OPEN_FEE_SCANNER", label: "Offline Fee Copy Scan Kholein" },
+        engine: "zero_api",
+      };
+    }
+
+    if (/(collection|jama|bakaya|dues|fee|fees|upi|tagada)/i.test(q)) {
+      const reply = `${schoolName} Hisab: Aaj ki fee collection ₹${collectedToday.toLocaleString("en-IN")} hai aur kul pending bakaya ₹${pendingDues.toLocaleString("en-IN")} dikh raha hai.${pendingUpi > 0 ? ` ${pendingUpi} UPI screenshots verify karne baaki hain.` : ""}`;
+      return {
+        ok: true,
+        reply,
+        speechText: reply,
+        action: {
+          type: pendingUpi > 0 ? "OPEN_FEES" : "OPEN_FEE_TAGADA",
+          label: pendingUpi > 0 ? "Fees & UPI Verify Kholein" : "Fee Tagada List Kholein",
+        },
+        engine: "zero_api",
+      };
+    }
+
+    if (/(attendance|haziri|absent|present|kiosk|face)/i.test(q)) {
+      const reply = `${schoolName} Aaj ki Haziri: Kul ${totalStudents} me se ${presentToday} Present aur ${absentToday} Absent/Unmarked hain. Face Kiosk ya Absentee call tracker neeche se kholein.`;
+      return {
+        ok: true,
+        reply,
+        speechText: reply,
+        action: {
+          type: absentToday > 0 ? "OPEN_ABSENTEE" : "OPEN_FACE_KIOSK",
+          label: absentToday > 0 ? "Absentee Action Center" : "AI Face Kiosk Kholein",
+        },
+        engine: "zero_api",
+      };
+    }
+
+    if (/(whatsapp|bot|render|key|qr)/i.test(q)) {
+      const botOk = Boolean(ctx.adminBotConfigured);
+      const reply = botOk
+        ? `${schoolName} WhatsApp AI Bot URL configured hai. Live QR scan, Gemini key quota aur connected numbers dekhne ke liye Bot Control Panel kholein.`
+        : `${schoolName} WhatsApp AI Bot URL abhi set nahi hai. Bot Control Panel khol kar Render URL aur QR jodein.`;
+      return {
+        ok: true,
+        reply,
+        speechText: reply,
+        action: { type: "OPEN_WHATSAPP_BOT", label: "WhatsApp Bot Control Kholein" },
+        engine: "zero_api",
+      };
+    }
+
+    if (/(store|dress|uniform|kit|stock)/i.test(q)) {
+      const lowStock = Number(ctx.adminLowStockCount || 0);
+      const reply = `${schoolName} Store me${lowStock > 0 ? ` ${lowStock} items low stock me hain.` : " sabhi items track ho rahe hain."} Inventory aur uniform stock dekhne ke liye School Store kholein.`;
+      return {
+        ok: true,
+        reply,
+        speechText: reply,
+        action: { type: "OPEN_STORE", label: "School Store Kholein" },
+        engine: "zero_api",
+      };
+    }
+  }
+
   return null;
 }
 
@@ -257,6 +344,17 @@ function buildLocalFallbackReply(
 ): NstaAiResponsePayload {
   const schoolName = String(ctx.schoolName || "SCHOOL+").trim();
   const q = message.toLowerCase();
+
+  if (mode === "school_admin") {
+    const reply = `Namaste! Main ${schoolName} Admin Gemini AI hoon. Aap offline fee copy scan kar sakte hain, aaj ki collection/bakaya poochh sakte hain, ya Face Kiosk aur WhatsApp Bot khol sakte hain.`;
+    return {
+      ok: true,
+      reply,
+      speechText: reply,
+      action: { type: "OPEN_FEE_SCANNER", label: "Offline Fee Copy Scan Karein" },
+      engine: "local_fallback",
+    };
+  }
 
   if (mode === "login_help") {
     const reply = `Namaste! ${schoolName} account me login karne ke liye Student/Mobile/Email ID aur Password dalein, ya "Quick Login" se ID Card QR / Face ID / Passkey use karein. Agar password bhool gaye hain to "Forgot Password" se turant reset kar sakte hain.`;
@@ -302,7 +400,7 @@ function buildLocalFallbackReply(
 
 function buildSystemInstruction(mode: NstaAiMode, ctx: Record<string, any>): string {
   const todayIst = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-  const safeCtxJson = JSON.stringify(ctx).slice(0, 3500);
+  const safeCtxJson = JSON.stringify(ctx).slice(0, 4200);
 
   return `You are NSTA AI, the official helpful smart assistant inside the SCHOOL+ app.
 Today's date (Asia/Kolkata): ${todayIst}
@@ -310,9 +408,9 @@ Current mode: ${mode}
 Live verified context JSON: ${safeCtxJson}
 
 Rules:
-1. Reply in warm, respectful, simple Hinglish (easy Hindi written in Roman script so parents in India understand effortlessly) unless user writes pure English.
-2. Keep replies concise (2 to 4 short sentences max), clear, and practical.
-3. NEVER invent fee figures, attendance dates, phone numbers, or marks that are NOT in Live verified context JSON. If a number is missing, tell the parent cleanly to open the relevant section using the action button.
+1. Reply in warm, respectful, simple Hinglish (easy Hindi written in Roman script so parents/principals in India understand effortlessly) unless user writes pure English.
+2. Keep replies concise (2 to 4 short sentences max), clear, and actionable.
+3. NEVER invent fee figures, attendance dates, phone numbers, or marks that are NOT in Live verified context JSON. If a number is missing, advise opening the relevant section cleanly.
 4. Always return strict JSON matching this exact shape:
 {
   "reply": "string",
@@ -323,6 +421,7 @@ Rules:
   }
 }
 Allowed action.type values:
+- In school_admin mode: OPEN_FEE_SCANNER, OPEN_FEES, OPEN_FEE_TAGADA, OPEN_ATTENDANCE, OPEN_FACE_KIOSK, OPEN_ABSENTEE, OPEN_WHATSAPP_BOT, OPEN_STORE, OPEN_BUS, OPEN_UPDATES, NONE
 - In student_parent mode: OPEN_FEES, OPEN_ATTENDANCE, OPEN_HOMEWORK, OPEN_BUS, OPEN_UPDATES, OPEN_CALL_DESK, OPEN_PROFILE, OPEN_ADVANCE, NONE
 - In public_website or login_help mode: OPEN_ADMISSION, OPEN_LOGIN, OPEN_FEES, OPEN_VERIFY, OPEN_ENTRANCE, OPEN_WEBSITE, NONE`;
 }
@@ -343,13 +442,26 @@ export async function handleNstaAiChat(
     const rawContext =
       body.context && typeof body.context === "object" ? body.context : {};
 
-    // For student_parent or school_admin modes, verify caller if auth token is sent
+    // For school_admin mode, verify caller is authenticated staff of that school
     const caller = await authenticateRequest(req).catch(() => null);
-    if (mode === "school_admin" && (!caller || caller.isAnonymous)) {
-      return res.status(401).json({
-        ok: false,
-        error: "School Admin AI access ke liye login session zaroori hai.",
-      });
+    if (mode === "school_admin") {
+      const targetSchoolId = String(rawContext.schoolId || "").trim();
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({
+          ok: false,
+          error: "School Admin AI access ke liye login session zaroori hai.",
+        });
+      }
+      if (
+        targetSchoolId &&
+        !(await isAuthorizedSchoolStaff(caller, targetSchoolId)) &&
+        !caller.isSuperAdmin
+      ) {
+        return res.status(403).json({
+          ok: false,
+          error: "Is school ke Admin AI ka access sirf authorized staff ke liye hai.",
+        });
+      }
     }
 
     // Build sanitized context (only safe non-secret display fields)
@@ -360,8 +472,8 @@ export async function handleNstaAiChat(
       schoolAddress: String(rawContext.schoolAddress || "").slice(0, 160),
       sessionLabel: String(rawContext.sessionLabel || "").slice(0, 40),
       admissionsOpen: rawContext.admissionsOpen !== false,
-      classesSummary: String(rawContext.classesSummary || "").slice(0, 350),
-      feeSummary: String(rawContext.feeSummary || "").slice(0, 350),
+      classesSummary: String(rawContext.classesSummary || "").slice(0, 450),
+      feeSummary: String(rawContext.feeSummary || "").slice(0, 450),
       recentNotices: Array.isArray(rawContext.recentNotices)
         ? rawContext.recentNotices.slice(0, 4).map((n: any) => String(n || "").slice(0, 140))
         : [],
@@ -385,10 +497,118 @@ export async function handleNstaAiChat(
       cleanContext.busInfo = String(rawContext.busInfo || "").slice(0, 140);
     }
 
+    if (mode === "school_admin") {
+      cleanContext.adminName = String(rawContext.adminName || "Principal").slice(0, 80);
+      cleanContext.adminTotalStudents = Number(rawContext.adminTotalStudents || 0);
+      cleanContext.adminPresentToday = Number(rawContext.adminPresentToday || 0);
+      cleanContext.adminAbsentToday = Number(rawContext.adminAbsentToday || 0);
+      cleanContext.adminCollectedToday = Number(rawContext.adminCollectedToday || 0);
+      cleanContext.adminTotalPendingDues = Number(rawContext.adminTotalPendingDues || 0);
+      cleanContext.adminPendingUpiCount = Number(rawContext.adminPendingUpiCount || 0);
+      cleanContext.adminLowStockCount = Number(rawContext.adminLowStockCount || 0);
+      cleanContext.adminBotConfigured = Boolean(rawContext.adminBotConfigured);
+      cleanContext.adminTopDefaulters = Array.isArray(rawContext.adminTopDefaulters)
+        ? rawContext.adminTopDefaulters.slice(0, 6).map((d: any) => String(d || "").slice(0, 100))
+        : [];
+    }
+
     // Step 1: Zero-API fast path for quick chips & direct shortcuts
     const zeroHit = tryZeroApiShortcut(message, mode, cleanContext, isQuickChip);
     if (zeroHit) {
       return res.status(200).json(zeroHit);
+    }
+
+    const rawHistory = Array.isArray(body.history) ? body.history.slice(-6) : [];
+
+    // Step 1B: Dedicated Gemini Engine on Vercel for School Admin Copilot
+    if (mode === "school_admin" && collectGeminiKeysFromEnv().length > 0) {
+      try {
+        const geminiSchema = {
+          type: "object",
+          properties: {
+            reply: { type: "string" },
+            speechText: { type: "string" },
+            action: {
+              type: "object",
+              properties: {
+                type: { type: "string" },
+                label: { type: "string" },
+              },
+              required: ["type", "label"],
+            },
+          },
+          required: ["reply", "speechText", "action"],
+        };
+        const historyTranscript = rawHistory
+          .map((h: any) => {
+            if (!h || typeof h !== "object") return "";
+            const who = h.role === "assistant" ? "Assistant" : "Admin";
+            const txt = String(h.content || "").trim().slice(0, 500);
+            return txt ? `${who}: ${txt}` : "";
+          })
+          .filter(Boolean)
+          .join("\n");
+        const promptInput = historyTranscript
+          ? `${historyTranscript}\nAdmin: ${message}`
+          : message;
+
+        const { parsed, modelUsed } = await runWithGeminiKeyRotation(async (entry) => {
+          const modelsToTry = ["gemini-4-hydrogen", "gemini-helium"];
+          let lastErr: unknown = null;
+          for (const m of modelsToTry) {
+            try {
+              const interaction = await entry.ai.interactions.create({
+                model: m,
+                input: promptInput,
+                system_instruction: buildSystemInstruction("school_admin", cleanContext),
+                store: false,
+                response_format: {
+                  type: "text",
+                  mime_type: "application/json",
+                  schema: geminiSchema,
+                },
+              });
+              const txt = String(interaction.output_text || "").trim();
+              if (!txt) throw new Error(`Empty Gemini reply (${m})`);
+              return { parsed: JSON.parse(txt), modelUsed: m };
+            } catch (e: any) {
+              lastErr = e;
+              const em = String(e?.message || e);
+              if (/429|RESOURCE_EXHAUSTED|quota|403|PERMISSION_DENIED|API_KEY_INVALID/i.test(em)) {
+                throw e;
+              }
+            }
+          }
+          throw lastErr || new Error("Gemini admin chat failed");
+        });
+
+        const replyText = String(parsed?.reply || "").trim();
+        if (replyText) {
+          const speechText = String(parsed?.speechText || replyText)
+            .replace(/[*_`#]/g, " ")
+            .trim();
+          const rawActionType = String(parsed?.action?.type || "NONE")
+            .trim()
+            .toUpperCase() as NstaAiActionType;
+          const actionType: NstaAiActionType = VALID_ACTIONS.has(rawActionType)
+            ? rawActionType
+            : "NONE";
+          const actionLabel = String(parsed?.action?.label || "").trim().slice(0, 48);
+          return res.status(200).json({
+            ok: true,
+            reply: replyText,
+            speechText: speechText || replyText,
+            action: {
+              type: actionType,
+              label: actionLabel || "Kholein",
+            },
+            engine: "gemini",
+            model: modelUsed,
+          } satisfies NstaAiResponsePayload);
+        }
+      } catch (gemErr: any) {
+        console.warn("[Admin AI Gemini fallback]:", gemErr?.message || gemErr);
+      }
     }
 
     // Step 2: Check Groq API keys
@@ -397,7 +617,6 @@ export async function handleNstaAiChat(
       return res.status(200).json(buildLocalFallbackReply(message, mode, cleanContext));
     }
 
-    const rawHistory = Array.isArray(body.history) ? body.history.slice(-6) : [];
     const chatMessages: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
       { role: "system", content: buildSystemInstruction(mode, cleanContext) },
     ];
