@@ -429,12 +429,21 @@ class MainActivity : AppCompatActivity() {
         offlineOverlay = findViewById(R.id.offlineOverlay)
         networkBanner = findViewById(R.id.networkBanner)
         val retryButton = findViewById<Button>(R.id.retryButton)
+        val devName = AppPrefs.getCachedSchoolDeveloperName(applicationContext)
+            .ifBlank { BuildConfig.DEVELOPER_NAME.trim() }
+            .ifBlank { "NADIM ANWAR" }
+            .uppercase(Locale.US)
         findViewById<TextView>(R.id.splashDeveloperCredit)?.let { devView ->
-            val devName = AppPrefs.getCachedSchoolDeveloperName(applicationContext)
-                .ifBlank { BuildConfig.DEVELOPER_NAME.trim() }
-                .ifBlank { "NADIM ANWAR" }
-            devView.text = "DEVELOPED BY ${devName.uppercase(Locale.US)}"
+            devView.text = "DEVELOPED BY $devName"
         }
+        val devWords = devName.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val devLead = if (devWords.size > 1) devWords.dropLast(1).joinToString(" ") + " " else ""
+        val devTail = devWords.lastOrNull() ?: "ANWAR"
+        findViewById<TextView>(R.id.bootVideoCreditLead)?.apply {
+            text = devLead
+            visibility = if (devLead.isNotBlank()) View.VISIBLE else View.GONE
+        }
+        findViewById<TextView>(R.id.bootVideoCreditTail)?.text = devTail
 
         webView.setBackgroundColor(android.graphics.Color.BLACK)
         startNativeBootExperience()
@@ -539,6 +548,7 @@ class MainActivity : AppCompatActivity() {
             isHidingBootVideo = false
             isNativeBootVideoShowing = true
             wasNativeBootVideoPlayedThisLaunch = true
+            startBootVideoCreditAnimation()
 
             val prepareSafety = Runnable {
                 if (!isFinishing && !isDestroyed && isNativeBootVideoShowing && !nativeBootVideoView.isPlaying) {
@@ -626,6 +636,35 @@ class MainActivity : AppCompatActivity() {
         }
 
         showSchoolLogoSplash()
+    }
+
+    private fun startBootVideoCreditAnimation() {
+        val density = resources.displayMetrics.density
+        val slideOffset = 6f * density
+        findViewById<View>(R.id.bootVideoCreditDivider)?.apply {
+            animate().cancel()
+            alpha = 0f
+            scaleX = 0f
+            animate().alpha(1f).scaleX(1f).setStartDelay(1200L).setDuration(900L).start()
+        }
+        findViewById<View>(R.id.bootVideoCreditPrefix)?.apply {
+            animate().cancel()
+            alpha = 0f
+            translationY = slideOffset
+            animate().alpha(1f).translationY(0f).setStartDelay(1600L).setDuration(1100L).start()
+        }
+        findViewById<View>(R.id.bootVideoCreditLead)?.takeIf { it.visibility == View.VISIBLE }?.apply {
+            animate().cancel()
+            alpha = 0f
+            translationY = slideOffset
+            animate().alpha(1f).translationY(0f).setStartDelay(2300L).setDuration(1100L).start()
+        }
+        findViewById<View>(R.id.bootVideoCreditTail)?.apply {
+            animate().cancel()
+            alpha = 0f
+            translationY = slideOffset
+            animate().alpha(1f).translationY(0f).setStartDelay(2900L).setDuration(1100L).start()
+        }
     }
 
     private fun showSchoolLogoSplash() {

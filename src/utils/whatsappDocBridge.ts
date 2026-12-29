@@ -1,5 +1,6 @@
 import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
 import QRCode from "react-qr-code";
 import { jsPDF } from "jspdf";
 import type {
@@ -106,14 +107,23 @@ function formatDateIn(raw?: string | null): string {
 
 function renderInlineQrSvg(value: string, size = 78): string {
   try {
-    const el = React.createElement(QRCode, {
-      value: value || "https://lmps27.vercel.app",
-      size,
-      level: "M",
-      bgColor: "#ffffff",
-      fgColor: "#0f172a",
+    if (typeof document === "undefined") return "";
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    flushSync(() => {
+      root.render(
+        React.createElement(QRCode, {
+          value: value || "https://lmps27.vercel.app",
+          size,
+          level: "M",
+          bgColor: "#ffffff",
+          fgColor: "#0f172a",
+        })
+      );
     });
-    return renderToStaticMarkup(el);
+    const svg = host.innerHTML;
+    root.unmount();
+    return svg;
   } catch {
     return "";
   }

@@ -553,6 +553,31 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
             0%, 100% { transform: scaleY(0.45); opacity: 0.45; }
             50% { transform: scaleY(1); opacity: 1; }
           }
+          @keyframes spCreditHairlineFlow {
+            0% { opacity: 0; transform: scaleX(0); }
+            100% { opacity: 1; transform: scaleX(1); }
+          }
+          @keyframes spCreditPrefixReveal {
+            0% { opacity: 0; transform: translateY(3px); letter-spacing: 0.32em; filter: blur(2px); }
+            100% { opacity: 1; transform: translateY(0); letter-spacing: 0.24em; filter: blur(0px); }
+          }
+          @keyframes spCreditAuthorGlide {
+            0% { opacity: 0; transform: translateY(6px) scale(0.97); filter: blur(3px); }
+            100% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0px); }
+          }
+          @keyframes spCreditGoldSweep {
+            0% { background-position: 180% 50%; }
+            50% { background-position: 0% 50%; }
+            100% { background-position: -180% 50%; }
+          }
+          .sp-splash-gold {
+            background-image: linear-gradient(110deg, #fbbf24 0%, #fef3c7 35%, #f59e0b 52%, #fde68a 72%, #fbbf24 100%);
+            background-size: 220% 100%;
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+            filter: drop-shadow(0 2px 10px rgba(251, 191, 36, 0.3));
+          }
           video.sp-intro-video::-webkit-media-controls,
           video.sp-intro-video::-webkit-media-controls-enclosure,
           video.sp-intro-video::-webkit-media-controls-panel,
@@ -563,9 +588,14 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
             pointer-events: none !important;
           }
           @media (prefers-reduced-motion: reduce) {
-            .sp-video-bottom-anim {
+            .sp-video-bottom-anim,
+            .sp-splash-anim,
+            .sp-splash-gold {
               animation: none !important;
+              opacity: 1 !important;
               transform: none !important;
+              filter: none !important;
+              background-position: 0% 50% !important;
             }
           }
         `}</style>
@@ -619,43 +649,89 @@ export const AppLoadingScreen: React.FC<AppLoadingScreenProps> = ({
           />
         )}
 
-        {/* Subtle bottom loading / progress indicator */}
+        {/* Bottom loading indicator + staggered 4s developer credit underneath */}
         <div
-          className={`fixed inset-x-0 z-20 flex flex-col items-center gap-2 pointer-events-none px-6 ${
-            isPreview ? 'bottom-16' : 'bottom-[max(1.15rem,env(safe-area-inset-bottom,18px))]'
+          className={`fixed inset-x-0 z-20 flex flex-col items-center gap-3.5 pointer-events-none px-6 ${
+            isPreview ? 'bottom-20' : 'bottom-[max(1.5rem,calc(env(safe-area-inset-bottom,18px)+0.5rem))]'
           }`}
           role="status"
           aria-live="polite"
         >
-          <div className="inline-flex items-center gap-2 text-[11px] font-medium tracking-wide text-white/65">
-            <span className="inline-flex items-end gap-[2.5px] h-3" aria-hidden="true">
-              <span
-                className="w-[2px] h-full rounded-full bg-amber-300/90 origin-bottom sp-video-bottom-anim"
-                style={{ animation: 'spBottomBars 900ms ease-in-out 0ms infinite' }}
-              />
-              <span
-                className="w-[2px] h-full rounded-full bg-amber-300/90 origin-bottom sp-video-bottom-anim"
-                style={{ animation: 'spBottomBars 900ms ease-in-out 180ms infinite' }}
-              />
-              <span
-                className="w-[2px] h-full rounded-full bg-amber-300/90 origin-bottom sp-video-bottom-anim"
-                style={{ animation: 'spBottomBars 900ms ease-in-out 360ms infinite' }}
-              />
-            </span>
-            <span>Opening app...</span>
+          <div className="flex flex-col items-center gap-2">
+            <div className="inline-flex items-center gap-2 text-[11px] font-medium tracking-wide text-white/75">
+              <span className="inline-flex items-end gap-[2.5px] h-3" aria-hidden="true">
+                <span
+                  className="w-[2px] h-full rounded-full bg-amber-300/90 origin-bottom sp-video-bottom-anim"
+                  style={{ animation: 'spBottomBars 900ms ease-in-out 0ms infinite' }}
+                />
+                <span
+                  className="w-[2px] h-full rounded-full bg-amber-300/90 origin-bottom sp-video-bottom-anim"
+                  style={{ animation: 'spBottomBars 900ms ease-in-out 180ms infinite' }}
+                />
+                <span
+                  className="w-[2px] h-full rounded-full bg-amber-300/90 origin-bottom sp-video-bottom-anim"
+                  style={{ animation: 'spBottomBars 900ms ease-in-out 360ms infinite' }}
+                />
+              </span>
+              <span>Opening app...</span>
+            </div>
+            <div className="w-36 sm:w-44 h-[2.5px] rounded-full bg-white/15 overflow-hidden">
+              {!playableVideoSrc || !videoReadyToPlay || videoProgress <= 0 ? (
+                <div
+                  className="w-2/5 h-full rounded-full bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-200 sp-video-bottom-anim"
+                  style={{ animation: 'spVideoSweepBar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite' }}
+                />
+              ) : (
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-200 transition-[width] duration-100 ease-linear"
+                  style={{ width: `${Math.max(4, Math.round(videoProgress))}%` }}
+                />
+              )}
+            </div>
           </div>
-          <div className="w-36 sm:w-44 h-[2.5px] rounded-full bg-white/15 overflow-hidden">
-            {!playableVideoSrc || !videoReadyToPlay || videoProgress <= 0 ? (
-              <div
-                className="w-2/5 h-full rounded-full bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-200 sp-video-bottom-anim"
-                style={{ animation: 'spVideoSweepBar 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite' }}
-              />
-            ) : (
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-amber-300 via-amber-400 to-yellow-200 transition-[width] duration-100 ease-linear"
-                style={{ width: `${Math.max(4, Math.round(videoProgress))}%` }}
-              />
-            )}
+
+          <div className="flex flex-col items-center gap-1.5">
+            <div
+              className="w-16 h-[1px] bg-gradient-to-r from-transparent via-amber-400/70 to-transparent origin-center sp-splash-anim"
+              style={{
+                opacity: 0,
+                animation: 'spCreditHairlineFlow 900ms cubic-bezier(0.16, 1, 0.3, 1) 1200ms forwards',
+              }}
+            />
+            <div className="inline-flex items-center justify-center gap-[0.42em] whitespace-nowrap">
+              <span
+                className="text-[7px] sm:text-[7.5px] font-bold tracking-[0.24em] uppercase text-slate-300/85 sp-splash-anim"
+                style={{
+                  opacity: 0,
+                  animation: 'spCreditPrefixReveal 1100ms cubic-bezier(0.16, 1, 0.3, 1) 1600ms forwards',
+                }}
+              >
+                DEVELOPED BY
+              </span>
+              <span className="inline-flex items-center gap-[0.35em] text-[8px] sm:text-[9px] font-black tracking-[0.18em] uppercase">
+                {devNameParts.lead && (
+                  <span
+                    className="inline-block text-slate-100 drop-shadow-[0_2px_8px_rgba(255,255,255,0.18)] sp-splash-anim"
+                    style={{
+                      opacity: 0,
+                      animation: 'spCreditAuthorGlide 1100ms cubic-bezier(0.16, 1, 0.3, 1) 2300ms forwards',
+                    }}
+                  >
+                    {devNameParts.lead}
+                  </span>
+                )}
+                <span
+                  className="inline-block sp-splash-gold sp-splash-anim"
+                  style={{
+                    opacity: 0,
+                    animation:
+                      'spCreditAuthorGlide 1100ms cubic-bezier(0.16, 1, 0.3, 1) 2900ms forwards, spCreditGoldSweep 4.8s ease-in-out 4000ms infinite',
+                  }}
+                >
+                  {devNameParts.tail}
+                </span>
+              </span>
+            </div>
           </div>
         </div>
 
