@@ -38,7 +38,11 @@ import {
   persistSchoolThemeCache,
   USER_EXPLICIT_THEME_FLAG,
 } from './utils/schoolThemeEngine';
-import { scheduleIdlePreload } from './utils/lazyWithRetry';
+import {
+  clearStaleModuleCaches,
+  recoverFromStaleChunkOrHooks,
+  scheduleIdlePreload,
+} from './utils/lazyWithRetry';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { setErrorLoggerUser, setErrorLoggerContext, setErrorLoggerModule, logErrorToFirebase, extractFunctionName } from './utils/errorLogger';
 import {
@@ -71,83 +75,106 @@ import {
   purgeCorruptedDriverEntriesFromLocalCache,
 } from './utils/driverIdentity';
 
-// Resilient dynamic import helper that retries transient network blips without looping offline
+// Resilient dynamic import helper that retries transient network blips, clears stale caches, & supports in-place Retry
 function lazyWithRetry<T extends React.ComponentType<any>>(
   importer: () => Promise<{ default: T }>,
   moduleName: string = 'Module'
 ) {
-  return lazy(async () => {
-    const offlineAtStart = typeof navigator !== 'undefined' && navigator.onLine === false;
-    const maxAttempts = offlineAtStart ? 1 : 5;
-    let lastError: unknown;
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      try {
-        return await importer();
-      } catch (err) {
-        lastError = err;
-        console.warn(`[lazyWithRetry] Attempt ${attempt + 1}/${maxAttempts} for ${moduleName} failed:`, err);
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-          break;
+  let retryListeners: Array<() => void> = [];
+
+  const createLazyAttempt = () =>
+    lazy(async () => {
+      const offlineAtStart = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const maxAttempts = offlineAtStart ? 1 : 5;
+      let lastError: unknown;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          return await importer();
+        } catch (err) {
+          lastError = err;
+          console.warn(`[lazyWithRetry] Attempt ${attempt + 1}/${maxAttempts} for ${moduleName} failed:`, err);
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
         }
-        await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
       }
-    }
-    const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
-    if (isOnlineNow) {
-      try {
-        const reloadKey = '__nsta_lazy_chunk_reload';
-        const lastReload = Number(sessionStorage.getItem(reloadKey) || 0);
-        if (Date.now() - lastReload > 8000) {
-          sessionStorage.setItem(reloadKey, String(Date.now()));
-          window.location.reload();
-          return new Promise<never>(() => {});
-        }
-      } catch {}
-    }
-    console.error(`[lazyWithRetry] All attempts failed for ${moduleName}:`, lastError);
-    if (isOnlineNow) {
-      // Log non-fatal chunk load failure when online
-      void logErrorToFirebase(
-        lastError instanceof Error ? lastError : new Error(`Failed to dynamically load ${moduleName}`),
-        { type: 'network', severity: 'high', moduleName, functionName: 'lazyWithRetry' }
-      );
-    }
-    const FailureFallback: React.FC<any> = (props) => {
-      const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-      return (
-        <div className="flex-1 min-h-screen min-h-[100dvh] w-full bg-slate-950 flex flex-col items-center justify-center p-6 text-center text-slate-100">
-          <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-2xl mb-4 text-amber-400">
-            {offline ? '📡' : '⚠️'}
-          </div>
-          <h3 className="text-lg font-bold mb-2">
-            {offline ? `${moduleName} — ऑफ़लाइन मोड` : `Notice: ${moduleName} Load Delay`}
-          </h3>
-          <p className="text-sm text-slate-400 max-w-sm mb-6">
-            {offline
-              ? 'आप अभी ऑफ़लाइन हैं। इस सेक्शन को पहली बार खोलने के लिए इंटरनेट ज़रूरी है, एक बार खुलने के बाद यह भी ऑफ़लाइन काम करेगा।'
-              : 'The connection was momentarily interrupted while fetching this section. Please retry or refresh.'}
-          </p>
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => window.location.reload()}
-              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl text-sm transition-colors shadow-lg shadow-indigo-600/25 cursor-pointer"
-            >
-              {offline ? 'Retry' : 'Reload Page'}
-            </button>
-            {props?.onBack && (
+      const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
+      if (isOnlineNow && recoverFromStaleChunkOrHooks()) {
+        return new Promise<never>(() => {});
+      }
+      console.error(`[lazyWithRetry] All attempts failed for ${moduleName}:`, lastError);
+      if (isOnlineNow) {
+        void logErrorToFirebase(
+          lastError instanceof Error ? lastError : new Error(`Failed to dynamically load ${moduleName}`),
+          { type: 'network', severity: 'high', moduleName, functionName: 'lazyWithRetry' }
+        );
+      }
+      const FailureFallback: React.FC<any> = (props) => {
+        const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        return (
+          <div className="flex-1 min-h-screen min-h-[100dvh] w-full bg-slate-950 flex flex-col items-center justify-center p-6 text-center text-slate-100">
+            <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-2xl mb-4 text-amber-400">
+              {offline ? '📡' : '⚠️'}
+            </div>
+            <h3 className="text-lg font-bold mb-2">
+              {offline ? `${moduleName} — ऑफ़लाइन मोड` : `Notice: ${moduleName} Load Delay`}
+            </h3>
+            <p className="text-sm text-slate-400 max-w-sm mb-6">
+              {offline
+                ? 'आप अभी ऑफ़लाइन हैं। इस सेक्शन को पहली बार खोलने के लिए इंटरनेट ज़रूरी है, एक बार खुलने के बाद यह भी ऑफ़लाइन काम करेगा।'
+                : 'The connection was momentarily interrupted while fetching this section. Please retry or refresh.'}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3">
               <button
-                onClick={props.onBack}
-                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium rounded-xl text-sm transition-colors border border-slate-700 cursor-pointer"
+                type="button"
+                onClick={() => {
+                  currentLazy = createLazyAttempt();
+                  retryListeners.forEach((fn) => fn());
+                }}
+                className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl text-sm transition-colors shadow-lg shadow-indigo-600/25 cursor-pointer"
               >
-                Back to Home
+                Retry
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => void clearStaleModuleCaches().finally(() => window.location.reload())}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium rounded-xl text-sm transition-colors border border-slate-700 cursor-pointer"
+              >
+                Reload Page
+              </button>
+              {props?.onBack && (
+                <button
+                  type="button"
+                  onClick={props.onBack}
+                  className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium rounded-xl text-sm transition-colors border border-slate-700 cursor-pointer"
+                >
+                  Back to Home
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      );
-    };
-    return { default: FailureFallback as unknown as T };
+        );
+      };
+      return { default: FailureFallback as unknown as T };
+    });
+
+  let currentLazy = createLazyAttempt();
+
+  const ResilientAppLazy = React.forwardRef<any, any>((props, ref) => {
+    const [, setTick] = useState(0);
+    useEffect(() => {
+      const listener = () => setTick((t) => t + 1);
+      retryListeners.push(listener);
+      return () => {
+        retryListeners = retryListeners.filter((l) => l !== listener);
+      };
+    }, []);
+    const ActiveComp = currentLazy as unknown as React.ComponentType<any>;
+    return <ActiveComp {...props} ref={ref} />;
   });
+  ResilientAppLazy.displayName = `AppLazy(${moduleName})`;
+  return ResilientAppLazy as unknown as React.LazyExoticComponent<T>;
 }
 
 // Resilient lazy loader for optional background overlays (prompts/banners) so transient fetch errors never crash RootErrorBoundary

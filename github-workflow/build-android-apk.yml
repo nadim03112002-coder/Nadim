@@ -580,6 +580,7 @@ jobs:
 
       - name: Publish School APK to GitHub Release
         id: publish_release
+        continue-on-error: true
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         env:
@@ -592,6 +593,45 @@ jobs:
             android/*.apk
             android/*.aab
           fail_on_unmatched_files: false
+
+      - name: Print Direct APK Download Link Summary
+        if: always() && steps.build_step.outcome == 'success'
+        env:
+          REPO_SLUG: ${{ github.repository }}
+          TAG_NAME: ${{ steps.build_step.outputs.release_tag }}
+          FILE_NAME: ${{ steps.build_step.outputs.apk_file }}
+          RELEASE_OUTCOME: ${{ steps.publish_release.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          DIRECT_APK_URL="https://github.com/${REPO_SLUG}/releases/download/${TAG_NAME}/${FILE_NAME}"
+          RELEASE_PAGE_URL="https://github.com/${REPO_SLUG}/releases/tag/${TAG_NAME}"
+          ALL_RELEASES_URL="https://github.com/${REPO_SLUG}/releases"
+          if [ "$RELEASE_OUTCOME" = "success" ]; then
+            echo "========================================================"
+            echo "Direct APK Download Link: $DIRECT_APK_URL"
+            echo "GitHub Release Page:      $RELEASE_PAGE_URL"
+            echo "========================================================"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                echo "### ✅ Direct APK Download Link"
+                echo ""
+                echo "- **Direct APK Link (Copy & Share):** \`$DIRECT_APK_URL\`"
+                echo "- **Download Click:** [Download ${FILE_NAME}](${DIRECT_APK_URL})"
+                echo "- **GitHub Release Page:** [Open Release ${TAG_NAME}](${RELEASE_PAGE_URL})"
+                echo "- **All Releases:** [View All APK Releases](${ALL_RELEASES_URL})"
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo "Warning: GitHub Release publish did not succeed (outcome=$RELEASE_OUTCOME). Check Settings -> Actions -> General -> Workflow permissions (Read and write permissions)."
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                echo "### ⚠️ APK Built, But GitHub Release Publish Failed"
+                echo ""
+                echo "- **Artifacts (.zip):** [Open Workflow Run](${RUN_URL}) ke neeche **Artifacts -> SCHOOL-PLUS-Android-APK** se download karein."
+                echo "- **Direct .apk Link Fix:** GitHub Repo -> **Settings -> Actions -> General -> Workflow permissions** me **Read and write permissions** ON karein, phir **Re-run** dabayein."
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
 
       - name: Notify SCHOOL+ Server Webhook
         if: always() && github.event_name == 'workflow_dispatch' && github.event.inputs.callback_url != ''

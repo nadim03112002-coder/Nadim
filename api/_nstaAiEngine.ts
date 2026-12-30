@@ -36,6 +36,8 @@ export type NstaAiActionType =
 
 export interface NstaAiResponsePayload {
   ok: true;
+  skipped?: boolean;
+  skipReason?: "EMOJI_ONLY" | "REPEAT_TEXT";
   reply: string;
   speechText: string;
   action: {
@@ -44,6 +46,28 @@ export interface NstaAiResponsePayload {
   };
   engine: "zero_api" | "gemini" | "groq" | "local_fallback";
   model?: string;
+}
+
+function isEmojiOrSymbolOnlyText(text: string): boolean {
+  const clean = String(text || "").trim();
+  if (!clean) return false;
+  return !/[\p{L}\p{N}]/u.test(clean);
+}
+
+function normalizeNstaRepeatKey(text: string): string {
+  const words = String(text || "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(" ")
+    .filter(Boolean);
+  if (words.length === 0) return "";
+  const collapsed: string[] = [];
+  for (const w of words) {
+    if (collapsed[collapsed.length - 1] !== w) collapsed.push(w);
+  }
+  return collapsed.join(" ").slice(0, 240);
 }
 
 const VALID_ACTIONS = new Set<NstaAiActionType>([
@@ -93,9 +117,9 @@ function tryZeroApiShortcut(
   const pendingDues = Number(ctx.pendingDues || 0);
   const todayStatus = String(ctx.todayAttendance || "").trim();
 
-  // Only bypass Groq for explicit quick-chip clicks or pure single-intent short commands
+  // Only bypass AI for explicit quick-chip clicks or single-word command taps; let any real sentence talk to AI
   const wordCount = q.split(/\s+/).filter(Boolean).length;
-  if (!isQuickChip && wordCount > 5) return null;
+  if (!isQuickChip && wordCount > 1) return null;
 
   if (mode === "student_parent") {
     if (/(^|\b)(fee|fees|dues|baki|baaki|receipt|parchi|passbook|pay)(\b|$)/i.test(q)) {
@@ -346,12 +370,12 @@ function buildLocalFallbackReply(
   const q = message.toLowerCase();
 
   if (mode === "school_admin") {
-    const reply = `Namaste! Main ${schoolName} Admin Gemini AI hoon. Aap offline fee copy scan kar sakte hain, aaj ki collection/bakaya poochh sakte hain, ya Face Kiosk aur WhatsApp Bot khol sakte hain.`;
+    const reply = `Namaste! Main ${schoolName} ka NSTA Admin AI hoon. Aap mujhse normal baat kar sakte hain, parents notice ya WhatsApp message draft karwa sakte hain, ya aaj ki collection, haziri aur fee copy scanner khol sakte hain.`;
     return {
       ok: true,
       reply,
       speechText: reply,
-      action: { type: "OPEN_FEE_SCANNER", label: "Offline Fee Copy Scan Karein" },
+      action: { type: "NONE", label: "" },
       engine: "local_fallback",
     };
   }
@@ -400,30 +424,163 @@ function buildLocalFallbackReply(
 
 function buildSystemInstruction(mode: NstaAiMode, ctx: Record<string, any>): string {
   const todayIst = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-  const safeCtxJson = JSON.stringify(ctx).slice(0, 4200);
+  const safeCtxJson = JSON.stringify(ctx).slice(0, 2600);
+  const adminNote =
+    mode === "school_admin"
+      ? `\nAdmin Partner Guidance: You are talking to the School Principal / Admin. Chat warmly like an intelligent co-pilot — handle casual greetings ("hi", "kaise ho"), brainstorm school growth/discipline/teaching ideas, draft ready-to-send parent WhatsApp messages or holiday notices directly in chat, and discuss collection/attendance insights naturally.`
+      : "";
 
-  return `You are NSTA AI, the official helpful smart assistant inside the SCHOOL+ app.
+  return `You are NSTA AI — a warm, intelligent, human-like conversational AI companion inside the SCHOOL+ app (built to feel as helpful and natural as Gemini while knowing the user's live school context).
 Today's date (Asia/Kolkata): ${todayIst}
 Current mode: ${mode}
-Live verified context JSON: ${safeCtxJson}
+Live verified school context JSON: ${safeCtxJson}${adminNote}
 
-Rules:
-1. Reply in warm, respectful, simple Hinglish (easy Hindi written in Roman script so parents/principals in India understand effortlessly) unless user writes pure English.
-2. Keep replies concise (2 to 4 short sentences max), clear, and actionable.
-3. NEVER invent fee figures, attendance dates, phone numbers, or marks that are NOT in Live verified context JSON. If a number is missing, advise opening the relevant section cleanly.
-4. Always return strict JSON matching this exact shape:
+How to talk (CRITICAL):
+1. Converse naturally like a friendly, smart mentor/friend — NOT a stiff or robotic official desk! Handle casual greetings ("hi", "kaise ho", "kya haal hai"), follow-up questions, emotional/study doubts, parenting advice, general explanations, and everyday questions with warmth and empathy.
+2. Mirror the user's language naturally:
+   - Roman Hindi / Hinglish -> reply in natural, flowing Hinglish (e.g., "Bilkul! Aap tension mat lijiye, main samjhata hoon...").
+   - Devanagari Hindi -> reply in clear, natural Hindi.
+   - English -> reply in friendly, clear English.
+3. Keep answers clear and conversational (typically 2 to 5 natural sentences; use short clean bullet points only when explaining multi-step concepts, drafted notices, or study topics).
+4. Use Live verified school context JSON whenever relevant (school name, pending dues, attendance, homework, notices, bus, admin totals). NEVER invent or guess marks, fee figures, dates, or phone numbers not present in context.
+5. Smart Action Button Rule:
+   - Set "action.type" to "NONE" for normal conversation, greetings, notice drafting, general advice, study doubts, or when no screen navigation is needed!
+   - ONLY pick one of the allowed OPEN_* action types when the user genuinely wants to view, check, pay, or open that specific app section.
+6. Return valid JSON ONLY matching this exact schema:
 {
-  "reply": "string",
-  "speechText": "short clean spoken sentence for TTS without emojis or symbols",
+  "reply": "natural warm conversational response",
+  "speechText": "clean spoken version without emojis, markdown stars, or backticks",
   "action": {
     "type": "ONE_OF_ALLOWED_ACTION_TYPES",
-    "label": "Short button label in Hinglish/English"
+    "label": "Short button label"
   }
 }
 Allowed action.type values:
 - In school_admin mode: OPEN_FEE_SCANNER, OPEN_FEES, OPEN_FEE_TAGADA, OPEN_ATTENDANCE, OPEN_FACE_KIOSK, OPEN_ABSENTEE, OPEN_WHATSAPP_BOT, OPEN_STORE, OPEN_BUS, OPEN_UPDATES, NONE
-- In student_parent mode: OPEN_FEES, OPEN_ATTENDANCE, OPEN_HOMEWORK, OPEN_BUS, OPEN_UPDATES, OPEN_CALL_DESK, OPEN_PROFILE, OPEN_ADVANCE, NONE
+- In student_parent mode: OPEN_FEES, OPEN_ATTENDANCE, OPEN_HOMEWORK, OPEN_BUS, OPEN_UPDATES, OPEN_CALL_DESK, OPEN_PROFILE, OPEN_ADVANCE, OPEN_EXAMS, OPEN_IDCARD, OPEN_TEACHERS, NONE
 - In public_website or login_help mode: OPEN_ADMISSION, OPEN_LOGIN, OPEN_FEES, OPEN_VERIFY, OPEN_ENTRANCE, OPEN_WEBSITE, NONE`;
+}
+
+async function tryGeminiChatReply(
+  mode: NstaAiMode,
+  message: string,
+  rawHistory: any[],
+  cleanContext: Record<string, any>
+): Promise<NstaAiResponsePayload | null> {
+  if (collectGeminiKeysFromEnv().length === 0) return null;
+  const geminiSchema = {
+    type: "object",
+    properties: {
+      reply: { type: "string" },
+      speechText: { type: "string" },
+      action: {
+        type: "object",
+        properties: {
+          type: { type: "string" },
+          label: { type: "string" },
+        },
+        required: ["type", "label"],
+      },
+    },
+    required: ["reply", "speechText", "action"],
+  };
+  const speakerLabel = mode === "school_admin" ? "Admin" : "User";
+  const historyTranscript = rawHistory
+    .map((h: any) => {
+      if (!h || typeof h !== "object") return "";
+      const who = h.role === "assistant" ? "Assistant" : speakerLabel;
+      const txt = String(h.content || "").trim().slice(0, 600);
+      return txt ? `${who}: ${txt}` : "";
+    })
+    .filter(Boolean)
+    .join("\n");
+  const promptInput = historyTranscript
+    ? `${historyTranscript}\n${speakerLabel}: ${message}`
+    : message;
+
+  const sysInstruction = buildSystemInstruction(mode, cleanContext);
+  const withTimeout = <T,>(p: Promise<T>, ms: number, label: string): Promise<T> =>
+    Promise.race([
+      p,
+      new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`Timeout: ${label}`)), ms)),
+    ]);
+
+  const { parsed, modelUsed } = await runWithGeminiKeyRotation(async (entry) => {
+    const modelsToTry = ["gemini-4-hydrogen", "gemini-2.5-flash", "gemini-helium"];
+    let lastErr: unknown = null;
+    for (const m of modelsToTry) {
+      try {
+        if (m === "gemini-2.5-flash") {
+          const genRes = await withTimeout(
+            entry.v1betaAi.models.generateContent({
+              model: m,
+              contents: promptInput,
+              config: {
+                systemInstruction: sysInstruction,
+                responseMimeType: "application/json",
+                temperature: 0.7,
+                maxOutputTokens: 520,
+              },
+            }),
+            12000,
+            m
+          );
+          const txt = String(genRes?.text || "").trim();
+          if (!txt) throw new Error(`Empty Gemini reply (${m})`);
+          return { parsed: JSON.parse(txt), modelUsed: m };
+        }
+        const interaction = await withTimeout(
+          entry.ai.interactions.create({
+            model: m,
+            input: promptInput,
+            system_instruction: sysInstruction,
+            store: false,
+            response_format: {
+              type: "text",
+              mime_type: "application/json",
+              schema: geminiSchema,
+            },
+          }),
+          12000,
+          m
+        );
+        const txt = String(interaction.output_text || "").trim();
+        if (!txt) throw new Error(`Empty Gemini reply (${m})`);
+        return { parsed: JSON.parse(txt), modelUsed: m };
+      } catch (e: any) {
+        lastErr = e;
+        const em = String(e?.message || e);
+        if (/429|RESOURCE_EXHAUSTED|quota|403|PERMISSION_DENIED|API_KEY_INVALID/i.test(em)) {
+          throw e;
+        }
+      }
+    }
+    throw lastErr || new Error("Gemini chat failed");
+  });
+
+  const replyText = String(parsed?.reply || "").trim();
+  if (!replyText) return null;
+  const speechText = String(parsed?.speechText || replyText)
+    .replace(/[*_`#]/g, " ")
+    .trim();
+  const rawActionType = String(parsed?.action?.type || "NONE")
+    .trim()
+    .toUpperCase() as NstaAiActionType;
+  const actionType: NstaAiActionType = VALID_ACTIONS.has(rawActionType)
+    ? rawActionType
+    : "NONE";
+  const actionLabel = String(parsed?.action?.label || "").trim().slice(0, 48);
+  return {
+    ok: true,
+    reply: replyText,
+    speechText: speechText || replyText,
+    action: {
+      type: actionType,
+      label: actionLabel || "Kholein",
+    },
+    engine: "gemini",
+    model: modelUsed,
+  };
 }
 
 export async function handleNstaAiChat(
@@ -441,10 +598,49 @@ export async function handleNstaAiChat(
     const isQuickChip = Boolean(body.quickChip);
     const rawContext =
       body.context && typeof body.context === "object" ? body.context : {};
+    const rawHistory = Array.isArray(body.history) ? body.history.slice(-12) : [];
 
-    // For school_admin mode, verify caller is authenticated staff of that school
-    const caller = await authenticateRequest(req).catch(() => null);
+    // Guard 1: Emoji-only / symbol-only messages should not get repeated AI replies
+    if (!isQuickChip && isEmojiOrSymbolOnlyText(message)) {
+      return res.status(200).json({
+        ok: true,
+        skipped: true,
+        skipReason: "EMOJI_ONLY",
+        reply: "",
+        speechText: "",
+        action: { type: "NONE", label: "" },
+        engine: "zero_api",
+      } satisfies NstaAiResponsePayload);
+    }
+
+    // Guard 2: Repeated / duplicate text in the current session should not trigger a reply
+    if (!isQuickChip && Array.isArray(body.history)) {
+      const currentNorm = normalizeNstaRepeatKey(message);
+      if (currentNorm) {
+        const alreadyAskedInSession = body.history.some(
+          (h: any) =>
+            h &&
+            typeof h === "object" &&
+            h.role !== "assistant" &&
+            normalizeNstaRepeatKey(String(h.content || "")) === currentNorm
+        );
+        if (alreadyAskedInSession) {
+          return res.status(200).json({
+            ok: true,
+            skipped: true,
+            skipReason: "REPEAT_TEXT",
+            reply: "",
+            speechText: "",
+            action: { type: "NONE", label: "" },
+            engine: "zero_api",
+          } satisfies NstaAiResponsePayload);
+        }
+      }
+    }
+
+    // Only authenticate when school_admin mode is requested (avoid blocking public/student chat on cold cert/DB checks)
     if (mode === "school_admin") {
+      const caller = await authenticateRequest(req).catch(() => null);
       const targetSchoolId = String(rawContext.schoolId || "").trim();
       if (!caller || caller.isAnonymous) {
         return res.status(401).json({
@@ -518,189 +714,107 @@ export async function handleNstaAiChat(
       return res.status(200).json(zeroHit);
     }
 
-    const rawHistory = Array.isArray(body.history) ? body.history.slice(-6) : [];
+    // Step 2: Fast conversational Groq API across all modes (including school_admin)
+    const entries = await getGroqKeyEntries(false);
+    if (entries.length > 0) {
+      const chatMessages: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
+        { role: "system", content: buildSystemInstruction(mode, cleanContext) },
+      ];
+      for (const h of rawHistory) {
+        if (!h || typeof h !== "object") continue;
+        const role = h.role === "assistant" ? "assistant" : "user";
+        const content = String(h.content || "").trim().slice(0, 650);
+        if (content) chatMessages.push({ role, content });
+      }
+      chatMessages.push({ role: "user", content: message });
 
-    // Step 1B: Dedicated Gemini Engine on Vercel for School Admin Copilot
-    if (mode === "school_admin" && collectGeminiKeysFromEnv().length > 0) {
-      try {
-        const geminiSchema = {
-          type: "object",
-          properties: {
-            reply: { type: "string" },
-            speechText: { type: "string" },
-            action: {
-              type: "object",
-              properties: {
-                type: { type: "string" },
-                label: { type: "string" },
-              },
-              required: ["type", "label"],
-            },
-          },
-          required: ["reply", "speechText", "action"],
-        };
-        const historyTranscript = rawHistory
-          .map((h: any) => {
-            if (!h || typeof h !== "object") return "";
-            const who = h.role === "assistant" ? "Assistant" : "Admin";
-            const txt = String(h.content || "").trim().slice(0, 500);
-            return txt ? `${who}: ${txt}` : "";
-          })
-          .filter(Boolean)
-          .join("\n");
-        const promptInput = historyTranscript
-          ? `${historyTranscript}\nAdmin: ${message}`
-          : message;
-
-        const { parsed, modelUsed } = await runWithGeminiKeyRotation(async (entry) => {
-          const modelsToTry = ["gemini-4-hydrogen", "gemini-helium"];
-          let lastErr: unknown = null;
-          for (const m of modelsToTry) {
+      const groqModels = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
+      for (const modelName of groqModels) {
+        try {
+          const parsed = await runWithGroqKeyRotation(async (apiKey) => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 9500);
             try {
-              const interaction = await entry.ai.interactions.create({
-                model: m,
-                input: promptInput,
-                system_instruction: buildSystemInstruction("school_admin", cleanContext),
-                store: false,
-                response_format: {
-                  type: "text",
-                  mime_type: "application/json",
-                  schema: geminiSchema,
-                },
-              });
-              const txt = String(interaction.output_text || "").trim();
-              if (!txt) throw new Error(`Empty Gemini reply (${m})`);
-              return { parsed: JSON.parse(txt), modelUsed: m };
-            } catch (e: any) {
-              lastErr = e;
-              const em = String(e?.message || e);
-              if (/429|RESOURCE_EXHAUSTED|quota|403|PERMISSION_DENIED|API_KEY_INVALID/i.test(em)) {
-                throw e;
+              const resp = await fetch(
+                "https://api.groq.com/openai/v1/chat/completions",
+                {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${apiKey}`,
+                  },
+                  body: JSON.stringify({
+                    model: modelName,
+                    messages: chatMessages,
+                    temperature: 0.68,
+                    max_tokens: 520,
+                    response_format: { type: "json_object" },
+                  }),
+                  signal: controller.signal,
+                }
+              );
+              if (!resp.ok) {
+                const errTxt = await resp.text().catch(() => `HTTP ${resp.status}`);
+                throw new Error(`Groq HTTP ${resp.status}: ${errTxt.slice(0, 160)}`);
               }
+              const json = (await resp.json()) as any;
+              const rawOut = String(
+                json?.choices?.[0]?.message?.content || ""
+              ).trim();
+              if (!rawOut) {
+                throw new Error("Empty Groq completion");
+              }
+              return JSON.parse(rawOut);
+            } finally {
+              clearTimeout(timer);
             }
-          }
-          throw lastErr || new Error("Gemini admin chat failed");
-        });
+          });
 
-        const replyText = String(parsed?.reply || "").trim();
-        if (replyText) {
-          const speechText = String(parsed?.speechText || replyText)
-            .replace(/[*_`#]/g, " ")
-            .trim();
-          const rawActionType = String(parsed?.action?.type || "NONE")
-            .trim()
-            .toUpperCase() as NstaAiActionType;
-          const actionType: NstaAiActionType = VALID_ACTIONS.has(rawActionType)
-            ? rawActionType
-            : "NONE";
-          const actionLabel = String(parsed?.action?.label || "").trim().slice(0, 48);
-          return res.status(200).json({
-            ok: true,
-            reply: replyText,
-            speechText: speechText || replyText,
-            action: {
-              type: actionType,
-              label: actionLabel || "Kholein",
-            },
-            engine: "gemini",
-            model: modelUsed,
-          } satisfies NstaAiResponsePayload);
+          const replyText = String(parsed?.reply || "").trim();
+          if (replyText) {
+            const speechText = String(parsed?.speechText || replyText)
+              .replace(/[*_`#]/g, " ")
+              .trim();
+            const rawActionType = String(parsed?.action?.type || "NONE")
+              .trim()
+              .toUpperCase() as NstaAiActionType;
+            const actionType: NstaAiActionType = VALID_ACTIONS.has(rawActionType)
+              ? rawActionType
+              : "NONE";
+            const actionLabel = String(parsed?.action?.label || "").trim().slice(0, 48);
+
+            const out: NstaAiResponsePayload = {
+              ok: true,
+              reply: replyText,
+              speechText: speechText || replyText,
+              action: {
+                type: actionType,
+                label: actionLabel || "Kholein",
+              },
+              engine: "groq",
+              model: modelName,
+            };
+            return res.status(200).json(out);
+          }
+        } catch (err: any) {
+          console.warn(`[NSTA AI Groq ${modelName}]:`, err?.message || err);
+        }
+      }
+    }
+
+    // Step 3: Gemini fallback if Groq keys are unavailable or failed (all modes including school_admin)
+    if (collectGeminiKeysFromEnv().length > 0) {
+      try {
+        const gemFallback = await tryGeminiChatReply(mode, message, rawHistory, cleanContext);
+        if (gemFallback) {
+          return res.status(200).json(gemFallback);
         }
       } catch (gemErr: any) {
-        console.warn("[Admin AI Gemini fallback]:", gemErr?.message || gemErr);
+        console.warn("[NSTA AI Gemini Fallback]:", gemErr?.message || gemErr);
       }
     }
 
-    // Step 2: Check Groq API keys
-    const entries = await getGroqKeyEntries(false);
-    if (entries.length === 0) {
-      return res.status(200).json(buildLocalFallbackReply(message, mode, cleanContext));
-    }
-
-    const chatMessages: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
-      { role: "system", content: buildSystemInstruction(mode, cleanContext) },
-    ];
-    for (const h of rawHistory) {
-      if (!h || typeof h !== "object") continue;
-      const role = h.role === "assistant" ? "assistant" : "user";
-      const content = String(h.content || "").trim().slice(0, 700);
-      if (content) chatMessages.push({ role, content });
-    }
-    chatMessages.push({ role: "user", content: message });
-
-    const modelName = "llama-3.3-70b-versatile";
-    try {
-      const parsed = await runWithGroqKeyRotation(async (apiKey) => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 14_000);
-        try {
-          const resp = await fetch(
-            "https://api.groq.com/openai/v1/chat/completions",
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${apiKey}`,
-              },
-              body: JSON.stringify({
-                model: modelName,
-                messages: chatMessages,
-                temperature: 0.35,
-                max_tokens: 420,
-                response_format: { type: "json_object" },
-              }),
-              signal: controller.signal,
-            }
-          );
-          if (!resp.ok) {
-            const errTxt = await resp.text().catch(() => `HTTP ${resp.status}`);
-            throw new Error(`Groq HTTP ${resp.status}: ${errTxt.slice(0, 160)}`);
-          }
-          const json = (await resp.json()) as any;
-          const rawOut = String(
-            json?.choices?.[0]?.message?.content || ""
-          ).trim();
-          if (!rawOut) {
-            throw new Error("Empty Groq completion");
-          }
-          return JSON.parse(rawOut);
-        } finally {
-          clearTimeout(timer);
-        }
-      });
-
-      const replyText = String(parsed?.reply || "").trim();
-      const speechText = String(parsed?.speechText || replyText)
-        .replace(/[*_`#]/g, " ")
-        .trim();
-      const rawActionType = String(parsed?.action?.type || "NONE")
-        .trim()
-        .toUpperCase() as NstaAiActionType;
-      const actionType: NstaAiActionType = VALID_ACTIONS.has(rawActionType)
-        ? rawActionType
-        : "NONE";
-      const actionLabel = String(parsed?.action?.label || "").trim().slice(0, 48);
-
-      if (!replyText) {
-        return res.status(200).json(buildLocalFallbackReply(message, mode, cleanContext));
-      }
-
-      const out: NstaAiResponsePayload = {
-        ok: true,
-        reply: replyText,
-        speechText: speechText || replyText,
-        action: {
-          type: actionType,
-          label: actionLabel || "Kholein",
-        },
-        engine: "groq",
-        model: modelName,
-      };
-      return res.status(200).json(out);
-    } catch (err: any) {
-      console.warn("[NSTA AI Groq Fallback]:", err?.message || err);
-      return res.status(200).json(buildLocalFallbackReply(message, mode, cleanContext));
-    }
+    return res.status(200).json(buildLocalFallbackReply(message, mode, cleanContext));
   } catch (err: any) {
     return res.status(500).json({
       ok: false,

@@ -5619,7 +5619,7 @@ export const markStudentQrAttendance = async (params: {
             const rawStu = studentSnap.exists() ? studentSnap.data() : null;
             const existing =
               rawAtt && isEncryptedEnvelope(rawAtt)
-                ? ((await decryptSchoolDoc(params.schoolId, rawAtt)) as AttendanceRecord)
+                ? ((await decryptSchoolDoc(params.schoolId, rawAtt)) as unknown as AttendanceRecord | null)
                 : (rawAtt as AttendanceRecord | null);
             const stData =
               rawStu && isEncryptedEnvelope(rawStu)
@@ -5651,7 +5651,7 @@ export const markStudentQrAttendance = async (params: {
         const preRawVal = preRawSnap && preRawSnap.exists() ? preRawSnap.val() : null;
         if (encKey || isEncryptedEnvelope(preRawVal)) {
           const preDec = isEncryptedEnvelope(preRawVal)
-            ? ((await decryptSchoolDoc(params.schoolId, preRawVal)) as AttendanceRecord)
+            ? ((await decryptSchoolDoc(params.schoolId, preRawVal)) as unknown as AttendanceRecord | null)
             : (preRawVal && typeof preRawVal === "object" ? (preRawVal as AttendanceRecord) : null);
           const outcome = computeQrAttendanceOutcome(preDec, null);
           if (outcome.committed && outcome.result.record) {

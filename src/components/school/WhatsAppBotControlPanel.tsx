@@ -14,6 +14,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  KeyRound,
   ListChecks,
   Loader2,
   MapPin,
@@ -35,6 +36,7 @@ import {
   Trash2,
   UserPlus,
   Users,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { School, SchoolStudent, UpiPaymentProofRecord } from "../../school-types";
@@ -55,6 +57,7 @@ import {
   type WhatsAppOutboxDoc,
   type WhatsAppOutboxItem,
 } from "../../utils/whatsappOutbox";
+import { WelcomeLetter2027PreviewModal } from "./WelcomeLetter2027PreviewModal";
 
 export interface WhatsAppBotLogEntry {
   id: string;
@@ -244,6 +247,7 @@ const inferOwnerNameFromSlotLabel = (slotKey: string, label = ""): string => {
   if (slotKey === "2") return "Ehsan Sir";
   if (slotKey === "3") return "Shahid Sir";
   if (slotKey === "4") return "Admin";
+  if (slotKey === "5") return "Staff 5";
   return "";
 };
 
@@ -254,7 +258,7 @@ const buildDefaultSlots = (
   "2": { enabled: true, label: "Number 2 (Ehsan Sir)", ownerName: "Ehsan Sir", phone: "9525400122", hasAdminPower: true },
   "3": { enabled: true, label: "Number 3 (Shahid Sir)", ownerName: "Shahid Sir", phone: "9835763641", hasAdminPower: true },
   "4": { enabled: true, label: "Number 4 (Admin)", ownerName: "Admin", phone: "", hasAdminPower: true },
-  "5": { enabled: false, label: "Number 5 (Extra Teacher)", ownerName: "", phone: "", hasAdminPower: false },
+  "5": { enabled: true, label: "Number 5 (Staff / Office)", ownerName: "Staff 5", phone: "", hasAdminPower: true },
 });
 
 const mergeSlotsWithDefaults = (
@@ -265,9 +269,15 @@ const mergeSlotsWithDefaults = (
   const out: Record<string, { enabled: boolean; label: string; ownerName?: string; phone?: string; hasAdminPower?: boolean }> = {};
   for (const key of ALL_WA_SLOT_KEYS) {
     const inc = incoming?.[key];
-    const resolvedLabel = inc?.label || defaults[key].label;
+    const isLegacyDisabledSlot5 =
+      key === "5" &&
+      Boolean(inc) &&
+      inc?.enabled === false &&
+      !String(inc?.phone || "").trim() &&
+      !String(inc?.ownerName || "").trim();
+    const resolvedLabel = (isLegacyDisabledSlot5 ? "" : inc?.label) || defaults[key].label;
     out[key] = {
-      enabled: inc ? Boolean(inc.enabled) : defaults[key].enabled,
+      enabled: inc ? (isLegacyDisabledSlot5 ? true : Boolean(inc.enabled)) : defaults[key].enabled,
       label: resolvedLabel,
       ownerName:
         typeof inc?.ownerName === "string" && inc.ownerName.trim()
@@ -276,7 +286,7 @@ const mergeSlotsWithDefaults = (
       phone: inc?.phone ?? defaults[key].phone ?? "",
       hasAdminPower:
         typeof inc?.hasAdminPower === "boolean"
-          ? inc.hasAdminPower
+          ? (isLegacyDisabledSlot5 ? true : inc.hasAdminPower)
           : defaults[key].hasAdminPower,
     };
   }
@@ -324,7 +334,12 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       if (raw) {
         const parsed = JSON.parse(raw);
         const doc = Array.isArray(parsed) ? parsed.find((x) => x.id === "main") || parsed[0] : parsed;
-        if (doc && typeof doc === "object") return doc;
+        if (doc && typeof doc === "object") {
+          return {
+            ...doc,
+            slots: mergeSlotsWithDefaults(doc.slots, school?.phone || ""),
+          };
+        }
       }
     } catch {}
     return {
@@ -392,9 +407,12 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       : DEFAULT_SAFE_FEE_SLIP_PHONES
     ).join(", ")
   );
-  const [showExtraSlots, setShowExtraSlots] = useState(() =>
-    Boolean(config.slots?.["3"]?.enabled || config.slots?.["4"]?.enabled || config.slots?.["5"]?.enabled)
-  );
+  const [linkingSlotKey, setLinkingSlotKey] = useState<string | null>(null);
+  const [liveQrSlotsMap, setLiveQrSlotsMap] = useState<Record<string, any>>({});
+  const [pairPhoneInput, setPairPhoneInput] = useState("");
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [slotActionBusy, setSlotActionBusy] = useState(false);
+  const [slotModalError, setSlotModalError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isSyncingParents, setIsSyncingParents] = useState(false);
   const [isCheckingLive, setIsCheckingLive] = useState(false);
@@ -432,6 +450,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
   const [isSavingGroq, setIsSavingGroq] = useState(false);
   const [isTestingGroq, setIsTestingGroq] = useState(false);
   const [groqTestMsg, setGroqTestMsg] = useState<string | null>(null);
+  const [showWelcomeLetter2027Preview, setShowWelcomeLetter2027Preview] = useState(false);
 
   const loadGroqKeysStatus = async () => {
     setIsLoadingGroq(true);
@@ -600,9 +619,6 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                 ? main.replyLanguageMode
                 : "BILINGUAL_PAIRED",
           }));
-          if (mergedSlots["3"]?.enabled || mergedSlots["4"]?.enabled || mergedSlots["5"]?.enabled) {
-            setShowExtraSlots(true);
-          }
           setIgnoreInput((main.ignorePhones || []).join(", "));
           setStaffInput((main.staffPhones || []).join(", "));
           setAllowedPhonesInput(
@@ -1397,6 +1413,221 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cleanBotUrl]);
 
+  const callBotSlotApi = async (
+    action: "qr-state" | "start-slot" | "pair" | "reset" | "logout",
+    slotNum: number,
+    phone = ""
+  ) => {
+    if (!cleanBotUrl) {
+      throw new Error("Pehle Hosted Bot Server URL bharein.");
+    }
+    const pinVal = String(config.botDashboardPin || "").trim();
+    const headers: Record<string, string> = {};
+    if (pinVal) headers["x-bot-pin"] = pinVal;
+
+    let endpointPath = "/api/qr-state";
+    let method: "GET" | "POST" = "GET";
+    let payloadBody: string | undefined;
+
+    if (action === "start-slot") {
+      endpointPath = `/api/start-slot/${slotNum}`;
+      method = "POST";
+    } else if (action === "pair") {
+      endpointPath = `/api/pair/${slotNum}`;
+      method = "POST";
+      headers["Content-Type"] = "application/json";
+      payloadBody = JSON.stringify({ phone });
+    } else if (action === "reset") {
+      endpointPath = `/api/reset/${slotNum}`;
+      method = "POST";
+    } else if (action === "logout") {
+      endpointPath = `/api/logout/${slotNum}`;
+      method = "POST";
+    }
+
+    try {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 32000) : null;
+      try {
+        const res = await fetch(`${cleanBotUrl}${endpointPath}`, {
+          method,
+          headers,
+          body: payloadBody,
+          ...(ctrl ? { signal: ctrl.signal } : {}),
+        });
+        const json = await res.json().catch(() => null);
+        if (json && typeof json === "object") {
+          if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+          return json;
+        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    } catch (directErr: any) {
+      const msg = String(directErr?.message || "");
+      // Don't double-trigger pairing/reset if server returned a clear 4xx business validation error
+      if (
+        msg &&
+        !msg.includes("Failed to fetch") &&
+        !msg.includes("NetworkError") &&
+        !msg.includes("aborted") &&
+        !msg.includes("Load failed")
+      ) {
+        throw directErr;
+      }
+    }
+
+    const proxyRes = await authFetch("/api/whatsapp-bot/slot-action-proxy", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: cleanBotUrl,
+        action,
+        slotId: slotNum,
+        pin: pinVal,
+        phone,
+      }),
+    });
+    const proxyJson = await proxyRes.json().catch(() => null);
+    if (!proxyRes.ok || !proxyJson?.ok) {
+      throw new Error(proxyJson?.error || `Server error (HTTP ${proxyRes.status})`);
+    }
+    return proxyJson;
+  };
+
+  const pollInlineSlotState = async () => {
+    if (!cleanBotUrl) return;
+    try {
+      const data = await callBotSlotApi("qr-state", Number(linkingSlotKey || 1));
+      if (data?.slots && typeof data.slots === "object") {
+        setLiveQrSlotsMap(data.slots);
+        setLiveServerStatus((prev: any) => {
+          const nextSlots: Record<string, any> = { ...(prev?.slots || {}) };
+          for (const k of ALL_WA_SLOT_KEYS) {
+            const s = data.slots[k];
+            if (s) {
+              nextSlots[k] = {
+                ...(nextSlots[k] || {}),
+                enabled: s.enabled,
+                label: s.label,
+                status: s.status,
+                phone: s.connectedPhone || null,
+                repliedCount: s.repliedCount || 0,
+                voiceCount: s.voiceCount || 0,
+              };
+            }
+          }
+          return { ...(prev || {}), ok: true, slots: nextSlots };
+        });
+      }
+    } catch (err: any) {
+      setSlotModalError(err?.message || "Bot status fetch nahi ho saka");
+    }
+  };
+
+  useEffect(() => {
+    if (!linkingSlotKey || !cleanBotUrl) return;
+    void pollInlineSlotState();
+    const iv = setInterval(() => {
+      void pollInlineSlotState();
+    }, 2500);
+    return () => clearInterval(iv);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkingSlotKey, cleanBotUrl]);
+
+  const handleOpenSlotLinker = async (slotKey: string) => {
+    if (!cleanBotUrl) {
+      toast.error("Pehle Hosted Bot Server URL (Render / Koyeb) bharein.");
+      return;
+    }
+    const existingSlot = config.slots?.[slotKey] || buildDefaultSlots(school?.phone || "")[slotKey];
+    if (!existingSlot.enabled) {
+      const updatedCfg: WhatsAppBotConfigRecord = {
+        ...config,
+        slots: {
+          ...config.slots,
+          [slotKey]: { ...existingSlot, enabled: true },
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      setConfig(updatedCfg);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify([updatedCfg]));
+      } catch {}
+      void saveSchoolSubdoc(school?.id, "whatsapp_bot_config", {
+        ...updatedCfg,
+        id: "main",
+        schoolId,
+      }).catch(() => {});
+    }
+    setPairPhoneInput(normalize10(existingSlot?.phone || "") || "");
+    setSlotModalError(null);
+    setLinkingSlotKey(slotKey);
+    try {
+      await callBotSlotApi("start-slot", Number(slotKey));
+      await pollInlineSlotState();
+    } catch (err: any) {
+      setSlotModalError(err?.message || "Slot start nahi ho saka — Fresh Reset QR try karein.");
+    }
+  };
+
+  const handleRequestInlinePairCode = async () => {
+    if (!linkingSlotKey) return;
+    const digits = normalize10(pairPhoneInput);
+    if (digits.length !== 10) {
+      toast.error("Sahi 10-digit WhatsApp mobile number daalein.");
+      return;
+    }
+    setPairingBusy(true);
+    setSlotModalError(null);
+    try {
+      const res = await callBotSlotApi("pair", Number(linkingSlotKey), digits);
+      if (res?.connected) {
+        toast.success(`✅ Slot #${linkingSlotKey} pehle se connected hai!`);
+      } else if (res?.code) {
+        toast.success(`✅ Slot #${linkingSlotKey} ka 8-Digit Code taiyar hai: ${res.code}`);
+      }
+      await pollInlineSlotState();
+    } catch (err: any) {
+      const msg = err?.message || "Pairing code nahi ban paya";
+      setSlotModalError(msg);
+      toast.error(msg);
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const handleInlineSlotReset = async () => {
+    if (!linkingSlotKey) return;
+    setSlotActionBusy(true);
+    setSlotModalError(null);
+    try {
+      await callBotSlotApi("reset", Number(linkingSlotKey));
+      toast.success(`🔄 Slot #${linkingSlotKey} ka Fresh QR ban raha hai...`);
+      setTimeout(() => void pollInlineSlotState(), 900);
+    } catch (err: any) {
+      setSlotModalError(err?.message || "Reset fail hua");
+    } finally {
+      setSlotActionBusy(false);
+    }
+  };
+
+  const handleInlineSlotLogout = async () => {
+    if (!linkingSlotKey) return;
+    setSlotActionBusy(true);
+    setSlotModalError(null);
+    try {
+      await callBotSlotApi("logout", Number(linkingSlotKey));
+      toast.success(`Slot #${linkingSlotKey} disconnect ho gaya.`);
+      setTimeout(() => void pollInlineSlotState(), 1100);
+    } catch (err: any) {
+      setSlotModalError(err?.message || "Disconnect fail hua");
+    } finally {
+      setSlotActionBusy(false);
+    }
+  };
+
   const copyValue = (key: string, value: string) => {
     try {
       navigator.clipboard?.writeText(value);
@@ -1447,6 +1678,14 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
               <span>NSTA Messenger (Bulk)</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setShowWelcomeLetter2027Preview(true)}
+            className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-black flex items-center gap-1.5 shadow-lg shadow-amber-600/20 cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Welcome Letter (2027) PDF</span>
+          </button>
           <a
             href="/api/download-whatsapp-bot-zip"
             download="lmps-whatsapp-bot.zip"
@@ -1482,9 +1721,9 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             </label>
           </div>
 
-          <div className="space-y-2.5 max-h-[600px] overflow-y-auto pr-0.5">
-            {(showExtraSlots ? ALL_WA_SLOT_KEYS : (["1", "2", "3", "4"] as const)).map((slotKey) => {
-              const slot = config.slots?.[slotKey] || { enabled: false, label: `Number ${slotKey}`, ownerName: "", phone: "", hasAdminPower: slotKey !== "5" };
+          <div className="space-y-2.5 max-h-[680px] overflow-y-auto pr-0.5">
+            {ALL_WA_SLOT_KEYS.map((slotKey) => {
+              const slot = config.slots?.[slotKey] || { enabled: true, label: `Number ${slotKey}`, ownerName: `Staff ${slotKey}`, phone: "", hasAdminPower: true };
               const liveSlot = liveServerStatus?.slots?.[slotKey];
               const displayOwner = (slot.ownerName || inferOwnerNameFromSlotLabel(slotKey, slot.label) || `Slot ${slotKey}`).trim();
               return (
@@ -1573,7 +1812,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                           },
                         });
                       }}
-                      placeholder={`Personal Name (e.g. ${slotKey === "1" ? "Nadim Sir" : slotKey === "2" ? "Ehsan Sir" : slotKey === "3" ? "Shahid Sir" : "Admin"})`}
+                      placeholder={`Personal Name (e.g. ${slotKey === "1" ? "Nadim Sir" : slotKey === "2" ? "Ehsan Sir" : slotKey === "3" ? "Shahid Sir" : slotKey === "4" ? "Admin" : "Staff 5"})`}
                       className="px-3 py-2 rounded-lg bg-slate-900 border border-cyan-500/40 text-white font-semibold"
                     />
                     <input
@@ -1609,22 +1848,31 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                   </div>
 
                   {cleanBotUrl && (
-                    <div className="flex items-center justify-between pt-1">
+                    <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
                       <span className="text-[11px] text-slate-400">
                         {liveSlot?.phone
                           ? `Connected: +91 ${liveSlot.phone} (${liveSlot.repliedCount || 0} replies)`
-                          : `QR #${slotKey} (${displayOwner}) से जोड़ने के लिए दाईं ओर क्लिक करें`}
+                          : `QR #${slotKey} (${displayOwner}) जोड़ने के लिए बटन दबाएँ`}
                       </span>
-                      <a
-                        href={`${cleanBotUrl}/qr/${slotKey}${pinQuery}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-2.5 py-1 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1"
-                      >
-                        <QrCode className="w-3 h-3" />
-                        <span>QR #{slotKey} ({displayOwner})</span>
-                        <ExternalLink className="w-2.5 h-2.5" />
-                      </a>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenSlotLinker(slotKey)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer shadow-sm"
+                        >
+                          <QrCode className="w-3 h-3" />
+                          <span>{liveSlot?.status === "CONNECTED" ? "Manage Slot" : "QR / Code se Jodein"}</span>
+                        </button>
+                        <a
+                          href={`${cleanBotUrl}/qr/${slotKey}${pinQuery}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2.5 py-1 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <span>Bot Page #{slotKey}</span>
+                          <ExternalLink className="w-2.5 h-2.5" />
+                        </a>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1635,10 +1883,26 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <button
               type="button"
-              onClick={() => setShowExtraSlots((prev) => !prev)}
-              className="px-3 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/30 text-sky-300 text-[11px] font-bold cursor-pointer"
+              onClick={() => {
+                setConfig((prev) => {
+                  const defaults = buildDefaultSlots(school?.phone || "");
+                  const nextSlots: Record<string, any> = {};
+                  for (const key of ALL_WA_SLOT_KEYS) {
+                    const existing = prev.slots?.[key] || defaults[key];
+                    nextSlots[key] = {
+                      ...defaults[key],
+                      ...existing,
+                      enabled: true,
+                      hasAdminPower: true,
+                    };
+                  }
+                  return { ...prev, slots: nextSlots };
+                });
+                toast.success("सभी 5 Slots (1–5) Active कर दिए गए! Save Settings दबाना न भूलें।");
+              }}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold cursor-pointer"
             >
-              {showExtraSlots ? "▲ Slot #5 छुपाएँ" : "+ Slot #5 जोड़ें (Extra Teacher)"}
+              ✓ सभी 5 Slots Active करें (1–5)
             </button>
             <button
               type="button"
@@ -1650,10 +1914,10 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
               }
               className="px-3 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/30 text-violet-300 text-[11px] font-bold cursor-pointer"
             >
-              4 Power Names सेट करें (Nadim / Ehsan / Shahid / Admin)
+              5 Power Slots डिफ़ॉल्ट सेट करें (Nadim / Ehsan / Shahid / Admin / Staff 5)
             </button>
             <span className="text-[10px] text-slate-400">
-              जिस नंबर से जो QR लॉगिन होगा, 1st message उसी के Personal Name से जाएगा।
+              सभी 5 Slots (1–5) अब सीधे दिखते हैं — किसी भी नंबर से QR या 8-Digit Code द्वारा जोड़ें।
             </span>
           </div>
 
@@ -1889,9 +2153,25 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             </div>
 
             <div className="p-2.5 rounded-xl bg-slate-950/70 border border-cyan-500/30 space-y-1.5">
-              <label className="block font-bold text-cyan-300 text-xs">
-                📱 School+ App Download Link (APK / Play Store / Install Link)
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block font-bold text-cyan-300 text-xs">
+                  📱 School+ App Download Link (APK / Play Store / Install Link)
+                </label>
+                {(school?.websiteConfig?.customApkUrl || school?.erpAppUrl) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfig({
+                        ...config,
+                        appDownloadUrl: String(school?.websiteConfig?.customApkUrl || school?.erpAppUrl || "").trim(),
+                      })
+                    }
+                    className="px-2 py-0.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold cursor-pointer"
+                  >
+                    Use School Built APK Link
+                  </button>
+                )}
+              </div>
               <input
                 type="url"
                 value={config.appDownloadUrl || ""}
@@ -3920,6 +4200,162 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
           zaroor jodein (Supabase Dashboard → Project Settings → API → <strong>service_role (secret)</strong> key). Iske bina security rules (RLS) Bot server ko student aur fee data padhne nahi dete.
         </div>
       </div>
+
+      <WelcomeLetter2027PreviewModal
+        isOpen={showWelcomeLetter2027Preview}
+        onClose={() => setShowWelcomeLetter2027Preview(false)}
+        school={school}
+        defaultOwnerName={config.slots?.["1"]?.ownerName || "Nadim Sir"}
+        defaultAppUrl={
+          config.appDownloadUrl ||
+          school?.websiteConfig?.customApkUrl ||
+          school?.erpAppUrl ||
+          config.portalUrl ||
+          "https://lmps27.vercel.app"
+        }
+      />
+
+      {linkingSlotKey && (() => {
+        const slotNum = linkingSlotKey;
+        const cfgSlot = config.slots?.[slotNum];
+        const liveInfo = liveQrSlotsMap?.[slotNum] || liveServerStatus?.slots?.[slotNum] || {};
+        const isConn = liveInfo?.status === "CONNECTED";
+        const displayName = (cfgSlot?.ownerName || inferOwnerNameFromSlotLabel(slotNum, cfgSlot?.label) || `Slot ${slotNum}`).trim();
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-2xl p-5 space-y-4 shadow-2xl text-slate-100 max-h-[90vh] overflow-y-auto">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                <div>
+                  <h4 className="text-sm font-black text-white flex items-center gap-2">
+                    <QrCode className="w-4 h-4 text-emerald-400" />
+                    <span>WhatsApp Slot #{slotNum}: {displayName}</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Status:{" "}
+                    <strong className={isConn ? "text-emerald-400" : "text-amber-300"}>
+                      {liveInfo?.status || "CONNECTING"}
+                    </strong>
+                    {liveInfo?.connectedPhone ? ` (+91 ${liveInfo.connectedPhone})` : ""}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLinkingSlotKey(null)}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {slotModalError && (
+                <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-200">
+                  {slotModalError}
+                </div>
+              )}
+
+              {isConn ? (
+                <div className="p-4 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-center space-y-1">
+                  <p className="text-sm font-black text-emerald-300">✓ Number Active &amp; Connected</p>
+                  <p className="text-xs text-emerald-100">
+                    Connected Phone: +91 {liveInfo.connectedPhone || liveInfo.phone || "-"}
+                  </p>
+                  <p className="text-[11px] text-slate-300">
+                    Replies: {liveInfo.repliedCount || 0} · Voice Notes: {liveInfo.voiceCount || 0}
+                  </p>
+                </div>
+              ) : liveInfo?.qrDataUrl ? (
+                <div className="space-y-2 text-center">
+                  <div className="bg-white p-3 rounded-2xl inline-block mx-auto shadow">
+                    <img src={liveInfo.qrDataUrl} alt={`Slot ${slotNum} QR`} className="w-52 h-52 block" />
+                  </div>
+                  <p className="text-[11px] text-slate-300">
+                    WhatsApp → ⋮ → <strong>Linked Devices</strong> → <strong>Link a Device</strong> → QR Scan karein
+                  </p>
+                </div>
+              ) : (
+                <div className="p-5 rounded-xl bg-slate-950 border border-slate-800 text-center space-y-2">
+                  <Loader2 className="w-6 h-6 animate-spin text-amber-400 mx-auto" />
+                  <p className="text-xs text-slate-300">
+                    {liveInfo?.lastError || "WhatsApp server se QR mangwaya ja raha hai..."}
+                  </p>
+                </div>
+              )}
+
+              {!isConn && (
+                <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-black text-amber-300 uppercase">
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>1 Mobile Hai? Phone Number se Link Karein</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={15}
+                      value={pairPhoneInput}
+                      onChange={(e) => setPairPhoneInput(e.target.value)}
+                      placeholder="10-digit WhatsApp No"
+                      className="flex-1 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={pairingBusy}
+                      onClick={() => void handleRequestInlinePairCode()}
+                      className="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-xs font-bold cursor-pointer shrink-0 inline-flex items-center gap-1.5"
+                    >
+                      {pairingBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{pairingBusy ? "Ban raha hai..." : "8-Digit Code Lein"}</span>
+                    </button>
+                  </div>
+                  {liveInfo?.pairingCode && (
+                    <div className="p-3 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-center space-y-1">
+                      <p className="text-xl font-black tracking-[0.25em] text-emerald-300 font-mono">
+                        {liveInfo.pairingCode}
+                      </p>
+                      <p className="text-[10px] text-emerald-100 leading-relaxed">
+                        WhatsApp → Linked Devices → Link a Device → <strong>&quot;Link with phone number instead&quot;</strong> me ye code daalein.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  disabled={slotActionBusy}
+                  onClick={() => void handleInlineSlotReset()}
+                  className="flex-1 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Fresh Reset QR</span>
+                </button>
+                {isConn && (
+                  <button
+                    type="button"
+                    disabled={slotActionBusy}
+                    onClick={() => void handleInlineSlotLogout()}
+                    className="flex-1 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Disconnect Number
+                  </button>
+                )}
+                {cleanBotUrl && (
+                  <a
+                    href={`${cleanBotUrl}/qr/${slotNum}${pinQuery}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-2 rounded-xl bg-amber-600/20 border border-amber-500/40 text-amber-300 text-xs font-bold inline-flex items-center gap-1"
+                  >
+                    <span>Full Page</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

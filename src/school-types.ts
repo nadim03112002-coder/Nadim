@@ -969,6 +969,7 @@ export interface SchoolWebsiteConfig {
   entranceExamEnabled?: boolean;
   customApkUrl?: string;
   customApkFileName?: string;
+  nstaGuidePdfUrl?: string;
   loadingScreenVideoUrl?: string;
   loadingScreenRepeatVideoUrl?: string;
   loadingScreenVideoEnabled?: boolean;

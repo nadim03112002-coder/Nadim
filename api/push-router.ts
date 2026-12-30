@@ -957,12 +957,26 @@ export default async function handler(req: any, res: any) {
         if (fs.existsSync(botDir)) {
           const { default: JSZip } = await import("jszip");
           const zip = new JSZip();
-          for (const fileName of fs.readdirSync(botDir)) {
-            const fullPath = path.join(botDir, fileName);
-            if (fs.statSync(fullPath).isFile()) {
-              zip.file(fileName, fs.readFileSync(fullPath));
+          const addDirToZip = (dirPath: string, zipFolder: any) => {
+            for (const entry of fs.readdirSync(dirPath)) {
+              if (
+                entry === "node_modules" ||
+                entry === ".git" ||
+                entry === ".env" ||
+                entry.startsWith("auth_info")
+              ) {
+                continue;
+              }
+              const fullPath = path.join(dirPath, entry);
+              const stat = fs.statSync(fullPath);
+              if (stat.isDirectory()) {
+                addDirToZip(fullPath, zipFolder.folder(entry));
+              } else if (stat.isFile()) {
+                zipFolder.file(entry, fs.readFileSync(fullPath));
+              }
             }
-          }
+          };
+          addDirToZip(botDir, zip);
           const buf = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
           res.setHeader("Content-Type", "application/zip");
           res.setHeader("Content-Disposition", 'attachment; filename="lmps-whatsapp-bot.zip"');

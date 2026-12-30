@@ -1206,9 +1206,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     const paymentDay = dayParts.length >= 3 ? parseInt(dayParts[2], 10) : new Date().getDate();
     const isFullFree = isFullFreeSiblingStudent(student);
     const isPaidSib = hasPaidSiblingConcession(student);
-    const sibDayRes = computeSiblingDiscountForDay(student, baseMonthly, paymentDay, {
-      isAdmission: isAdmRecord,
-    });
+    const sibDayDisc = isAdmRecord ? 0 : computeSiblingDiscountForDay(student, baseMonthly, paymentDay);
     const slabMatch = (isAdmRecord || isFullFree || isPaidSib)
       ? { matchedSlab: null, discountAmount: 0, label: "" }
       : resolveSlabForDay(feeDiscountSlabs, paymentDay, baseMonthly);
@@ -1220,7 +1218,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       : isFullFree
       ? baseMonthly
       : isPaidSib
-      ? sibDayRes.discountAmount
+      ? sibDayDisc
       : 0;
     const baseConcession = fee.paid ? Number(fee.concession ?? permanentDisc) : permanentDisc;
     const effectiveConcession = fee.paid
@@ -1254,7 +1252,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
           const clsSib = rawClasses.find((c) => c.id === m.classId);
           const baseMSib = Number(mf.monthlyAmount ?? clsSib?.feeStructure?.tuitionFee ?? clsSib?.defaultFee ?? 2000);
           const sibDayD = (!mf.paid && Number(mf.paidAmount || 0) === 0 && hasPaidSiblingConcession(m))
-            ? computeSiblingDiscountForDay(m, baseMSib, paymentDay).discountAmount
+            ? computeSiblingDiscountForDay(m, baseMSib, paymentDay)
             : 0;
           return sum + Math.max(0, mfDue - sibDayD);
         }, 0);
@@ -2096,7 +2094,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       return;
     }
 
-    const futureSibDisc = computeSiblingDiscountForDay(student, monthlyAmount, paymentDay).discountAmount;
+    const futureSibDisc = computeSiblingDiscountForDay(student, monthlyAmount, paymentDay);
     const singleAdvPlan = computeSingleStudentAdvancePlan({
       studentId: fee.studentId,
       unpaidMonths: dueItems,
@@ -2177,7 +2175,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     for (const adv of singleAdvPlan.advanceMonths) {
       const existingFuture = localFeeList.find(h => h.studentId === fee.studentId && h.month === adv.month)
         || feeHistory.find(h => h.studentId === fee.studentId && h.month === adv.month);
-      const permDiscSib = computeSiblingDiscountForDay(student, monthlyAmount, paymentDay).discountAmount;
+      const permDiscSib = computeSiblingDiscountForDay(student, monthlyAmount, paymentDay);
       const netFutureMonthly = Math.max(0, monthlyAmount - permDiscSib);
       const futureRec: MonthlyFee = {
         ...(existingFuture || {}),
@@ -3259,9 +3257,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
   const modalPaymentDay = dayParts.length >= 3 ? parseInt(dayParts[2], 10) : new Date().getDate();
   const modalIsFullFree = isFullFreeSiblingStudent(modalStudent);
   const modalIsPaidSib = hasPaidSiblingConcession(modalStudent);
-  const modalSibDayRes = computeSiblingDiscountForDay(modalStudent, modalMonthly, modalPaymentDay, {
-    isAdmission: isCollectingAdmissionFee,
-  });
+  const modalSibDayDisc = isCollectingAdmissionFee ? 0 : computeSiblingDiscountForDay(modalStudent, modalMonthly, modalPaymentDay);
   const modalSlabMatch = (isCollectingAdmissionFee || modalIsFullFree || modalIsPaidSib)
     ? { matchedSlab: null, discountAmount: 0, label: "" }
     : resolveSlabForDay(feeDiscountSlabs, modalPaymentDay, modalMonthly);
@@ -3280,7 +3276,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
       ? Number(collectingFee.earlyDiscount || 0)
       : modalEarlyDiscount;
   const modalSlabValueText = modalIsPaidSib
-    ? (modalSibDayRes.discountAmount > 0 ? `${formatSiblingConcessionLabel(modalStudent) || `₹${modalSibDayRes.discountAmount}`} (5 तक)` : "5 के बाद OFF समाप्त")
+    ? (modalSibDayDisc > 0 ? `${formatSiblingConcessionLabel(modalStudent) || `₹${modalSibDayDisc}`} (5 तक)` : "5 के बाद OFF समाप्त")
     : modalSlabMatch.matchedSlab
     ? (modalSlabMatch.matchedSlab.discountType === "fixed"
         ? `₹${modalSlabMatch.matchedSlab.discountValue} OFF`
@@ -3416,7 +3412,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
 
   const modalAdvancePlan = React.useMemo<SingleAdvancePlanResult | null>(() => {
     if (!collectingFee || modalUnpaidMonths.length === 0) return null;
-    const permDisc = computeSiblingDiscountForDay(modalStudent, modalMonthly, modalPaymentDay).discountAmount;
+    const permDisc = computeSiblingDiscountForDay(modalStudent, modalMonthly, modalPaymentDay);
     const futureRate = Math.max(0, modalMonthly + modalBus - permDisc);
     return computeSingleStudentAdvancePlan({
       studentId: collectingFee.studentId,
@@ -3452,7 +3448,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
       const isDiscOff = familyDisabledDiscountIds.includes(sid);
       const permD = (isDiscOff || isFullFreeSiblingStudent(st))
         ? (isFullFreeSiblingStudent(st) && !isDiscOff ? baseM : 0)
-        : computeSiblingDiscountForDay(st, baseM, famPayDay).discountAmount;
+        : computeSiblingDiscountForDay(st, baseM, famPayDay);
       const busAmt = sibFee?.includeBusFee || st.usesBus ? Number(sibFee?.busFeeAmount || st.busFee || struct?.busFee || 1000) : 0;
       const upcRate = Math.max(0, baseM - permD + busAmt);
 
@@ -3544,7 +3540,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
       const isOff = disabledDiscIds.includes(sid);
       const permD = (isOff || isFullFreeSiblingStudent(st))
         ? (isFullFreeSiblingStudent(st) && !isOff ? baseM : 0)
-        : computeSiblingDiscountForDay(st, baseM, famDay).discountAmount;
+        : computeSiblingDiscountForDay(st, baseM, famDay);
       const upcRate = Math.max(0, baseM - permD + busAmt);
       if (!mf) return sum + upcRate;
       if (mf.paid && (!mf.balanceDue || mf.balanceDue <= 0)) return sum;
@@ -5919,7 +5915,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                         const isChildDiscOff = familyDisabledDiscountIds.includes(sid);
                         const rawPermD = isFullFreeSiblingStudent(st)
                           ? baseM
-                          : computeSiblingDiscountForDay(st, baseM, modalPaymentDay).discountAmount;
+                          : computeSiblingDiscountForDay(st, baseM, modalPaymentDay);
                         const isChildPaidSib = hasPaidSiblingConcession(st);
                         const activeDiscAmt = isChildDiscOff
                           ? 0
@@ -6528,7 +6524,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                         } else if (modalIsPaidSib) {
                           totalDisc = isCurrentStudentDiscountOff
                             ? 0
-                            : computeSiblingDiscountForDay(modalStudent, modalMonthly, d).discountAmount;
+                            : computeSiblingDiscountForDay(modalStudent, modalMonthly, d);
                         } else {
                           totalDisc = isCurrentStudentDiscountOff
                             ? 0

@@ -262,7 +262,7 @@ export const OfflineFeeRegisterScannerModal: React.FC<OfflineFeeRegisterScannerM
 
     try {
       const compactStudents = (students || [])
-        .filter((s) => s && s.id && s.name && !s.isDeleted)
+        .filter((s) => s && s.id && s.name && s.active !== false && !(s as { isDeleted?: boolean }).isDeleted)
         .slice(0, 1200)
         .map((s) => {
           const curFee = loadedHistory.find((f) => f.studentId === s.id && f.month === targetMonth && !f.cancelled);
@@ -465,7 +465,7 @@ export const OfflineFeeRegisterScannerModal: React.FC<OfflineFeeRegisterScannerM
           .filter((d) => d.month !== targetMonth)
           .reduce((s, d) => s + Number(d.totalDue || 0), 0);
 
-        const futureSibDisc = computeSiblingDiscountForDay(student, monthlyAmount, paymentDay).discountAmount;
+        const futureSibDisc = computeSiblingDiscountForDay(student, monthlyAmount, paymentDay);
         const plan = computeSingleStudentAdvancePlan({
           studentId: student.id,
           unpaidMonths: dueItems,
@@ -538,10 +538,10 @@ export const OfflineFeeRegisterScannerModal: React.FC<OfflineFeeRegisterScannerM
             rollNo: student.rollNo || "",
             classId: student.classId,
             month: adv.month,
-            monthlyAmount: adv.expectedFee,
-            amount: adv.expectedFee,
+            monthlyAmount: adv.dueBefore,
+            amount: adv.dueBefore,
             paid: adv.status === "PAID",
-            paidAmount: adv.totalPaidAfter,
+            paidAmount: Number(existingFuture?.paidAmount || 0) + adv.paidNow,
             lastReceiptPaidAmount: adv.paidNow,
             balanceDue: adv.balanceAfter,
             paidDate: paidDateIso,
@@ -566,7 +566,7 @@ export const OfflineFeeRegisterScannerModal: React.FC<OfflineFeeRegisterScannerM
         void autoSettleFeeCallFollowUp(schoolId, student.id, {
           receiptNo,
           amountPaid: row.amount,
-          remainingDue: Math.max(0, Number(plan.fifoResult.remainingBalanceAfter || 0)),
+          remainingDue: Math.max(0, Number(plan.fifoResult.totalOutstandingDueAfter || 0)),
           actorName,
           studentName: student.name,
           fatherName: student.fatherName,
@@ -917,7 +917,7 @@ export const OfflineFeeRegisterScannerModal: React.FC<OfflineFeeRegisterScannerM
                             >
                               <option value="">-- Student Chunein --</option>
                               {students
-                                .filter((s) => !s.isDeleted)
+                                .filter((s) => s.active !== false && !(s as { isDeleted?: boolean }).isDeleted)
                                 .map((s) => (
                                   <option key={s.id} value={s.id}>
                                     {s.name} ({classMap[s.classId] || s.className || "-"}

@@ -2700,6 +2700,88 @@ async function startServer() {
     }
   });
 
+  app.post("/api/whatsapp-bot/slot-action-proxy", async (req, res) => {
+    try {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ ok: false, error: "Authentication required" });
+      }
+      const rawUrl = String(req.body?.url || "").trim();
+      const action = String(req.body?.action || "qr-state").trim();
+      const slotId = Number(req.body?.slotId || 1);
+      const pin = String(req.body?.pin || "").trim();
+      const phone = String(req.body?.phone || "").trim();
+
+      if (!Number.isInteger(slotId) || slotId < 1 || slotId > 5) {
+        return res.status(400).json({ ok: false, error: "Invalid slotId (1-5)" });
+      }
+
+      const normalized = rawUrl && !/^https?:\/\//i.test(rawUrl) ? `https://${rawUrl}` : rawUrl.replace(/^http:\/\//i, "https://");
+      let parsed: URL;
+      try {
+        parsed = new URL(normalized);
+      } catch {
+        return res.status(400).json({ ok: false, error: "Invalid bot server URL" });
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (
+        parsed.protocol !== "https:" ||
+        !host ||
+        host === "localhost" ||
+        host.endsWith(".local") ||
+        host.endsWith(".internal") ||
+        /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[::1\])/.test(host)
+      ) {
+        return res.status(400).json({ ok: false, error: "Only public HTTPS bot URLs are allowed" });
+      }
+
+      let endpointPath = "/api/qr-state";
+      let method: "GET" | "POST" = "GET";
+      let payloadBody: string | undefined;
+
+      if (action === "qr-state") {
+        endpointPath = "/api/qr-state";
+        method = "GET";
+      } else if (action === "start-slot") {
+        endpointPath = `/api/start-slot/${slotId}`;
+        method = "POST";
+      } else if (action === "pair") {
+        endpointPath = `/api/pair/${slotId}`;
+        method = "POST";
+        payloadBody = JSON.stringify({ phone });
+      } else if (action === "reset") {
+        endpointPath = `/api/reset/${slotId}`;
+        method = "POST";
+      } else if (action === "logout") {
+        endpointPath = `/api/logout/${slotId}`;
+        method = "POST";
+      } else {
+        return res.status(400).json({ ok: false, error: "Unsupported slot action" });
+      }
+
+      const headers: Record<string, string> = {};
+      if (pin) headers["x-bot-pin"] = pin;
+      if (payloadBody) headers["Content-Type"] = "application/json";
+
+      const upstream = await fetch(`${parsed.origin}${endpointPath}`, {
+        method,
+        headers,
+        body: payloadBody,
+        signal: AbortSignal.timeout(45000),
+      });
+      const text = await upstream.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        return res.status(502).json({ ok: false, error: `Bot server returned non-JSON (HTTP ${upstream.status})` });
+      }
+      return res.status(upstream.ok ? 200 : upstream.status).json(data);
+    } catch (err: any) {
+      return res.status(502).json({ ok: false, error: err?.message || "Failed to reach hosted bot server" });
+    }
+  });
+
   app.post("/api/whatsapp-bot/upload-temp-pdf", async (req, res) => {
     try {
       const caller = await authenticateRequest(req);

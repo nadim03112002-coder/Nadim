@@ -52,6 +52,7 @@ export function parseGroqKeyList(raw: unknown): string[] {
 
 export function collectGroqKeysFromEnv(): string[] {
   const primary = cleanGroqKey(process.env.GROQ_API_KEY);
+  const altPrimary = cleanGroqKey(process.env.GROQ_KEY);
   const multiRaw = String(process.env.GROQ_API_KEYS || "");
 
   const numberedEntries = Object.keys(process.env)
@@ -68,31 +69,29 @@ export function collectGroqKeysFromEnv(): string[] {
   );
 
   const listKeys = parseGroqKeyList(multiRaw);
-  return Array.from(new Set([primary, ...numberedKeys, ...listKeys].filter(Boolean)));
+  return Array.from(new Set([primary, altPrimary, ...numberedKeys, ...listKeys].filter(Boolean)));
 }
 
 async function loadStoredGroqKeys(forceRefresh = false): Promise<string[]> {
   const now = Date.now();
-  if (!forceRefresh && now - storedPoolCache.loadedAt < 20_000) {
+  if (!forceRefresh && now - storedPoolCache.loadedAt < 60_000) {
     return storedPoolCache.keys;
   }
 
   let keys: string[] = [];
   try {
-    const sbDoc = await getServerSecretDoc<{ keys?: string[] }>(GROQ_CONFIG_DOC_ID);
-    if (Array.isArray(sbDoc?.keys) && sbDoc.keys.length > 0) {
-      keys = parseGroqKeyList(sbDoc.keys);
-    }
+    const sbPromise = getServerSecretDoc<{ keys?: string[] }>(GROQ_CONFIG_DOC_ID, 1500).catch(
+      () => null
+    );
+    const rtdbPromise = Promise.race([
+      rtdbAdminFetch<{ keys?: string[] }>(GROQ_RTDB_PATH).catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
+    const [sbDoc, rtdbDoc] = await Promise.all([sbPromise, rtdbPromise]);
+    const sbKeys = Array.isArray(sbDoc?.keys) ? parseGroqKeyList(sbDoc.keys) : [];
+    const rtdbKeys = Array.isArray(rtdbDoc?.keys) ? parseGroqKeyList(rtdbDoc.keys) : [];
+    keys = Array.from(new Set([...sbKeys, ...rtdbKeys]));
   } catch {}
-
-  if (keys.length === 0) {
-    try {
-      const rtdbDoc = await rtdbAdminFetch<{ keys?: string[] }>(GROQ_RTDB_PATH);
-      if (Array.isArray(rtdbDoc?.keys) && rtdbDoc.keys.length > 0) {
-        keys = parseGroqKeyList(rtdbDoc.keys);
-      }
-    } catch {}
-  }
 
   storedPoolCache = { keys, loadedAt: now };
   return keys;
@@ -124,7 +123,11 @@ export async function getGroqKeyEntries(
   forceRefresh = false
 ): Promise<GroqKeyRuntimeMeta[]> {
   const envKeys = collectGroqKeysFromEnv();
-  const storedKeys = await loadStoredGroqKeys(forceRefresh);
+  // Fast path (0ms): When env keys are already set on Vercel/Node, never block live chat on remote DB lookups
+  const storedKeys =
+    envKeys.length > 0 && !forceRefresh
+      ? storedPoolCache.keys
+      : await loadStoredGroqKeys(forceRefresh);
 
   const combinedMap = new Map<string, "env" | "superadmin">();
   for (const k of envKeys) combinedMap.set(k, "env");

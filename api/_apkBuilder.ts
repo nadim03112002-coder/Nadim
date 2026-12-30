@@ -859,7 +859,8 @@ async function ensureGithubWorkflowReady(
     remoteYaml.includes("developer_name:") &&
     remoteYaml.includes("callback_url:") &&
     remoteYaml.includes("school_first_video_url:") &&
-    remoteYaml.includes("paths-ignore:");
+    remoteYaml.includes("paths-ignore:") &&
+    remoteYaml.includes("Direct APK Download Link");
   const differsFromDesired = remoteYaml.trim() !== desiredYaml.trim();
   needsWorkflowSync =
     !remoteYaml || !hasDispatch || !hasLatestInputs || (forceSyncOnDiff && differsFromDesired);
@@ -1539,32 +1540,84 @@ export async function syncSchoolApkBuildStatus(schoolId: string) {
     };
   }
 
-  // If we have a runId (or build is in progress without a saved runId), check GitHub Actions run status
+  // Check both stored runId and latest workflow run (so push/manual GitHub Actions builds are also picked up)
   let runId = Number(profile.apkBuildRunId || 0);
   let runData: any = null;
+  const listRes = await githubFetch(
+    cfg,
+    `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/runs?per_page=5`
+  ).catch(() => null);
+  let latestWorkflowRun: any = null;
+  if (listRes?.ok) {
+    const listJson = await listRes.json().catch(() => null);
+    const runs = Array.isArray(listJson?.workflow_runs) ? listJson.workflow_runs : [];
+    const updatedMs = Date.parse(String(profile.apkBuildUpdatedAt || "")) || 0;
+    latestWorkflowRun =
+      runs.find((r: any) => updatedMs > 0 && Date.parse(String(r?.created_at || "")) >= updatedMs - 15000) ||
+      runs[0] ||
+      null;
+  }
+
   if (runId > 0) {
     const runRes = await githubFetch(cfg, `/repos/${cfg.repo}/actions/runs/${runId}`).catch(() => null);
     if (runRes?.ok) {
       runData = await runRes.json().catch(() => null);
     }
-  } else if (profile.apkBuildStatus === "building" || profile.apkBuildStatus === "queued") {
-    const listRes = await githubFetch(
-      cfg,
-      `/repos/${cfg.repo}/actions/workflows/${WORKFLOW_FILE}/runs?per_page=5`
-    ).catch(() => null);
-    if (listRes?.ok) {
-      const listJson = await listRes.json().catch(() => null);
-      const runs = Array.isArray(listJson?.workflow_runs) ? listJson.workflow_runs : [];
-      const updatedMs = Date.parse(String(profile.apkBuildUpdatedAt || "")) || 0;
-      const matchedRun =
-        runs.find((r: any) => updatedMs > 0 && Date.parse(String(r?.created_at || "")) >= updatedMs - 15000) ||
-        runs[0];
-      if (matchedRun?.id) {
-        runId = Number(matchedRun.id);
-        runData = matchedRun;
-      }
+    if (
+      latestWorkflowRun?.id &&
+      Number(latestWorkflowRun.id) > runId &&
+      (!runData || String(runData?.status || "").toLowerCase() === "completed")
+    ) {
+      // A newer build ran directly on GitHub (e.g. git push or manual Actions dispatch)
+      runId = Number(latestWorkflowRun.id);
+      runData = latestWorkflowRun;
     }
+  } else if (latestWorkflowRun?.id) {
+    runId = Number(latestWorkflowRun.id);
+    runData = latestWorkflowRun;
   }
+
+  const releasesListUrl = `https://github.com/${cfg.repo}/releases`;
+
+  const tryMatchReleaseForSchool = async (targetRunData?: any) => {
+    const releasesRes = await githubFetch(cfg, `/repos/${cfg.repo}/releases?per_page=15`).catch(
+      () => null
+    );
+    if (!releasesRes?.ok) return null;
+    const releases = (await releasesRes.json().catch(() => [])) as any[];
+    if (!Array.isArray(releases) || releases.length === 0) return null;
+
+    const cleanTagPrefix = `apk-${cleanId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24)}-`;
+    const runNumberSuffix = targetRunData?.run_number ? `-v${Number(targetRunData.run_number)}` : "";
+    const withApkAsset = (r: any) =>
+      Array.isArray(r?.assets) &&
+      r.assets.some((a: any) => String(a?.name || "").toLowerCase().endsWith(".apk"));
+
+    const matchedRel =
+      releases.find(
+        (r) =>
+          withApkAsset(r) &&
+          (String(r?.tag_name || "").startsWith(cleanTagPrefix) ||
+            String(r?.body || "").includes(cleanId))
+      ) ||
+      (runNumberSuffix
+        ? releases.find(
+            (r) => withApkAsset(r) && String(r?.tag_name || "").endsWith(runNumberSuffix)
+          )
+        : null) ||
+      releases.find(
+        (r) => withApkAsset(r) && String(r?.tag_name || "").startsWith("apk-schoolplus-")
+      ) ||
+      releases.find((r) => withApkAsset(r)) ||
+      null;
+
+    if (!matchedRel) return null;
+    const apkAsset = matchedRel.assets.find((a: any) =>
+      String(a?.name || "").toLowerCase().endsWith(".apk")
+    );
+    if (!apkAsset?.browser_download_url) return null;
+    return { matchedRel, apkAsset };
+  };
 
   if (runData) {
     const ghStatus = String(runData?.status || "").toLowerCase();
@@ -1587,63 +1640,66 @@ export async function syncSchoolApkBuildStatus(schoolId: string) {
           buildStatus: "failed",
           error: errMsg,
           runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
+          releasesListUrl,
         },
       };
     }
 
     if (ghStatus === "completed" && conclusion === "success") {
-      // Look up release matching this school if webhook hasn't updated yet
-      const releasesRes = await githubFetch(cfg, `/repos/${cfg.repo}/releases?per_page=15`).catch(
-        () => null
-      );
-      if (releasesRes?.ok) {
-        const releases = (await releasesRes.json().catch(() => [])) as any[];
-        const cleanTagPrefix = `apk-${cleanId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24)}-`;
-        const matchedRel = Array.isArray(releases)
-          ? releases.find(
-              (r) =>
-                String(r?.tag_name || "").startsWith(cleanTagPrefix) ||
-                String(r?.body || "").includes(cleanId)
-            )
-          : null;
-        const apkAsset = Array.isArray(matchedRel?.assets)
-          ? matchedRel.assets.find((a: any) => String(a?.name || "").toLowerCase().endsWith(".apk"))
-          : null;
-        if (apkAsset?.browser_download_url) {
-          const apkUrl = String(apkAsset.browser_download_url);
-          const fileName = String(apkAsset.name || "");
-          const tagMatch = String(matchedRel?.tag_name || "").match(/-v(\d+)$/i);
-          const tagVersionCode = tagMatch ? Number(tagMatch[1]) : 0;
-          const relNameMatch = String(matchedRel?.name || "").match(/\bv([0-9]+(?:\.[0-9]+)*)\b/i);
-          const tagVersionName = relNameMatch ? relNameMatch[1] : "";
-          await persistSchoolApkBuildPatch(cleanId, {
-            apkBuildStatus: "ready",
-            apkBuildError: "",
-            erpAppUrl: apkUrl,
-            apkBuildTag: matchedRel.tag_name,
-            ...(runId ? { apkBuildRunId: runId } : {}),
-            ...(runData?.html_url ? { apkBuildRunUrl: runData.html_url } : {}),
-            ...(tagVersionCode > 0 ? { latestApkVersionCode: tagVersionCode } : {}),
-            ...(tagVersionName ? { latestApkVersionName: tagVersionName } : {}),
-            apkBuildUpdatedAt: new Date().toISOString(),
-            websiteConfigPatch: {
-              customApkUrl: apkUrl,
-              ...(fileName ? { customApkFileName: fileName } : {}),
-            },
-          });
-          return {
-            status: 200,
-            body: {
-              ok: true,
-              status: "ready",
-              buildStatus: "ready",
-              apkUrl,
-              fileName,
-              runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
-            },
-          };
-        }
+      const found = await tryMatchReleaseForSchool(runData);
+      if (found) {
+        const { matchedRel, apkAsset } = found;
+        const apkUrl = String(apkAsset.browser_download_url);
+        const fileName = String(apkAsset.name || "");
+        const tagMatch = String(matchedRel?.tag_name || "").match(/-v(\d+)$/i);
+        const tagVersionCode = tagMatch ? Number(tagMatch[1]) : 0;
+        const relNameMatch = String(matchedRel?.name || "").match(/\bv([0-9]+(?:\.[0-9]+)*)\b/i);
+        const tagVersionName = relNameMatch ? relNameMatch[1] : "";
+        await persistSchoolApkBuildPatch(cleanId, {
+          apkBuildStatus: "ready",
+          apkBuildError: "",
+          erpAppUrl: apkUrl,
+          apkBuildTag: matchedRel.tag_name,
+          ...(runId ? { apkBuildRunId: runId } : {}),
+          ...(runData?.html_url ? { apkBuildRunUrl: runData.html_url } : {}),
+          ...(tagVersionCode > 0 ? { latestApkVersionCode: tagVersionCode } : {}),
+          ...(tagVersionName ? { latestApkVersionName: tagVersionName } : {}),
+          apkBuildUpdatedAt: new Date().toISOString(),
+          websiteConfigPatch: {
+            customApkUrl: apkUrl,
+            ...(fileName ? { customApkFileName: fileName } : {}),
+          },
+        });
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            status: "ready",
+            buildStatus: "ready",
+            apkUrl,
+            fileName,
+            releasePageUrl: matchedRel?.html_url || releasesListUrl,
+            releasesListUrl,
+            runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
+          },
+        };
       }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          status: profile.apkBuildStatus || "ready",
+          buildStatus: profile.apkBuildStatus || "ready",
+          apkUrl: profile.websiteConfig?.customApkUrl || profile.erpAppUrl || "",
+          runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
+          releasesListUrl,
+          error:
+            profile.websiteConfig?.customApkUrl || profile.erpAppUrl
+              ? ""
+              : "GitHub build complete hua par Release me .apk asset nahi mila (Repo Settings -> Actions -> Workflow permissions me 'Read and write permissions' check karein).",
+        },
+      };
     }
 
     if (ghStatus && ghStatus !== "completed") {
@@ -1654,6 +1710,41 @@ export async function syncSchoolApkBuildStatus(schoolId: string) {
           status: "building",
           buildStatus: "building",
           runUrl: runData?.html_url || profile.apkBuildRunUrl || "",
+          releasesListUrl,
+        },
+      };
+    }
+  }
+
+  // Even without a matched runData, check if GitHub Releases already has an APK asset
+  if (!profile.websiteConfig?.customApkUrl && !profile.erpAppUrl) {
+    const found = await tryMatchReleaseForSchool();
+    if (found) {
+      const { matchedRel, apkAsset } = found;
+      const apkUrl = String(apkAsset.browser_download_url);
+      const fileName = String(apkAsset.name || "");
+      await persistSchoolApkBuildPatch(cleanId, {
+        apkBuildStatus: "ready",
+        apkBuildError: "",
+        erpAppUrl: apkUrl,
+        apkBuildTag: matchedRel.tag_name,
+        apkBuildUpdatedAt: new Date().toISOString(),
+        websiteConfigPatch: {
+          customApkUrl: apkUrl,
+          ...(fileName ? { customApkFileName: fileName } : {}),
+        },
+      });
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          status: "ready",
+          buildStatus: "ready",
+          apkUrl,
+          fileName,
+          releasePageUrl: matchedRel?.html_url || releasesListUrl,
+          releasesListUrl,
+          runUrl: profile.apkBuildRunUrl || "",
         },
       };
     }
@@ -1668,6 +1759,7 @@ export async function syncSchoolApkBuildStatus(schoolId: string) {
       buildStatus: finalStatus,
       apkUrl: profile.websiteConfig?.customApkUrl || profile.erpAppUrl || "",
       runUrl: profile.apkBuildRunUrl || "",
+      releasesListUrl,
       error: profile.apkBuildError || "",
     },
   };

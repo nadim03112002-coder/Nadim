@@ -92,53 +92,103 @@ import {
   Globe,
 } from "lucide-react";
 
-// Resilient dynamic import helper with automatic retry & fallback
+import {
+  clearStaleModuleCaches,
+  isChunkLoadError,
+  isViteHookMismatchError,
+  recoverFromStaleChunkOrHooks,
+} from "../../utils/lazyWithRetry";
+
+// Resilient dynamic import helper with automatic retry, in-place retry, & stale-chunk recovery
 function lazyWithRetry<T extends React.ComponentType<any>>(
   importer: () => Promise<any>,
   moduleName: string = "Panel"
 ) {
-  return lazy(async () => {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < 5; attempt++) {
-      try {
-        const m = await importer();
-        const component =
-          m?.default ||
-          (m as any)?.[moduleName] ||
-          (m as any)?.StudentSchoolPanel ||
-          (m as any)?.SchoolAdminPanel ||
-          (m as any)?.TeacherPanel ||
-          (m as any)?.SuperAdminPanel;
-        if (component) {
-          return { default: component };
+  let retryListeners: Array<() => void> = [];
+
+  const createLazyAttempt = () =>
+    lazy(async () => {
+      const offlineAtStart = typeof navigator !== "undefined" && navigator.onLine === false;
+      const maxAttempts = offlineAtStart ? 1 : 4;
+      let lastError: unknown;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          const m = await importer();
+          const component =
+            m?.default ||
+            (m as any)?.[moduleName] ||
+            (m as any)?.StudentSchoolPanel ||
+            (m as any)?.SchoolAdminPanel ||
+            (m as any)?.TeacherPanel ||
+            (m as any)?.SuperAdminPanel;
+          if (component) {
+            return { default: component };
+          }
+          return m;
+        } catch (err) {
+          lastError = err;
+          console.warn(`[lazyWithRetry] Attempt ${attempt + 1}/${maxAttempts} for ${moduleName} failed:`, err);
+          if (typeof navigator !== "undefined" && navigator.onLine === false) break;
+          await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
         }
-        return m;
-      } catch (err) {
-        lastError = err;
-        console.warn(`[lazyWithRetry] Attempt ${attempt + 1}/5 for ${moduleName} failed:`, err);
-        await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
       }
-    }
-    console.error(`[lazyWithRetry] All attempts failed for ${moduleName}:`, lastError);
-    const FailureFallback: React.FC<any> = () => (
-      <div className="flex-1 min-h-screen min-h-[100dvh] w-full flex flex-col items-center justify-center p-8 bg-slate-950 text-slate-100 text-center">
-        <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-2xl mb-4 text-amber-400">
-          ⚠️
+
+      if (isChunkLoadError(lastError) || isViteHookMismatchError(lastError)) {
+        if (recoverFromStaleChunkOrHooks()) {
+          return new Promise<never>(() => {});
+        }
+      }
+
+      console.error(`[lazyWithRetry] All attempts failed for ${moduleName}:`, lastError);
+      const FailureFallback: React.FC<any> = () => (
+        <div className="flex-1 min-h-screen min-h-[100dvh] w-full flex flex-col items-center justify-center p-8 bg-slate-950 text-slate-100 text-center">
+          <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-2xl mb-4 text-amber-400">
+            ⚠️
+          </div>
+          <h3 className="text-base font-bold text-white mb-2">Notice: {moduleName} Load Delay</h3>
+          <p className="text-xs text-slate-400 max-w-sm mb-6">
+            The connection was briefly interrupted while loading this section. Tap Retry or Reload below.
+          </p>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                currentLazy = createLazyAttempt();
+                retryListeners.forEach((fn) => fn());
+              }}
+              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl text-xs transition-colors shadow-lg cursor-pointer inline-flex items-center gap-2"
+            >
+              <RefreshCw className="w-4 h-4" /> Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => void clearStaleModuleCaches().finally(() => window.location.reload())}
+              className="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium rounded-xl text-xs transition-colors cursor-pointer"
+            >
+              Reload Portal
+            </button>
+          </div>
         </div>
-        <h3 className="text-base font-bold text-white mb-2">Notice: {moduleName} Load Delay</h3>
-        <p className="text-xs text-slate-400 max-w-sm mb-6">
-          The connection was briefly interrupted while loading this section. Tap below to reload.
-        </p>
-        <button
-          onClick={() => window.location.reload()}
-          className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl text-xs transition-colors shadow-lg cursor-pointer inline-flex items-center gap-2"
-        >
-          <RefreshCw className="w-4 h-4" /> Reload Portal
-        </button>
-      </div>
-    );
-    return { default: FailureFallback as any };
+      );
+      return { default: FailureFallback as any };
+    });
+
+  let currentLazy = createLazyAttempt();
+
+  const ResilientPortalWrapper = React.forwardRef<any, any>((props, ref) => {
+    const [, setTick] = useState(0);
+    useEffect(() => {
+      const listener = () => setTick((t) => t + 1);
+      retryListeners.push(listener);
+      return () => {
+        retryListeners = retryListeners.filter((l) => l !== listener);
+      };
+    }, []);
+    const ActiveComp = currentLazy as unknown as React.ComponentType<any>;
+    return <ActiveComp {...props} ref={ref} />;
   });
+  ResilientPortalWrapper.displayName = `PortalLazy(${moduleName})`;
+  return ResilientPortalWrapper as unknown as React.LazyExoticComponent<T>;
 }
 
 const SchoolAdminPanel = lazyWithRetry(
@@ -169,22 +219,38 @@ interface PanelErrorBoundaryProps {
 interface PanelErrorBoundaryState {
   hasError: boolean;
   error?: Error;
+  retryCount: number;
 }
 
 class PanelErrorBoundary extends React.Component<PanelErrorBoundaryProps, PanelErrorBoundaryState> {
   constructor(props: PanelErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false };
+    this.state = { hasError: false, retryCount: 0 };
   }
 
-  static getDerivedStateFromError(error: Error) {
+  static getDerivedStateFromError(error: Error): Partial<PanelErrorBoundaryState> {
     return { hasError: true, error };
+  }
+
+  componentDidUpdate(prevProps: PanelErrorBoundaryProps) {
+    if (this.state.hasError && prevProps.fallbackTitle !== this.props.fallbackTitle) {
+      this.setState({ hasError: false, error: undefined, retryCount: 0 });
+    }
   }
 
   componentDidCatch(error: Error, errorInfo: any) {
     console.error("[PanelErrorBoundary] Caught error:", error, errorInfo);
-    const msg = error?.message || String(error || "");
-    if (!msg.includes("ChunkLoadError") && !msg.includes("dynamically imported module")) {
+    const isChunkOrHooks = isChunkLoadError(error) || isViteHookMismatchError(error);
+    if (isChunkOrHooks) {
+      if (this.state.retryCount < 2) {
+        setTimeout(() => {
+          this.setState((s) => ({ hasError: false, error: undefined, retryCount: s.retryCount + 1 }));
+        }, 550);
+        return;
+      }
+      if (recoverFromStaleChunkOrHooks()) return;
+    }
+    if (!isChunkLoadError(error)) {
       void logErrorToFirebase(error, {
         type: "react",
         severity: "critical",
@@ -210,13 +276,13 @@ class PanelErrorBoundary extends React.Component<PanelErrorBoundaryProps, PanelE
           </p>
           <div className="flex items-center gap-3">
             <button
-              onClick={() => this.setState({ hasError: false })}
+              onClick={() => this.setState({ hasError: false, error: undefined, retryCount: 0 })}
               className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-medium rounded-xl text-xs transition-colors shadow-lg cursor-pointer inline-flex items-center gap-2"
             >
               <RefreshCw className="w-3.5 h-3.5" /> Try Again
             </button>
             <button
-              onClick={() => window.location.reload()}
+              onClick={() => void clearStaleModuleCaches().finally(() => window.location.reload())}
               className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium rounded-xl text-xs transition-colors cursor-pointer"
             >
               Reload Page

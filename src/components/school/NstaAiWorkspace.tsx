@@ -207,7 +207,7 @@ export const NstaAiWorkspace: React.FC<WorkspaceProps> = ({
   const initialGreeting = (() => {
     if (mode === "school_admin") {
       const adminLabel = String(context.adminName || "Principal").trim();
-      return `Namaste ${adminLabel}! Main ${schoolLabel} ka Gemini Admin AI hoon. Aap offline fee copy photo scan karke bolkar sun sakte hain aur confirm par sabka fee auto-jama kar sakte hain, ya aaj ki collection, bakaya, attendance aur WhatsApp bot ke baare me kuch bhi poochhein.`;
+      return `Namaste ${adminLabel}! Main ${schoolLabel} ka NSTA Admin AI hoon. Aap mujhse normal baat kar sakte hain, parents notice ya WhatsApp message likhwa sakte hain, aur aaj ki collection, bakaya, attendance ya fee copy scan ke baare me poochh sakte hain.`;
     }
     if (mode === "student_parent") {
       return `Namaste${studentLabel ? ` (${studentLabel})` : ""}! Main ${schoolLabel} ka NSTA AI hoon. Fee dues, aaj ki haziri, homework, bus location ya call ke liye neeche button dabaye ya bolkar poochhein.`;
@@ -506,7 +506,7 @@ export const NstaAiWorkspace: React.FC<WorkspaceProps> = ({
 
     const nextHistory = messages
       .filter((m) => m.id !== "welcome_ai")
-      .slice(-6)
+      .slice(-12)
       .map((m) => ({ role: m.role, content: m.text }));
 
     setMessages((prev) => [...prev, userMsg]);
@@ -526,9 +526,15 @@ export const NstaAiWorkspace: React.FC<WorkspaceProps> = ({
         }),
       });
       const data = await resp.json().catch(() => null);
+      if (data?.skipped) {
+        return;
+      }
       const replyText =
         data?.reply ||
-        "Maaf kijiye, abhi jawab lane me samasya aayi. Kripya neeche buttons use karein.";
+        (resp.status === 401 || resp.status === 403
+          ? data?.error || "Admin session verify nahi hua. Kripya dubara login karein."
+          : data?.error ||
+            "Maaf kijiye, abhi jawab lane me samasya aayi. Kripya dubara koshish karein.");
       const speechText = data?.speechText || replyText;
       const aiMsg: NstaAiChatMessage = {
         id: `a_${Date.now()}`,
@@ -1008,7 +1014,7 @@ export const NstaAiWorkspace: React.FC<WorkspaceProps> = ({
           onChange={(e) => setInput(e.target.value)}
           placeholder={
             mode === "school_admin"
-              ? "Aaj collection, bakaya, absent students ya fee copy ke baare me poochhein..."
+              ? "Normal baat karein, notice likhwayein, ya collection/attendance poochhein..."
               : mode === "student_parent"
               ? "Fee, haziri, homework ya bus ke baare me poochhein..."
               : mode === "login_help"

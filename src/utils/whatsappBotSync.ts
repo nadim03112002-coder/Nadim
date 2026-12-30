@@ -1171,6 +1171,13 @@ export async function syncSchoolDataToWhatsAppBot(
       ...(effectiveSchool.accountantName ? { accountantName: String(effectiveSchool.accountantName).trim() } : {}),
       ...(effectiveSchool.examControllerName ? { examControllerName: String(effectiveSchool.examControllerName).trim() } : {}),
       ...(effectiveSchool.signatureRouting ? { signatureRouting: effectiveSchool.signatureRouting } : {}),
+      ...(String(effectiveSchool.websiteConfig?.customApkUrl || effectiveSchool.erpAppUrl || "").trim()
+        ? {
+            appDownloadUrl: String(
+              effectiveSchool.websiteConfig?.customApkUrl || effectiveSchool.erpAppUrl || ""
+            ).trim(),
+          }
+        : {}),
       strictPublishGate: true,
       discountSlabs,
       schoolOpeningDate: openingDate,

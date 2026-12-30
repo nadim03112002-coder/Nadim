@@ -924,18 +924,32 @@ export async function isAuthorizedSchoolAdmin(
   return false;
 }
 
+const staffAuthPositiveCache = new Map<string, number>();
+
 export async function isAuthorizedSchoolStaff(
   caller: AuthenticatedCaller | null,
   targetSchoolId: string
 ): Promise<boolean> {
   if (!caller || caller.isAnonymous) return false;
   if (caller.isSuperAdmin) return true;
-  if (await isAuthorizedSchoolAdmin(caller, targetSchoolId)) return true;
-
   const cleanSchoolId = String(targetSchoolId || "").trim();
   if (!cleanSchoolId) return false;
-  if (isSchoolStaffRoleValue(caller.role) && caller.schoolId === cleanSchoolId) {
+
+  const cacheKey = `${caller.uid}::${cleanSchoolId}`;
+  const cachedExp = staffAuthPositiveCache.get(cacheKey);
+  if (cachedExp && Date.now() < cachedExp) {
     return true;
+  }
+
+  const rememberPositive = () => {
+    if (staffAuthPositiveCache.size > 500) staffAuthPositiveCache.clear();
+    staffAuthPositiveCache.set(cacheKey, Date.now() + 2 * 60 * 1000);
+    return true;
+  };
+
+  if (await isAuthorizedSchoolAdmin(caller, cleanSchoolId)) return rememberPositive();
+  if (isSchoolStaffRoleValue(caller.role) && caller.schoolId === cleanSchoolId) {
+    return rememberPositive();
   }
 
   // Fallback: verify against school_users profile, users profile, or school staff rosters in DB
@@ -956,7 +970,7 @@ export async function isAuthorizedSchoolStaff(
           (!suSchool || suSchool === cleanSchoolId) &&
           (isSchoolStaffRoleValue(suRole) || suRole === "DRIVER")
         ) {
-          return true;
+          return rememberPositive();
         }
       }
     }
@@ -985,7 +999,7 @@ export async function isAuthorizedSchoolStaff(
           (caller.email && tEmail && tEmail === caller.email)
         );
       });
-      if (matched) return true;
+      if (matched) return rememberPositive();
     }
   } catch {}
 

@@ -38,6 +38,7 @@ import {
   Palette,
   Building2,
   RotateCcw,
+  FileText,
 } from "lucide-react";
 import { toast } from "sonner";
 import { authFetch } from "../../utils/authFetch";
@@ -107,6 +108,7 @@ import {
   getSchoolApkAbsoluteUrl,
   isAndroidNativeWebView,
   isLegacyTwaApkUrl,
+  normalizeGuidePdfUrls,
   prepareSchoolLogoPayloadForApk,
   processSchoolApkLogoUpload,
   sanitizeAndroidPackageSlug,
@@ -387,6 +389,9 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
   );
   const [customApkFileName, setCustomApkFileName] = useState<string>(
     existingCfg.customApkFileName || buildSchoolApkFileName(school.name)
+  );
+  const [nstaGuidePdfUrl, setNstaGuidePdfUrl] = useState<string>(
+    existingCfg.nstaGuidePdfUrl || ""
   );
   const [apkVersionName, setApkVersionName] = useState<string>(
     school.latestApkVersionName || "1.1.0"
@@ -1235,6 +1240,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
         },
         customApkUrl: customApkUrl.trim(),
         customApkFileName: buildSchoolApkFileName(schoolName.trim() || school.name, customApkFileName),
+        nstaGuidePdfUrl: nstaGuidePdfUrl.trim(),
         loadingScreenVideoUrl: loadingScreenVideoUrl.trim(),
         loadingScreenRepeatVideoUrl: loadingScreenRepeatVideoUrl.trim(),
         loadingScreenVideoEnabled:
@@ -4066,6 +4072,55 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
                     </a>
                   </div>
                 </div>
+              </div>
+            );
+          })()}
+
+          {/* NSTA AI × WhatsApp × SCHOOL+ GUIDE PDF LINK (ZERO-LAG ON DEMAND VIEW/DOWNLOAD) */}
+          {(() => {
+            const parsedGuide = normalizeGuidePdfUrls(nstaGuidePdfUrl);
+            return (
+              <div className="bg-gradient-to-br from-sky-50/90 via-white to-indigo-50/60 dark:from-sky-950/30 dark:via-slate-900 dark:to-slate-900 border border-sky-200 dark:border-sky-800/70 rounded-2xl p-5 sm:p-6 space-y-3 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                      <FileText className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                      <span>NSTA AI × WhatsApp × School+ App Guide (PDF Link)</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                      Apne 20 MB guide PDF ko <strong>Google Drive</strong> par upload karke <em>"Anyone with the link → Viewer"</em> link yahan paste karein. Website aur School+ App dono par lightweight <strong>View / Download PDF</strong> button dikhega — bina click kiye page bilkul slow nahi hoga.
+                    </p>
+                  </div>
+                  {parsedGuide && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold text-[10px] shrink-0">
+                      <span>● Active on Website &amp; App</span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={nstaGuidePdfUrl}
+                    onChange={(e) => setNstaGuidePdfUrl(e.target.value)}
+                    placeholder="https://drive.google.com/file/d/.../view?usp=sharing"
+                    className="flex-1 px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-sky-200 dark:border-sky-800 text-slate-900 dark:text-white font-semibold"
+                  />
+                  {parsedGuide && (
+                    <button
+                      type="button"
+                      onClick={() => safeOpenExternalUrl(parsedGuide.viewUrl)}
+                      className="px-3.5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Test PDF</span>
+                    </button>
+                  )}
+                </div>
+
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  💡 <strong>Tip:</strong> Telegram bots par ~19.5 MB upload limit hoti hai, isliye 20 MB PDF ke liye <strong>Google Drive</strong> best hai — Drive par PDF page-by-page stream hoti hai aur turant khulti hai. Save dabayein taaki Website aur Student App par live ho jaye.
+                </p>
               </div>
             );
           })()}

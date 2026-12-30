@@ -13354,7 +13354,7 @@ export const SchoolAdminPanel: React.FC<Props> = ({
     return renderErpShell(
       <div className="space-y-3 min-w-0 w-full max-w-6xl mx-auto">
         {renderSubPageHeader("Test Series & Rank Engine (+4/-1)", "dashboard", "Home")}
-        <LazyPanelBoundary panelName="Coaching Test Series">
+        <LazyPanelBoundary title="Coaching Test Series">
           <Suspense fallback={<div className="p-8 text-center text-slate-400 text-xs">Loading Test Series &amp; Rank Engine...</div>}>
             <CoachingTestSeriesManager
               school={school!}

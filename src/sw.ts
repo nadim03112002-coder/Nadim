@@ -69,7 +69,7 @@ registerRoute(
   async ({ request, url }) => {
     const pageCache = await caches.open(PAGE_CACHE_NAME);
     try {
-      const networkResp = await fetchWithTimeout(request, 3500);
+      const networkResp = await fetchWithTimeout(request, 8500);
       if (networkResp && networkResp.status === 200) {
         const ct = (networkResp.headers.get('content-type') || '').toLowerCase();
         if (ct.includes('text/html')) {

@@ -220,7 +220,8 @@ import { auth, rtdb } from "../../firebase";
 import { ref as dbRef, onValue } from "firebase/database";
 import { decryptSchoolDoc } from "../../utils/schoolEncryption";
 import { authFetch, hasValidAppSessionToken, setAppSessionToken } from "../../utils/authFetch";
-import { getDynamicAcademicSessionLabel } from "../../utils/safeBrowserActions";
+import { getDynamicAcademicSessionLabel, safeOpenExternalUrl } from "../../utils/safeBrowserActions";
+import { normalizeGuidePdfUrls } from "../../utils/schoolApkUtils";
 import { CoachingStudentTestsView } from "./CoachingTestSeriesManager";
 import { isCoachingInstitute } from "../../utils/instituteMode";
 import {
@@ -7503,6 +7504,45 @@ export const StudentSchoolPanel: React.FC<Props> = ({
         {/* TAB: NSTA AI SMART ASSISTANT & 1-TAP STUDENT GUIDE ─────────────────── */}
         {activeTab === "nsta_ai" && (
           <div className="space-y-4 animate-in fade-in">
+            {(() => {
+              const guidePdf = normalizeGuidePdfUrls(school?.websiteConfig?.nstaGuidePdfUrl);
+              if (!guidePdf) return null;
+              return (
+                <div className="rounded-2xl bg-gradient-to-r from-sky-50 to-indigo-50 dark:from-sky-950/50 dark:to-indigo-950/40 border border-sky-200 dark:border-sky-800/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                      <FileText className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-sm font-black text-slate-900 dark:text-white">
+                        NSTA AI × WhatsApp × School+ App Guide (PDF)
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
+                        WhatsApp Bot commands, AI assistant aur School+ App chalane ki poori guide — sirf click par open hogi.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => safeOpenExternalUrl(guidePdf.viewUrl)}
+                      className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>View PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => safeOpenExternalUrl(guidePdf.downloadUrl)}
+                      className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-sky-200 dark:border-sky-800 text-slate-800 dark:text-slate-100 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                      <span>Download</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
             <LazyPanelBoundary title="NSTA AI">
               <NstaAiWorkspace
                 mode="student_parent"

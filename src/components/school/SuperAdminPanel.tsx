@@ -31,7 +31,7 @@ import {
   Users, IndianRupee, Settings, X, Zap, Tag, Lock, Eye, EyeOff, Shield, Trash2, Unlock, ArrowLeft,
   CreditCard, CheckCircle, AlertCircle, Clock, ChevronRight, FileText, StickyNote, Calendar, Crown,
   Bell, Sliders, Smartphone, Check, Sparkles, Camera, Upload, Code2, Globe, Loader2, LogOut, ClipboardCheck, Bug,
-  RefreshCw, Mail, Download, ExternalLink, Video, Image as ImageIcon, Wand2, GraduationCap, Pencil
+  RefreshCw, Mail, Download, ExternalLink, Video, Image as ImageIcon, Wand2, GraduationCap, Pencil, Copy
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -3231,28 +3231,59 @@ export const SuperAdminPanel: React.FC<Props> = ({ adminUid, onBack, onLogout })
                   <span className="text-[11px] font-mono text-slate-600 dark:text-slate-300 truncate">
                     {s.websiteConfig?.customApkUrl || s.erpAppUrl}
                   </span>
-                  <a
-                    href={s.websiteConfig?.customApkUrl || s.erpAppUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-2.5 py-1 rounded-md bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>APK</span>
-                  </a>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const apkLink = s.websiteConfig?.customApkUrl || s.erpAppUrl || "";
+                        if (!apkLink) return;
+                        void navigator.clipboard?.writeText(apkLink);
+                        toast.success("GitHub APK Link copied!");
+                      }}
+                      className="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      title="Copy APK Link"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>Copy</span>
+                    </button>
+                    <a
+                      href={s.websiteConfig?.customApkUrl || s.erpAppUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-2.5 py-1 rounded-md bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>APK</span>
+                    </a>
+                  </div>
                 </div>
               )}
 
-              {s.apkBuildRunUrl && (
-                <a
-                  href={s.apkBuildRunUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-[11px] text-indigo-600 dark:text-indigo-400 inline-flex items-center gap-1 hover:underline"
-                >
-                  <span>View GitHub Actions Build Run</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+              {(s.apkBuildRunUrl || ghRepoInput) && (
+                <div className="flex flex-wrap items-center gap-3">
+                  {s.apkBuildRunUrl && (
+                    <a
+                      href={s.apkBuildRunUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[11px] text-indigo-600 dark:text-indigo-400 inline-flex items-center gap-1 hover:underline"
+                    >
+                      <span>View GitHub Actions Build Run</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                  {ghRepoInput && (
+                    <a
+                      href={`https://github.com/${ghRepoInput.replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "").replace(/^\/+|\/+$/g, "")}/releases`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[11px] text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1 font-semibold hover:underline"
+                    >
+                      <span>Open GitHub Releases (Direct .apk Links)</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
               )}
 
               <div className="p-2.5 rounded-lg bg-white dark:bg-slate-950 border border-emerald-200/80 dark:border-emerald-800/70 space-y-1.5">

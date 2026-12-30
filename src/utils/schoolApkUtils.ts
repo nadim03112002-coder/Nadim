@@ -313,3 +313,51 @@ export async function prepareSchoolLogoPayloadForApk(
   };
 }
 
+export interface NormalizedGuidePdfUrls {
+  rawUrl: string;
+  viewUrl: string;
+  downloadUrl: string;
+  isGoogleDrive: boolean;
+  driveFileId: string | null;
+}
+
+export function normalizeGuidePdfUrls(rawUrl?: string | null): NormalizedGuidePdfUrls | null {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return null;
+  if (!/^https?:\/\//i.test(clean) && !clean.startsWith("/")) {
+    return null;
+  }
+
+  let driveFileId: string | null = null;
+  try {
+    if (/^https?:\/\//i.test(clean)) {
+      const parsed = new URL(clean);
+      const host = parsed.hostname.toLowerCase();
+      if (host.includes("drive.google.com") || host.includes("docs.google.com")) {
+        const pathMatch = parsed.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/i);
+        const queryId = parsed.searchParams.get("id");
+        driveFileId = (pathMatch && pathMatch[1]) || (queryId && /^[a-zA-Z0-9_-]+$/.test(queryId) ? queryId : null);
+      }
+    }
+  } catch {}
+
+  if (driveFileId) {
+    return {
+      rawUrl: clean,
+      viewUrl: `https://drive.google.com/file/d/${driveFileId}/view?usp=sharing`,
+      downloadUrl: `https://drive.google.com/uc?export=download&id=${driveFileId}`,
+      isGoogleDrive: true,
+      driveFileId,
+    };
+  }
+
+  return {
+    rawUrl: clean,
+    viewUrl: clean,
+    downloadUrl: clean,
+    isGoogleDrive: false,
+    driveFileId: null,
+  };
+}
+
+

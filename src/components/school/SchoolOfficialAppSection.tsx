@@ -5,7 +5,9 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
   FileArchive,
+  FileText,
   FolderDown,
   Share2,
   ShieldCheck,
@@ -24,6 +26,7 @@ import {
   getSchoolNativeSafeApkHref,
   hasCustomNativeApkConfigured,
   isAndroidNativeWebView,
+  normalizeGuidePdfUrls,
   triggerAndroidApkDownloadHandoff,
 } from "../../utils/schoolApkUtils";
 
@@ -136,6 +139,10 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
   const effectiveAnchorHref = useMemo(
     () => getSchoolNativeSafeApkHref(school, downloadPath, isStoreLink),
     [school, downloadPath, isStoreLink]
+  );
+  const guidePdf = useMemo(
+    () => normalizeGuidePdfUrls(school.websiteConfig?.nstaGuidePdfUrl),
+    [school.websiteConfig?.nstaGuidePdfUrl]
   );
 
   const handleTriggerApkDownload = (e: React.MouseEvent<HTMLAnchorElement>) => {
@@ -340,6 +347,42 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
                 <p className="text-slate-200 text-xs leading-relaxed">
                   {school.name} ka personal <strong>Native Android APK</strong> ({fileName}) abhi School Admin panel se upload nahi kiya gaya hai. PWA/WebAPK yahan nahi diya jata — asli Native APK upload hone ke baad download button automatic live ho jayega.
                 </p>
+              </div>
+            )}
+
+            {guidePdf && (
+              <div className="rounded-xl bg-sky-500/10 border border-sky-400/35 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-sky-500/20 border border-sky-400/35 flex items-center justify-center text-sky-300 shrink-0 mt-0.5">
+                    <FileText className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs sm:text-sm font-bold text-white leading-snug">
+                      NSTA AI × WhatsApp × School+ App Complete Guide (PDF)
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-snug mt-0.5">
+                      App aur WhatsApp AI features samajhne ke liye guide dekhein (click par hi khulegi — fast load).
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => safeOpenExternalUrl(guidePdf.viewUrl)}
+                    className="px-3.5 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Read Guide PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => safeOpenExternalUrl(guidePdf.downloadUrl)}
+                    className="px-3 py-2 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <Download className="w-3.5 h-3.5 text-sky-300" />
+                    <span>Download</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
