@@ -779,6 +779,13 @@ export interface School {
   annualActivityPlan?: AnnualActivityPlanConfig;
   activeSessionId?: string;
   activeSessionName?: string;
+  schoolOpeningDate?: string;
+  classesStartDate?: string;
+  schoolOpeningNote?: string;
+  monthlyFeeBillingMode?: "POST_STUDY_NEXT_MONTH" | "SAME_OPENING_MONTH" | "CUSTOM_MONTH";
+  monthlyFeeStartMonth?: string;
+  monthlyFeeSlipStartDate?: string;
+  holdFeeSlipsUntilOpening?: boolean;
   updatedAt?: string;
 }
 

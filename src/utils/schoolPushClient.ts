@@ -559,3 +559,23 @@ export async function triggerMonthlySchoolFeePush(payload: {
     return { delivered: 0, matchedStudents: 0 };
   }
 }
+
+export async function syncSchoolBillingConfigForPush(payload: {
+  schoolId: string;
+  schoolOpeningDate?: string;
+  classesStartDate?: string;
+  monthlyFeeBillingMode?: string;
+  monthlyFeeStartMonth?: string;
+  monthlyFeeSlipStartDate?: string;
+  holdFeeSlipsUntilOpening?: boolean;
+}): Promise<void> {
+  if (!payload?.schoolId) return;
+  try {
+    await authFetch("/api/school-push/billing-config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {}
+}
+

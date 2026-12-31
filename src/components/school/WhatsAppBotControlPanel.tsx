@@ -40,9 +40,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { School, SchoolStudent, UpiPaymentProofRecord } from "../../school-types";
-import { saveFeeCallFollowUp, saveUpiPaymentProof } from "../../school-firebase";
+import { saveFeeCallFollowUp, saveUpiPaymentProof, updateSchool } from "../../school-firebase";
 import { scheduleInstantWhatsAppBotSync, syncSchoolDataToWhatsAppBot } from "../../utils/whatsappBotSync";
 import { loadSchoolSubcollection, saveSchoolSubdoc } from "../../utils/schoolCloudSync";
+import { formatYearMonthLabel, resolveSchoolBillingSchedule } from "../../utils/feeBillingGate";
+import { syncSchoolBillingConfigForPush } from "../../utils/schoolPushClient";
 import {
   getNativeSimMissedCallBotStatus,
   syncSimMissedCallBotToAndroid,
@@ -215,7 +217,11 @@ export interface WhatsAppBotConfigRecord {
   autoLastChanceRemindersEnabled?: boolean;
   autoPromiseRemindersEnabled?: boolean;
   schoolOpeningDate?: string;
+  classesStartDate?: string;
   schoolOpeningNote?: string;
+  monthlyFeeBillingMode?: "POST_STUDY_NEXT_MONTH" | "SAME_OPENING_MONTH" | "CUSTOM_MONTH";
+  monthlyFeeStartMonth?: string;
+  monthlyFeeSlipStartDate?: string;
   holdFeeSlipsUntilOpening?: boolean;
   monthlyFeeSlipAutoMode?: "OFF" | "SAFE_4_DAY_30_31_1_2" | "FAST_2_DAY_30_31_1";
   monthlySlipAppPushAtMidnight?: boolean;
@@ -382,9 +388,13 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       attendanceWhatsappScope: "NON_NSTA_ONLY",
       autoLastChanceRemindersEnabled: true,
       autoPromiseRemindersEnabled: true,
-      schoolOpeningDate: "",
-      schoolOpeningNote: "",
-      holdFeeSlipsUntilOpening: true,
+      schoolOpeningDate: String(school?.schoolOpeningDate || "").trim(),
+      classesStartDate: String(school?.classesStartDate || "").trim(),
+      schoolOpeningNote: String(school?.schoolOpeningNote || "").trim(),
+      monthlyFeeBillingMode: school?.monthlyFeeBillingMode || "POST_STUDY_NEXT_MONTH",
+      monthlyFeeStartMonth: String(school?.monthlyFeeStartMonth || "").trim(),
+      monthlyFeeSlipStartDate: String(school?.monthlyFeeSlipStartDate || "").trim(),
+      holdFeeSlipsUntilOpening: school?.holdFeeSlipsUntilOpening !== false,
       monthlyFeeSlipAutoMode: "SAFE_4_DAY_30_31_1_2",
       monthlySlipAppPushAtMidnight: true,
       allowedOutboxPhones: DEFAULT_SAFE_FEE_SLIP_PHONES,
@@ -590,8 +600,15 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             attendanceWhatsappScope: main.attendanceWhatsappScope === "ALL" ? "ALL" : "NON_NSTA_ONLY",
             autoLastChanceRemindersEnabled: main.autoLastChanceRemindersEnabled !== false,
             autoPromiseRemindersEnabled: main.autoPromiseRemindersEnabled !== false,
-            schoolOpeningDate: String(main.schoolOpeningDate || "").trim(),
-            schoolOpeningNote: String(main.schoolOpeningNote || "").trim(),
+            schoolOpeningDate: String(main.schoolOpeningDate || school?.schoolOpeningDate || "").trim(),
+            classesStartDate: String(main.classesStartDate || school?.classesStartDate || "").trim(),
+            schoolOpeningNote: String(main.schoolOpeningNote || school?.schoolOpeningNote || "").trim(),
+            monthlyFeeBillingMode:
+              main.monthlyFeeBillingMode === "SAME_OPENING_MONTH" || main.monthlyFeeBillingMode === "CUSTOM_MONTH"
+                ? main.monthlyFeeBillingMode
+                : school?.monthlyFeeBillingMode || "POST_STUDY_NEXT_MONTH",
+            monthlyFeeStartMonth: String(main.monthlyFeeStartMonth || school?.monthlyFeeStartMonth || "").trim(),
+            monthlyFeeSlipStartDate: String(main.monthlyFeeSlipStartDate || school?.monthlyFeeSlipStartDate || "").trim(),
             holdFeeSlipsUntilOpening: main.holdFeeSlipsUntilOpening !== false,
             monthlyFeeSlipAutoMode:
               main.monthlyFeeSlipAutoMode === "OFF" || main.monthlyFeeSlipAutoMode === "FAST_2_DAY_30_31_1"
@@ -871,6 +888,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         .filter((s) => s.length === 10);
 
       const baseCfg = overrideCfg || config;
+      const resolvedSchedule = resolveSchoolBillingSchedule({ school, botConfig: baseCfg });
       const nextCfg: WhatsAppBotConfigRecord = {
         ...baseCfg,
         id: "main",
@@ -879,9 +897,13 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         botServerUrl: normalizeHostedBotUrl(baseCfg.botServerUrl || ""),
         appDownloadUrl: String(baseCfg.appDownloadUrl || "").trim(),
         schoolLocationUrl: String(baseCfg.schoolLocationUrl || "").trim(),
-        schoolOpeningDate: String(baseCfg.schoolOpeningDate || "").trim(),
-        schoolOpeningNote: String(baseCfg.schoolOpeningNote || "").trim(),
-        holdFeeSlipsUntilOpening: baseCfg.holdFeeSlipsUntilOpening !== false,
+        schoolOpeningDate: resolvedSchedule.schoolOpeningDate,
+        classesStartDate: resolvedSchedule.classesStartDate,
+        schoolOpeningNote: resolvedSchedule.schoolOpeningNote,
+        monthlyFeeBillingMode: resolvedSchedule.monthlyFeeBillingMode,
+        monthlyFeeStartMonth: resolvedSchedule.monthlyFeeStartMonth,
+        monthlyFeeSlipStartDate: resolvedSchedule.monthlyFeeSlipStartDate,
+        holdFeeSlipsUntilOpening: resolvedSchedule.holdFeeSlipsUntilOpening,
         monthlyFeeSlipAutoMode: baseCfg.monthlyFeeSlipAutoMode || "SAFE_4_DAY_30_31_1_2",
         monthlySlipAppPushAtMidnight: baseCfg.monthlySlipAppPushAtMidnight !== false,
         allowedOutboxPhones:
@@ -911,11 +933,33 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         includeUnknownCallers: nextCfg.simMissedCallIncludeUnknown !== false,
       });
       setNativeMissedCallStatus(getNativeSimMissedCallBotStatus());
-      await saveSchoolSubdoc(school?.id, "whatsapp_bot_config", nextCfg);
+      await Promise.all([
+        saveSchoolSubdoc(school?.id, "whatsapp_bot_config", nextCfg),
+        school?.id
+          ? updateSchool(school.id, {
+              schoolOpeningDate: resolvedSchedule.schoolOpeningDate,
+              classesStartDate: resolvedSchedule.classesStartDate,
+              schoolOpeningNote: resolvedSchedule.schoolOpeningNote,
+              monthlyFeeBillingMode: resolvedSchedule.monthlyFeeBillingMode,
+              monthlyFeeStartMonth: resolvedSchedule.monthlyFeeStartMonth,
+              monthlyFeeSlipStartDate: resolvedSchedule.monthlyFeeSlipStartDate,
+              holdFeeSlipsUntilOpening: resolvedSchedule.holdFeeSlipsUntilOpening,
+            }).catch(() => {})
+          : Promise.resolve(),
+      ]);
       if (school?.id) {
+        void syncSchoolBillingConfigForPush({
+          schoolId: school.id,
+          schoolOpeningDate: resolvedSchedule.schoolOpeningDate,
+          classesStartDate: resolvedSchedule.classesStartDate,
+          monthlyFeeBillingMode: resolvedSchedule.monthlyFeeBillingMode,
+          monthlyFeeStartMonth: resolvedSchedule.monthlyFeeStartMonth,
+          monthlyFeeSlipStartDate: resolvedSchedule.monthlyFeeSlipStartDate,
+          holdFeeSlipsUntilOpening: resolvedSchedule.holdFeeSlipsUntilOpening,
+        });
         scheduleInstantWhatsAppBotSync(school.id, 400);
       }
-      toast.success("✅ WhatsApp AI Bot सेटिंग्स क्लाउड पर सेव हो गईं (लाइव बोट कुछ सेकंड में अपडेट हो जाएगा)!");
+      toast.success("✅ WhatsApp AI Bot व School Billing डेट्स क्लाउड पर सेव हो गईं!");
     } catch {
       toast.error("सेटिंग्स सेव करने में त्रुटि आई।");
     } finally {
@@ -2649,16 +2693,28 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block font-bold text-amber-200 mb-1">
-                School Opening Date (स्कूल खुलने की तारीख)
+                School Opening Date (उद्घाटन / Opening — e.g. 26 Jan)
               </label>
               <input
                 type="date"
                 value={config.schoolOpeningDate || ""}
                 onChange={(e) => setConfig({ ...config, schoolOpeningDate: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-emerald-200 mb-1">
+                Padhai / Classes Start Date (पढ़ाई शुरू — e.g. 1 Feb)
+              </label>
+              <input
+                type="date"
+                value={config.classesStartDate || ""}
+                onChange={(e) => setConfig({ ...config, classesStartDate: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-emerald-700/70 text-white font-semibold"
               />
             </div>
 
@@ -2670,14 +2726,14 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                 type="text"
                 value={config.schoolOpeningNote || ""}
                 onChange={(e) => setConfig({ ...config, schoolOpeningNote: e.target.value })}
-                placeholder="जैसे: 8:00 AM से सभी कक्षाएं शुरू होंगी"
+                placeholder="जैसे: 26 Jan Opening, 1 Feb से नियमित पढ़ाई (8:00 AM)"
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"
               />
             </div>
 
             <div>
               <label className="block font-bold text-emerald-300 mb-1">
-                Monthly Slip Delivery Window (30–2 Tarikh)
+                Monthly Slip Delivery Window (Month-End Smart Spread)
               </label>
               <select
                 value={config.monthlyFeeSlipAutoMode || "SAFE_4_DAY_30_31_1_2"}
@@ -2689,19 +2745,105 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                 }
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold"
               >
-                <option value="SAFE_4_DAY_30_31_1_2">4-Day Safe Spread (30, 31, 1, 2) — Recommended</option>
-                <option value="FAST_2_DAY_30_31_1">2-Day Express Spread (30/31 &amp; 1 Tarikh)</option>
+                <option value="SAFE_4_DAY_30_31_1_2">4-Day Smart Spread (27/28 Feb, 29/30, 30/31 + 1, 2) — Recommended</option>
+                <option value="FAST_2_DAY_30_31_1">2-Day Express Spread (Month Last Day + 1 Tarikh)</option>
                 <option value="OFF">Manual Only (Auto Monthly Slip OFF)</option>
               </select>
             </div>
           </div>
 
+          {(() => {
+            const previewSchedule = resolveSchoolBillingSchedule({ school, botConfig: config });
+            const modeVal = config.monthlyFeeBillingMode || "POST_STUDY_NEXT_MONTH";
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-800/80">
+                <div>
+                  <label className="block font-bold text-cyan-300 mb-1">
+                    Monthly Fee Kab Se Start Hogi? (Per-School Rule)
+                  </label>
+                  <select
+                    value={modeVal}
+                    onChange={(e) =>
+                      setConfig({
+                        ...config,
+                        monthlyFeeBillingMode: e.target.value as WhatsAppBotConfigRecord["monthlyFeeBillingMode"],
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold"
+                  >
+                    <option value="POST_STUDY_NEXT_MONTH">Padhai Start ke Month-End (27/28 Feb, 29/30, 30/31) Se (Recommended)</option>
+                    <option value="SAME_OPENING_MONTH">Padhai Start Date Se Hi (Same Day)</option>
+                    <option value="CUSTOM_MONTH">Custom Exact Date &amp; Month Chunein</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-cyan-200 mb-1">
+                    {modeVal === "CUSTOM_MONTH"
+                      ? "Custom Slip Start Date (तारीख चुनें)"
+                      : "Auto Slip Start Date (Auto Calculated)"}
+                  </label>
+                  {modeVal === "CUSTOM_MONTH" ? (
+                    <input
+                      type="date"
+                      value={config.monthlyFeeSlipStartDate || previewSchedule.monthlyFeeSlipStartDate || ""}
+                      onChange={(e) => {
+                        const dVal = e.target.value;
+                        setConfig({
+                          ...config,
+                          monthlyFeeSlipStartDate: dVal,
+                          monthlyFeeStartMonth:
+                            dVal && /^\d{4}-\d{2}-\d{2}$/.test(dVal)
+                              ? dVal.slice(0, 7)
+                              : config.monthlyFeeStartMonth,
+                        });
+                      }}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-cyan-600/70 text-white font-semibold"
+                    />
+                  ) : (
+                    <div className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-slate-700/80 text-emerald-300 font-bold">
+                      {previewSchedule.monthlyFeeSlipStartDate || "Pehle Padhai Start / Opening Date set karein"}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block font-bold text-cyan-200 mb-1">
+                    First Billable Month ({modeVal === "CUSTOM_MONTH" ? "Month चुनें" : "Auto"})
+                  </label>
+                  {modeVal === "CUSTOM_MONTH" ? (
+                    <input
+                      type="month"
+                      value={config.monthlyFeeStartMonth || previewSchedule.monthlyFeeStartMonth || ""}
+                      onChange={(e) => setConfig({ ...config, monthlyFeeStartMonth: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold"
+                    />
+                  ) : (
+                    <div className="w-full px-3 py-2 rounded-xl bg-slate-950/70 border border-slate-700/80 text-emerald-300 font-bold">
+                      {previewSchedule.monthlyFeeStartMonth
+                        ? `${formatYearMonthLabel(previewSchedule.monthlyFeeStartMonth)} (${previewSchedule.monthlyFeeStartMonth})`
+                        : "—"}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-end">
+                  <div className="w-full rounded-xl bg-amber-950/40 border border-amber-500/30 px-3 py-2 text-[11px] text-amber-100 leading-snug">
+                    {previewSchedule.monthlyFeeSlipStartDate
+                      ? `✅ ${previewSchedule.monthlyFeeSlipStartDate} se pehle koi automatic Monthly Fee bill ya WhatsApp slip nahi jayega (4-Day Window: Last 2 din + 1, 2 tarikh).`
+                      : "⚠️ Jab tak Padhai Start / Opening Date ya Custom Start Date set nahi hoga, Auto Monthly Slip hold rahegi."}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <label className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 cursor-pointer">
               <div>
-                <p className="font-bold text-amber-300">Opening Date से पहले Fee Slip ऑटो-होल्ड रखें</p>
+                <p className="font-bold text-amber-300">Padhai Start / Fee Start Date से पहले Fee Slip ऑटो-होल्ड रखें</p>
                 <p className="text-[10px] text-slate-400">
-                  ON रहने पर जब तक ऊपर दी गई Opening Date नहीं आ जाती, मासिक डिमांड स्लिप अपने-आप नहीं जाएगी।
+                  ON रहने पर जब तक ऊपर दी गई Padhai Start Date और Monthly Fee Start Month नहीं आ जाता, मासिक डिमांड स्लिप अपने-आप नहीं जाएगी।
                 </p>
               </div>
               <input

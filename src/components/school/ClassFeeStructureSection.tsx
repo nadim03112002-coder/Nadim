@@ -66,9 +66,18 @@ import {
   subscribeToAccountants,
   saveAccountant,
   getSchool,
+  updateSchool,
   getSchoolFeeHistory,
   currentMonthStr,
 } from "../../school-firebase";
+import { loadSchoolSubcollection, saveSchoolSubdoc } from "../../utils/schoolCloudSync";
+import { scheduleInstantWhatsAppBotSync } from "../../utils/whatsappBotSync";
+import { syncSchoolBillingConfigForPush } from "../../utils/schoolPushClient";
+import {
+  formatYearMonthLabel,
+  resolveSchoolBillingSchedule,
+  type MonthlyFeeBillingMode,
+} from "../../utils/feeBillingGate";
 import { FeeTermSchedulerModal } from "./FeeTermSchedulerModal";
 import { TeacherIdCardModal } from "./TeacherIdCardModal";
 
@@ -243,6 +252,112 @@ export const ClassFeeStructureSection: React.FC<Props> = ({
   const [termSchedulerHistory, setTermSchedulerHistory] = useState<MonthlyFee[]>([]);
   const [termSchedulerInitialClassId, setTermSchedulerInitialClassId] = useState<string | undefined>(undefined);
   const [selectedTeacherForIdCard, setSelectedTeacherForIdCard] = useState<SchoolTeacher | null>(null);
+
+  // School Opening Date, Padhai Start Date & Monthly Fee Billing Start Schedule (Per-School configurable)
+  const [billingOpeningDate, setBillingOpeningDate] = useState<string>("");
+  const [billingClassesStartDate, setBillingClassesStartDate] = useState<string>("");
+  const [billingMode, setBillingMode] = useState<MonthlyFeeBillingMode>("POST_STUDY_NEXT_MONTH");
+  const [billingCustomStartMonth, setBillingCustomStartMonth] = useState<string>("");
+  const [billingCustomSlipDate, setBillingCustomSlipDate] = useState<string>("");
+  const [holdSlipsUntilOpen, setHoldSlipsUntilOpen] = useState<boolean>(true);
+  const [savingBillingSchedule, setSavingBillingSchedule] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [sc, botCfgs] = await Promise.all([
+          getSchool(schoolId).catch(() => null),
+          loadSchoolSubcollection<any>(schoolId, "whatsapp_bot_config", `school_whatsapp_bot_cfg_${schoolId}`, true).catch(() => []),
+        ]);
+        if (!active) return;
+        const botCfg = (Array.isArray(botCfgs) ? botCfgs : []).find((c: any) => c?.id === "main") || null;
+        const resolved = resolveSchoolBillingSchedule({ school: sc, botConfig: botCfg });
+        setBillingOpeningDate(resolved.schoolOpeningDate);
+        setBillingClassesStartDate(resolved.classesStartDate);
+        setBillingMode(resolved.monthlyFeeBillingMode);
+        setBillingCustomStartMonth(resolved.monthlyFeeStartMonth);
+        setBillingCustomSlipDate(resolved.monthlyFeeSlipStartDate);
+        setHoldSlipsUntilOpen(resolved.holdFeeSlipsUntilOpening);
+      } catch {}
+    })();
+    return () => {
+      active = false;
+    };
+  }, [schoolId]);
+
+  const effectiveBillingPreview = useMemo(
+    () =>
+      resolveSchoolBillingSchedule({
+        school: null,
+        botConfig: {
+          schoolOpeningDate: billingOpeningDate,
+          classesStartDate: billingClassesStartDate,
+          monthlyFeeBillingMode: billingMode,
+          monthlyFeeStartMonth: billingCustomStartMonth,
+          monthlyFeeSlipStartDate: billingCustomSlipDate,
+          holdFeeSlipsUntilOpening: holdSlipsUntilOpen,
+        },
+      }),
+    [billingOpeningDate, billingClassesStartDate, billingMode, billingCustomStartMonth, billingCustomSlipDate, holdSlipsUntilOpen]
+  );
+
+  const handleSaveBillingSchedule = async () => {
+    setSavingBillingSchedule(true);
+    try {
+      const resolved = effectiveBillingPreview;
+      await updateSchool(schoolId, {
+        schoolOpeningDate: resolved.schoolOpeningDate,
+        classesStartDate: resolved.classesStartDate,
+        monthlyFeeBillingMode: resolved.monthlyFeeBillingMode,
+        monthlyFeeStartMonth: resolved.monthlyFeeStartMonth,
+        monthlyFeeSlipStartDate: resolved.monthlyFeeSlipStartDate,
+        holdFeeSlipsUntilOpening: resolved.holdFeeSlipsUntilOpening,
+      });
+      const existingCfgs = await loadSchoolSubcollection<any>(
+        schoolId,
+        "whatsapp_bot_config",
+        `school_whatsapp_bot_cfg_${schoolId}`,
+        true
+      ).catch(() => []);
+      const existingMain = (Array.isArray(existingCfgs) ? existingCfgs : []).find((c: any) => c?.id === "main") || {};
+      const nextBotCfg = {
+        ...existingMain,
+        id: "main",
+        schoolId,
+        schoolOpeningDate: resolved.schoolOpeningDate,
+        classesStartDate: resolved.classesStartDate,
+        monthlyFeeBillingMode: resolved.monthlyFeeBillingMode,
+        monthlyFeeStartMonth: resolved.monthlyFeeStartMonth,
+        monthlyFeeSlipStartDate: resolved.monthlyFeeSlipStartDate,
+        holdFeeSlipsUntilOpening: resolved.holdFeeSlipsUntilOpening,
+        updatedAt: new Date().toISOString(),
+      };
+      try {
+        localStorage.setItem(`school_whatsapp_bot_cfg_${schoolId}`, JSON.stringify([nextBotCfg]));
+      } catch {}
+      await saveSchoolSubdoc(schoolId, "whatsapp_bot_config", nextBotCfg);
+      void syncSchoolBillingConfigForPush({
+        schoolId,
+        schoolOpeningDate: resolved.schoolOpeningDate,
+        classesStartDate: resolved.classesStartDate,
+        monthlyFeeBillingMode: resolved.monthlyFeeBillingMode,
+        monthlyFeeStartMonth: resolved.monthlyFeeStartMonth,
+        monthlyFeeSlipStartDate: resolved.monthlyFeeSlipStartDate,
+        holdFeeSlipsUntilOpening: resolved.holdFeeSlipsUntilOpening,
+      });
+      scheduleInstantWhatsAppBotSync(schoolId, 400);
+      toast.success(
+        resolved.monthlyFeeStartMonth
+          ? `Fee billing schedule saved: ${formatYearMonthLabel(resolved.monthlyFeeStartMonth)} se monthly fee start hogi!`
+          : "School opening & monthly fee billing schedule save ho gaya!"
+      );
+    } catch (err: any) {
+      toast.error("Billing schedule save fail: " + (err?.message || "Unknown error"));
+    } finally {
+      setSavingBillingSchedule(false);
+    }
+  };
 
   const openTermScheduler = async (targetClassId?: string) => {
     setTermSchedulerInitialClassId(targetClassId);
@@ -1720,6 +1835,127 @@ export const ClassFeeStructureSection: React.FC<Props> = ({
         {/* ===================== TAB 1: STUDENT CLASS FEE HEADS ===================== */}
         {activeTab === "classes" && (
           <div className="space-y-4">
+            {/* Per-School Opening Date & Monthly Fee Billing Start Schedule */}
+            <div className="bg-amber-50/70 dark:bg-amber-950/25 rounded-2xl border border-amber-200 dark:border-amber-800/60 p-3.5 sm:p-4 shadow-xs space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
+                    <CalendarClock className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-xs sm:text-sm font-extrabold text-amber-950 dark:text-amber-100">
+                      School Opening, Padhai Start &amp; Monthly Fee Rule
+                    </h3>
+                    <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                      {effectiveBillingPreview.monthlyFeeSlipStartDate || effectiveBillingPreview.monthlyFeeStartMonth
+                        ? `Active Rule: ${formatYearMonthLabel(effectiveBillingPreview.monthlyFeeStartMonth)} fee & auto WhatsApp slip ${effectiveBillingPreview.monthlyFeeSlipStartDate || effectiveBillingPreview.monthlyFeeStartMonth} se chalu hogi (4-Day Window: Last 2 din + 1, 2 tarikh).`
+                        : "Set karein: Opening kab hai (e.g. 26 Jan), Padhai kab se shuru hogi (e.g. 1 Feb), aur Monthly Fee kis date/mahine se lagegi."}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSaveBillingSchedule}
+                  disabled={savingBillingSchedule}
+                  className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 disabled:opacity-60"
+                >
+                  {savingBillingSchedule ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  <span>Save Billing Schedule</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-amber-900 dark:text-amber-200 mb-1">
+                    School Opening Date (e.g. 26 Jan)
+                  </label>
+                  <input
+                    type="date"
+                    value={billingOpeningDate}
+                    onChange={(e) => setBillingOpeningDate(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-semibold text-slate-800 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-emerald-900 dark:text-emerald-300 mb-1">
+                    Padhai Start Date (e.g. 1 Feb)
+                  </label>
+                  <input
+                    type="date"
+                    value={billingClassesStartDate}
+                    onChange={(e) => setBillingClassesStartDate(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-700 text-xs font-semibold text-slate-800 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-amber-900 dark:text-amber-200 mb-1">
+                    Monthly Fee Start Rule
+                  </label>
+                  <select
+                    value={billingMode}
+                    onChange={(e) => setBillingMode(e.target.value as MonthlyFeeBillingMode)}
+                    className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-semibold text-slate-800 dark:text-white"
+                  >
+                    <option value="POST_STUDY_NEXT_MONTH">Padhai Start Month-End (27/28 Feb, 29/30, 30/31)</option>
+                    <option value="SAME_OPENING_MONTH">Padhai Start Date se hi</option>
+                    <option value="CUSTOM_MONTH">Custom Date &amp; Month chunein</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-cyan-900 dark:text-cyan-300 mb-1">
+                    Slip Start Date ({billingMode === "CUSTOM_MONTH" ? "Custom Date" : "Auto"})
+                  </label>
+                  {billingMode === "CUSTOM_MONTH" ? (
+                    <input
+                      type="date"
+                      value={billingCustomSlipDate || effectiveBillingPreview.monthlyFeeSlipStartDate || ""}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setBillingCustomSlipDate(val);
+                        if (val && /^\d{4}-\d{2}-\d{2}$/.test(val)) {
+                          setBillingCustomStartMonth(val.slice(0, 7));
+                        }
+                      }}
+                      className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-cyan-400 dark:border-cyan-700 text-xs font-semibold text-slate-800 dark:text-white"
+                    />
+                  ) : (
+                    <div className="px-3 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-amber-200 dark:border-amber-800 text-xs font-bold text-amber-950 dark:text-amber-100">
+                      {effectiveBillingPreview.monthlyFeeSlipStartDate || "—"}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-amber-900 dark:text-amber-200 mb-1">
+                    First Billable Month
+                  </label>
+                  {billingMode === "CUSTOM_MONTH" ? (
+                    <input
+                      type="month"
+                      value={billingCustomStartMonth}
+                      onChange={(e) => setBillingCustomStartMonth(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-semibold text-slate-800 dark:text-white"
+                    />
+                  ) : (
+                    <div className="px-3 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-amber-200 dark:border-amber-800 text-xs font-bold text-amber-950 dark:text-amber-100">
+                      {effectiveBillingPreview.monthlyFeeStartMonth
+                        ? `${formatYearMonthLabel(effectiveBillingPreview.monthlyFeeStartMonth)} (${effectiveBillingPreview.monthlyFeeStartMonth})`
+                        : "Pehle Date chunein"}
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-end">
+                  <label className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-950 dark:text-amber-100 w-full cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={holdSlipsUntilOpen}
+                      onChange={(e) => setHoldSlipsUntilOpen(e.target.checked)}
+                      className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                    />
+                    <span>Hold Slips Until Start Date</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
             {/* Compact Unified Summary, Mode Switcher & Search Control Bar */}
             <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-3.5 sm:p-4 shadow-xs space-y-3.5">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">

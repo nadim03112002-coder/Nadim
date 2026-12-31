@@ -40,7 +40,10 @@ import {
 } from "./paymentBreakdown";
 import { computeStudentFeeHistorySummary } from "../components/school/feeReceiptUtils";
 import { loadTransportData } from "./schoolTransportStore";
-import { LIFE_MAKER_2027_28_FEE_CHART } from "./schoolFeeChart2027";
+import { getPosterFeeRowForClass, isLifeMakerSchool, LIFE_MAKER_2027_28_FEE_CHART } from "./schoolFeeChart2027";
+import { extractSimpleFeeValues } from "./feeJsonUtils";
+import { normalizeFeeGroups } from "./feeStructureUtils";
+import { isMonthlyBillingActiveForMonth, resolveSchoolBillingSchedule } from "./feeBillingGate";
 import { formatSlabsHeadline, getSchoolFeeDiscountSlabs } from "./feeDiscountSlabs";
 import { formatSiblingConcessionLabel, hasPaidSiblingConcession, SIBLING_CONCESSION_CUTOFF_DAY } from "./familyFeeEngine";
 import {
@@ -50,6 +53,7 @@ import {
 } from "./schoolCloudSync";
 import { getSavedSchoolLogo } from "./schoolLogoUtils";
 import { fetchNstaInstalledStudentIds } from "./whatsappOutbox";
+import { syncSchoolBillingConfigForPush } from "./schoolPushClient";
 
 const normalize10 = (raw?: string | null): string => {
   const digits = String(raw || "").replace(/\D/g, "");
@@ -175,6 +179,9 @@ export interface SyncedBotStudentSummary {
   recentAttendanceDates?: string[];
   feeStatus?: string;
   pendingDueAmount?: number;
+  monthlyPendingDue?: number;
+  admissionPendingDue?: number;
+  monthlyFeeBillingActive?: boolean;
   monthlyAmount?: number;
   oldArrears?: number;
   feeMonth?: string;
@@ -258,6 +265,7 @@ export async function syncSchoolDataToWhatsAppBot(
     studentLeaveRecords,
     classLectureRecords,
     nstaInstalledRes,
+    loadedBotConfigList,
   ] = await Promise.all([
     getSchool(schoolId).catch(() => null),
     getAllSchoolAttendance(schoolId).catch(() => getLocalAttendance(schoolId) || []),
@@ -282,11 +290,27 @@ export async function syncSchoolDataToWhatsAppBot(
     getStudentAcknowledgedLeaves(schoolId).catch(() => []),
     getClassLectures(schoolId).catch(() => []),
     fetchNstaInstalledStudentIds(schoolId, true).catch(() => ({ installedIds: new Set<string>(), ok: false })),
+    loadSchoolSubcollection<any>(
+      schoolId,
+      "whatsapp_bot_config",
+      `school_whatsapp_bot_cfg_${schoolId}`,
+      true
+    ).catch(() => []),
   ]);
 
+  const loadedBotConfig: any = Array.isArray(loadedBotConfigList)
+    ? loadedBotConfigList.find((x: any) => x?.id === "main") || loadedBotConfigList[0] || null
+    : null;
   const nstaLoggedInIds = nstaInstalledRes?.installedIds || new Set<string>();
   const effectiveSchool: School = schoolDoc ? { ...school, ...schoolDoc } : school;
   const publishedExamCycles = effectiveSchool.publishedExamCycles || {};
+  const billingSchedule = resolveSchoolBillingSchedule({
+    school: effectiveSchool,
+    botConfig: loadedBotConfig,
+  });
+  const isMonthlyBillingOpenNow =
+    (!billingSchedule.monthlyFeeSlipStartDate || todayDate >= billingSchedule.monthlyFeeSlipStartDate) &&
+    isMonthlyBillingActiveForMonth(billingSchedule, monthPrefix, todayDate);
 
   const classById = new Map<string, SchoolClass>();
   for (const c of classList || []) {
@@ -343,6 +367,24 @@ export async function syncSchoolDataToWhatsAppBot(
     feesByStudent.set(f.studentId, arr);
   }
 
+  const isPreBillingAutoMonthlyRecord = (f: MonthlyFee): boolean => {
+    const isAdm =
+      f.feeType === "admission" ||
+      f.receiptCategory === "admission" ||
+      f.feeType === "store_fee_sync" ||
+      f.receiptCategory === "store_fee_sync";
+    if (isAdm) return false;
+    const recMonth = String(f.month || "").trim();
+    if (
+      /^\d{4}-\d{2}$/.test(recMonth) &&
+      !isMonthlyBillingActiveForMonth(billingSchedule, recMonth, todayDate) &&
+      getFeeCollectedAmount(f) <= 0
+    ) {
+      return true;
+    }
+    return false;
+  };
+
   const buildFeeNumericSummary = (studentId: string) => {
     const list = feesByStudent.get(studentId) || [];
     const history = computeStudentFeeHistorySummary({ studentId, schoolId, feeHistory: list });
@@ -350,7 +392,9 @@ export async function syncSchoolDataToWhatsAppBot(
     for (const f of list) {
       totalPaidThisSession += getFeeCollectedAmount(f);
     }
-    const unpaidList = list.filter((f) => !isFeePaidRecord(f) || Number(f.balanceDue || 0) > 0);
+    const unpaidList = list.filter(
+      (f) => (!isFeePaidRecord(f) || Number(f.balanceDue || 0) > 0) && !isPreBillingAutoMonthlyRecord(f)
+    );
     const unpaidFeeItems: SyncedBotFeeLineItem[] = [];
     for (const uf of unpaidList) {
       if (Array.isArray(uf.items) && uf.items.length > 0) {
@@ -369,6 +413,8 @@ export async function syncSchoolDataToWhatsAppBot(
     if (unpaidList.length === 0) {
       return {
         pendingDueAmount: 0,
+        monthlyPendingDue: 0,
+        admissionPendingDue: 0,
         monthlyAmount: 0,
         oldArrears: 0,
         feeMonth: "",
@@ -382,21 +428,39 @@ export async function syncSchoolDataToWhatsAppBot(
       };
     }
     let totalDue = 0;
+    let monthlyPendingDue = 0;
+    let admissionPendingDue = 0;
     const pendingMonths: string[] = [];
+    let latestMonthlyUnpaid: MonthlyFee | null = null;
     for (const f of unpaidList) {
       const bal = Number(f.balanceDue || 0);
       const dueAmt = bal > 0 ? bal : (f.paid ? 0 : Number(f.amount || 0));
+      const isAdm =
+        f.feeType === "admission" ||
+        f.receiptCategory === "admission" ||
+        f.feeType === "store_fee_sync" ||
+        f.receiptCategory === "store_fee_sync";
       totalDue += dueAmt;
+      if (isAdm) {
+        admissionPendingDue += dueAmt;
+      } else {
+        monthlyPendingDue += dueAmt;
+        latestMonthlyUnpaid = f;
+      }
       if (dueAmt > 0) {
-        const tag = f.feeType === "admission" || f.receiptCategory === "admission" ? "Admission Due" : f.month || "Due";
+        const tag = isAdm ? "Admission Due" : f.month || "Due";
         pendingMonths.push(`${tag}: ₹${dueAmt.toLocaleString("en-IN")}`);
       }
     }
-    const latestUnpaid = unpaidList[unpaidList.length - 1];
-    const monthly = Number(latestUnpaid?.monthlyAmount || latestUnpaid?.amount || 0);
-    const arrears = Math.max(0, totalDue - monthly);
+    const latestUnpaid = latestMonthlyUnpaid || unpaidList[unpaidList.length - 1];
+    const monthly = latestMonthlyUnpaid
+      ? Number(latestMonthlyUnpaid.monthlyAmount || latestMonthlyUnpaid.amount || 0)
+      : 0;
+    const arrears = Math.max(0, monthlyPendingDue - monthly);
     return {
       pendingDueAmount: Math.max(0, totalDue),
+      monthlyPendingDue: Math.max(0, monthlyPendingDue),
+      admissionPendingDue: Math.max(0, admissionPendingDue),
       monthlyAmount: monthly,
       oldArrears: arrears,
       feeMonth: String(latestUnpaid?.month || ""),
@@ -413,7 +477,9 @@ export async function syncSchoolDataToWhatsAppBot(
   const buildFeeStatusText = (studentId: string): string => {
     const list = feesByStudent.get(studentId) || [];
     if (list.length === 0) return "Koi pending fee record nahi mila";
-    const unpaidList = list.filter((f) => !isFeePaidRecord(f) || Number(f.balanceDue || 0) > 0);
+    const unpaidList = list.filter(
+      (f) => (!isFeePaidRecord(f) || Number(f.balanceDue || 0) > 0) && !isPreBillingAutoMonthlyRecord(f)
+    );
     if (unpaidList.length > 0) {
       const totalDue = unpaidList.reduce((sum, f) => {
         const bal = Number(f.balanceDue || 0);
@@ -818,6 +884,9 @@ export async function syncSchoolDataToWhatsAppBot(
       ...(recentAttendanceDates.length > 0 ? { recentAttendanceDates } : {}),
       feeStatus: buildFeeStatusText(stu.id),
       pendingDueAmount: feeNumeric.pendingDueAmount,
+      monthlyPendingDue: feeNumeric.monthlyPendingDue,
+      admissionPendingDue: feeNumeric.admissionPendingDue,
+      monthlyFeeBillingActive: isMonthlyBillingOpenNow,
       ...(feeNumeric.monthlyAmount > 0 ? { monthlyAmount: feeNumeric.monthlyAmount } : {}),
       ...(feeNumeric.oldArrears > 0 ? { oldArrears: feeNumeric.oldArrears } : {}),
       ...(feeNumeric.feeMonth ? { feeMonth: feeNumeric.feeMonth } : {}),
@@ -939,18 +1008,98 @@ export async function syncSchoolDataToWhatsAppBot(
       date: n.date || "",
     }));
 
-  // 8. Class-wise Fee Chart (prefer live SchoolClass feeStructure, fallback to official 2027-28 poster chart)
+  // 8. Class-wise Fee Chart (extract exact live App feeGroups & Simple values so Bot never displays ₹0 when App has fees configured)
   const feeChart =
     classList && classList.length > 0
-      ? classList.slice(0, 16).map((c) => {
+      ? classList.slice(0, 20).map((c) => {
           const fs = c.feeStructure;
-          const tuition = Number(fs?.tuitionFee ?? c.defaultFee ?? 0);
-          const exam = Number((fs as any)?.examFee ?? fs?.examinationFee ?? 0);
-          const hasSeparateReg = (fs as any)?.registrationFee !== undefined;
-          const reg = Number((fs as any)?.registrationFee ?? fs?.admissionFee ?? 0);
-          const adm = hasSeparateReg ? Number(fs?.admissionFee ?? 0) : 0;
-          const kit = Number((fs as any)?.diaryKitTotal ?? 0);
-          const dev = Number(fs?.developmentCharge ?? 0);
+          const fallbackRow = isLifeMakerSchool(effectiveSchool)
+            ? getPosterFeeRowForClass(c.name)
+            : undefined;
+          const simple = extractSimpleFeeValues(fs);
+          const groups = normalizeFeeGroups(fs, Number(fs?.tuitionFee ?? c.defaultFee ?? fallbackRow?.tuitionFee ?? 0));
+
+          const hasConfiguredHeads =
+            simple.tuitionFee > 0 ||
+            simple.registrationFee > 0 ||
+            simple.admissionFee > 0 ||
+            simple.examinationFee > 0 ||
+            simple.diaryKitFee > 0 ||
+            simple.developmentCharge > 0 ||
+            simple.annualCharges > 0;
+
+          const tuition =
+            simple.tuitionFee ||
+            Number(fs?.tuitionFee ?? c.defaultFee ?? fallbackRow?.tuitionFee ?? 0);
+          const exam =
+            simple.examinationFee ||
+            Number((fs as any)?.examFee ?? fs?.examinationFee ?? (!hasConfiguredHeads ? fallbackRow?.examinationFee || 0 : 0));
+          const reg =
+            simple.registrationFee ||
+            Number((fs as any)?.registrationFee ?? (!hasConfiguredHeads ? fallbackRow?.registrationFee || 0 : 0));
+          const adm =
+            simple.admissionFee ||
+            Number(fs?.admissionFee ?? (!hasConfiguredHeads ? fallbackRow?.admissionFee || 0 : 0));
+          const kit =
+            simple.diaryKitFee ||
+            Number((fs as any)?.diaryKitTotal ?? 0) ||
+            Number(fs?.diaryCharge || 0) +
+              Number(fs?.idCardCharge || 0) +
+              Number(fs?.tieBeltCharge || 0) +
+              Number(fs?.progressFolderCharge || 0) +
+              Number(fs?.cautionMoney || 0) ||
+            (!hasConfiguredHeads ? Number(fallbackRow?.diaryKitTotal || 0) : 0);
+          const dev =
+            simple.developmentCharge ||
+            Number(fs?.developmentCharge ?? (!hasConfiguredHeads ? fallbackRow?.developmentCharge || 0 : 0));
+          const annualCharges =
+            simple.annualCharges ||
+            Number(fs?.annualCharges ?? (!hasConfiguredHeads ? Number((fallbackRow as any)?.annualCharges || 0) : 0));
+
+          const handledLegacyKeys = new Set([
+            "tuitionFee",
+            "registrationFee",
+            "admissionFee",
+            "examinationFee",
+            "diaryCharge",
+            "idCardCharge",
+            "tieBeltCharge",
+            "progressFolderCharge",
+            "cautionMoney",
+            "developmentCharge",
+            "annualCharges",
+            "busFee",
+          ]);
+          const customItems: Array<{ label: string; amount: number; billingSection: string }> = [];
+          let extraCharges = 0;
+          for (const g of groups) {
+            if (g.enabled === false || g.billingSection === "optional" || g.billingSection === "monthly") continue;
+            for (const it of g.items || []) {
+              if (it.enabled === false || it.isUserOptional) continue;
+              if (it.legacyKey && handledLegacyKeys.has(it.legacyKey)) continue;
+              const amt = Math.max(0, Number(it.amount || 0));
+              if (amt > 0) {
+                extraCharges += amt;
+                customItems.push({
+                  label: String(it.name || g.title || "Other Charge").trim(),
+                  amount: amt,
+                  billingSection: String(g.billingSection || "annual"),
+                });
+              }
+            }
+          }
+
+          const includeMonthlyInAdm = simple.includeMonthlyInAdmission !== false;
+          const totalWithTuition =
+            (includeMonthlyInAdm ? tuition : 0) +
+            exam +
+            reg +
+            adm +
+            kit +
+            dev +
+            annualCharges +
+            extraCharges;
+
           return {
             className: c.name,
             tuitionFee: tuition,
@@ -959,7 +1108,11 @@ export async function syncSchoolDataToWhatsAppBot(
             admissionFee: adm,
             diaryKitTotal: kit,
             developmentCharge: dev,
-            totalWithTuition: tuition + exam + reg + adm + kit + dev,
+            annualCharges,
+            extraCharges,
+            includeMonthlyInAdmission: includeMonthlyInAdm,
+            ...(customItems.length > 0 ? { customItems: customItems.slice(0, 10) } : {}),
+            totalWithTuition,
           };
         })
       : LIFE_MAKER_2027_28_FEE_CHART.map((row) => ({
@@ -970,6 +1123,9 @@ export async function syncSchoolDataToWhatsAppBot(
           admissionFee: row.admissionFee || 0,
           diaryKitTotal: row.diaryKitTotal,
           developmentCharge: row.developmentCharge,
+          annualCharges: 0,
+          extraCharges: 0,
+          includeMonthlyInAdmission: true,
           totalWithTuition: row.totalWithTuition,
         }));
 
@@ -1101,23 +1257,8 @@ export async function syncSchoolDataToWhatsAppBot(
       "नए भाई-बहन (Sibling) खाते में डिफ़ॉल्ट कोई छूट चालू नहीं रहती (OFF)। एडमिन द्वारा स्वीकृत भाई-बहन छूट (10% / 25% / 50% / Custom) केवल महीने की 5 तारीख तक जमा करने पर ही मिलती है — 5 तारीख के बाद कोई छूट नहीं, पूरा 100% शुल्क देय होता है।",
   };
 
-  // Check live config first for schoolOpeningDate / schoolOpeningNote so bot AI & 0-AI always receive it
-  let loadedBotConfig: any = null;
-  try {
-    const cfgList = await loadSchoolSubcollection<any>(
-      schoolId,
-      "whatsapp_bot_config",
-      `school_whatsapp_bot_cfg_${schoolId}`
-    );
-    loadedBotConfig = Array.isArray(cfgList) ? cfgList.find((x) => x.id === "main") || cfgList[0] : null;
-  } catch {}
-
-  const openingDate = String(
-    loadedBotConfig?.schoolOpeningDate || (school as any).schoolOpeningDate || ""
-  ).trim();
-  const openingNote = String(
-    loadedBotConfig?.schoolOpeningNote || (school as any).schoolOpeningNote || ""
-  ).trim();
+  const openingDate = billingSchedule.schoolOpeningDate;
+  const openingNote = billingSchedule.schoolOpeningNote;
 
   const rawSchoolLogo = getSavedSchoolLogo(effectiveSchool.logoUrl, schoolId);
   const [
@@ -1181,7 +1322,12 @@ export async function syncSchoolDataToWhatsAppBot(
       strictPublishGate: true,
       discountSlabs,
       schoolOpeningDate: openingDate,
+      classesStartDate: billingSchedule.classesStartDate,
       schoolOpeningNote: openingNote,
+      monthlyFeeBillingMode: billingSchedule.monthlyFeeBillingMode,
+      monthlyFeeStartMonth: billingSchedule.monthlyFeeStartMonth,
+      monthlyFeeSlipStartDate: billingSchedule.monthlyFeeSlipStartDate,
+      holdFeeSlipsUntilOpening: billingSchedule.holdFeeSlipsUntilOpening,
     },
     syncedAt,
   });
@@ -1205,6 +1351,16 @@ export async function syncSchoolDataToWhatsAppBot(
       await saveSchoolSubdoc(schoolId, "whatsapp_bot_config", nextCfg);
     }
   } catch {}
+
+  void syncSchoolBillingConfigForPush({
+    schoolId,
+    schoolOpeningDate: openingDate,
+    classesStartDate: billingSchedule.classesStartDate,
+    monthlyFeeBillingMode: billingSchedule.monthlyFeeBillingMode,
+    monthlyFeeStartMonth: billingSchedule.monthlyFeeStartMonth,
+    monthlyFeeSlipStartDate: billingSchedule.monthlyFeeSlipStartDate,
+    holdFeeSlipsUntilOpening: billingSchedule.holdFeeSlipsUntilOpening,
+  });
 
   try {
     localStorage.setItem(`wa_bot_autosync_ts_${schoolId}`, String(Date.now()));

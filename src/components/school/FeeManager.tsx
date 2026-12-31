@@ -25,6 +25,13 @@ import {
   matchesStudentSection,
   getGroupNetItems,
 } from "../../utils/feeStructureUtils";
+import { loadSchoolSubcollection } from "../../utils/schoolCloudSync";
+import {
+  resolveSchoolBillingSchedule,
+  isMonthlyBillingActiveForMonth,
+  formatYearMonthLabel,
+  type ResolvedSchoolBillingSchedule,
+} from "../../utils/feeBillingGate";
 
 import { sendSchoolPushNotification, triggerMonthlySchoolFeePush } from "../../utils/schoolPushClient";
 import type { SchoolHeaderDetails } from "./SchoolHeaderEditorModal";
@@ -274,6 +281,9 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
   const [upiProofs, setUpiProofs] = useState<UpiPaymentProofRecord[]>([]);
   const [feeCallFollowUps, setFeeCallFollowUps] = useState<FeeCallFollowUpRecord[]>([]);
   const [liveSchool, setLiveSchool] = useState<School | undefined>(school);
+  const [billingSchedule, setBillingSchedule] = useState<ResolvedSchoolBillingSchedule>(() =>
+    resolveSchoolBillingSchedule({ school })
+  );
   const [activeSessionObj, setActiveSessionObj] = useState<SchoolSession | null>(() =>
     resolveActiveSchoolSession(schoolId, sessionId)
   );
@@ -578,13 +588,14 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
   const loadData = async (isSilent = false, campaignsOverride?: FeeTermCampaign[]) => {
     if (!isSilent && students.length === 0 && fees.length === 0) setLoading(true);
     setFeeError(null);
-    const [fetchedStudents, allFeeData, schoolClasses, feeHistory, fetchedAccountants, fetchedSchool] = await Promise.all([
+    const [fetchedStudents, allFeeData, schoolClasses, feeHistory, fetchedAccountants, fetchedSchool, botConfigList] = await Promise.all([
       getStudents(schoolId, classId, className, sessionId),
       getMonthlyFees(schoolId, month, classId, sessionId),
       getClasses(schoolId, sessionId),
       getSchoolFeeHistory(schoolId, sessionId),
       getAccountants(schoolId).catch(() => []),
       campaignsOverride ? Promise.resolve(null) : getSchool(schoolId).catch(() => null),
+      loadSchoolSubcollection<any>(schoolId, "whatsapp_bot_config", `school_whatsapp_bot_cfg_${schoolId}`, true).catch(() => []),
     ]);
     if (fetchedSchool) {
       setLiveSchool(fetchedSchool);
@@ -592,6 +603,14 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
         setTermCampaigns(fetchedSchool.feeTermCampaigns);
       }
     }
+    const botCfg = (Array.isArray(botConfigList) ? botConfigList : []).find((c: any) => c?.id === "main") || null;
+    const resolvedBilling = resolveSchoolBillingSchedule({
+      school: fetchedSchool || liveSchool || school,
+      botConfig: botCfg,
+    });
+    setBillingSchedule(resolvedBilling);
+    const todayYmd = getLocalTodayYmd();
+    const isPreBillingMonth = !isMonthlyBillingActiveForMonth(resolvedBilling, month, todayYmd);
     const activeCampaigns: FeeTermCampaign[] =
       campaignsOverride ??
       fetchedSchool?.feeTermCampaigns ??
@@ -728,6 +747,9 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
             } as SchoolSession)
       );
       let studentStartMonth = sessionMonthCodes[0]?.code || `${sessionStartYear}-04`;
+      if (resolvedBilling.monthlyFeeStartMonth && resolvedBilling.monthlyFeeStartMonth > studentStartMonth) {
+        studentStartMonth = resolvedBilling.monthlyFeeStartMonth;
+      }
       if (student.joinDate && student.joinDate.length >= 7) {
         const jm = student.joinDate.slice(0, 7);
         if (jm > studentStartMonth && jm <= month) {
@@ -827,32 +849,39 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       const arrearsAmount = calculatedArrears;
       const arrearsMonths = Array.from(unpaidMonthsSet).sort();
 
-      const monthlyAmount = Number(
-        existing?.monthlyAmount ?? defaultTuition
+      const suppressPreBillingCharge = Boolean(
+        isPreBillingMonth && (!existing || (!existing.paid && Number(existing.paidAmount || 0) === 0))
       );
+      const monthlyAmount = suppressPreBillingCharge
+        ? 0
+        : Number(existing?.monthlyAmount ?? defaultTuition);
 
       // By default: Admission Fee, Caution Money, Annual Charges are FALSE (disabled)
       // Bus Fee: automatically TRUE if student avails bus (student.usesBus) or previously enabled
-      const includeAdmissionFee = Boolean(existing?.includeAdmissionFee ?? false);
-      const includeCautionMoney = Boolean(existing?.includeCautionMoney ?? false);
-      const includeAnnualCharges = Boolean(existing?.includeAnnualCharges ?? false);
-      const includeBusFee = Boolean(existing?.includeBusFee ?? student.usesBus ?? false);
+      const includeAdmissionFee = suppressPreBillingCharge ? false : Boolean(existing?.includeAdmissionFee ?? false);
+      const includeCautionMoney = suppressPreBillingCharge ? false : Boolean(existing?.includeCautionMoney ?? false);
+      const includeAnnualCharges = suppressPreBillingCharge ? false : Boolean(existing?.includeAnnualCharges ?? false);
+      const includeBusFee = suppressPreBillingCharge ? false : Boolean(existing?.includeBusFee ?? student.usesBus ?? false);
 
       const admFee = includeAdmissionFee ? Number(struct?.admissionFee ?? 65000) : 0;
       const cauFee = includeCautionMoney ? Number(struct?.cautionMoney ?? 60000) : 0;
       const annFee = includeAnnualCharges ? Number(struct?.annualCharges ?? 23320) : 0;
-      const busRate = Number(student.busFee !== undefined ? student.busFee : (existing?.busFeeAmount !== undefined ? existing.busFeeAmount : (struct?.busFee !== undefined ? struct.busFee : 1000)));
+      const busRate = suppressPreBillingCharge
+        ? 0
+        : Number(student.busFee !== undefined ? student.busFee : (existing?.busFeeAmount !== undefined ? existing.busFeeAmount : (struct?.busFee !== undefined ? struct.busFee : 1000)));
       const busFee = includeBusFee ? busRate : 0;
       const isFullFreeStudent = isFullFreeSiblingStudent(student);
       const isExistingPaidClean = Boolean(existing?.paid && (!existing.balanceDue || existing.balanceDue === 0));
       const isExistingUnpaidPure = Boolean(!existing?.paid && Number(existing?.paidAmount || 0) === 0);
       // Demand slips & unpaid months ALWAYS carry 100% full fee (discount applies only on actual collection within cutoff)
-      const concession = isFullFreeStudent
+      const concession = suppressPreBillingCharge
+        ? 0
+        : isFullFreeStudent
         ? monthlyAmount
         : isExistingUnpaidPure
         ? 0
         : Number(existing?.concession ?? 0);
-      const termResolution = !isExistingPaidClean
+      const termResolution = !isExistingPaidClean && !suppressPreBillingCharge
         ? resolveScheduledFeesForStudentMonth({
             student,
             month,
@@ -862,16 +891,22 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
             excludeAdmissionKitFromMonthly: true,
           })
         : null;
-      const appliedTermFees: AppliedTermFeeItem[] = isExistingPaidClean
+      const appliedTermFees: AppliedTermFeeItem[] = suppressPreBillingCharge
+        ? []
+        : isExistingPaidClean
         ? (existing?.appliedTermFees || [])
         : (termResolution?.items || []);
-      const termCampaignAmount = isExistingPaidClean
+      const termCampaignAmount = suppressPreBillingCharge
+        ? 0
+        : isExistingPaidClean
         ? Number(existing?.termCampaignAmount || 0)
         : Number(termResolution?.totalTermCampaignAmount || 0);
       const deferredAdmissionHeadsAmount = 0;
       const termExtraTotal = termCampaignAmount;
 
-      const currentMonthHeadsTotal = Math.max(0, monthlyAmount + admFee + cauFee + annFee + busFee + termExtraTotal - concession);
+      const currentMonthHeadsTotal = suppressPreBillingCharge
+        ? 0
+        : Math.max(0, monthlyAmount + admFee + cauFee + annFee + busFee + termExtraTotal - concession);
 
       const paidTuitionAtAdmThisMonth = Boolean(
         !existing &&
@@ -1001,7 +1036,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       setSelectedDueSlipIds([]);
     }
     const currentMonth = currentMonthStr();
-    if (month <= currentMonth) {
+    if (month <= currentMonth && !isPreBillingMonth) {
       const newBills = dedupedAllFees.filter(fee => {
         if (fee.paid) return false;
         const stored = feeMap.get(fee.studentId);
@@ -4174,6 +4209,29 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
       </div>
 
       <div className="px-1 py-3 sm:p-5 space-y-4 max-w-5xl mx-auto">
+        {!isMonthlyBillingActiveForMonth(billingSchedule, month, getLocalTodayYmd()) && (
+          <div className="rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/35 px-3.5 py-2.5 text-xs text-amber-950 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="font-extrabold">Pre-Billing Period ({formatYearMonthLabel(month) || month}): </span>
+              <span>
+                Is school ka Monthly Fee slip release{" "}
+                <strong>
+                  {billingSchedule.monthlyFeeSlipStartDate ||
+                    formatYearMonthLabel(billingSchedule.monthlyFeeStartMonth)}
+                </strong>{" "}
+                se start hona set hai
+                {billingSchedule.schoolOpeningDate || billingSchedule.classesStartDate
+                  ? ` (${[
+                      billingSchedule.schoolOpeningDate ? `Opening: ${billingSchedule.schoolOpeningDate}` : "",
+                      billingSchedule.classesStartDate ? `Padhai Start: ${billingSchedule.classesStartDate}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")})`
+                  : ""}. Abhi is mahine ke liye automatic monthly fee ya WhatsApp monthly slip nahi banega.
+              </span>
+            </div>
+          </div>
+        )}
         {feeError && (
           <div role="alert" className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 p-3 text-xs sm:text-sm text-red-800 dark:text-red-200">
             {feeError}

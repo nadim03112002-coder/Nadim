@@ -286,16 +286,71 @@ const NstaAiModalDrawer = lazyOptionalOverlay(
 const COLD_BOOT_VIDEO_SESSION_KEY = 'nst_cold_boot_video_played_v1';
 
 import { PublicWebsiteTopBar, type WebsiteTopNavSection } from './components/school/PublicWebsiteTopBar';
+import type { WebsiteSection } from './components/school/PublicSchoolWebsite';
 
 export type AppViewMode = 'SCHOOL_ERP' | 'DRIVER';
-export type PublicRoutePath = '/' | '/admission' | '/login' | '/verify' | '/quiz';
+export type PublicRoutePath =
+  | '/'
+  | '/admission'
+  | '/admissions'
+  | '/fees'
+  | '/campus'
+  | '/gallery'
+  | '/about'
+  | '/contact'
+  | '/login'
+  | '/verify'
+  | '/quiz';
 
 const normalizeRoutePath = (pathname?: string): PublicRoutePath => {
-  const clean = (pathname || '/').trim().toLowerCase();
+  const clean = (pathname || '/').trim().toLowerCase().replace(/\/+$/, '') || '/';
+  if (clean === '/admissions' || clean.startsWith('/admissions/')) return '/admissions';
   if (clean.startsWith('/admission')) return '/admission';
+  if (clean === '/fees' || clean.startsWith('/fees/') || clean === '/fee' || clean.startsWith('/fee/')) return '/fees';
+  if (
+    clean.startsWith('/campus') ||
+    clean.startsWith('/facilities') ||
+    clean.startsWith('/faculty') ||
+    clean.startsWith('/teachers')
+  ) {
+    return '/campus';
+  }
+  if (clean.startsWith('/gallery') || clean.startsWith('/memories') || clean.startsWith('/photos')) return '/gallery';
+  if (clean.startsWith('/about')) return '/about';
+  if (clean.startsWith('/contact') || clean.startsWith('/address')) return '/contact';
   if (clean.startsWith('/login')) return '/login';
   if (clean.startsWith('/verify')) return '/verify';
   if (clean.startsWith('/quiz')) return '/quiz';
+  return '/';
+};
+
+const isWebsiteSectionRoute = (path: PublicRoutePath): boolean =>
+  path === '/' ||
+  path === '/admissions' ||
+  path === '/fees' ||
+  path === '/campus' ||
+  path === '/gallery' ||
+  path === '/about' ||
+  path === '/contact';
+
+const mapRouteToWebsiteSection = (path: PublicRoutePath): WebsiteSection => {
+  if (path === '/admissions') return 'admissions';
+  if (path === '/fees' || path === '/campus') return 'campus';
+  if (path === '/gallery') return 'gallery';
+  if (path === '/about') return 'about';
+  if (path === '/contact') return 'contact';
+  return 'home';
+};
+
+const mapWebsiteSectionToRoute = (
+  section: WebsiteSection,
+  currentPath?: PublicRoutePath
+): PublicRoutePath => {
+  if (section === 'admissions') return '/admissions';
+  if (section === 'campus') return currentPath === '/fees' ? '/fees' : '/campus';
+  if (section === 'gallery') return '/gallery';
+  if (section === 'about') return '/about';
+  if (section === 'contact') return '/contact';
   return '/';
 };
 
@@ -591,7 +646,7 @@ export function App() {
       const path = normalizeRoutePath(window.location.pathname);
       if (isAndroidNativeWebView()) return false;
       if (path === '/login') return false;
-      if (path === '/admission') return true;
+      if (path === '/admission' || (isWebsiteSectionRoute(path) && path !== '/')) return true;
       // Already logged-in users (Admin, Teacher, Accountant, Driver, Parents/Students)
       // go directly into their dashboard instead of stopping on the 3-card screen.
       if (getInitialUser()) return false;
@@ -603,6 +658,8 @@ export function App() {
   const [publicView, setPublicView] = useState<'hub' | 'website'>(() => {
     try {
       if (isAndroidNativeWebView()) return 'hub';
+      const path = normalizeRoutePath(window.location.pathname);
+      if (isWebsiteSectionRoute(path) && path !== '/') return 'website';
       const sp = new URLSearchParams(window.location.search);
       if (sp.get('website') === '1') return 'website';
       if (sessionStorage.getItem('nst_website_target_section')) return 'website';
@@ -793,7 +850,7 @@ export function App() {
   );
 
   useBackHandler(
-    Boolean(routePath === '/admission' || routePath === '/verify'),
+    Boolean(routePath === '/admission' || routePath === '/verify' || (isWebsiteSectionRoute(routePath) && routePath !== '/')),
     () => {
       setShowBootSplash(false);
       if (!user) {
@@ -822,6 +879,10 @@ export function App() {
         setShowBootSplash(false);
       } else if (nextRoute === '/admission') {
         setShowBootSplash(false);
+        setShowPublicWebsite(!isAndroidNativeWebView());
+      } else if (isWebsiteSectionRoute(nextRoute) && nextRoute !== '/') {
+        setShowBootSplash(false);
+        setPublicView('website');
         setShowPublicWebsite(!isAndroidNativeWebView());
       } else if (nextRoute === '/') {
         setShowBootSplash(false);
@@ -1048,6 +1109,8 @@ export function App() {
       setErrorLoggerModule('Login Portal (/login)');
     } else if (routePath === '/admission') {
       setErrorLoggerModule('Online Admission Form (/admission)');
+    } else if (isWebsiteSectionRoute(routePath) && routePath !== '/') {
+      setErrorLoggerModule(`Public School Website (${routePath})`);
     } else if (!user || showPublicWebsite) {
       setErrorLoggerModule('Public School Website');
     } else if (view === 'DRIVER') {
@@ -1329,6 +1392,18 @@ export function App() {
     const pageTitle =
       routePath === '/admission'
         ? `Online Admission | ${brandTitleName}`
+        : routePath === '/admissions'
+        ? `Admissions & Fee Calculator | ${brandTitleName}`
+        : routePath === '/fees'
+        ? `Fee Structure & Calculator | ${brandTitleName}`
+        : routePath === '/campus'
+        ? `Campus, Facilities & Faculty | ${brandTitleName}`
+        : routePath === '/gallery'
+        ? `School Memories & Gallery | ${brandTitleName}`
+        : routePath === '/about'
+        ? `About School | ${brandTitleName}`
+        : routePath === '/contact'
+        ? `Address & Contact | ${brandTitleName}`
         : routePath === '/verify'
         ? `Document Verification | ${brandTitleName}`
         : isDefaultAppHome
@@ -2364,13 +2439,21 @@ export function App() {
       navigateToPath('/', { clearSearch: true });
       return;
     }
-    try {
-      sessionStorage.setItem('nst_website_target_section', section);
-    } catch {}
+    if (section === 'verify') {
+      try {
+        sessionStorage.setItem('nst_website_target_section', 'verify');
+      } catch {}
+    } else {
+      try {
+        sessionStorage.removeItem('nst_website_target_section');
+      } catch {}
+    }
     setShowBootSplash(false);
     setPublicView('website');
     setShowPublicWebsite(true);
-    navigateToPath('/', { clearSearch: true });
+    navigateToPath(section === 'verify' ? '/' : mapWebsiteSectionToRoute(section, routePath), {
+      clearSearch: true,
+    });
     try {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {}
@@ -3028,6 +3111,14 @@ export function App() {
               sessions={publicAdmSessions}
               isAuthenticated={false}
               websiteOnlyMode={!isNativeApk}
+              initialSection={mapRouteToWebsiteSection(routePath)}
+              onSectionChange={(sec) => {
+                if (sec === 'verify') return;
+                const target = mapWebsiteSectionToRoute(sec, routePath);
+                if (target !== routePath) {
+                  navigateToPath(target);
+                }
+              }}
               onBackToHub={
                 isAppLaunchHubEnabled()
                   ? () => {
@@ -3096,6 +3187,14 @@ export function App() {
               isAuthenticated={true}
               currentUser={user}
               portalButtonLabel={portalLabel}
+              initialSection={mapRouteToWebsiteSection(routePath)}
+              onSectionChange={(sec) => {
+                if (sec === 'verify') return;
+                const target = mapWebsiteSectionToRoute(sec, routePath);
+                if (target !== routePath) {
+                  navigateToPath(target);
+                }
+              }}
               onLogout={handleLogout}
               onSwitchToPortal={() => {
                 if (isDriverUser(user)) {

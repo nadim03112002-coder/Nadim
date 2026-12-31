@@ -1632,6 +1632,29 @@ export default async function handler(req: any, res: any) {
       return res.status(200).json({ ok: true, count: items.length });
     }
 
+    if (method === "POST" && rawPath === "school-push/billing-config") {
+      const caller = await authenticateRequest(req);
+      if (!caller || caller.isAnonymous) {
+        return res.status(401).json({ error: "Authenticated school staff session required" });
+      }
+      const sid = String(req.body?.schoolId || "").trim();
+      if (!sid || !(await isAuthorizedSchoolStaff(caller, sid))) {
+        return res.status(403).json({ error: "Only authorized school staff can update billing schedule" });
+      }
+      const cfg = {
+        schoolId: sid,
+        schoolOpeningDate: String(req.body?.schoolOpeningDate || "").trim(),
+        classesStartDate: String(req.body?.classesStartDate || "").trim(),
+        monthlyFeeBillingMode: String(req.body?.monthlyFeeBillingMode || "POST_STUDY_NEXT_MONTH").trim(),
+        monthlyFeeStartMonth: String(req.body?.monthlyFeeStartMonth || "").trim(),
+        monthlyFeeSlipStartDate: String(req.body?.monthlyFeeSlipStartDate || "").trim(),
+        holdFeeSlipsUntilOpening: req.body?.holdFeeSlipsUntilOpening !== false,
+        updatedAt: new Date().toISOString(),
+      };
+      await rtdbPut(`school_webpush_billing/${sid}`, cfg);
+      return res.status(200).json({ ok: true, config: cfg });
+    }
+
     if (method === "POST" && rawPath === "school-push/send") {
       const caller = await authenticateRequest(req);
       if (!caller) {
@@ -2055,6 +2078,10 @@ export default async function handler(req: any, res: any) {
       }
 
       const duesObj = (await rtdbGet<Record<string, StudentDueSnapshot>>("school_webpush_dues")) || {};
+      const billingObj = (await rtdbGet<Record<string, any>>("school_webpush_billing")) || {};
+      const istNow = new Date(Date.now() + 330 * 60 * 1000);
+      const istYmd = `${istNow.getUTCFullYear()}-${String(istNow.getUTCMonth() + 1).padStart(2, "0")}-${String(istNow.getUTCDate()).padStart(2, "0")}`;
+      const istMonth = istYmd.slice(0, 7);
       const autoMonthLabel = new Date(`${mCode}-01T00:00:00`).toLocaleDateString("en-IN", {
         month: "long",
         year: "numeric",
@@ -2066,6 +2093,13 @@ export default async function handler(req: any, res: any) {
         let changed = false;
         for (const st of record.students || []) {
           if (!st?.id) continue;
+          const bCfg = billingObj[String(st.schoolId || record.schoolId || "")];
+          if (bCfg && bCfg.holdFeeSlipsUntilOpening !== false) {
+            if (bCfg.monthlyFeeSlipStartDate && /^\d{4}-\d{2}-\d{2}$/.test(bCfg.monthlyFeeSlipStartDate) && istYmd < bCfg.monthlyFeeSlipStartDate) continue;
+            const gateDate = bCfg.classesStartDate && /^\d{4}-\d{2}-\d{2}$/.test(bCfg.classesStartDate) ? bCfg.classesStartDate : bCfg.schoolOpeningDate;
+            if (gateDate && /^\d{4}-\d{2}-\d{2}$/.test(gateDate) && istYmd < gateDate) continue;
+            if (bCfg.monthlyFeeStartMonth && /^\d{4}-\d{2}$/.test(bCfg.monthlyFeeStartMonth) && istMonth < bCfg.monthlyFeeStartMonth) continue;
+          }
           const dueKey = `${st.schoolId}__${st.id}`;
           const latestSnap = duesObj[dueKey];
           const pendingDues =

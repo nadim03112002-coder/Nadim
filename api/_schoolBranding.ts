@@ -440,9 +440,22 @@ export async function resolveSchoolBranding(opts: {
 
   const lowerPath = cleanPath.toLowerCase();
   let title = `${schoolName} – Official School Portal & ERP`;
-  if (lowerPath.startsWith("/admission")) {
+  if (lowerPath === "/admissions" || lowerPath.startsWith("/admissions/")) {
+    const sess = resolved.websiteConfig?.admissionSessionLabel || "2027-28";
+    title = `Admissions & Fee Calculator ${sess} | ${schoolName}`;
+  } else if (lowerPath.startsWith("/admission")) {
     const sess = resolved.websiteConfig?.admissionSessionLabel || "2027-28";
     title = `Online Admission ${sess} | ${schoolName}`;
+  } else if (lowerPath === "/fees" || lowerPath.startsWith("/fees/") || lowerPath === "/fee" || lowerPath.startsWith("/fee/")) {
+    title = `Fee Structure & Calculator | ${schoolName}`;
+  } else if (lowerPath.startsWith("/campus") || lowerPath.startsWith("/facilities") || lowerPath.startsWith("/faculty") || lowerPath.startsWith("/teachers")) {
+    title = `Campus, Facilities & Faculty | ${schoolName}`;
+  } else if (lowerPath.startsWith("/gallery") || lowerPath.startsWith("/memories") || lowerPath.startsWith("/photos")) {
+    title = `School Memories & Gallery | ${schoolName}`;
+  } else if (lowerPath.startsWith("/about")) {
+    title = `About School | ${schoolName}`;
+  } else if (lowerPath.startsWith("/contact") || lowerPath.startsWith("/address")) {
+    title = `Address & Contact | ${schoolName}`;
   } else if (lowerPath.startsWith("/verify")) {
     title = `Document Verification | ${schoolName}`;
   } else if (lowerPath.startsWith("/login")) {

@@ -637,12 +637,53 @@ interface StudentDueSnapshot {
   updatedAt: string;
 }
 
+interface SchoolBillingGateConfig {
+  schoolId: string;
+  schoolOpeningDate?: string;
+  classesStartDate?: string;
+  monthlyFeeBillingMode?: string;
+  monthlyFeeStartMonth?: string;
+  monthlyFeeSlipStartDate?: string;
+  holdFeeSlipsUntilOpening?: boolean;
+  updatedAt?: string;
+}
+
 const subscriptionsMap = new Map<string, StoredPushSubscription>();
 const studentDuesMap = new Map<string, StudentDueSnapshot>();
+const schoolBillingConfigMap = new Map<string, SchoolBillingGateConfig>();
+
+function getCurrentIstDateParts(): { ymd: string; monthCode: string } {
+  const ist = new Date(Date.now() + 330 * 60 * 1000);
+  const y = ist.getUTCFullYear();
+  const m = String(ist.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(ist.getUTCDate()).padStart(2, "0");
+  return { ymd: `${y}-${m}-${d}`, monthCode: `${y}-${m}` };
+}
 
 function getCurrentMonthCode(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  return getCurrentIstDateParts().monthCode;
+}
+
+function isSchoolAutoMonthlyBlocked(schoolId?: string): boolean {
+  const sid = String(schoolId || "").trim();
+  if (!sid) return false;
+  const cfg = schoolBillingConfigMap.get(sid);
+  if (!cfg || cfg.holdFeeSlipsUntilOpening === false) return false;
+  const { ymd, monthCode } = getCurrentIstDateParts();
+  if (cfg.monthlyFeeSlipStartDate && /^\d{4}-\d{2}-\d{2}$/.test(cfg.monthlyFeeSlipStartDate)) {
+    if (ymd < cfg.monthlyFeeSlipStartDate) return true;
+  }
+  const gateDate =
+    cfg.classesStartDate && /^\d{4}-\d{2}-\d{2}$/.test(cfg.classesStartDate)
+      ? cfg.classesStartDate
+      : cfg.schoolOpeningDate;
+  if (gateDate && /^\d{4}-\d{2}-\d{2}$/.test(gateDate) && ymd < gateDate) {
+    return true;
+  }
+  if (cfg.monthlyFeeStartMonth && /^\d{4}-\d{2}$/.test(cfg.monthlyFeeStartMonth) && monthCode < cfg.monthlyFeeStartMonth) {
+    return true;
+  }
+  return false;
 }
 
 function hashEndpoint(endpoint: string): string {
@@ -712,6 +753,7 @@ function saveLocalSubscriptions(): void {
     const obj = {
       subscriptions: Array.from(subscriptionsMap.values()),
       dues: Array.from(studentDuesMap.values()),
+      billingConfigs: Array.from(schoolBillingConfigMap.values()),
     };
     fs.writeFileSync(SUBS_FILE, JSON.stringify(obj, null, 2), "utf8");
   } catch {
@@ -786,6 +828,13 @@ function initPushEngineSync(): { publicKey: string; privateKey: string } {
             }
           }
         }
+        if (Array.isArray(parsed?.billingConfigs)) {
+          for (const cfg of parsed.billingConfigs) {
+            if (cfg?.schoolId) {
+              schoolBillingConfigMap.set(String(cfg.schoolId), cfg);
+            }
+          }
+        }
       }
     } catch {}
   }
@@ -807,9 +856,10 @@ async function hydrateRemotePushEngine(): Promise<void> {
       }
     }
 
-    const [remoteSubs, remoteDues] = await Promise.all([
+    const [remoteSubs, remoteDues, remoteBilling] = await Promise.all([
       rtdbGet<Record<string, StoredPushSubscription>>("school_webpush_subs"),
       rtdbGet<Record<string, StudentDueSnapshot>>("school_webpush_dues"),
+      rtdbGet<Record<string, SchoolBillingGateConfig>>("school_webpush_billing"),
     ]);
 
     if (remoteSubs && typeof remoteSubs === "object") {
@@ -829,6 +879,14 @@ async function hydrateRemotePushEngine(): Promise<void> {
       for (const [key, snap] of Object.entries(remoteDues)) {
         if (snap && snap.studentId) {
           studentDuesMap.set(key, snap);
+        }
+      }
+    }
+
+    if (remoteBilling && typeof remoteBilling === "object") {
+      for (const [sid, cfg] of Object.entries(remoteBilling)) {
+        if (cfg && sid) {
+          schoolBillingConfigMap.set(sid, { ...cfg, schoolId: cfg.schoolId || sid });
         }
       }
     }
@@ -965,6 +1023,7 @@ async function runMonthlyAutoFeeNotifier(): Promise<number> {
 
     for (const st of record.students || []) {
       if (!st?.id) continue;
+      if (isSchoolAutoMonthlyBlocked(st.schoolId || record.schoolId)) continue;
       const dueKey = `${st.schoolId}__${st.id}`;
       const latestSnap = studentDuesMap.get(dueKey);
       const pendingDues =
@@ -1475,6 +1534,31 @@ async function startServer() {
     }
     saveLocalSubscriptions();
     res.json({ ok: true, count: items.length });
+  });
+
+  app.post("/api/school-push/billing-config", async (req, res) => {
+    const caller = await authenticateRequest(req);
+    if (!caller || caller.isAnonymous) {
+      return res.status(401).json({ error: "Authenticated school staff session required" });
+    }
+    const sid = String(req.body?.schoolId || "").trim();
+    if (!sid || !(await isAuthorizedSchoolStaff(caller, sid))) {
+      return res.status(403).json({ error: "Only authorized school staff can update billing schedule" });
+    }
+    const cfg: SchoolBillingGateConfig = {
+      schoolId: sid,
+      schoolOpeningDate: String(req.body?.schoolOpeningDate || "").trim(),
+      classesStartDate: String(req.body?.classesStartDate || "").trim(),
+      monthlyFeeBillingMode: String(req.body?.monthlyFeeBillingMode || "POST_STUDY_NEXT_MONTH").trim(),
+      monthlyFeeStartMonth: String(req.body?.monthlyFeeStartMonth || "").trim(),
+      monthlyFeeSlipStartDate: String(req.body?.monthlyFeeSlipStartDate || "").trim(),
+      holdFeeSlipsUntilOpening: req.body?.holdFeeSlipsUntilOpening !== false,
+      updatedAt: new Date().toISOString(),
+    };
+    schoolBillingConfigMap.set(sid, cfg);
+    saveLocalSubscriptions();
+    void rtdbPut(`school_webpush_billing/${sid}`, cfg);
+    res.json({ ok: true, config: cfg });
   });
 
   // 5. Send instant Lock Screen Push Notification (Notices, Holidays, Fee Receipts, Homework, or Test)

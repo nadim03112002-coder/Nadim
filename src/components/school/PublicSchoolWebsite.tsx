@@ -205,9 +205,11 @@ interface Props {
   onOpenAdmission?: () => void;
   onOpenVerification?: (type: string, data?: string) => void;
   websiteOnlyMode?: boolean;
+  initialSection?: WebsiteSection;
+  onSectionChange?: (section: WebsiteSection) => void;
 }
 
-type WebsiteSection = "home" | "about" | "campus" | "gallery" | "admissions" | "verify" | "contact";
+export type WebsiteSection = "home" | "about" | "campus" | "gallery" | "admissions" | "verify" | "contact";
 type WingFilter = "ALL" | "PRE_PRIMARY" | "PRIMARY" | "SENIOR";
 
 const DEFAULT_USPS: SchoolWebsiteHighlight[] = [
@@ -273,6 +275,8 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   onOpenAdmission,
   onOpenVerification,
   websiteOnlyMode = !isAndroidNativeWebView(),
+  initialSection,
+  onSectionChange,
 }) => {
   const isCoaching = isCoachingInstitute(school);
   const terms = getInstituteTerms(school);
@@ -284,8 +288,20 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
         return target;
       }
     } catch {}
+    if (initialSection && ["home", "about", "campus", "gallery", "admissions", "verify", "contact"].includes(initialSection)) {
+      return initialSection;
+    }
     return "home";
   });
+
+  useEffect(() => {
+    if (
+      initialSection &&
+      ["home", "about", "campus", "gallery", "admissions", "verify", "contact"].includes(initialSection)
+    ) {
+      setActiveSection(initialSection);
+    }
+  }, [initialSection]);
   const [websiteLinkedStudents, setWebsiteLinkedStudents] = useState<any[]>([]);
   const [loadingWebsiteLinked, setLoadingWebsiteLinked] = useState<boolean>(false);
   const [confirmWebsiteRemoveKey, setConfirmWebsiteRemoveKey] = useState<string | null>(null);
@@ -605,6 +621,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   useBackHandler(isSchoolDrawerOpen, () => setIsSchoolDrawerOpen(false), 18);
   useBackHandler(activeSection !== "home", () => {
     setActiveSection("home");
+    onSectionChange?.("home");
     try {
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch {}
@@ -1543,6 +1560,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   const scrollToOfferShowcase = () => {
     if (activeSection !== "home") {
       setActiveSection("home");
+      onSectionChange?.("home");
       window.setTimeout(() => {
         offerSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 120);
@@ -1693,6 +1711,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   const jumpToEstimateClass = (classId: string) => {
     setCalcClassId(classId);
     setActiveSection("admissions");
+    onSectionChange?.("admissions");
     try {
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch {}
@@ -1700,6 +1719,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
 
   const navigateSection = (sec: WebsiteSection) => {
     setActiveSection(sec);
+    onSectionChange?.(sec);
     try {
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch {}
@@ -1718,6 +1738,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
     };
     if (activeSection !== "home") {
       setActiveSection("home");
+      onSectionChange?.("home");
       window.setTimeout(() => {
         if (!attemptScroll()) {
           try {
