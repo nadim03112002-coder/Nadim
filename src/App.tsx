@@ -58,7 +58,7 @@ import {
   isDemoRecord,
   shouldUseDemoForSchool,
 } from './school-firebase';
-import { buildDefaultClassesFrom2027Chart } from './utils/schoolFeeChart2027';
+import { buildDefaultClassesFrom2027Chart, resolveEffectiveClassForAdmission } from './utils/schoolFeeChart2027';
 import type { School as SchoolEntity, SchoolClass, SchoolSession } from './school-types';
 import { resolveWebsiteAdmissionSessionLabel, safeOpenExternalUrl } from './utils/safeBrowserActions';
 import { appendOpenInChromeParam, isAndroidNativeWebView } from './utils/schoolApkUtils';
@@ -2849,6 +2849,37 @@ export function App() {
 
   const renderTopBarNstaAiModal = () => {
     if (!showTopBarNstaAi) return null;
+    const effectiveClasses = (publicAdmClasses || []).map((c) =>
+      resolveEffectiveClassForAdmission(c, activePublicSchool)
+    );
+    const classesSummaryText = effectiveClasses
+      .map((c) => {
+        const eff = Number(c?.feeStructure?.tuitionFee || c?.defaultFee || 0);
+        return eff > 0 ? `${c.name} (₹${eff}/mo)` : c.name;
+      })
+      .filter(Boolean)
+      .join(', ');
+    const feeSummaryText = [
+      'Admission Fee Rule: Admission ke samay 1-Time Registration/Admission & Annual charges ke saath 1 Month ki Advance Monthly Tuition Fee bhi saath me lagegi (bus lene par 1st Month Advance Van Fee bhi).',
+      effectiveClasses
+        .slice(0, 14)
+        .map((c) => {
+          const fs = c?.feeStructure || {};
+          const tuition = Number(fs.tuitionFee || c?.defaultFee || 0);
+          const reg = Number(fs.registrationFee || 0);
+          const adm = Number(fs.admissionFee || 0);
+          const exam = Number(fs.examinationFee || fs.examFee || 0);
+          const kit = Number(fs.diaryKitFee || fs.diaryKitTotal || 0);
+          const dev = Number(fs.developmentCharge || 0);
+          const annual = Number(fs.annualCharges || 0);
+          const total = tuition + reg + adm + exam + kit + dev + annual;
+          return total > 0 ? `${c.name}: Tuition ₹${tuition}/mo, Adm Total (1-Mo Advance shamil) ₹${total}` : '';
+        })
+        .filter(Boolean)
+        .join(' | '),
+    ]
+      .filter(Boolean)
+      .join(' ');
     return (
       <ErrorBoundary fallback={() => null} fallbackLabel="NSTA AI">
         <Suspense fallback={null}>
@@ -2862,6 +2893,8 @@ export function App() {
               schoolPhone: activePublicSchool?.phone || activePublicSchool?.websiteConfig?.contactPhone,
               schoolAddress: activePublicSchool?.address,
               admissionsOpen: activePublicSchool?.websiteConfig?.admissionsOpen !== false,
+              classesSummary: classesSummaryText,
+              feeSummary: feeSummaryText,
             }}
             onAction={(actionType: string) => {
               if (actionType === 'OPEN_ADMISSION') {

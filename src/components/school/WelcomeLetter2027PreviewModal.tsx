@@ -462,31 +462,33 @@ export const WelcomeLetter2027PreviewModal: React.FC<WelcomeLetter2027PreviewMod
                     {isHindi ? `सीधे ${cleanOwner} से बात करनी है?` : `Talk Directly to ${cleanOwner}`}
                   </span>
                 </div>
-                <div style={{ fontSize: isHindi ? "10.2px" : "10.5px", color: "#1e293b", lineHeight: 1.48 }}>
+                <div style={{ fontSize: isHindi ? "10.0px" : "10.2px", color: "#1e293b", lineHeight: 1.45 }}>
                   {isHindi ? (
                     <>
-                      <p style={{ margin: "0 0 8px 0" }}>
-                        बस <strong>&quot;Sir se baat&quot;</strong> या <strong>&quot;Stop AI&quot;</strong> लिखकर भेजें।
+                      <p style={{ margin: "0 0 7px 0" }}>
+                        AI को रोकने के लिए <strong>&quot;Stop AI&quot;</strong>, <strong>&quot;AI band&quot;</strong> या{" "}
+                        <strong>&quot;Sir se baat&quot;</strong> लिखें (या Poll में <strong>सीधी बात</strong> चुनें)।
                       </p>
-                      <p style={{ margin: "0 0 8px 0" }}>
-                        इस चैट में AI उत्तर <strong>24 घंटे</strong> के लिए रुक जाएगा ताकि आप सीधे{" "}
+                      <p style={{ margin: "0 0 7px 0" }}>
+                        इस चैट में AI <strong>24 घंटे</strong> के लिए रुक जाएगा ताकि आप सीधे{" "}
                         <strong>{cleanOwner}</strong> से बात कर सकें।
                       </p>
                       <p style={{ margin: 0 }}>
-                        AI को कभी भी फिर से चालू करने के लिए <strong>#on</strong> भेजें।
+                        AI फिर से चालू करने के लिए <strong>&quot;Start AI&quot;</strong> या <strong>#on</strong> लिखें।
                       </p>
                     </>
                   ) : (
                     <>
-                      <p style={{ margin: "0 0 8px 0" }}>
-                        Simply type <strong>&quot;Sir se baat&quot;</strong> or <strong>&quot;Stop AI&quot;</strong> in this chat.
+                      <p style={{ margin: "0 0 7px 0" }}>
+                        To pause AI anytime, send <strong>&quot;Stop AI&quot;</strong>, <strong>&quot;AI band&quot;</strong>, or{" "}
+                        <strong>&quot;Sir se baat&quot;</strong> (or tap <strong>Talk to Sir</strong> in Poll).
                       </p>
-                      <p style={{ margin: "0 0 8px 0" }}>
-                        AI replies will pause for <strong>24 hours</strong> so you can communicate directly with{" "}
+                      <p style={{ margin: "0 0 7px 0" }}>
+                        AI replies pause for <strong>24 hours</strong> so you can communicate directly with{" "}
                         <strong>{cleanOwner}</strong>.
                       </p>
                       <p style={{ margin: 0 }}>
-                        To activate AI again anytime, simply send <strong>#on</strong>.
+                        To start AI again anytime, send <strong>&quot;Start AI&quot;</strong> or <strong>#on</strong>.
                       </p>
                     </>
                   )}
@@ -499,15 +501,15 @@ export const WelcomeLetter2027PreviewModal: React.FC<WelcomeLetter2027PreviewMod
                   border: "1px solid #d2bc84",
                   borderRadius: "6px",
                   padding: "6px 10px",
-                  fontSize: "10.2px",
+                  fontSize: "10.0px",
                   fontWeight: 700,
                   color: "#0f172a",
                 }}
               >
                 {isHindi ? (
-                  <>मेनू के लिए चैट में <strong>0</strong> भेजें।</>
+                  <>मेनू के लिए <strong>0</strong> और AI रोकने को <strong>Stop AI</strong> भेजें।</>
                 ) : (
-                  <>Tip: Send <strong>0</strong> anytime for Quick Menu.</>
+                  <>Tip: Send <strong>0</strong> for Menu, or <strong>Stop AI</strong> to pause.</>
                 )}
               </div>
             </div>

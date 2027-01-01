@@ -3498,6 +3498,8 @@ export interface SavedPaperVersionSnapshot {
   twoColObjective?: boolean;
   forceSingleColObjective?: boolean;
   twoColSubjective?: boolean;
+  showWritingLines?: boolean;
+  writingSpaceMode?: "none" | "lines" | "box";
   showStudentStrip?: boolean;
   paperTheme?: string;
   answerKeyStyle?: "detailed" | "compact_grid";
@@ -3528,6 +3530,8 @@ export interface SavedSchoolQuestionPaper {
   twoColObjective?: boolean;
   forceSingleColObjective?: boolean;
   twoColSubjective?: boolean;
+  showWritingLines?: boolean;
+  writingSpaceMode?: "none" | "lines" | "box";
   showStudentStrip?: boolean;
   paperTheme?: string;
   answerKeyStyle?: "detailed" | "compact_grid";

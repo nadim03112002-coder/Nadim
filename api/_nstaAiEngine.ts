@@ -251,12 +251,23 @@ function tryZeroApiShortcut(
 
   if (mode === "public_website" || mode === "login_help") {
     if (/(^|\b)(admission|dakhila|form|apply|enroll)(\b|$)/i.test(q)) {
-      const reply = `${schoolName} me Online Admission Form mobile se 2 minute me bhara ja sakta hai. Neeche button par tap karke direct form kholein.`;
+      const reply = `${schoolName} me Online Admission Form mobile se 2 minute me bhara ja sakta hai. Dhyan rahe: Admission ke samay 1-Time Registration/Annual charges ke saath **1 Month ki Advance Monthly Tuition Fee** bhi saath me lagegi (aur bus suvidha lene par 1st Month Van Fee). Neeche button par tap karke direct form kholein.`;
       return {
         ok: true,
         reply,
         speechText: reply,
         action: { type: "OPEN_ADMISSION", label: "Online Admission Form" },
+        engine: "zero_api",
+      };
+    }
+
+    if (/(^|\b)(fee|fees|paisa|tuition|advance|charge)(\b|$)/i.test(q)) {
+      const reply = `${schoolName} me Admission ke samay 1-Time Registration/Annual charges ke saath **1 Month ki Advance Monthly Tuition Fee** bhi lagegi (3 ya 6 mahine ki ek saath nahi, sirf 1 month advance; bus lene par 1st Month Van Fee). Class-wise poora fee chart aur calculator dekhne ke liye neeche button dabaye.`;
+      return {
+        ok: true,
+        reply,
+        speechText: reply,
+        action: { type: "OPEN_FEES", label: "Campus & Fees Dekhein" },
         engine: "zero_api",
       };
     }
@@ -392,17 +403,17 @@ function buildLocalFallbackReply(
   }
 
   if (mode === "public_website") {
-    if (/(fee|fees|charge|tuition|paisa)/i.test(q)) {
-      const reply = `${schoolName} ki class-wise fees aur admission package ki poori jaankari website ke "Campus & Fees" section me uplabdh hai.`;
+    if (/(fee|fees|charge|tuition|paisa|advance|admission|dakhila)/i.test(q)) {
+      const reply = `${schoolName} ki class-wise fees aur admission package ki poori jaankari website ke "Campus & Fees" section me uplabdh hai. Dhyan rahe: Admission ke samay Registration/Annual charges ke saath **1 Month ki Advance Monthly Tuition Fee** bhi saath me lagegi (aur bus suvidha lene par 1st Month Van Fee).`;
       return {
         ok: true,
         reply,
         speechText: reply,
         action: { type: "OPEN_FEES", label: "Campus & Fees Dekhein" },
-        engine: "local_fallback",
+        engine: "zero_api",
       };
     }
-    const reply = `Namaste! Main ${schoolName} ka NSTA AI Assistant hoon. Aap Online Admission form bhar sakte hain, Campus & Fees jaankari dekh sakte hain, ya Student Portal me login kar sakte hain.`;
+    const reply = `Namaste! Main ${schoolName} ka NSTA AI Assistant hoon. Aap Online Admission form bhar sakte hain (Admission ke samay 1 Month ki Advance Monthly Tuition Fee bhi saath me lagegi), Campus & Fees jaankari dekh sakte hain, ya Student Portal me login kar sakte hain.`;
     return {
       ok: true,
       reply,
@@ -424,7 +435,7 @@ function buildLocalFallbackReply(
 
 function buildSystemInstruction(mode: NstaAiMode, ctx: Record<string, any>): string {
   const todayIst = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-  const safeCtxJson = JSON.stringify(ctx).slice(0, 2600);
+  const safeCtxJson = JSON.stringify(ctx).slice(0, 4200);
   const adminNote =
     mode === "school_admin"
       ? `\nAdmin Partner Guidance: You are talking to the School Principal / Admin. Chat warmly like an intelligent co-pilot — handle casual greetings ("hi", "kaise ho"), brainstorm school growth/discipline/teaching ideas, draft ready-to-send parent WhatsApp messages or holiday notices directly in chat, and discuss collection/attendance insights naturally.`
@@ -442,11 +453,12 @@ How to talk (CRITICAL):
    - Devanagari Hindi -> reply in clear, natural Hindi.
    - English -> reply in friendly, clear English.
 3. Keep answers clear and conversational (typically 2 to 5 natural sentences; use short clean bullet points only when explaining multi-step concepts, drafted notices, or study topics).
-4. Use Live verified school context JSON whenever relevant (school name, pending dues, attendance, homework, notices, bus, admin totals). NEVER invent or guess marks, fee figures, dates, or phone numbers not present in context.
-5. Smart Action Button Rule:
+4. Use Live verified school context JSON whenever relevant (school name, pending dues, attendance, homework, notices, bus, admin totals, feeSummary, classesSummary). NEVER invent or guess marks, fee figures, dates, or phone numbers not present in context.
+5. Admission Fee Policy (MANDATORY TO MENTION): Whenever anyone asks about new admission, admission fees, joining charges, or class fee breakdown, ALWAYS clearly tell them that **1 Month's Advance Monthly Tuition Fee also applies at the time of admission** (e.g., "Admission ke samay 1 Month ki Advance Monthly Tuition Fee bhi saath me lagegi — 3 ya 6 mahine ki ek saath nahi; aur agar school bus/van lenge to 1st Month Advance Van Fee bhi lagegi"). One-time Registration/Admission fee applies only once, Annual charges once a year, and regular Monthly Tuition Fee every month thereafter.
+6. Smart Action Button Rule:
    - Set "action.type" to "NONE" for normal conversation, greetings, notice drafting, general advice, study doubts, or when no screen navigation is needed!
    - ONLY pick one of the allowed OPEN_* action types when the user genuinely wants to view, check, pay, or open that specific app section.
-6. Return valid JSON ONLY matching this exact schema:
+7. Return valid JSON ONLY matching this exact schema:
 {
   "reply": "natural warm conversational response",
   "speechText": "clean spoken version without emojis, markdown stars, or backticks",
@@ -668,8 +680,8 @@ export async function handleNstaAiChat(
       schoolAddress: String(rawContext.schoolAddress || "").slice(0, 160),
       sessionLabel: String(rawContext.sessionLabel || "").slice(0, 40),
       admissionsOpen: rawContext.admissionsOpen !== false,
-      classesSummary: String(rawContext.classesSummary || "").slice(0, 450),
-      feeSummary: String(rawContext.feeSummary || "").slice(0, 450),
+      classesSummary: String(rawContext.classesSummary || "").slice(0, 700),
+      feeSummary: String(rawContext.feeSummary || "").slice(0, 1400),
       recentNotices: Array.isArray(rawContext.recentNotices)
         ? rawContext.recentNotices.slice(0, 4).map((n: any) => String(n || "").slice(0, 140))
         : [],

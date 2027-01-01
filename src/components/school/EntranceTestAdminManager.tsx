@@ -83,11 +83,18 @@ import {
 } from "./BulkQuestionUploadModal";
 import { PrePrimaryScreeningPanel } from "./PrePrimaryScreeningPanel";
 import {
+  entranceClassNumberToPrePrimaryKey,
+  type PrePrimaryClassKey,
+} from "../../data/entrance/prePrimaryClassPapers";
+import {
+  MAX_PAPER_FONT_PX,
   buildCustomPaperHtmlBundle,
   buildStandardPaperHtmlBundle,
   downloadCustomEntrancePaperPdf,
   downloadEntrancePaperPdf,
   estimateCustomPaperLayout,
+  findMaximizeTwoPageFontSize,
+  type SubjectiveWritingSpaceMode,
 } from "../../utils/entrancePaperPdf";
 import { mountAndPrintA4Sync } from "../../utils/a4PrintHelper";
 import { A4PrintPreviewOverlay } from "./A4PrintPreviewOverlay";
@@ -230,9 +237,12 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
   // Offline Mixed Sets (Obj+Subj) & Online 100-Set Browser
   const [paperMode, setPaperMode] = useState<"mixed_offline" | "online_mcq">("mixed_offline");
   const [paperClass, setPaperClass] = useState<EntranceClassNumber>(1);
+  const [offlineTextOverrideForPrePrimary, setOfflineTextOverrideForPrePrimary] =
+    useState<boolean>(false);
   const [paperSetNumber, setPaperSetNumber] = useState<number>(1);
   const [mixedFontSizePx, setMixedFontSizePx] = useState<number>(9.5);
-  const [mixedShowLines, setMixedShowLines] = useState<boolean>(false);
+  const [mixedWritingSpaceMode, setMixedWritingSpaceMode] =
+    useState<SubjectiveWritingSpaceMode>("none");
   const [showAnswersInPreview, setShowAnswersInPreview] = useState<boolean>(true);
   const [downloadingPdfMode, setDownloadingPdfMode] = useState<"full" | "questions_only" | null>(
     null
@@ -369,7 +379,7 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
   );
 
   useEffect(() => {
-    setMixedShowLines(paperClass <= 0);
+    setMixedWritingSpaceMode(paperClass <= 0 ? "lines" : "none");
     setMixedFontSizePx(paperClass <= 0 ? 10.0 : 9.5);
   }, [paperClass]);
 
@@ -384,9 +394,10 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
         twoColObjective: paperClass >= 1 && mixedOfflinePaper.objectiveQuestions.length >= 6,
         forceSingleColObjective: paperClass <= 0,
         twoColSubjective: false,
-        showWritingLines: mixedShowLines,
+        showWritingLines: mixedWritingSpaceMode !== "none",
+        writingSpaceMode: mixedWritingSpaceMode,
       }),
-    [school, mixedOfflinePaper, mixedFontSizePx, mixedShowLines, paperClass]
+    [school, mixedOfflinePaper, mixedFontSizePx, mixedWritingSpaceMode, paperClass]
   );
 
   const leadStats = useMemo(() => {
@@ -444,7 +455,8 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
             twoColObjective: paperClass >= 1 && mixedOfflinePaper.objectiveQuestions.length >= 6,
             forceSingleColObjective: paperClass <= 0,
             twoColSubjective: false,
-            showWritingLines: mixedShowLines,
+            showWritingLines: mixedWritingSpaceMode !== "none",
+            writingSpaceMode: mixedWritingSpaceMode,
             mode,
           })
         : buildStandardPaperHtmlBundle({
@@ -498,6 +510,8 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
       questionIds: Array.from(new Set(combined.map((q) => q.id))),
       marksById: marksMap,
       extraQuestions: combined,
+      fontSizePx: mixedFontSizePx,
+      writingSpaceMode: mixedWritingSpaceMode,
     });
     setActiveTab("builder");
     toast.success(`${mixedOfflinePaper.classLabel} (${mixedOfflinePaper.setId}) Paper Builder में लोड हो गया!`);
@@ -1081,7 +1095,7 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                   id: "discounts",
                   label: `Merit Fee Off (${discountConfig.enabled ? "ON" : "OFF"})`,
                 },
-                { id: "pre_primary", label: "Nur / LKG / UKG (20 Sets)" },
+                { id: "pre_primary", label: "Nur / LKG / UKG (Pic Papers)" },
                 { id: "papers", label: "Offline Mixed Sets (Nur–10)" },
                 { id: "builder", label: "Paper Builder (PA / Exam)" },
                 { id: "bank", label: `Question Bank (${totalCombinedBankCount.toLocaleString("en-IN")})` },
@@ -1799,40 +1813,98 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
             </div>
 
             {paperMode === "mixed_offline" && (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800 text-xs">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="flex items-center gap-2">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <Type className="w-3.5 h-3.5 text-sky-600 shrink-0" />
                     <span className="font-bold">PDF Text Size:</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMixedFontSizePx((v) => Math.max(5.5, Math.round((v - 0.5) * 10) / 10))
+                      }
+                      className="h-7 w-7 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-bold cursor-pointer inline-flex items-center justify-center"
+                      aria-label="Decrease PDF text size"
+                    >
+                      −
+                    </button>
                     <input
                       type="range"
-                      min={7.0}
-                      max={13.5}
+                      min={5.5}
+                      max={MAX_PAPER_FONT_PX}
                       step={0.5}
                       value={mixedFontSizePx}
                       onChange={(e) => setMixedFontSizePx(Number(e.target.value))}
-                      className="w-24 accent-sky-600 cursor-pointer"
+                      className="w-28 sm:w-36 accent-sky-600 cursor-pointer"
                     />
-                    <span className="font-mono font-bold tabular-nums text-sky-700 dark:text-sky-400">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMixedFontSizePx((v) =>
+                          Math.min(MAX_PAPER_FONT_PX, Math.round((v + 0.5) * 10) / 10)
+                        )
+                      }
+                      className="h-7 w-7 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-bold cursor-pointer inline-flex items-center justify-center"
+                      aria-label="Increase PDF text size"
+                    >
+                      +
+                    </button>
+                    <span className="font-mono font-black tabular-nums text-sky-700 dark:text-sky-400 min-w-[44px]">
                       {mixedFontSizePx.toFixed(1)}px
                     </span>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const optimal = findMaximizeTwoPageFontSize({
+                        school,
+                        classLevel: paperClass,
+                        objectiveQuestions: mixedOfflinePaper.objectiveQuestions,
+                        subjectiveQuestions: mixedOfflinePaper.subjectiveQuestions,
+                        twoColObjective:
+                          paperClass >= 1 && mixedOfflinePaper.objectiveQuestions.length >= 6,
+                        forceSingleColObjective: paperClass <= 0,
+                        twoColSubjective: false,
+                        showWritingLines: mixedWritingSpaceMode !== "none",
+                        writingSpaceMode: mixedWritingSpaceMode,
+                      });
+                      setMixedFontSizePx(optimal.fontSizePx);
+                      toast.success(
+                        `Auto Fill 2 Pages: ${optimal.fontSizePx.toFixed(1)}px (${optimal.questionPageCount} Page${optimal.questionPageCount > 1 ? "s" : ""})!`
+                      );
+                    }}
+                    className="h-7 px-2.5 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200 font-extrabold inline-flex items-center gap-1 cursor-pointer hover:bg-indigo-100 whitespace-nowrap"
+                    title="दो पेज को सबसे बड़े साफ साइज से भरें (30px तक)"
+                  >
+                    <Sparkles className="w-3 h-3 shrink-0" />
+                    <span>Auto Fill 2 Pages</span>
+                  </button>
                 </div>
 
                 <div className="grid grid-cols-2 sm:flex items-center gap-2">
-                  {paperClass <= 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setMixedShowLines((p) => !p)}
-                      className={`h-8 px-3 rounded-lg border font-bold cursor-pointer whitespace-nowrap inline-flex items-center justify-center ${
-                        mixedShowLines
-                          ? "bg-amber-400 text-slate-950 border-amber-400"
-                          : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300"
-                      }`}
-                    >
-                      Answer Lines: {mixedShowLines ? "ON" : "OFF"}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMixedWritingSpaceMode((prev) =>
+                        prev === "none" ? "lines" : prev === "lines" ? "box" : "none"
+                      )
+                    }
+                    title="Subjective प्रश्नों के नीचे उत्तर लिखने की जगह: OFF → Ruled Lines → Blank Box (सभी कक्षाओं के लिए)"
+                    className={`h-8 px-3 rounded-lg border font-bold cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition-colors ${
+                      mixedWritingSpaceMode === "lines"
+                        ? "bg-amber-400 text-slate-950 border-amber-400"
+                        : mixedWritingSpaceMode === "box"
+                        ? "bg-sky-600 text-white border-sky-600"
+                        : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {mixedWritingSpaceMode === "lines"
+                      ? "Ans Space: Lines"
+                      : mixedWritingSpaceMode === "box"
+                      ? "Ans Space: Box"
+                      : "Ans Space: OFF"}
+                  </button>
 
                   <button
                     type="button"
@@ -1910,8 +1982,33 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
           </div>
 
           {/* Paper Question Cards */}
-          {paperMode === "mixed_offline" ? (
+          {paperMode === "mixed_offline" && paperClass <= 0 && !offlineTextOverrideForPrePrimary ? (
+            <PrePrimaryScreeningPanel
+              school={school}
+              initialClass={entranceClassNumberToPrePrimaryKey(paperClass)}
+              embeddedMode
+              hideCombinedMode
+              onClassChange={(cls: PrePrimaryClassKey) => {
+                setPaperClass(cls === "LKG" ? -1 : cls === "UKG" ? 0 : -2);
+              }}
+              onSwitchToTextBank={() => setOfflineTextOverrideForPrePrimary(true)}
+            />
+          ) : paperMode === "mixed_offline" ? (
             <div className="space-y-4">
+              {paperClass <= 0 && (
+                <div className="rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-sky-950 dark:text-sky-100">
+                    Text Mixed Set mode active है (Nursery / LKG / UKG).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setOfflineTextOverrideForPrePrimary(false)}
+                    className="px-3 py-1 rounded-lg bg-[#070D19] text-white font-bold cursor-pointer"
+                  >
+                    Switch Back to Picture Paper
+                  </button>
+                </div>
+              )}
               <div className="space-y-2.5">
                 <div className="text-xs font-extrabold uppercase tracking-wide text-slate-700 dark:text-slate-200 px-1 tabular-nums">
                   Section A — Objective Questions ({mixedOfflinePaper.objectiveQuestions.length} Qs · {mixedOfflinePaper.objectiveMarks} Marks)

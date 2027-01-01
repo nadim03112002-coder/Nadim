@@ -228,34 +228,37 @@ export const OfficialFeeReceiptModal: React.FC<Props> = ({
       paid: effectivePaid
     });
 
-    if (fee.includeAdmissionFee) {
+    const admDue = Number((fee as any).admissionFee ?? 0);
+    if (fee.includeAdmissionFee && admDue > 0) {
       initialList.push({
         id: "admission",
         slNo: sl++,
         description: "Admission Fee",
-        due: 65000,
+        due: admDue,
         con: 0,
-        paid: fee.paid ? 65000 : 0
+        paid: fee.paid ? admDue : 0
       });
     }
-    if (fee.includeCautionMoney) {
+    const cauDue = Number((fee as any).cautionMoney ?? 0);
+    if (fee.includeCautionMoney && cauDue > 0) {
       initialList.push({
         id: "caution",
         slNo: sl++,
         description: "Caution Money",
-        due: 60000,
+        due: cauDue,
         con: 0,
-        paid: fee.paid ? 60000 : 0
+        paid: fee.paid ? cauDue : 0
       });
     }
-    if (fee.includeAnnualCharges) {
+    const annDue = Number((fee as any).annualCharges ?? 0);
+    if (fee.includeAnnualCharges && annDue > 0) {
       initialList.push({
         id: "annual",
         slNo: sl++,
         description: "Annual Charges",
-        due: 23320,
+        due: annDue,
         con: 0,
-        paid: fee.paid ? 23320 : 0
+        paid: fee.paid ? annDue : 0
       });
     }
     if (fee.includeBusFee) {

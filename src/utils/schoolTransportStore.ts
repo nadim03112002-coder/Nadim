@@ -21,6 +21,7 @@ import {
   syncSchoolSubcollection,
   saveSchoolSubdoc,
   deleteSchoolSubdoc,
+  markSubcollectionCacheFresh,
 } from "./schoolCloudSync";
 
 export const DRIVERS_LOCAL_KEY = (sid: string) => `nst_school_bus_drivers_${sid || "demo"}`;
@@ -28,6 +29,37 @@ export const ROUTES_LOCAL_KEY = (sid: string) => `nst_school_bus_routes_${sid ||
 export const FITNESS_LOCAL_KEY = (sid: string) => `bus_fitness_${sid || "demo"}`;
 export const BUS_LIVE_SHARE_LOCAL_KEY = (sid: string) => `nst_bus_live_share_${sid || "demo"}`;
 const DEMO_SEEDED_FLAG = (sid: string) => `nst_transport_seeded_${sid || "demo"}`;
+const DELETED_FLEET_KEY = (sid: string) => `nst_deleted_bus_fleet_${sid || "demo"}`;
+
+export function getDeletedFleetIds(schoolId: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(DELETED_FLEET_KEY(schoolId));
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+export function markFleetDeleted(schoolId: string, busId: string): void {
+  if (!schoolId || !busId) return;
+  try {
+    const set = getDeletedFleetIds(schoolId);
+    set.add(String(busId));
+    localStorage.setItem(DELETED_FLEET_KEY(schoolId), JSON.stringify(Array.from(set).slice(-200)));
+  } catch {}
+}
+
+export function unmarkFleetDeleted(schoolId: string, busId: string): void {
+  if (!schoolId || !busId) return;
+  try {
+    const set = getDeletedFleetIds(schoolId);
+    if (set.delete(String(busId))) {
+      localStorage.setItem(DELETED_FLEET_KEY(schoolId), JSON.stringify(Array.from(set)));
+    }
+  } catch {}
+}
 
 export function getAllBusLiveShareUrls(schoolId: string): Record<string, string> {
   try {
@@ -236,6 +268,7 @@ function readJsonArray<T>(key: string): T[] {
 function writeJsonArray<T>(key: string, items: T[]): void {
   try {
     localStorage.setItem(key, JSON.stringify(items));
+    markSubcollectionCacheFresh(key);
   } catch {}
 }
 
@@ -320,13 +353,18 @@ export async function loadTransportData(
       : Promise.resolve(null),
   ]);
 
-  const localVehicles = getLocalFitnessVehicles(schoolId);
+  const deletedFleetIds = getDeletedFleetIds(schoolId);
+  const localVehicles = getLocalFitnessVehicles(schoolId).filter(
+    (v: any) => !deletedFleetIds.has(String(v?.id || ""))
+  );
   const vehicleById = new Map<string, any>();
   localVehicles.forEach((v: any) => {
     if (v?.id) vehicleById.set(String(v.id), v);
   });
   fitnessVehicles.forEach((v: any) => {
-    if (v?.id) vehicleById.set(String(v.id), { ...(vehicleById.get(String(v.id)) || {}), ...v });
+    if (v?.id && !deletedFleetIds.has(String(v.id))) {
+      vehicleById.set(String(v.id), { ...(vehicleById.get(String(v.id)) || {}), ...v });
+    }
   });
 
   // Merge cloud bus_fleet entries (created via AdminBusFleetRadar / BusFleetLogbookModal / Route Master)
@@ -335,7 +373,7 @@ export async function loadTransportData(
     Object.entries(mapVal).forEach(([key, entry]: [string, any]) => {
       if (!entry || typeof entry !== "object") return;
       const vid = String(entry.busId || entry.id || key).trim();
-      if (!vid) return;
+      if (!vid || deletedFleetIds.has(vid)) return;
       const prev = vehicleById.get(vid) || {};
       const stopNames = Array.isArray(entry.stops)
         ? entry.stops.map((s: any) => (typeof s === "string" ? s : s?.stopName || "")).filter(Boolean)
@@ -430,10 +468,11 @@ export async function saveRouteRecord(schoolId: string, route: SchoolBusRoute): 
   const current = getLocalRoutes(schoolId);
   const next = [route, ...current.filter((r) => r.id !== route.id)];
   writeJsonArray(ROUTES_LOCAL_KEY(schoolId), next);
+  const busId = route.busId || `bus_${route.id}`;
+  unmarkFleetDeleted(schoolId, busId);
   await saveSchoolSubdoc(schoolId, "bus_routes", route);
 
   // Sync matching bus_fitness vehicle & live bus metadata if busId exists
-  const busId = route.busId || `bus_${route.id}`;
   const fitnessList = getLocalFitnessVehicles(schoolId);
   const existingFit = fitnessList.find((v) => v.id === busId || v.vehicleNumber === route.busNumber);
   const updatedFit = {
@@ -515,7 +554,7 @@ export async function updateRouteStopCoordinate(
   stopName: string,
   lat: number,
   lng: number,
-  options?: { appendIfMissing?: boolean; overwriteExisting?: boolean }
+  options?: { appendIfMissing?: boolean; overwriteExisting?: boolean; monthlyFeeOverride?: number }
 ): Promise<SchoolBusRoute | null> {
   if (!schoolId || !stopName) return null;
   const routes = getLocalRoutes(schoolId);
@@ -534,6 +573,10 @@ export async function updateRouteStopCoordinate(
   const existingIdx = targetRoute.stops.findIndex(
     (s) => s.stopName.trim().toLowerCase() === stopNorm
   );
+  const cleanFeeOverride =
+    options?.monthlyFeeOverride && Number(options.monthlyFeeOverride) > 0
+      ? Number(options.monthlyFeeOverride)
+      : undefined;
 
   let updatedStops = [...targetRoute.stops];
   if (existingIdx >= 0) {
@@ -543,7 +586,12 @@ export async function updateRouteStopCoordinate(
     if (alreadyHasCoords && options?.overwriteExisting === false) {
       return targetRoute;
     }
-    updatedStops[existingIdx] = { ...cur, lat: cleanLat, lng: cleanLng };
+    updatedStops[existingIdx] = {
+      ...cur,
+      lat: cleanLat,
+      lng: cleanLng,
+      ...(cleanFeeOverride ? { monthlyFeeOverride: cleanFeeOverride } : {}),
+    };
   } else if (options?.appendIfMissing !== false) {
     const newStop = {
       id: `stp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -553,6 +601,7 @@ export async function updateRouteStopCoordinate(
       distanceKm: 0,
       lat: cleanLat,
       lng: cleanLng,
+      ...(cleanFeeOverride ? { monthlyFeeOverride: cleanFeeOverride } : {}),
     };
     // Keep School Main Gate at the end if present
     const schoolGateIdx = updatedStops.findIndex((s) =>
@@ -665,9 +714,37 @@ export async function saveStudentStopLocationPin(
 
 export async function deleteRouteRecord(schoolId: string, routeId: string): Promise<SchoolBusRoute[]> {
   const current = getLocalRoutes(schoolId);
+  const deletedRoute = current.find((r) => r.id === routeId);
   const next = current.filter((r) => r.id !== routeId);
   writeJsonArray(ROUTES_LOCAL_KEY(schoolId), next);
-  await deleteSchoolSubdoc(schoolId, "bus_routes", routeId);
+
+  const tasks: Promise<any>[] = [deleteSchoolSubdoc(schoolId, "bus_routes", routeId)];
+
+  // Clean up linked auto-synced bus_fitness + bus_fleet if no other remaining route uses this busId
+  const linkedBusId = deletedRoute?.busId || (routeId.startsWith("route_") ? routeId.slice("route_".length) : "");
+  const stillReferencedByOtherRoute = Boolean(
+    linkedBusId && next.some((r) => r.busId === linkedBusId)
+  );
+  if (linkedBusId && !stillReferencedByOtherRoute) {
+    markFleetDeleted(schoolId, linkedBusId);
+    const fitList = getLocalFitnessVehicles(schoolId);
+    const nextFit = fitList.filter((v) => v.id !== linkedBusId);
+    if (nextFit.length !== fitList.length) {
+      writeJsonArray(FITNESS_LOCAL_KEY(schoolId), nextFit);
+    }
+    try {
+      localStorage.removeItem(`nst_live_bus_${schoolId}_${linkedBusId}`);
+    } catch {}
+    if (!isDemoSchoolId(schoolId)) {
+      tasks.push(deleteSchoolSubdoc(schoolId, "bus_fitness", linkedBusId).catch(() => {}));
+      tasks.push(sbRtdbRemove(`schools/${schoolId}/bus_fleet/${linkedBusId}`).catch(() => {}));
+      if (rtdb) {
+        tasks.push(rtdbRemove(rtdbRef(rtdb, `schools/${schoolId}/bus_fleet/${linkedBusId}`)).catch(() => {}));
+      }
+    }
+  }
+
+  await Promise.allSettled(tasks);
   window.dispatchEvent(new CustomEvent("school-transport-updated", { detail: { schoolId } }));
   return next;
 }
@@ -675,6 +752,7 @@ export async function deleteRouteRecord(schoolId: string, routeId: string): Prom
 export async function saveVehicleRecord(schoolId: string, vehicle: any): Promise<any[]> {
   const list = getLocalFitnessVehicles(schoolId);
   const id = vehicle.id || `bus_${Date.now()}`;
+  unmarkFleetDeleted(schoolId, id);
   const entry = { ...vehicle, id, schoolId };
   const next = [entry, ...list.filter((v) => v.id !== id)];
   writeJsonArray(FITNESS_LOCAL_KEY(schoolId), next);
@@ -723,21 +801,40 @@ export async function saveVehicleRecord(schoolId: string, vehicle: any): Promise
 }
 
 export async function deleteVehicleRecord(schoolId: string, busId: string): Promise<any[]> {
+  markFleetDeleted(schoolId, busId);
   const list = getLocalFitnessVehicles(schoolId);
   const next = list.filter((v) => v.id !== busId);
   writeJsonArray(FITNESS_LOCAL_KEY(schoolId), next);
-  if (!isDemoSchoolId(schoolId)) {
-    void deleteSchoolSubdoc(schoolId, "bus_fitness", busId).catch(() => {});
+
+  // Also remove any routes linked directly to this busId so Radar/Map doesn't resurrect the deleted bus
+  const currentRoutes = getLocalRoutes(schoolId);
+  const linkedRoutes = currentRoutes.filter(
+    (r) => r.busId === busId || r.id === `route_${busId}` || r.id === busId
+  );
+  if (linkedRoutes.length > 0) {
+    const nextRoutes = currentRoutes.filter(
+      (r) => !(r.busId === busId || r.id === `route_${busId}` || r.id === busId)
+    );
+    writeJsonArray(ROUTES_LOCAL_KEY(schoolId), nextRoutes);
   }
+
   try {
     localStorage.removeItem(`nst_live_bus_${schoolId}_${busId}`);
-    if (!isDemoSchoolId(schoolId)) {
-      void sbRtdbRemove(`schools/${schoolId}/bus_fleet/${busId}`).catch(() => {});
-      if (rtdb) {
-        void rtdbRemove(rtdbRef(rtdb, `schools/${schoolId}/bus_fleet/${busId}`)).catch(() => {});
-      }
-    }
   } catch {}
+
+  const tasks: Promise<any>[] = [];
+  if (!isDemoSchoolId(schoolId)) {
+    tasks.push(deleteSchoolSubdoc(schoolId, "bus_fitness", busId).catch(() => {}));
+    for (const lr of linkedRoutes) {
+      tasks.push(deleteSchoolSubdoc(schoolId, "bus_routes", lr.id).catch(() => {}));
+    }
+    tasks.push(sbRtdbRemove(`schools/${schoolId}/bus_fleet/${busId}`).catch(() => {}));
+    if (rtdb) {
+      tasks.push(rtdbRemove(rtdbRef(rtdb, `schools/${schoolId}/bus_fleet/${busId}`)).catch(() => {}));
+    }
+  }
+  await Promise.allSettled(tasks);
+
   window.dispatchEvent(new CustomEvent("school-transport-updated", { detail: { schoolId } }));
   return next;
 }

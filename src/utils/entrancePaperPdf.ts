@@ -11,6 +11,13 @@ import {
   type PrePrimaryQuestion,
 } from "../data/entrance/prePrimaryScreening20Sets";
 import {
+  renderPrePrimaryArtSvg,
+  renderPrePrimarySectionCornerArtSvg,
+  type PrePrimaryClassPaper,
+  type PrePrimaryPaperBlock,
+  type PrePrimaryPaperSection,
+} from "../data/entrance/prePrimaryClassPapers";
+import {
   formatEntranceClassLabel,
   type CbseBoardRulesMode,
   type EntranceClassNumber,
@@ -912,6 +919,26 @@ export async function downloadEntrancePaperPdf(
 // ═════════════════════════════════════════════════════════════════════════════
 
 export type PaperPrintTheme = "classic_bw" | "heritage_navy";
+export type SubjectiveWritingSpaceMode = "none" | "lines" | "box";
+
+export const MIN_PAPER_FONT_PX = 5.5;
+export const MAX_PAPER_FONT_PX = 30;
+
+export function computeHeaderScaleForFontPx(fontSizePx: number): number {
+  const fs = Math.min(MAX_PAPER_FONT_PX, Math.max(MIN_PAPER_FONT_PX, Number(fontSizePx || 10)));
+  if (fs <= 10) return Math.max(0.84, Number((fs / 10).toFixed(3)));
+  return Number(Math.min(1.78, 1 + (fs - 10) * 0.039).toFixed(3));
+}
+
+export function resolveSubjectiveWritingSpaceMode(
+  showWritingLines?: boolean,
+  writingSpaceMode?: SubjectiveWritingSpaceMode
+): SubjectiveWritingSpaceMode {
+  if (writingSpaceMode === "none" || writingSpaceMode === "lines" || writingSpaceMode === "box") {
+    return writingSpaceMode;
+  }
+  return showWritingLines ? "lines" : "none";
+}
 
 export interface CustomPaperBuildInput {
   school: School;
@@ -939,11 +966,12 @@ export interface CustomPaperBuildInput {
   durationMinutes: number;
   objectiveQuestions: EntranceTestQuestion[];
   subjectiveQuestions: EntranceTestQuestion[];
-  fontSizePx: number; // e.g., 5.5 to 14.0
+  fontSizePx: number; // e.g., 5.5 to 30.0
   twoColObjective?: boolean;
   forceSingleColObjective?: boolean;
   twoColSubjective?: boolean;
   showWritingLines?: boolean;
+  writingSpaceMode?: SubjectiveWritingSpaceMode;
   answerKeyStyle?: "detailed" | "compact_grid";
   manualPageOverrides?: Record<string, number>;
   mode?: "full" | "questions_only";
@@ -1312,25 +1340,26 @@ export function resolveCbseBoardRules(params: {
   return { layout: "single", hi: [], en: defaultEn() };
 }
 
-function estimateCbseRulesBoxPx(resolved: ResolvedCbseBoardRules): number {
+function estimateCbseRulesBoxPx(resolved: ResolvedCbseBoardRules, fontSizePx = 10): number {
   if (resolved.layout === "none") return 0;
-  const lineHeightPx = 12.2;
+  const hScale = computeHeaderScaleForFontPx(fontSizePx);
+  const lineHeightPx = 12.2 * hScale;
   const calcColHeight = (rules: string[], charsPerLine: number) =>
     rules.reduce((sum, r) => {
       const devCount = (r.match(DEVANAGARI_CHAR_RE) || []).length;
       const effLen = r.length + Math.round(devCount * 0.14);
-      const lines = Math.max(1, Math.ceil((effLen + 4) / charsPerLine));
-      return sum + lines * lineHeightPx + 2.0;
+      const lines = Math.max(1, Math.ceil((effLen + 4) / Math.max(18, charsPerLine / hScale)));
+      return sum + lines * lineHeightPx + 2.0 * hScale;
     }, 0);
 
   if (resolved.layout === "bilingual") {
     const hiH = calcColHeight(resolved.hi, 46);
     const enH = calcColHeight(resolved.en, 50);
-    return Math.ceil(Math.max(hiH, enH) + 20);
+    return Math.ceil(Math.max(hiH, enH) + 20 * hScale);
   }
   const list = resolved.hi.length > 0 ? resolved.hi : resolved.en;
   const charsPerLine = resolved.hi.length > 0 ? 88 : 98;
-  return Math.ceil(calcColHeight(list, charsPerLine) + 18);
+  return Math.ceil(calcColHeight(list, charsPerLine) + 18 * hScale);
 }
 
 export interface CustomNumberedItem {
@@ -1406,10 +1435,16 @@ function formatDurationDisplay(mins: number): string {
 export function getSubjectiveWritingLineCount(
   q: EntranceTestQuestion,
   marks: number,
-  showWritingLines: boolean
+  showWritingLines: boolean | SubjectiveWritingSpaceMode
 ): number {
-  if (!showWritingLines) return 0;
-  return q.format === "LONG_ANSWER" || Number(marks || 2) >= 3 ? 4 : 3;
+  const active =
+    typeof showWritingLines === "string"
+      ? showWritingLines !== "none"
+      : Boolean(showWritingLines);
+  if (!active) return 0;
+  const numMarks = Number(marks || 2);
+  if (numMarks >= 5) return 5;
+  return q.format === "LONG_ANSWER" || numMarks >= 3 ? 4 : 3;
 }
 
 export function resolveItemGroupHeading(
@@ -1435,7 +1470,7 @@ export function getObjectiveOptionGridThresholds(
   wrapThreshold: number;
 } {
   const safeFs = Math.max(5.5, Number(fontSizePx || 9.5));
-  const fsScale = Math.min(1.5, Math.max(0.85, 9.5 / safeFs));
+  const fsScale = Math.min(1.5, Math.max(0.28, 9.5 / safeFs));
   return {
     fourColThreshold: twoCol ? 0 : Math.round(18 * fsScale),
     singleColThreshold: Math.round((twoCol ? 28 : 42) * fsScale),
@@ -1449,10 +1484,10 @@ function estimateObjectiveRowPx(
   twoCol: boolean
 ): number {
   const charsPerLine = twoCol
-    ? Math.max(36, Math.round(54 * (9.5 / fontSizePx)))
-    : Math.max(82, Math.round(115 * (9.5 / fontSizePx)));
-  const lineH = Math.max(7.2, fontSizePx * 1.36);
-  const optLineH = Math.max(7.4, fontSizePx * 0.92 * 1.34 + 2.2);
+    ? Math.max(12, Math.round(52 * (9.5 / fontSizePx)))
+    : Math.max(24, Math.round(112 * (9.5 / fontSizePx)));
+  const lineH = Math.max(7.2, fontSizePx * 1.38);
+  const optLineH = Math.max(7.4, fontSizePx * 0.94 * 1.36 + 2.5);
   const { fourColThreshold, singleColThreshold, wrapThreshold } =
     getObjectiveOptionGridThresholds(fontSizePx, twoCol);
 
@@ -1477,25 +1512,25 @@ function estimateObjectiveRowPx(
       const botWraps = Math.max(cleanOpts[2]?.length || 0, cleanOpts[3]?.length || 0) > wrapThreshold;
       optRows = 2 + (topWraps ? 0.85 : 0) + (botWraps ? 0.85 : 0);
     }
-    const optHeight = optRows * optLineH + 1.8;
-    const pad = Math.max(3.2, fontSizePx * 0.55);
+    const optHeight = optRows * optLineH + 2.5;
+    const pad = Math.max(3.5, fontSizePx * 0.55);
     return (promptLines + passageLines) * lineH + optHeight + pad;
   };
 
   if (pair.length === 1) return itemHeight(pair[0]);
-  return Math.max(itemHeight(pair[0]), itemHeight(pair[1])) + (twoCol ? 3.5 : 0);
+  return Math.max(itemHeight(pair[0]), itemHeight(pair[1])) + (twoCol ? 4 : 0);
 }
 
 function estimateSubjectiveRowPx(
   pair: CustomNumberedItem[],
   fontSizePx: number,
   twoCol: boolean,
-  showWritingLines: boolean
+  writingSpace: boolean | SubjectiveWritingSpaceMode
 ): number {
   const charsPerLine = twoCol
-    ? Math.max(36, Math.round(54 * (9.5 / fontSizePx)))
-    : Math.max(82, Math.round(115 * (9.5 / fontSizePx)));
-  const lineH = Math.max(7.2, fontSizePx * 1.36);
+    ? Math.max(12, Math.round(52 * (9.5 / fontSizePx)))
+    : Math.max(24, Math.round(112 * (9.5 / fontSizePx)));
+  const lineH = Math.max(7.2, fontSizePx * 1.38);
 
   const itemHeight = (item: CustomNumberedItem): number => {
     const q = item.q;
@@ -1511,14 +1546,15 @@ function estimateSubjectiveRowPx(
           : 0) +
         1.25
       : 0;
-    const answerLineCount = getSubjectiveWritingLineCount(q, item.marks, showWritingLines);
-    const answerLinesHeight = answerLineCount > 0 ? answerLineCount * 22 + 5 : 0;
-    const pad = Math.max(4.0, fontSizePx * 0.65);
+    const answerLineCount = getSubjectiveWritingLineCount(q, item.marks, writingSpace);
+    const perLineSpacePx = Math.max(18, fontSizePx * 1.9);
+    const answerLinesHeight = answerLineCount > 0 ? answerLineCount * perLineSpacePx + 7 : 0;
+    const pad = Math.max(4.5, fontSizePx * 0.65);
     return (promptLines + passageLines + orLines) * lineH + answerLinesHeight + pad;
   };
 
   if (pair.length === 1) return itemHeight(pair[0]);
-  return Math.max(itemHeight(pair[0]), itemHeight(pair[1])) + (twoCol ? 3.5 : 0);
+  return Math.max(itemHeight(pair[0]), itemHeight(pair[1])) + (twoCol ? 4 : 0);
 }
 
 function estimateItemsSectionHeight(params: {
@@ -1526,7 +1562,7 @@ function estimateItemsSectionHeight(params: {
   isSubjective: boolean;
   fontSizePx: number;
   twoCol: boolean;
-  showWritingLines: boolean;
+  showWritingLines: boolean | SubjectiveWritingSpaceMode;
   includeBanner: boolean;
   distinctSubjectCount: number;
 }): number {
@@ -1540,8 +1576,9 @@ function estimateItemsSectionHeight(params: {
     distinctSubjectCount,
   } = params;
   if (items.length === 0) return 0;
-  const SECTION_BANNER_H = 26;
-  const SUBJ_GROUP_H = 19;
+  const secScale = Math.min(2.4, Math.max(0.95, fontSizePx / 10));
+  const SECTION_BANNER_H = Math.round(28 * secScale);
+  const SUBJ_GROUP_H = Math.round(20 * secScale);
   let total = includeBanner ? SECTION_BANNER_H : 0;
   const step = twoCol ? 2 : 1;
   const groups = groupConsecutiveByHeading(items, distinctSubjectCount);
@@ -1564,7 +1601,7 @@ function packIntoPagesInternal(params: {
   twoColObjective: boolean;
   forceSingleColObjective?: boolean;
   twoColSubjective: boolean;
-  showWritingLines: boolean;
+  showWritingLines: boolean | SubjectiveWritingSpaceMode;
   printOrientation?: PaperPrintOrientation;
   hasInstructions?: boolean;
   hasStudentStrip?: boolean;
@@ -1589,19 +1626,21 @@ function packIntoPagesInternal(params: {
     manualPageOverrides,
   } = params;
 
-  // True physical usable height inside .qp-frame-top-cell is ~1049px; 95.5% target ≈ 998–1005px
-  const PAGE1_MASTHEAD_BASE_PX = 148;
-  const CONT_HEADER_PX = 34;
-  const TARGET_TOP_CELL_CONTENT_PX = printOrientation === "landscape_booklet" ? 1005 : 998;
+  const hScale = computeHeaderScaleForFontPx(fontSizePx);
+  const secScale = Math.min(2.4, Math.max(0.95, fontSizePx / 10));
+  // True physical usable height inside .qp-frame-top-cell is ~1045px; keep clean bottom buffer
+  const PAGE1_MASTHEAD_BASE_PX = Math.round(154 * hScale);
+  const CONT_HEADER_PX = Math.round(35 * hScale);
+  const TARGET_TOP_CELL_CONTENT_PX = printOrientation === "landscape_booklet" ? 990 : 982;
   const mastheadOverhead =
     PAGE1_MASTHEAD_BASE_PX +
-    (hasStudentStrip ? 42 : 0) +
+    (hasStudentStrip ? Math.round(44 * hScale) : 0) +
     cbseRulesOverheadPx +
-    (hasInstructions ? 32 : 0);
-  const PAGE1_CAPACITY = Math.max(360, TARGET_TOP_CELL_CONTENT_PX - mastheadOverhead);
-  const CONT_PAGE_CAPACITY = TARGET_TOP_CELL_CONTENT_PX - CONT_HEADER_PX;
-  const SECTION_BANNER_H = 26;
-  const SUBJ_GROUP_H = 19;
+    (hasInstructions ? Math.round(34 * hScale) : 0);
+  const PAGE1_CAPACITY = Math.max(220, TARGET_TOP_CELL_CONTENT_PX - mastheadOverhead);
+  const CONT_PAGE_CAPACITY = Math.max(320, TARGET_TOP_CELL_CONTENT_PX - CONT_HEADER_PX);
+  const SECTION_BANNER_H = Math.round(28 * secScale);
+  const SUBJ_GROUP_H = Math.round(20 * secScale);
 
   const distinctSubjectCount = new Set(
     [...objectiveQuestions, ...subjectiveQuestions].map((q) => String(q.subject || "").trim())
@@ -2065,25 +2104,29 @@ function renderObjectiveItemMarkup(params: {
 function renderSubjectiveItemMarkup(params: {
   item: CustomNumberedItem;
   showWritingLines: boolean;
+  writingSpaceMode?: SubjectiveWritingSpaceMode;
 }): string {
-  const { item, showWritingLines } = params;
+  const { item, showWritingLines, writingSpaceMode } = params;
+  const resolvedMode = resolveSubjectiveWritingSpaceMode(showWritingLines, writingSpaceMode);
   const q = item.q;
   const cleanQuestion = sanitizePaperText(q.question);
   const cleanPassage = q.passage ? sanitizePaperText(q.passage) : "";
   const cleanOrQ = q.orQuestion ? sanitizePaperText(q.orQuestion) : "";
   const cleanOrPassage = q.orPassage ? sanitizePaperText(q.orPassage) : "";
-  const lineCount = getSubjectiveWritingLineCount(q, item.marks, showWritingLines);
+  const lineCount = getSubjectiveWritingLineCount(q, item.marks, resolvedMode);
   const linesHtml =
     lineCount > 0
-      ? `<div class="qp-ans-lines">
-          ${Array.from({ length: lineCount })
-            .map((_, li) =>
-              li === 0
-                ? `<div class="qp-ans-line qp-ans-line-first"><span class="qp-ans-prefix">Ans.</span></div>`
-                : `<div class="qp-ans-line"></div>`
-            )
-            .join("")}
-        </div>`
+      ? resolvedMode === "box"
+        ? `<div class="qp-ans-box" style="--ans-lines:${lineCount};"><span class="qp-ans-box-label">Ans.</span></div>`
+        : `<div class="qp-ans-lines">
+            ${Array.from({ length: lineCount })
+              .map((_, li) =>
+                li === 0
+                  ? `<div class="qp-ans-line qp-ans-line-first"><span class="qp-ans-prefix">Ans.</span></div>`
+                  : `<div class="qp-ans-line"></div>`
+              )
+              .join("")}
+          </div>`
       : "";
   return `
     <table class="qp-tbl qp-item-tbl qp-subj-item-tbl">
@@ -2200,13 +2243,13 @@ function buildPage1MastheadMarkup(params: {
     <div class="qp-masthead ${paperTheme === "heritage_navy" ? "qp-masthead-navy" : ""}">
       <table class="qp-tbl qp-masthead-top-tbl">
         <tr>
-          <td style="width:92px;vertical-align:middle;text-align:left;">
+          <td style="width:calc(88px * min(var(--qhscale, 1), 1.35));vertical-align:middle;text-align:left;">
             ${logoPosition === "left" ? logoHtml : ""}
           </td>
           <td style="vertical-align:middle;text-align:center;">
             ${centerTextBlockHtml}
           </td>
-          <td style="width:92px;vertical-align:middle;text-align:right;">
+          <td style="width:calc(88px * min(var(--qhscale, 1), 1.35));vertical-align:middle;text-align:right;">
             ${
               paperCode
                 ? `<div class="qp-code-box"><span>CODE</span><strong>${escapeHtml(paperCode)}</strong></div>`
@@ -2233,19 +2276,19 @@ function buildPage1MastheadMarkup(params: {
           <tr>
             <td style="width:39%;padding-right:10px;vertical-align:middle;">
               <table class="qp-tbl"><tr>
-                <td style="width:44px;font-weight:800;white-space:nowrap;vertical-align:bottom;">Name:</td>
+                <td style="width:1%;padding-right:5px;font-weight:800;white-space:nowrap;vertical-align:bottom;">Name:</td>
                 <td class="qp-dotted-fill"></td>
               </tr></table>
             </td>
             <td style="width:22%;padding-right:10px;vertical-align:middle;">
               <table class="qp-tbl"><tr>
-                <td style="width:56px;font-weight:800;white-space:nowrap;vertical-align:bottom;">Roll No.:</td>
+                <td style="width:1%;padding-right:5px;font-weight:800;white-space:nowrap;vertical-align:bottom;">Roll No.:</td>
                 <td class="qp-dotted-fill"></td>
               </tr></table>
             </td>
             <td style="width:13%;padding-right:10px;vertical-align:middle;">
               <table class="qp-tbl"><tr>
-                <td style="width:32px;font-weight:800;white-space:nowrap;vertical-align:bottom;">Sec:</td>
+                <td style="width:1%;padding-right:5px;font-weight:800;white-space:nowrap;vertical-align:bottom;">Sec:</td>
                 <td class="qp-dotted-fill"></td>
               </tr></table>
             </td>
@@ -2345,12 +2388,19 @@ function refineCustomPaperLayoutWithDom(params: {
   effectiveTwoColObj: boolean;
   twoColSubjective: boolean;
   showWritingLines: boolean;
+  writingSpaceMode?: SubjectiveWritingSpaceMode;
   printOrientation: PaperPrintOrientation;
   manualPageOverrides?: Record<string, number>;
 }): CustomPaperSheetPlan[] | null {
   if (typeof document === "undefined" || !document.body) return null;
   const totalQs = params.objectiveQuestions.length + params.subjectiveQuestions.length;
   if (totalQs === 0) return null;
+
+  const resolvedWritingMode = resolveSubjectiveWritingSpaceMode(
+    params.showWritingLines,
+    params.writingSpaceMode
+  );
+  const hScale = computeHeaderScaleForFontPx(params.fontSizePx);
 
   const mastheadSig = resolveExamPaperMasthead(params.school, {
     schoolNameOverride: params.schoolNameOverride,
@@ -2372,7 +2422,7 @@ function refineCustomPaperLayoutWithDom(params: {
     params.fontSizePx,
     params.effectiveTwoColObj ? 1 : 0,
     params.twoColSubjective ? 1 : 0,
-    params.showWritingLines ? 1 : 0,
+    resolvedWritingMode,
     params.printOrientation,
     params.classLevel,
     params.paperTheme,
@@ -2477,7 +2527,11 @@ function refineCustomPaperLayoutWithDom(params: {
         const key = `${prefix}_${gIdx}_${i}`;
         const cellMarkup = (it: CustomNumberedItem) =>
           isSubj
-            ? renderSubjectiveItemMarkup({ item: it, showWritingLines: params.showWritingLines })
+            ? renderSubjectiveItemMarkup({
+                item: it,
+                showWritingLines: params.showWritingLines,
+                writingSpaceMode: resolvedWritingMode,
+              })
             : renderObjectiveItemMarkup({
                 item: it,
                 classLevel: params.classLevel,
@@ -2535,7 +2589,11 @@ function refineCustomPaperLayoutWithDom(params: {
                 const r = grp.items[i + 1];
                 const cell = (it: CustomNumberedItem) =>
                   isSubj
-                    ? renderSubjectiveItemMarkup({ item: it, showWritingLines: params.showWritingLines })
+                    ? renderSubjectiveItemMarkup({
+                        item: it,
+                        showWritingLines: params.showWritingLines,
+                        writingSpaceMode: resolvedWritingMode,
+                      })
                     : renderObjectiveItemMarkup({
                         item: it,
                         classLevel: params.classLevel,
@@ -2560,7 +2618,11 @@ function refineCustomPaperLayoutWithDom(params: {
                 (it) =>
                   `<div class="qp-row-1col">${
                     isSubj
-                      ? renderSubjectiveItemMarkup({ item: it, showWritingLines: params.showWritingLines })
+                      ? renderSubjectiveItemMarkup({
+                          item: it,
+                          showWritingLines: params.showWritingLines,
+                          writingSpaceMode: resolvedWritingMode,
+                        })
                       : renderObjectiveItemMarkup({
                           item: it,
                           classLevel: params.classLevel,
@@ -2687,19 +2749,23 @@ function refineCustomPaperLayoutWithDom(params: {
 
     probeHost.innerHTML = `
       <style>${scopedCss}</style>
-      <div class="exam-sheet qp-sheet" style="--qfs:${params.fontSizePx}px;height:auto;min-height:0;overflow:visible;">
+      <div class="exam-sheet qp-sheet" style="--qfs:${params.fontSizePx}px;--qhscale:${hScale};height:auto;min-height:0;overflow:visible;">
         ${footerProbeHtml}
-        <div class="qp-frame-top-cell" style="padding:0;">
-          <div data-m="p1-header">${p1HeaderHtml}</div>
-          ${contHeaderHtml}
-          <div class="qp-body">
-            ${secBannerHtml}
-            ${subjHeadingSampleHtml}
-            ${flowObjUnits.map((u) => u.html).join("")}
-            ${flowSubjUnits.map((u) => u.html).join("")}
-            ${pinnedProbeBlocks.map((b) => b.html).join("")}
-          </div>
-        </div>
+        <table class="qp-tbl qp-page-frame-tbl" style="height:auto;">
+          <tr>
+            <td class="qp-frame-top-cell">
+              <div data-m="p1-header">${p1HeaderHtml}</div>
+              ${contHeaderHtml}
+              <div class="qp-body">
+                ${secBannerHtml}
+                ${subjHeadingSampleHtml}
+                ${flowObjUnits.map((u) => u.html).join("")}
+                ${flowSubjUnits.map((u) => u.html).join("")}
+                ${pinnedProbeBlocks.map((b) => b.html).join("")}
+              </div>
+            </td>
+          </tr>
+        </table>
       </div>
     `;
 
@@ -2709,21 +2775,22 @@ function refineCustomPaperLayoutWithDom(params: {
     const footEl = probeHost.querySelector('[data-m="foot-cell"]');
     const footH = footEl ? footEl.getBoundingClientRect().height : 26;
     // .qp-page-frame-tbl is 1092px, borders ~3px, .qp-frame-top-cell padding top+bottom = 14px
-    const usableTopContentPx = Math.max(880, 1092 - 3 - 14 - footH);
-    // Strict 95.5% usable area fill target before breaking to next page
-    const TARGET_CONTENT_PX = Math.floor(usableTopContentPx * 0.96);
+    const usableTopContentPx = Math.max(820, 1092 - 3 - 14 - footH);
+    const maxFrameTopCellOuterPx = Math.max(840, Math.floor(1092 - 3 - footH - 8));
+    // Strict 94% usable area fill target before breaking to next page
+    const TARGET_CONTENT_PX = Math.floor(usableTopContentPx * 0.94);
 
-    const p1HeaderEl = probeHost.querySelector('[data-m="p1-header"] > .qp-masthead');
+    const p1HeaderEl = probeHost.querySelector('[data-m="p1-header"]');
     const p1HeaderH = p1HeaderEl ? measureOuterBoxHeightPx(p1HeaderEl) : 180;
     const contHeaderEl = probeHost.querySelector('[data-m="cont-header"]');
     const contHeaderH = contHeaderEl ? measureOuterBoxHeightPx(contHeaderEl) : 34;
     const secBannerEl = probeHost.querySelector('[data-m="sec-banner"]');
-    const secBannerH = secBannerEl ? measureOuterBoxHeightPx(secBannerEl) : 26;
+    const secBannerH = secBannerEl ? measureOuterBoxHeightPx(secBannerEl) + 5 : 31;
     const subjHeadingEl = probeHost.querySelector('[data-m="subj-heading"]');
-    const subjHeadingH = subjHeadingEl ? measureOuterBoxHeightPx(subjHeadingEl) : 19;
+    const subjHeadingH = subjHeadingEl ? measureOuterBoxHeightPx(subjHeadingEl) + 4 : 23;
 
-    const PAGE1_CAPACITY = Math.max(300, Math.floor(TARGET_CONTENT_PX - p1HeaderH));
-    const CONT_PAGE_CAPACITY = Math.max(500, Math.floor(TARGET_CONTENT_PX - contHeaderH));
+    const PAGE1_CAPACITY = Math.max(200, Math.floor(TARGET_CONTENT_PX - p1HeaderH));
+    const CONT_PAGE_CAPACITY = Math.max(300, Math.floor(TARGET_CONTENT_PX - contHeaderH));
 
     for (const u of flowObjUnits) {
       const el = probeHost.querySelector(`[data-m="${u.key}"]`);
@@ -2731,7 +2798,7 @@ function refineCustomPaperLayoutWithDom(params: {
     }
     for (const u of flowSubjUnits) {
       const el = probeHost.querySelector(`[data-m="${u.key}"]`);
-      u.heightPx = el ? Math.max(14, measureOuterBoxHeightPx(el)) : estimateSubjectiveRowPx(u.items, params.fontSizePx, params.twoColSubjective, params.showWritingLines);
+      u.heightPx = el ? Math.max(14, measureOuterBoxHeightPx(el)) : estimateSubjectiveRowPx(u.items, params.fontSizePx, params.twoColSubjective, resolvedWritingMode);
     }
 
     const reservedHeightByPageIdx = new Map<number, number>();
@@ -2845,6 +2912,136 @@ function refineCustomPaperLayoutWithDom(params: {
     );
     const finalPages = nonEmptyPages.length > 0 ? nonEmptyPages : [makeSheet(1)];
 
+    // Real-Sheet Post-Pack Overflow Guard: render every assembled page at exact 723px frame width
+    // and push trailing item(s) onto the next page if total rendered height exceeds A4 frame!
+    const buildSheetSectionMarkup = (
+      items: CustomNumberedItem[],
+      twoCol: boolean,
+      isSubj: boolean
+    ) => {
+      if (items.length === 0) return "";
+      const groups = groupConsecutiveByHeading(items, distinctSubjectCount);
+      const hasHeading = groups.some((g) => Boolean(g.subject));
+      const renderRows = (list: CustomNumberedItem[]) => {
+        if (!twoCol) {
+          return list
+            .map(
+              (it) =>
+                `<div class="qp-row-1col">${
+                  isSubj
+                    ? renderSubjectiveItemMarkup({
+                        item: it,
+                        showWritingLines: params.showWritingLines,
+                        writingSpaceMode: resolvedWritingMode,
+                      })
+                    : renderObjectiveItemMarkup({
+                        item: it,
+                        classLevel: params.classLevel,
+                        effectiveFontPx: params.fontSizePx,
+                        effectiveTwoColObj: params.effectiveTwoColObj,
+                      })
+                }</div>`
+            )
+            .join("");
+        }
+        const rs: string[] = [];
+        for (let i = 0; i < list.length; i += 2) {
+          const l = list[i];
+          const r = list[i + 1];
+          const renderCell = (it: CustomNumberedItem) =>
+            isSubj
+              ? renderSubjectiveItemMarkup({
+                  item: it,
+                  showWritingLines: params.showWritingLines,
+                  writingSpaceMode: resolvedWritingMode,
+                })
+              : renderObjectiveItemMarkup({
+                  item: it,
+                  classLevel: params.classLevel,
+                  effectiveFontPx: params.fontSizePx,
+                  effectiveTwoColObj: params.effectiveTwoColObj,
+                });
+          rs.push(`
+            <tr>
+              <td style="width:50%;vertical-align:top;padding-right:10px;padding-bottom:3.5px;">${l ? renderCell(l) : ""}</td>
+              <td style="width:50%;vertical-align:top;padding-left:6px;padding-bottom:3.5px;">${r ? renderCell(r) : ""}</td>
+            </tr>
+          `);
+        }
+        return `<table class="qp-tbl qp-grid-tbl">${rs.join("")}</table>`;
+      };
+      const inner = !hasHeading
+        ? renderRows(items)
+        : groups
+            .map(
+              (grp) => `<div class="qp-subj-group">
+                ${grp.subject ? `<div class="qp-subj-heading">${escapeHtml(grp.subject.toUpperCase())}</div>` : ""}
+                ${renderRows(grp.items)}
+              </div>`
+            )
+            .join("");
+      return `<div class="qp-sec-wrap">
+        <table class="qp-tbl qp-sec-header-tbl ${params.paperTheme === "heritage_navy" ? "qp-sec-header-navy" : ""}">
+          <tr>
+            <td style="text-align:left;">${isSubj ? "SECTION &ndash; B : SUBJECTIVE TYPE (SHORT &amp; LONG ANSWER)" : "SECTION &ndash; A : OBJECTIVE TYPE QUESTIONS"}</td>
+            <td style="text-align:right;white-space:nowrap;">[Marks]</td>
+          </tr>
+        </table>
+        ${inner}
+      </div>`;
+    };
+
+    const maxVerifyIterations = totalQs + 12;
+    let verifyIter = 0;
+    for (let pIdx = 0; pIdx < finalPages.length && verifyIter < maxVerifyIterations; pIdx++) {
+      while (verifyIter < maxVerifyIterations) {
+        verifyIter++;
+        const pg = finalPages[pIdx];
+        const totalOnPg = pg.objectiveItems.length + pg.subjectiveItems.length;
+        if (totalOnPg <= 1) break;
+
+        const pgHeader = pIdx === 0 ? p1HeaderHtml : contHeaderHtml;
+        const secA = buildSheetSectionMarkup(pg.objectiveItems, params.effectiveTwoColObj, false);
+        const secB = buildSheetSectionMarkup(pg.subjectiveItems, params.twoColSubjective, true);
+        probeHost.innerHTML = `
+          <style>${scopedCss}</style>
+          <div class="exam-sheet qp-sheet" style="--qfs:${params.fontSizePx}px;--qhscale:${hScale};height:auto;min-height:0;overflow:visible;">
+            <table class="qp-tbl qp-page-frame-tbl" style="height:auto;">
+              <tr>
+                <td class="qp-frame-top-cell" data-m="verify-top">
+                  ${pgHeader}
+                  <div class="qp-body">${secA}${secB}</div>
+                </td>
+              </tr>
+            </table>
+          </div>
+        `;
+        const verifyTopEl = probeHost.querySelector('[data-m="verify-top"]');
+        const renderedTopH = verifyTopEl ? verifyTopEl.getBoundingClientRect().height : 0;
+        if (renderedTopH <= maxFrameTopCellOuterPx) {
+          pg.usedHeightPx = Math.max(0, Math.round(renderedTopH - (pIdx === 0 ? p1HeaderH : contHeaderH)));
+          break;
+        }
+
+        // Overflow detected! Move last unpinned item (or last item) onto next page
+        if (pg.subjectiveItems.length > 0) {
+          const moved = pg.subjectiveItems.pop()!;
+          if (!finalPages[pIdx + 1]) {
+            finalPages.push(makeSheet(finalPages.length + 1));
+          }
+          finalPages[pIdx + 1].subjectiveItems.unshift(moved);
+        } else if (pg.objectiveItems.length > 0) {
+          const moved = pg.objectiveItems.pop()!;
+          if (!finalPages[pIdx + 1]) {
+            finalPages.push(makeSheet(finalPages.length + 1));
+          }
+          finalPages[pIdx + 1].objectiveItems.unshift(moved);
+        } else {
+          break;
+        }
+      }
+    }
+
     let serial = 1;
     finalPages.forEach((pg, idx) => {
       pg.pageNumber = idx + 1;
@@ -2861,7 +3058,7 @@ function refineCustomPaperLayoutWithDom(params: {
       pg.utilizationPct = Math.min(100, Math.round((pg.usedHeightPx / pg.capacityPx) * 100));
     });
 
-    if (DOM_LAYOUT_CACHE.size >= 24) {
+    if (DOM_LAYOUT_CACHE.size >= 36) {
       const oldestKey = DOM_LAYOUT_CACHE.keys().next().value;
       if (oldestKey !== undefined) DOM_LAYOUT_CACHE.delete(oldestKey);
     }
@@ -2881,12 +3078,14 @@ export function findAutoFitFontSize(params: {
   forceSingleColObjective?: boolean;
   twoColSubjective?: boolean;
   showWritingLines?: boolean;
+  writingSpaceMode?: SubjectiveWritingSpaceMode;
   printOrientation?: PaperPrintOrientation;
   preferredFontSizePx?: number;
   cbseRulesOverheadPx?: number;
 }): number {
-  const start = Math.min(13.5, Math.max(5.5, params.preferredFontSizePx ?? 10.5));
-  for (let fs = start; fs >= 5.5; fs = Math.round((fs - 0.5) * 10) / 10) {
+  const start = Math.min(MAX_PAPER_FONT_PX, Math.max(MIN_PAPER_FONT_PX, params.preferredFontSizePx ?? 10.5));
+  const resolvedMode = resolveSubjectiveWritingSpaceMode(params.showWritingLines, params.writingSpaceMode);
+  for (let fs = start; fs >= MIN_PAPER_FONT_PX; fs = Math.round((fs - 0.5) * 10) / 10) {
     const res = packIntoPagesInternal({
       objectiveQuestions: params.objectiveQuestions,
       subjectiveQuestions: params.subjectiveQuestions,
@@ -2894,13 +3093,60 @@ export function findAutoFitFontSize(params: {
       twoColObjective: params.twoColObjective ?? false,
       forceSingleColObjective: params.forceSingleColObjective ?? false,
       twoColSubjective: params.twoColSubjective ?? false,
-      showWritingLines: params.showWritingLines ?? false,
+      showWritingLines: resolvedMode,
       printOrientation: params.printOrientation,
       cbseRulesOverheadPx: params.cbseRulesOverheadPx ?? 0,
     });
     if (res.pages.length <= 2) return fs;
   }
   return start;
+}
+
+export function findMaximizeTwoPageFontSize(
+  input: Omit<
+    CustomPaperBuildInput,
+    "school" | "classLevel" | "paperTitle" | "durationMinutes" | "mode" | "fontSizePx"
+  > & {
+    school?: Partial<School> | null;
+    classLevel?: EntranceClassNumber;
+    paperTitle?: string;
+    durationMinutes?: number;
+    useDomMeasure?: boolean;
+  }
+): { fontSizePx: number; questionPageCount: number } {
+  const stepMin = Math.round(6.0 * 2);
+  const stepMax = Math.round(MAX_PAPER_FONT_PX * 2);
+  let low = stepMin;
+  let high = stepMax;
+  let bestStep = stepMin;
+  let bestPageCount = 2;
+
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const fs = mid / 2;
+    const summary = estimateCustomPaperLayout({
+      ...input,
+      fontSizePx: fs,
+    });
+    if (summary.questionPageCount <= 2) {
+      bestStep = mid;
+      bestPageCount = summary.questionPageCount;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+
+  if (bestStep === stepMin) {
+    const check55 = estimateCustomPaperLayout({ ...input, fontSizePx: 5.5 });
+    if (check55.questionPageCount <= 2) {
+      return { fontSizePx: 5.5, questionPageCount: check55.questionPageCount };
+    }
+    const check60 = estimateCustomPaperLayout({ ...input, fontSizePx: 6.0 });
+    return { fontSizePx: 6.0, questionPageCount: check60.questionPageCount };
+  }
+
+  return { fontSizePx: bestStep / 2, questionPageCount: bestPageCount };
 }
 
 export function estimateCustomPaperLayout(
@@ -2918,9 +3164,13 @@ export function estimateCustomPaperLayout(
   const twoColObjective = input.twoColObjective ?? false;
   const forceSingleColObjective = input.forceSingleColObjective ?? false;
   const twoColSubjective = input.twoColSubjective ?? false;
-  const showWritingLines = input.showWritingLines ?? false;
+  const resolvedWritingMode = resolveSubjectiveWritingSpaceMode(
+    input.showWritingLines,
+    input.writingSpaceMode
+  );
+  const showWritingLines = resolvedWritingMode !== "none";
   const printOrientation = input.printOrientation ?? "portrait";
-  const fontSizePx = Math.min(14, Math.max(5.5, Number(input.fontSizePx || 10.0)));
+  const fontSizePx = Math.min(MAX_PAPER_FONT_PX, Math.max(MIN_PAPER_FONT_PX, Number(input.fontSizePx || 10.0)));
   const totalQs = input.objectiveQuestions.length + input.subjectiveQuestions.length;
 
   const resolvedCbseRules = resolveCbseBoardRules({
@@ -2935,7 +3185,7 @@ export function estimateCustomPaperLayout(
     totalQuestions: totalQs,
     durationMinutes: input.durationMinutes,
   });
-  const cbseRulesOverheadPx = estimateCbseRulesBoxPx(resolvedCbseRules);
+  const cbseRulesOverheadPx = estimateCbseRulesBoxPx(resolvedCbseRules, fontSizePx);
 
   const mathPack = packIntoPagesInternal({
     objectiveQuestions: input.objectiveQuestions,
@@ -2944,7 +3194,7 @@ export function estimateCustomPaperLayout(
     twoColObjective,
     forceSingleColObjective,
     twoColSubjective,
-    showWritingLines,
+    showWritingLines: resolvedWritingMode,
     printOrientation,
     hasInstructions: (input.generalInstructions?.length ?? 2) > 0,
     hasStudentStrip: input.showStudentStrip !== false,
@@ -3011,6 +3261,7 @@ export function estimateCustomPaperLayout(
           effectiveTwoColObj,
           twoColSubjective,
           showWritingLines,
+          writingSpaceMode: resolvedWritingMode,
           printOrientation,
           manualPageOverrides: input.manualPageOverrides,
         })
@@ -3029,6 +3280,7 @@ export function estimateCustomPaperLayout(
         forceSingleColObjective,
         twoColSubjective,
         showWritingLines,
+        writingSpaceMode: resolvedWritingMode,
         printOrientation,
         preferredFontSizePx: fontSizePx,
         cbseRulesOverheadPx,
@@ -3096,6 +3348,7 @@ function buildCustomQuestionPageHtml(params: {
   twoColObjective: boolean;
   twoColSubjective: boolean;
   showWritingLines: boolean;
+  writingSpaceMode?: SubjectiveWritingSpaceMode;
   continuedObjFromPrevPage: boolean;
   continuedSubjFromPrevPage: boolean;
   distinctSubjectCount: number;
@@ -3129,6 +3382,7 @@ function buildCustomQuestionPageHtml(params: {
     twoColObjective,
     twoColSubjective,
     showWritingLines,
+    writingSpaceMode,
     continuedObjFromPrevPage,
     continuedSubjFromPrevPage,
     distinctSubjectCount,
@@ -3154,8 +3408,8 @@ function buildCustomQuestionPageHtml(params: {
       : "All Subjects (Combined)"
   ).trim();
   const effectiveFontPx = sheet.effectiveFontSizePx ?? fontSizePx;
+  const effectiveHScale = computeHeaderScaleForFontPx(effectiveFontPx);
   const effectiveTwoColObj = sheet.effectiveTwoColObjective ?? twoColObjective;
-  const displayTime = formatDurationDisplay(durationMinutes);
   const headerHtml =
     sheet.pageNumber === 1
       ? buildPage1MastheadMarkup({
@@ -3205,6 +3459,7 @@ function buildCustomQuestionPageHtml(params: {
     renderSubjectiveItemMarkup({
       item,
       showWritingLines,
+      writingSpaceMode,
     });
 
   const renderItemsGridTable = (
@@ -3288,7 +3543,7 @@ function buildCustomQuestionPageHtml(params: {
   const isLastQPage = sheet.pageNumber === totalQuestionPages;
 
   return `
-    <div class="exam-sheet qp-sheet" style="--qfs:${effectiveFontPx}px;">
+    <div class="exam-sheet qp-sheet" style="--qfs:${effectiveFontPx}px;--qhscale:${effectiveHScale};">
       <table class="qp-tbl qp-page-frame-tbl">
         <tr>
           <td class="qp-frame-top-cell">
@@ -3675,8 +3930,8 @@ const CUSTOM_PDF_EXTRA_CSS = `
     padding: 0;
   }
   .qp-logo {
-    width: 78px;
-    height: 78px;
+    width: calc(76px * min(var(--qhscale, 1), 1.32));
+    height: calc(76px * min(var(--qhscale, 1), 1.32));
     object-fit: contain;
     display: block;
   }
@@ -3688,12 +3943,12 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-logo-center-wrap .qp-logo {
     margin: 0 auto;
-    width: 62px;
-    height: 62px;
+    width: calc(60px * min(var(--qhscale, 1), 1.32));
+    height: calc(60px * min(var(--qhscale, 1), 1.32));
   }
   .qp-school-name {
     font-family: Georgia, 'Times New Roman', 'Noto Sans Devanagari', serif;
-    font-size: 23px;
+    font-size: calc(23px * min(var(--qhscale, 1), 1.65));
     font-weight: 900;
     letter-spacing: 0.65px;
     text-transform: uppercase;
@@ -3705,7 +3960,7 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-school-tagline {
     font-family: Georgia, 'Times New Roman', 'Noto Sans Devanagari', serif;
-    font-size: 11px;
+    font-size: calc(11px * var(--qhscale, 1));
     font-weight: 700;
     font-style: italic;
     color: #1e293b;
@@ -3714,7 +3969,7 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-school-address {
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 10px;
+    font-size: calc(10px * var(--qhscale, 1));
     font-weight: 600;
     color: #334155;
     margin-top: 2.5px;
@@ -3722,7 +3977,7 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-school-contact {
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 9.8px;
+    font-size: calc(9.8px * var(--qhscale, 1));
     font-weight: 700;
     color: #0f172a;
     margin-top: 2px;
@@ -3730,7 +3985,7 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-school-sub {
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 9.2px;
+    font-size: calc(9.2px * var(--qhscale, 1));
     color: #475569;
     margin-top: 2px;
     line-height: 1.3;
@@ -3740,13 +3995,13 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-exam-banner {
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 11.5px;
+    font-size: calc(11.5px * var(--qhscale, 1));
     font-weight: 800;
     letter-spacing: 0.6px;
     color: #0f172a;
     background: #f8fafc;
     border: 1.2px solid #475569;
-    padding: 5px 14px;
+    padding: calc(5px * min(var(--qhscale, 1), 1.35)) calc(14px * min(var(--qhscale, 1), 1.35));
     display: inline-block;
     line-height: 1.35;
   }
@@ -3757,25 +4012,25 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-code-box {
     border: 1.3px solid #0f172a;
-    padding: 5px 8px;
+    padding: calc(4.5px * min(var(--qhscale, 1), 1.3)) calc(7px * min(var(--qhscale, 1), 1.3));
     text-align: center;
     font-family: Arial, Helvetica, sans-serif;
-    font-size: 8.5px;
+    font-size: calc(8.5px * var(--qhscale, 1));
     line-height: 1.3;
     display: inline-block;
   }
   .qp-code-box span { display: block; color: #475569; font-weight: 700; }
-  .qp-code-box strong { font-size: 11px; color: #0f172a; }
+  .qp-code-box strong { font-size: calc(11px * var(--qhscale, 1)); color: #0f172a; }
   .qp-meta-tbl {
     margin-top: 8px;
     border-top: 1.2px solid #64748b;
     border-bottom: 1.2px solid #64748b;
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 11px;
+    font-size: calc(11px * var(--qhscale, 1));
     color: #0f172a;
   }
   .qp-meta-tbl td {
-    padding: 6px 3px;
+    padding: calc(5.5px * min(var(--qhscale, 1), 1.35)) 3px;
     vertical-align: middle;
     line-height: 1.35;
   }
@@ -3783,22 +4038,22 @@ const CUSTOM_PDF_EXTRA_CSS = `
     margin-top: 7px;
     border: 1.2px solid #64748b;
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 10.8px;
+    font-size: calc(10.8px * var(--qhscale, 1));
     color: #0f172a;
   }
   .qp-student-tbl > tbody > tr > td,
   .qp-student-tbl > tr > td {
-    padding: 6px 8px;
+    padding: calc(5.5px * min(var(--qhscale, 1), 1.35)) 8px;
   }
   .qp-dotted-fill {
     border-bottom: 1.2px dotted #334155;
-    height: 18px;
+    height: calc(18px * var(--qhscale, 1));
   }
   .qp-marks-obt {
     border: 1.3px solid #0f172a;
-    padding: 5px 10px;
+    padding: calc(4.5px * min(var(--qhscale, 1), 1.35)) calc(9px * min(var(--qhscale, 1), 1.35));
     font-weight: 800;
-    font-size: 9.8px;
+    font-size: calc(9.8px * min(var(--qhscale, 1), 1.45));
     line-height: 1.35;
     display: inline-block;
     white-space: nowrap;
@@ -3808,9 +4063,9 @@ const CUSTOM_PDF_EXTRA_CSS = `
     margin-top: 6px;
     border: 1px solid #475569;
     background: #fafbfc;
-    padding: 5px 8px;
+    padding: calc(5px * min(var(--qhscale, 1), 1.35)) calc(8px * min(var(--qhscale, 1), 1.35));
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 8.8px;
+    font-size: calc(8.8px * var(--qhscale, 1));
     color: #0f172a;
     line-height: 1.34;
   }
@@ -3832,7 +4087,7 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-cbse-rules-list {
     margin: 0;
-    padding-left: 12px;
+    padding-left: calc(12px * min(var(--qhscale, 1), 1.45));
     list-style-type: disc;
   }
   .qp-cbse-rules-list li {
@@ -3844,7 +4099,7 @@ const CUSTOM_PDF_EXTRA_CSS = `
   .qp-instructions {
     margin-top: 6px;
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 9.4px;
+    font-size: calc(9.4px * var(--qhscale, 1));
     color: #1e293b;
     line-height: 1.42;
   }
@@ -3852,7 +4107,7 @@ const CUSTOM_PDF_EXTRA_CSS = `
     border-bottom: 1.5px double #0f172a;
     margin-bottom: 8px;
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 9.8px;
+    font-size: calc(9.8px * var(--qhscale, 1));
     font-weight: 700;
     color: #1e293b;
   }
@@ -3875,7 +4130,7 @@ const CUSTOM_PDF_EXTRA_CSS = `
     background: #f1f5f9;
     color: #0f172a;
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 9.5px;
+    font-size: clamp(9.5px, calc(var(--qfs, 10px) * 0.96), 24px);
     font-weight: 800;
     letter-spacing: 0.35px;
     margin: 3px 0 5px 0;
@@ -3895,7 +4150,7 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-subj-heading {
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 8.8px;
+    font-size: clamp(8.8px, calc(var(--qfs, 10px) * 0.92), 21px);
     font-weight: 800;
     letter-spacing: 0.45px;
     color: #0f172a;
@@ -3920,7 +4175,7 @@ const CUSTOM_PDF_EXTRA_CSS = `
     margin-bottom: 4px;
   }
   .qp-q-num {
-    width: 24px;
+    width: calc(max(22px, var(--qfs, 10px) * 2.35));
     font-weight: 800;
     color: #0f172a;
     vertical-align: top;
@@ -3931,7 +4186,7 @@ const CUSTOM_PDF_EXTRA_CSS = `
     padding-right: 4px;
   }
   .qp-q-marks {
-    width: 34px;
+    width: calc(max(32px, var(--qfs, 10px) * 3.1));
     text-align: right;
     vertical-align: top;
     font-family: Arial, Helvetica, sans-serif;
@@ -3957,7 +4212,7 @@ const CUSTOM_PDF_EXTRA_CSS = `
   }
   .qp-opt-tbl {
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: calc(var(--qfs, 10px) * 0.92);
+    font-size: calc(var(--qfs, 10px) * 0.93);
     color: #1e293b;
     line-height: 1.34;
   }
@@ -3986,17 +4241,17 @@ const CUSTOM_PDF_EXTRA_CSS = `
     background: #f8fafc;
   }
   .qp-ans-lines {
-    margin-top: 4px;
+    margin-top: calc(max(4px, var(--qfs, 10px) * 0.35));
   }
   .qp-ans-line {
     border-bottom: 1px dashed #64748b;
-    height: 22px;
+    height: calc(max(18px, var(--qfs, 10px) * 1.9));
     font-family: Arial, Helvetica, sans-serif;
-    font-size: 8.5px;
+    font-size: clamp(8.5px, calc(var(--qfs, 10px) * 0.78), 15px);
     color: #334155;
   }
   .qp-ans-line-first {
-    padding-top: 7px;
+    padding-top: calc(max(5px, var(--qfs, 10px) * 0.55));
     line-height: 1.1;
   }
   .qp-ans-prefix {
@@ -4005,10 +4260,25 @@ const CUSTOM_PDF_EXTRA_CSS = `
     background: #ffffff;
     padding-right: 5px;
   }
+  .qp-ans-box {
+    margin-top: calc(max(4px, var(--qfs, 10px) * 0.35));
+    border: 1.1px solid #94a3b8;
+    border-radius: 3px;
+    background: #ffffff;
+    height: calc(var(--ans-lines, 3) * max(18px, var(--qfs, 10px) * 1.9));
+    padding: 4px 7px;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: clamp(8.5px, calc(var(--qfs, 10px) * 0.78), 15px);
+    color: #475569;
+  }
+  .qp-ans-box-label {
+    font-weight: 700;
+    font-style: italic;
+  }
   .qp-footer-tbl {
     border-top: 1px solid #94a3b8;
     font-family: Arial, Helvetica, 'Segoe UI', 'Noto Sans Devanagari', sans-serif;
-    font-size: 8.5px;
+    font-size: calc(8.5px * min(var(--qhscale, 1), 1.45));
     color: #334155;
   }
   .qp-footer-tbl td {
@@ -4245,22 +4515,22 @@ function buildCustomPaperPagesHtml(input: CustomPaperBuildInput): {
     forceSingleColObjective = false,
     twoColSubjective = false,
     showWritingLines: rawShowWritingLines,
+    writingSpaceMode: rawWritingSpaceMode,
     answerKeyStyle = "detailed",
     manualPageOverrides,
     mode = "full",
   } = input;
 
-  // Answer writing lines on the question paper are strictly for Nursery (-2), LKG/KG-1 (-1), and UKG/KG-2 (0).
-  // Class 1 to Class 10 always print clean Questions-Only papers.
-  const showWritingLines = classLevel <= 0 ? (rawShowWritingLines ?? true) : false;
+  // Answer space on subjective questions works across ALL classes (Nursery-10) when toggled ON (Lines or Box).
+  const resolvedWritingSpaceMode = resolveSubjectiveWritingSpaceMode(
+    rawShowWritingLines ?? (classLevel <= 0),
+    rawWritingSpaceMode
+  );
+  const showWritingLines = resolvedWritingSpaceMode !== "none";
 
   if (objectiveQuestions.length === 0 && subjectiveQuestions.length === 0) {
     throw new Error("Please select at least one question before printing.");
   }
-
-  const hasManualOverrides = Boolean(
-    manualPageOverrides && Object.keys(manualPageOverrides).length > 0
-  );
 
   const sharedLayoutArgs = {
     school,
@@ -4286,6 +4556,7 @@ function buildCustomPaperPagesHtml(input: CustomPaperBuildInput): {
     forceSingleColObjective,
     twoColSubjective,
     showWritingLines,
+    writingSpaceMode: resolvedWritingSpaceMode,
     printOrientation,
     generalInstructions,
     cbseRulesMode,
@@ -4295,24 +4566,11 @@ function buildCustomPaperPagesHtml(input: CustomPaperBuildInput): {
     manualPageOverrides,
   };
 
-  let layout = estimateCustomPaperLayout({
+  // Honor user's exact selected fontSizePx (up to 30px) so Preview & Printed PDF match 100%
+  const layout = estimateCustomPaperLayout({
     ...sharedLayoutArgs,
     fontSizePx,
   });
-
-  // Only gently auto-fit onto 2 pages when no manual page overrides are active
-  if (
-    !hasManualOverrides &&
-    layout.pages.length === 3 &&
-    objectiveQuestions.length + subjectiveQuestions.length <= 22 &&
-    layout.autoFitFontSizePx >= 8.5 &&
-    layout.autoFitFontSizePx < layout.fontSizePx
-  ) {
-    layout = estimateCustomPaperLayout({
-      ...sharedLayoutArgs,
-      fontSizePx: layout.autoFitFontSizePx,
-    });
-  }
 
   const fullMarksDisplay =
     fullMarksOverride && fullMarksOverride > 0 ? fullMarksOverride : layout.totalMarks;
@@ -4372,6 +4630,7 @@ function buildCustomPaperPagesHtml(input: CustomPaperBuildInput): {
         twoColObjective,
         twoColSubjective,
         showWritingLines,
+        writingSpaceMode: resolvedWritingSpaceMode,
         continuedObjFromPrevPage: seenObjEarlier && sheet.objectiveItems.length > 0,
         continuedSubjFromPrevPage: seenSubjEarlier && sheet.subjectiveItems.length > 0,
         distinctSubjectCount: distinctSubjects.size,
@@ -5252,5 +5511,995 @@ export async function downloadPrePrimaryScreeningPdf(
 
   saveJsPdfDocument(pdf, docTitle);
 }
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ILLUSTRATED CLASS-WISE PRE-PRIMARY WORKSHEET (NURSERY / LKG / UKG · 100M)
+// Rounded Outer Frame · Pastel Section Headers · Corner Art · Large Kids Pictures
+// ═════════════════════════════════════════════════════════════════════════════
+
+const PRE_PRIMARY_CLASS_CSS = `
+.ppc-sheet {
+  padding: 6px 12px;
+  font-size: var(--ppcfs, 10px);
+  color: #0f172a;
+}
+.ppc-frame {
+  border: 2.2px solid #0f172a;
+  border-radius: 14px;
+  padding: 10px 13px;
+  background: #ffffff;
+}
+.ppc-sheet-spacious {
+  height: 996px !important;
+  min-height: 996px !important;
+  max-height: 1002px !important;
+  padding: 4px 10px !important;
+  overflow: hidden !important;
+}
+.ppc-sheet-spacious .ppc-frame {
+  height: 984px;
+  min-height: 984px;
+  max-height: 988px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 9px 13px;
+  overflow: hidden;
+}
+.ppc-page-stack {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 7px;
+  min-height: 0;
+}
+.ppc-masthead {
+  text-align: center;
+  padding-bottom: 2px;
+  flex-shrink: 0;
+}
+.ppc-school-title {
+  font-size: 16.5px;
+  font-weight: 900;
+  letter-spacing: 0.45px;
+  text-transform: uppercase;
+  color: #0f172a;
+  line-height: 1.12;
+}
+.ppc-school-sub {
+  font-size: 9px;
+  font-weight: 700;
+  color: #334155;
+  margin-top: 1px;
+}
+.ppc-exam-title {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #0f172a;
+  margin-top: 2px;
+}
+.ppc-info-strip {
+  margin-top: 4px;
+  border: 1.5px solid #0f172a;
+  border-radius: 8px;
+  background: #eaf1f8;
+  padding: 4px 9px;
+  font-size: calc(var(--ppcfs, 10px) - 0.5px);
+}
+.ppc-bw .ppc-info-strip {
+  background: #f8fafc;
+}
+.ppc-info-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-weight: 800;
+}
+.ppc-info-row + .ppc-info-row {
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 1px dashed #94a3b8;
+  font-weight: 700;
+}
+.ppc-fill-line {
+  display: inline-block;
+  border-bottom: 1.3px solid #0f172a;
+  min-width: 145px;
+  height: 11px;
+  vertical-align: bottom;
+}
+.ppc-sec-card {
+  margin-top: 6px;
+  border: 1.5px solid #0f172a;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #ffffff;
+  break-inside: avoid;
+}
+.ppc-sheet-spacious .ppc-sec-card {
+  margin-top: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.ppc-sec-head {
+  background: #dce7f3;
+  border-bottom: 1.5px solid #0f172a;
+  padding: 3.5px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.ppc-bw .ppc-sec-head {
+  background: #f1f5f9;
+}
+.ppc-sec-title {
+  font-size: calc(var(--ppcfs, 10px) + 1.5px);
+  font-weight: 900;
+  color: #0f172a;
+}
+.ppc-sec-body {
+  padding: 6px 10px;
+}
+.ppc-sheet-spacious .ppc-sec-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  padding: 3.5px 10px;
+}
+.ppc-block + .ppc-block {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed #cbd5e1;
+}
+.ppc-sheet-spacious .ppc-block + .ppc-block {
+  margin-top: 2.5px;
+  padding-top: 3.5px;
+}
+.ppc-block-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: 800;
+  font-size: var(--ppcfs, 10px);
+  margin-bottom: 2.5px;
+  color: #0f172a;
+}
+.ppc-block-marks {
+  font-size: calc(var(--ppcfs, 10px) - 1px);
+  font-weight: 800;
+  white-space: nowrap;
+  color: #1e293b;
+}
+.ppc-seq-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  align-items: center;
+  font-weight: 900;
+  font-size: calc(var(--ppcfs, 10px) + 1.2px);
+}
+.ppc-seq-tok {
+  min-width: 17px;
+  text-align: center;
+}
+.ppc-seq-blank {
+  display: inline-block;
+  min-width: 24px;
+  height: 15px;
+  border-bottom: 1.7px solid #0f172a;
+  background: #f8fafc;
+  border-radius: 3px 3px 0 0;
+}
+.ppc-match-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--ppcfs, 10px);
+}
+.ppc-match-tbl th {
+  font-size: calc(var(--ppcfs, 10px) - 1px);
+  font-weight: 800;
+  text-align: left;
+  padding: 1px 6px 2px;
+  color: #334155;
+  border-bottom: 1px solid #cbd5e1;
+}
+.ppc-match-tbl td {
+  padding: 1.5px 6px;
+  font-weight: 800;
+  vertical-align: middle;
+}
+.ppc-dot {
+  display: inline-block;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  background: #0f172a;
+}
+.ppc-pic-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 4px;
+}
+.ppc-pic-grid-2 {
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 10px;
+}
+.ppc-pic-grid-3 {
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px 8px;
+}
+.ppc-pic-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2.5px 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #f8fafc;
+}
+.ppc-sheet-spacious .ppc-pic-row {
+  padding: 2.5px 7px;
+}
+.ppc-pic-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 1.2px solid #cbd5e1;
+  border-radius: 6px;
+  background: #ffffff;
+  flex-shrink: 0;
+}
+.ppc-ans-line {
+  flex: 1;
+  min-width: 44px;
+  height: 15px;
+  border-bottom: 1.4px solid #0f172a;
+}
+.ppc-ans-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 26px;
+  border: 1.8px solid #0f172a;
+  border-radius: 6px;
+  background: #ffffff;
+  font-weight: 900;
+}
+.ppc-count-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1.2px solid #cbd5e1;
+  border-radius: 8px;
+  background: #f8fafc;
+  margin-bottom: 4px;
+}
+.ppc-count-objs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ppc-vowel-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.ppc-vowel-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1.5px dashed #64748b;
+  border-radius: 999px;
+  font-weight: 900;
+  font-size: calc(var(--ppcfs, 10px) + 1.2px);
+}
+.ppc-chip {
+  display: inline-block;
+  padding: 1.5px 6px;
+  border: 1.3px solid #0f172a;
+  border-radius: 5px;
+  background: #ffffff;
+  font-weight: 900;
+}
+.ppc-assess-box {
+  margin-top: 6px;
+  border: 1.8px solid #0f172a;
+  border-radius: 10px;
+  overflow: hidden;
+  break-inside: avoid;
+  flex-shrink: 0;
+}
+.ppc-assess-head {
+  background: #dce7f3;
+  padding: 4px 10px;
+  font-weight: 900;
+  font-size: calc(var(--ppcfs, 10px) + 0.5px);
+  border-bottom: 1.5px solid #0f172a;
+}
+.ppc-bw .ppc-assess-head {
+  background: #f1f5f9;
+}
+.ppc-assess-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--ppcfs, 10px);
+}
+.ppc-assess-tbl th,
+.ppc-assess-tbl td {
+  border: 1px solid #94a3b8;
+  padding: 4px 8px;
+}
+.ppc-assess-tbl th {
+  background: #f8fafc;
+  font-weight: 800;
+  text-align: left;
+}
+.ppc-sign-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  padding: 14px 12px 6px;
+  font-weight: 800;
+  font-size: var(--ppcfs, 10px);
+}
+.ppc-key-table {
+  width: 100%;
+  flex: 1;
+  border-collapse: collapse;
+  font-size: 10px;
+}
+.ppc-key-table th {
+  background: #f1f5f9;
+  color: #0f172a;
+  font-weight: 800;
+  text-align: left;
+  padding: 6px 8px;
+  border: 1px solid #cbd5e1;
+}
+.ppc-key-table td {
+  padding: 5.5px 8px;
+  border: 1px solid #cbd5e1;
+  vertical-align: middle;
+  line-height: 1.32;
+  color: #1e293b;
+}
+.ppc-key-table .key-badge {
+  font-size: 10px;
+  padding: 1.5px 7px;
+}
+`;
+
+function renderPrePrimaryBlockHtml(
+  block: PrePrimaryPaperBlock,
+  bwPrint: boolean,
+  spacious: boolean
+): string {
+  const artSize = spacious ? 24 : 20;
+  const header = `
+    <div class="ppc-block-head">
+      <span>${escapeHtml(block.title)}</span>
+      <span class="ppc-block-marks">(${block.marks} Marks)</span>
+    </div>
+  `;
+
+  switch (block.kind) {
+    case "missing_seq": {
+      const items = block.tokens
+        .map((t) =>
+          t.blank
+            ? `<span class="ppc-seq-blank"></span>`
+            : `<span class="ppc-seq-tok">${escapeHtml(t.value)}</span>`
+        )
+        .join(`<span style="color:#64748b;font-weight:700;">,</span>`);
+      return `<div class="ppc-block">${header}<div class="ppc-seq-wrap">${items}</div></div>`;
+    }
+
+    case "match_pairs": {
+      const rows = block.rows
+        .map(
+          (r) => `
+          <tr>
+            <td style="width:40%;">
+              <span style="display:inline-flex;align-items:center;gap:6px;">
+                ${r.leftArt ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(r.leftArt, { size: artSize - 4, color: r.leftColor, bw: bwPrint })}</span>` : ""}
+                <span>${escapeHtml(r.leftText)}</span>
+              </span>
+            </td>
+            <td style="width:10%;text-align:center;"><span class="ppc-dot"></span></td>
+            <td style="width:10%;text-align:center;"><span class="ppc-dot"></span></td>
+            <td style="width:40%;">
+              <span style="display:inline-flex;align-items:center;gap:6px;">
+                ${r.rightArt ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(r.rightArt, { size: artSize - 4, color: r.rightColor, bw: bwPrint })}</span>` : ""}
+                <span>${escapeHtml(r.rightText)}</span>
+              </span>
+            </td>
+          </tr>
+        `
+        )
+        .join("");
+      return `
+        <div class="ppc-block">
+          ${header}
+          <table class="ppc-match-tbl">
+            <thead>
+              <tr>
+                <th>${escapeHtml(block.leftHeader)}</th>
+                <th></th>
+                <th></th>
+                <th>${escapeHtml(block.rightHeader)}</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    case "picture_prompts": {
+      const colsClass =
+        block.rows.length >= 4
+          ? "ppc-pic-grid ppc-pic-grid-2"
+          : block.columns === 2
+          ? "ppc-pic-grid ppc-pic-grid-2"
+          : "ppc-pic-grid";
+      const rows = block.rows
+        .map(
+          (r) => `
+          <div class="ppc-pic-row">
+            <span class="ppc-pic-box">${renderPrePrimaryArtSvg(r.art, { size: artSize, color: r.color, bw: bwPrint })}</span>
+            <strong style="white-space:nowrap;">${escapeHtml(r.prompt)}</strong>
+            <div class="ppc-ans-line"></div>
+          </div>
+        `
+        )
+        .join("");
+      return `<div class="ppc-block">${header}<div class="${colsClass}">${rows}</div></div>`;
+    }
+
+    case "small_caps_map": {
+      const rows = block.items
+        .map(
+          (it) => `
+          <div class="ppc-pic-row">
+            <strong style="font-size:1.12em;min-width:20px;">${escapeHtml(it.capital)}</strong>
+            <span>→</span>
+            <div class="ppc-ans-line"></div>
+          </div>
+        `
+        )
+        .join("");
+      return `<div class="ppc-block">${header}<div class="ppc-pic-grid ppc-pic-grid-3">${rows}</div></div>`;
+    }
+
+    case "circle_vowels": {
+      const pills = block.letters
+        .map((l) => `<span class="ppc-vowel-pill">${escapeHtml(l.letter)}</span>`)
+        .join("");
+      return `<div class="ppc-block">${header}<div class="ppc-vowel-row">${pills}</div></div>`;
+    }
+
+    case "join_words": {
+      const colsClass = block.items.length >= 4 ? "ppc-pic-grid ppc-pic-grid-2" : "ppc-pic-grid";
+      const rows = block.items
+        .map(
+          (it) => `
+          <div class="ppc-pic-row">
+            ${it.art ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(it.art, { size: artSize - 2, color: it.color, bw: bwPrint })}</span>` : ""}
+            <div style="display:flex;align-items:center;gap:3px;flex-wrap:nowrap;">
+              ${it.parts.map((p) => `<span class="ppc-chip">${escapeHtml(p)}</span>`).join(`<strong>+</strong>`)}
+              <strong>=</strong>
+            </div>
+            <div class="ppc-ans-line"></div>
+          </div>
+        `
+        )
+        .join("");
+      return `<div class="ppc-block">${header}<div class="${colsClass}">${rows}</div></div>`;
+    }
+
+    case "rhyming_pair": {
+      const colsClass = block.items.length >= 3 ? "ppc-pic-grid ppc-pic-grid-2" : "ppc-pic-grid";
+      const rows = block.items
+        .map(
+          (it) => `
+          <div class="ppc-pic-row">
+            <span class="ppc-pic-box">${renderPrePrimaryArtSvg(it.art, { size: artSize - 2, color: it.color, bw: bwPrint })}</span>
+            <strong style="white-space:nowrap;">${escapeHtml(it.baseWord)} →</strong>
+            <div class="ppc-ans-line"></div>
+            <span>,</span>
+            <div class="ppc-ans-line"></div>
+          </div>
+        `
+        )
+        .join("");
+      return `<div class="ppc-block">${header}<div class="${colsClass}">${rows}</div></div>`;
+    }
+
+    case "opposite_match": {
+      const rows = block.rows
+        .map(
+          (r) => `
+          <tr>
+            <td style="width:40%;">${escapeHtml(r.word)}</td>
+            <td style="width:10%;text-align:center;"><span class="ppc-dot"></span></td>
+            <td style="width:10%;text-align:center;"><span class="ppc-dot"></span></td>
+            <td style="width:40%;">${escapeHtml(r.rightWord)}</td>
+          </tr>
+        `
+        )
+        .join("");
+      return `
+        <div class="ppc-block">
+          ${header}
+          <table class="ppc-match-tbl">
+            <thead><tr><th>Word</th><th></th><th></th><th>Opposite</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    case "count_objects": {
+      const items = block.items
+        .map((it) => {
+          const svgs = Array.from({ length: it.count })
+            .map(() => renderPrePrimaryArtSvg(it.art, { size: spacious ? 28 : 22, color: it.color, bw: bwPrint }))
+            .join("");
+          return `
+            <div class="ppc-count-row">
+              <div class="ppc-count-objs">${svgs}</div>
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                <strong style="font-size:1.15em;">=</strong>
+                <div class="ppc-ans-box"></div>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+      return `<div class="ppc-block">${header}${items}</div>`;
+    }
+
+    case "visual_add_sub": {
+      const items = block.items
+        .map((it) => {
+          const leftIcons =
+            it.art && it.left <= 6
+              ? Array.from({ length: it.left })
+                  .map(() => renderPrePrimaryArtSvg(it.art!, { size: 20, color: it.color, bw: bwPrint }))
+                  .join("")
+              : "";
+          const rightIcons =
+            it.art && it.right <= 6
+              ? Array.from({ length: it.right })
+                  .map(() => renderPrePrimaryArtSvg(it.art!, { size: 20, color: it.color, bw: bwPrint }))
+                  .join("")
+              : "";
+          return `
+            <div class="ppc-count-row">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="ppc-chip">${it.left}</span>
+                ${leftIcons ? `<span style="display:inline-flex;gap:2px;">${leftIcons}</span>` : ""}
+                <strong style="font-size:1.2em;">${escapeHtml(it.op)}</strong>
+                <span class="ppc-chip">${it.right}</span>
+                ${rightIcons ? `<span style="display:inline-flex;gap:2px;">${rightIcons}</span>` : ""}
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                <strong style="font-size:1.15em;">=</strong>
+                <div class="ppc-ans-box"></div>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+      return `<div class="ppc-block">${header}${items}</div>`;
+    }
+
+    case "before_after_between": {
+      const rows = block.items
+        .map((it) => {
+          const blankBox = `<span class="ppc-ans-box" style="height:24px;width:42px;"></span>`;
+          const cell = (val?: string, isBlank?: boolean) =>
+            isBlank ? blankBox : `<span class="ppc-chip">${escapeHtml(val || "")}</span>`;
+          return `
+            <div class="ppc-pic-row" style="justify-content:center;gap:10px;">
+              ${it.blankPos === "left" ? blankBox : it.left ? cell(it.left) : ""}
+              ${it.blankPos === "middle" ? blankBox : it.middle ? cell(it.middle) : ""}
+              ${it.blankPos === "right" ? blankBox : it.right ? cell(it.right) : ""}
+            </div>
+          `;
+        })
+        .join("");
+      return `<div class="ppc-block">${header}<div class="ppc-pic-grid ppc-pic-grid-2">${rows}</div></div>`;
+    }
+
+    case "compare_sign": {
+      const rows = block.items
+        .map(
+          (it) => `
+          <div class="ppc-pic-row" style="justify-content:center;gap:12px;">
+            <strong style="font-size:1.1em;">${it.left}</strong>
+            <span class="ppc-ans-box" style="width:36px;height:24px;"></span>
+            <strong style="font-size:1.1em;">${it.right}</strong>
+          </div>
+        `
+        )
+        .join("");
+      return `<div class="ppc-block">${header}<div class="ppc-pic-grid ppc-pic-grid-2">${rows}</div></div>`;
+    }
+
+    case "matra_words": {
+      const colsClass = block.items.length >= 4 ? "ppc-pic-grid ppc-pic-grid-2" : "ppc-pic-grid";
+      const rows = block.items
+        .map(
+          (it) => `
+          <div class="ppc-pic-row">
+            ${it.art ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(it.art, { size: artSize - 2, color: it.color, bw: bwPrint })}</span>` : ""}
+            <strong style="white-space:nowrap;">${escapeHtml(it.matraLabel)} →</strong>
+            <div class="ppc-ans-line"></div>
+          </div>
+        `
+        )
+        .join("");
+      return `<div class="ppc-block">${header}<div class="${colsClass}">${rows}</div></div>`;
+    }
+
+    case "write_lines": {
+      const colsClass =
+        block.items.length >= 5
+          ? "ppc-pic-grid ppc-pic-grid-3"
+          : block.columns === 2 || block.items.length >= 3
+          ? "ppc-pic-grid ppc-pic-grid-2"
+          : "ppc-pic-grid";
+      const rows = block.items
+        .map(
+          (it) => `
+          <div class="ppc-pic-row">
+            ${it.art ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(it.art, { size: artSize - 2, color: it.color, bw: bwPrint })}</span>` : ""}
+            <strong style="white-space:nowrap;">${escapeHtml(it.prompt)}</strong>
+            <div class="ppc-ans-line"></div>
+          </div>
+        `
+        )
+        .join("");
+      return `<div class="ppc-block">${header}<div class="${colsClass}">${rows}</div></div>`;
+    }
+  }
+}
+
+function renderPrePrimarySectionHtml(
+  sec: PrePrimaryPaperSection,
+  bwPrint: boolean,
+  spacious: boolean
+): string {
+  const cornerArt = renderPrePrimarySectionCornerArtSvg(sec.key, { bw: bwPrint });
+  const blocksHtml = sec.blocks.map((b) => renderPrePrimaryBlockHtml(b, bwPrint, spacious)).join("");
+  return `
+    <div class="ppc-sec-card">
+      <div class="ppc-sec-head">
+        <div class="ppc-sec-title">${escapeHtml(sec.title)} (${sec.marks} Marks)</div>
+        <div>${cornerArt}</div>
+      </div>
+      <div class="ppc-sec-body">${blocksHtml}</div>
+    </div>
+  `;
+}
+
+export interface PrePrimaryClassPaperBuildParams {
+  school?: Partial<School> | null;
+  paper: PrePrimaryClassPaper;
+  mode: "full" | "questions_only";
+  layoutMode?: "2page" | "1page";
+  bwPrint?: boolean;
+  fontSizePx?: number;
+  examTitleOverride?: string;
+  schoolNameOverride?: string;
+  schoolAddressOverride?: string;
+}
+
+export function buildPrePrimaryClassPaperHtmlBundle(
+  params: PrePrimaryClassPaperBuildParams
+): { pagesHtml: string[]; fullCss: string; docTitle: string } {
+  const {
+    school,
+    paper,
+    mode,
+    layoutMode = "2page",
+    bwPrint = false,
+    fontSizePx = layoutMode === "2page" ? 10.5 : 8.5,
+    examTitleOverride,
+    schoolNameOverride,
+    schoolAddressOverride,
+  } = params;
+
+  const masthead = resolveExamPaperMasthead(school, {
+    schoolNameOverride,
+    schoolAddressOverride,
+  });
+  const schoolName = masthead.schoolName;
+  const examTitle = (examTitleOverride || "").trim() || paper.examTitle;
+  const logoHtml = masthead.logoUrl
+    ? `<img src="${escapeHtml(masthead.logoUrl)}" alt="" class="std-logo" style="${
+        bwPrint ? "filter:grayscale(100%) contrast(1.25);" : ""
+      }" />`
+    : buildSchoolMonogramCrestSvg(schoolName, 60, false);
+
+  const mastheadHtml = `
+    <div class="ppc-masthead">
+      <table class="std-masthead-tbl">
+        <tr>
+          <td style="width:68px;vertical-align:middle;text-align:left;">${logoHtml}</td>
+          <td style="vertical-align:middle;text-align:center;">
+            <div class="ppc-school-title">${escapeHtml(schoolName)}</div>
+            ${masthead.address ? `<div class="ppc-school-sub">${escapeHtml(masthead.address)}</div>` : ""}
+            ${masthead.contactLine ? `<div class="ppc-school-sub">${escapeHtml(masthead.contactLine)}</div>` : ""}
+            <div class="ppc-exam-title">${escapeHtml(examTitle)}</div>
+          </td>
+          <td style="width:68px;vertical-align:middle;text-align:right;"></td>
+        </tr>
+      </table>
+      <div class="ppc-info-strip">
+        <div class="ppc-info-row">
+          <span>Class: ${escapeHtml(paper.classLabel)}</span>
+          <span>Time: ${escapeHtml(paper.timeAllowed)}</span>
+          <span>Full Marks: ${paper.fullMarks}</span>
+        </div>
+        <div class="ppc-info-row">
+          <span>Student&apos;s Name: <span class="ppc-fill-line"></span></span>
+          <span>Roll No.: <span class="ppc-fill-line" style="min-width:65px;"></span></span>
+          <span>Date: ____ / ____ / 202___</span>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const assessBoxHtml = `
+    <div class="ppc-assess-box">
+      <div class="ppc-assess-head">Teacher&apos;s Assessment Box</div>
+      <table class="ppc-assess-tbl">
+        <thead>
+          <tr>
+            <th>Subject</th>
+            <th style="width:110px;text-align:center;">Max Marks</th>
+            <th style="width:140px;text-align:center;">Marks Obtained</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${paper.sections
+            .map(
+              (s) => `
+            <tr>
+              <td><strong>${escapeHtml(s.title.replace(/^Section [A-C]:\s*/i, ""))}</strong></td>
+              <td style="text-align:center;font-weight:700;">${s.marks}</td>
+              <td></td>
+            </tr>
+          `
+            )
+            .join("")}
+          <tr>
+            <td><strong>Total</strong></td>
+            <td style="text-align:center;font-weight:900;">${paper.fullMarks}</td>
+            <td></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="ppc-sign-row">
+        <span>Teacher&apos;s Signature: _____________________</span>
+        <span>Principal&apos;s Signature: _____________________</span>
+      </div>
+    </div>
+  `;
+
+  const bwCls = bwPrint ? "ppc-bw" : "";
+  const pagesHtml: string[] = [];
+
+  if (layoutMode === "1page") {
+    const allSecsHtml = paper.sections
+      .map((s) => renderPrePrimarySectionHtml(s, bwPrint, false))
+      .join("");
+    pagesHtml.push(`
+      <div class="exam-sheet ppc-sheet ${bwCls}" style="--ppcfs:${fontSizePx}px;">
+        <div class="ppc-frame">
+          <div>
+            ${mastheadHtml}
+            ${allSecsHtml}
+            ${assessBoxHtml}
+          </div>
+          <div class="footer-note">
+            <span><strong>${escapeHtml(schoolName)}</strong> · ${escapeHtml(paper.classLabel)} Assessment Paper</span>
+            <span>Page 1 of 1 · ${paper.fullMarks} Marks</span>
+          </div>
+        </div>
+      </div>
+    `);
+  } else {
+    const p1Secs = paper.sections.slice(0, 2);
+    const p2Secs = paper.sections.slice(2);
+    pagesHtml.push(`
+      <div class="exam-sheet ppc-sheet ppc-sheet-spacious ${bwCls}" style="--ppcfs:${fontSizePx}px;">
+        <div class="ppc-frame">
+          <div class="ppc-page-stack">
+            ${mastheadHtml}
+            ${p1Secs.map((s) => renderPrePrimarySectionHtml(s, bwPrint, true)).join("")}
+          </div>
+          <div class="footer-note">
+            <span><strong>${escapeHtml(schoolName)}</strong> · Class: ${escapeHtml(paper.classLabel)} (Section A &amp; B)</span>
+            <span>Page 1 of 2 · Turn Over (P.T.O.)</span>
+          </div>
+        </div>
+      </div>
+    `);
+    pagesHtml.push(`
+      <div class="exam-sheet ppc-sheet ppc-sheet-spacious ${bwCls}" style="--ppcfs:${fontSizePx}px;">
+        <div class="ppc-frame">
+          <div class="ppc-page-stack">
+            <div class="cont-bar">
+              <span class="cont-school">${escapeHtml(schoolName)}</span>
+              <span>Class: ${escapeHtml(paper.classLabel)} · ${escapeHtml(examTitle)}</span>
+              <span>Page 2 of 2</span>
+            </div>
+            ${p2Secs.map((s) => renderPrePrimarySectionHtml(s, bwPrint, true)).join("")}
+            ${assessBoxHtml}
+          </div>
+          <div class="footer-note">
+            <span><strong>${escapeHtml(schoolName)}</strong> · Class: ${escapeHtml(paper.classLabel)} Complete</span>
+            <span>Page 2 of 2 · Full Marks: ${paper.fullMarks}</span>
+          </div>
+        </div>
+      </div>
+    `);
+  }
+
+  if (mode === "full") {
+    const answerRowsHtml = paper.sections
+      .map((sec) => {
+        const lines = sec.blocks
+          .map((b) => {
+            let ansText = "";
+            if (b.kind === "missing_seq") {
+              ansText = b.tokens
+                .filter((t) => t.blank)
+                .map((t) => t.answer)
+                .join(", ");
+            } else if (b.kind === "match_pairs") {
+              ansText = b.rows.map((r) => r.answerText).join(" | ");
+            } else if (b.kind === "picture_prompts") {
+              ansText = b.rows.map((r) => `${r.prompt} ${r.answer}`).join(" | ");
+            } else if (b.kind === "small_caps_map") {
+              ansText = b.items.map((i) => `${i.capital}→${i.answer}`).join(", ");
+            } else if (b.kind === "circle_vowels") {
+              ansText = b.answerSummary;
+            } else if (b.kind === "join_words") {
+              ansText = b.items.map((i) => `${i.parts.join("+")}=${i.answer}`).join(" | ");
+            } else if (b.kind === "rhyming_pair") {
+              ansText = b.items.map((i) => `${i.baseWord}: ${i.answerExamples}`).join(" | ");
+            } else if (b.kind === "opposite_match") {
+              ansText = b.rows.map((r) => r.answer).join(" | ");
+            } else if (b.kind === "count_objects") {
+              ansText = b.items.map((i) => `${i.label}: ${i.count}`).join(", ");
+            } else if (b.kind === "visual_add_sub") {
+              ansText = b.items.map((i) => `${i.left}${i.op}${i.right}=${i.answer}`).join(" | ");
+            } else if (b.kind === "before_after_between") {
+              ansText = b.items.map((i) => i.answer).join(", ");
+            } else if (b.kind === "compare_sign") {
+              ansText = b.items.map((i) => `${i.left} ${i.answer} ${i.right}`).join(" | ");
+            } else if (b.kind === "matra_words") {
+              ansText = b.items.map((i) => `${i.matraLabel}: ${i.sampleAnswer}`).join(" | ");
+            } else if (b.kind === "write_lines") {
+              ansText = b.items.map((i) => `${i.prompt} ${i.answer}`).join(" | ");
+            }
+            return `
+              <tr>
+                <td style="font-weight:700;">${escapeHtml(b.title)}</td>
+                <td style="text-align:center;font-weight:800;">${b.marks}</td>
+                <td><span class="key-badge">${escapeHtml(ansText)}</span></td>
+              </tr>
+            `;
+          })
+          .join("");
+        return `
+          <tr>
+            <th colspan="3" style="background:#e2e8f0;color:#0f172a;text-align:left;padding:6px 8px;">
+              ${escapeHtml(sec.title)} (${sec.marks} Marks)
+            </th>
+          </tr>
+          ${lines}
+        `;
+      })
+      .join("");
+
+    pagesHtml.push(`
+      <div class="exam-sheet ppc-sheet ppc-sheet-spacious">
+        <div class="ppc-frame">
+          <div class="ppc-page-stack">
+            <div class="key-banner" style="margin-bottom:4px;">
+              <div>
+                <div style="font-size:12px;font-weight:800;text-transform:uppercase;color:#fde68a;">${escapeHtml(schoolName)}</div>
+                <div style="font-size:11px;font-weight:800;margin-top:2px;">EXAMINER ANSWER KEY &amp; MARKING GUIDE · CLASS ${escapeHtml(paper.classLabel.toUpperCase())}</div>
+              </div>
+              <div style="text-align:right;font-size:9.5px;color:#e2e8f0;font-weight:700;">
+                Full Marks: ${paper.fullMarks}<br/>Session ${escapeHtml(paper.session)}
+              </div>
+            </div>
+            <table class="ppc-key-table">
+              <thead>
+                <tr>
+                  <th style="width:38%;">Question Item</th>
+                  <th style="width:54px;text-align:center;">Marks</th>
+                  <th>Official Model Answer</th>
+                </tr>
+              </thead>
+              <tbody>${answerRowsHtml}</tbody>
+            </table>
+          </div>
+          <div class="footer-note">
+            <span><strong>${escapeHtml(schoolName)}</strong> · Official Examiner Key</span>
+            <span>Class ${escapeHtml(paper.classLabel)} · ${paper.fullMarks} Marks</span>
+          </div>
+        </div>
+      </div>
+    `);
+  }
+
+  const fullCss = `${SHARED_PDF_CSS}\n${PRE_PRIMARY_PDF_CSS}\n${PRE_PRIMARY_CLASS_CSS}`;
+  const safeCode = (school?.code || schoolName)
+    .replace(/[^a-zA-Z0-9]+/g, "_")
+    .replace(/^_|_$/g, "")
+    .slice(0, 18);
+  const docTitle = `${safeCode}_Class_${paper.classLabel}_PicturePaper_${mode === "full" ? "FullKey" : "Student"}`;
+
+  return { pagesHtml, fullCss, docTitle };
+}
+
+export function printPrePrimaryClassPaperA4(
+  params: PrePrimaryClassPaperBuildParams
+): { invoked: boolean; insideIframe: boolean } {
+  const { pagesHtml, fullCss, docTitle } = buildPrePrimaryClassPaperHtmlBundle(params);
+  return mountAndPrintA4Sync(pagesHtml, fullCss, docTitle);
+}
+
+export async function downloadPrePrimaryClassPaperPdf(
+  params: PrePrimaryClassPaperBuildParams
+): Promise<void> {
+  const { pagesHtml, fullCss, docTitle } = buildPrePrimaryClassPaperHtmlBundle(params);
+  const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const a4W = pdf.internal.pageSize.getWidth();
+  const a4H = pdf.internal.pageSize.getHeight();
+
+  for (let i = 0; i < pagesHtml.length; i++) {
+    if (i > 0) pdf.addPage();
+    const canvas = await renderHtmlToCanvasSafe(pagesHtml[i], fullCss, {
+      widthPx: 794,
+      heightPx: 1122,
+      scale: 2,
+      backgroundColor: "#ffffff",
+    });
+    const imgData = canvas.toDataURL("image/jpeg", 0.94);
+    const ratio = canvas.height / Math.max(1, canvas.width);
+    const rawHeightMm = a4W * ratio;
+    const fitScale = rawHeightMm > a4H ? a4H / rawHeightMm : 1;
+    const drawW = a4W * fitScale;
+    const drawH = rawHeightMm * fitScale;
+    pdf.addImage(imgData, "JPEG", (a4W - drawW) / 2, (a4H - drawH) / 2, drawW, drawH);
+  }
+
+  saveJsPdfDocument(pdf, docTitle);
+}
+
 
 

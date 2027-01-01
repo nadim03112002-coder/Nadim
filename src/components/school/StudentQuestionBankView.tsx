@@ -37,6 +37,7 @@ import {
   buildCustomPaperHtmlBundle,
   downloadCustomEntrancePaperPdf,
   resolveExamPaperMasthead,
+  resolveSubjectiveWritingSpaceMode,
   sanitizePaperText,
   type CustomPaperBuildInput,
   type PaperPrintTheme,
@@ -265,6 +266,10 @@ export const StudentQuestionBankView: React.FC<Props> = ({
     includeKey = false
   ): CustomPaperBuildInput => {
     const mode = includeKey && paper.showAnswerKeyToStudents ? "full" : "questions_only";
+    const resolvedSpace = resolveSubjectiveWritingSpaceMode(
+      paper.showWritingLines !== undefined ? paper.showWritingLines : paper.classLevel <= 0,
+      paper.writingSpaceMode
+    );
     return {
       school: school as School,
       classLevel: paper.classLevel,
@@ -291,7 +296,8 @@ export const StudentQuestionBankView: React.FC<Props> = ({
       twoColSubjective: Boolean(paper.twoColSubjective),
       answerKeyStyle: paper.answerKeyStyle,
       manualPageOverrides: paper.manualPageOverrides,
-      showWritingLines: paper.classLevel <= 0,
+      showWritingLines: resolvedSpace !== "none",
+      writingSpaceMode: resolvedSpace,
       mode,
     };
   };

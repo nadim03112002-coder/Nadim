@@ -61,19 +61,24 @@ import {
   togglePublishSchoolQuestionPaper,
 } from "../../utils/entranceTestEngine";
 import {
+  MAX_PAPER_FONT_PX,
   buildCustomPaperHtmlBundle,
   computeBookletSpreadPlan,
+  computeHeaderScaleForFontPx,
   downloadCustomEntrancePaperPdf,
   estimateCustomPaperLayout,
+  findMaximizeTwoPageFontSize,
   getObjectiveOptionGridThresholds,
   getSubjectiveWritingLineCount,
   resolveCbseBoardRules,
   resolveExamPaperMasthead,
   resolveItemGroupHeading,
+  resolveSubjectiveWritingSpaceMode,
   sanitizePaperText,
   warmPaperLogoDataUri,
   type CustomNumberedItem,
   type PaperPrintTheme,
+  type SubjectiveWritingSpaceMode,
 } from "../../utils/entrancePaperPdf";
 import { mountAndPrintA4Sync } from "../../utils/a4PrintHelper";
 import { A4PrintPreviewOverlay } from "./A4PrintPreviewOverlay";
@@ -92,6 +97,11 @@ import {
   type BoardClassLevel,
   type BoardSubjectId,
 } from "../../data/boardPractice";
+import { PrePrimaryScreeningPanel } from "./PrePrimaryScreeningPanel";
+import {
+  entranceClassNumberToPrePrimaryKey,
+  type PrePrimaryClassKey,
+} from "../../data/entrance/prePrimaryClassPapers";
 
 export interface CustomBuilderPresetPayload {
   key: number;
@@ -103,6 +113,8 @@ export interface CustomBuilderPresetPayload {
   extraQuestions?: EntranceTestQuestion[];
   importedMeta?: ImportedPaperMetadata;
   savedPaperToLoad?: SavedSchoolQuestionPaper;
+  fontSizePx?: number;
+  writingSpaceMode?: SubjectiveWritingSpaceMode;
 }
 
 interface Props {
@@ -324,7 +336,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
   hideLibraryButton = false,
 }) => {
   const [selectedClass, setSelectedClass] = useState<EntranceClassNumber>(
-    externalPreset?.classLevel || 1
+    externalPreset?.classLevel ?? 1
   );
   const [examCategory, setExamCategory] = useState<ExamCategoryType>("ENTRANCE");
   const [paperTitle, setPaperTitle] = useState<string>(
@@ -360,6 +372,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
       : DEFAULT_INSTRUCTIONS_SENIOR.join("\n")
   );
   const [showBulkModal, setShowBulkModal] = useState<boolean>(false);
+  const [useTextBankForPrePrimary, setUseTextBankForPrePrimary] = useState<boolean>(false);
 
   // Picker filters
   const [typeFilter, setTypeFilter] = useState<PickerTypeFilter>("all");
@@ -429,7 +442,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
     };
   }, [school?.id]);
 
-  // Live Typography & Layout controls (ONLY Nursery, LKG/KG-1, UKG/KG-2 get Answer Lines ON; Class 1–10 are Questions Only)
+  // Live Typography & Layout controls (Subjective Answer Space available for all classes: OFF / Lines / Box)
   const initialClass = externalPreset?.classLevel ?? 1;
   const [fontSizePx, setFontSizePx] = useState<number>(initialClass <= 0 ? 10.0 : 9.5);
   const [printOrientation, setPrintOrientation] = useState<PaperPrintOrientation>("portrait");
@@ -437,7 +450,9 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
   const [explicitSingleColObj, setExplicitSingleColObj] = useState<boolean>(initialClass <= 0);
   const [twoColSubjective, setTwoColSubjective] = useState<boolean>(false);
   const [answerKeyStyle, setAnswerKeyStyle] = useState<"detailed" | "compact_grid">("detailed");
-  const [showWritingLines, setShowWritingLines] = useState<boolean>(initialClass <= 0);
+  const [writingSpaceMode, setWritingSpaceMode] = useState<SubjectiveWritingSpaceMode>(
+    initialClass <= 0 ? "lines" : "none"
+  );
   const [previewSheet, setPreviewSheet] = useState<PreviewSheetTab>("all");
   const [showPickerAnswers, setShowPickerAnswers] = useState<boolean>(false);
   const [downloadingMode, setDownloadingMode] = useState<"full" | "questions_only" | null>(null);
@@ -451,7 +466,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
   } | null>(null);
 
   const isPrimaryQuestionCumAnswer = selectedClass <= 0;
-  const effectiveShowWritingLines = isPrimaryQuestionCumAnswer ? showWritingLines : false;
+  const effectiveShowWritingLines = writingSpaceMode !== "none";
   const blueprint = useMemo(() => getClassTestBlueprint(selectedClass), [selectedClass]);
 
   const classPools = useMemo(() => {
@@ -537,10 +552,15 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         setAnswerKeyStyle(paper.answerKeyStyle || "detailed");
         if (paper.showStudentStrip !== undefined) setShowStudentStrip(paper.showStudentStrip);
         if (paper.paperTheme) setPaperTheme(paper.paperTheme as PaperPrintTheme);
-        setShowWritingLines(paper.classLevel <= 0);
+        setWritingSpaceMode(
+          resolveSubjectiveWritingSpaceMode(
+            paper.showWritingLines !== undefined ? paper.showWritingLines : paper.classLevel <= 0,
+            paper.writingSpaceMode
+          )
+        );
         setFontSizePx(
           paper.fontSizePx
-            ? Math.max(5.5, Math.min(13.5, paper.fontSizePx))
+            ? Math.max(5.5, Math.min(MAX_PAPER_FONT_PX, paper.fontSizePx))
             : paper.classLevel <= 0
             ? 10.0
             : 9.5
@@ -580,11 +600,19 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
       setCustomBoardRulesHi(meta.customBoardRulesHi || []);
       setCustomBoardRulesEn(meta.customBoardRulesEn || []);
     }
-    setShowWritingLines(cls <= 0);
+    setWritingSpaceMode(
+      externalPreset.writingSpaceMode ?? (cls <= 0 ? "lines" : "none")
+    );
     setTwoColObjective(cls >= 1);
     setExplicitSingleColObj(cls <= 0);
     setTwoColSubjective(false);
-    setFontSizePx(cls <= 0 ? 10.0 : 9.5);
+    setFontSizePx(
+      externalPreset.fontSizePx
+        ? Math.max(5.5, Math.min(MAX_PAPER_FONT_PX, externalPreset.fontSizePx))
+        : cls <= 0
+        ? 10.0
+        : 9.5
+    );
     setInstructionsText(
       meta?.generalInstructions && meta.generalInstructions.length > 0
         ? meta.generalInstructions.join("\n")
@@ -650,14 +678,14 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
     }
 
     if (selectedClass <= 0) {
-      setShowWritingLines(true);
+      setWritingSpaceMode("lines");
       setTwoColObjective(false);
       setExplicitSingleColObj(true);
       setTwoColSubjective(false);
       setFontSizePx(10.0);
       setInstructionsText(DEFAULT_INSTRUCTIONS_PRIMARY.join("\n"));
     } else {
-      setShowWritingLines(false);
+      setWritingSpaceMode("none");
       setTwoColObjective(true);
       setExplicitSingleColObj(false);
       setTwoColSubjective(false);
@@ -751,6 +779,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         forceSingleColObjective: explicitSingleColObj,
         twoColSubjective,
         showWritingLines: effectiveShowWritingLines,
+        writingSpaceMode,
         generalInstructions: parsedInstructions,
         cbseRulesMode,
         customBoardRulesHi,
@@ -782,6 +811,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
       explicitSingleColObj,
       twoColSubjective,
       effectiveShowWritingLines,
+      writingSpaceMode,
       parsedInstructions,
       cbseRulesMode,
       customBoardRulesHi,
@@ -926,11 +956,11 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
     }
 
     if (selectedClass <= 3) {
-      setShowWritingLines(true);
+      setWritingSpaceMode("lines");
       setTwoColSubjective(false);
       setFontSizePx(10.0);
     } else {
-      setShowWritingLines(false);
+      setWritingSpaceMode("none");
       setTwoColSubjective(false);
       setFontSizePx(9.5);
     }
@@ -1187,7 +1217,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
     if (firstCls !== selectedClass) {
       skipNextAutoSeedRef.current = true;
       setSelectedClass(firstCls);
-      setShowWritingLines(firstCls <= 0);
+      setWritingSpaceMode(firstCls <= 0 ? "lines" : "none");
       setTwoColObjective(firstCls >= 1);
       setExplicitSingleColObj(firstCls <= 0);
       setTwoColSubjective(false);
@@ -1276,7 +1306,8 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
             ? importedMeta.generalInstructions
             : parsedInstructions;
         const nextFontPx = firstCls !== selectedClass ? (firstCls <= 0 ? 10.0 : 9.5) : fontSizePx;
-        const nextShowLines = firstCls <= 0 ? (firstCls !== selectedClass ? true : showWritingLines) : false;
+        const nextSpaceMode: SubjectiveWritingSpaceMode =
+          firstCls !== selectedClass ? (firstCls <= 0 ? "lines" : "none") : writingSpaceMode;
 
         const nextCbseRulesMode = importedMeta.cbseRulesMode || cbseRulesMode;
         const nextCustomRulesHi =
@@ -1325,7 +1356,8 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
           forceSingleColObjective: firstCls !== selectedClass ? firstCls <= 0 : explicitSingleColObj,
           twoColSubjective: false,
           answerKeyStyle,
-          showWritingLines: nextShowLines,
+          showWritingLines: nextSpaceMode !== "none",
+          writingSpaceMode: nextSpaceMode,
           mode: importedMeta.autoPrintMode,
         });
 
@@ -1469,6 +1501,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
     twoColSubjective,
     answerKeyStyle,
     showWritingLines: effectiveShowWritingLines,
+    writingSpaceMode,
     manualPageOverrides,
     mode,
   });
@@ -1614,6 +1647,8 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         forceSingleColObjective: explicitSingleColObj,
         twoColSubjective,
         answerKeyStyle,
+        showWritingLines: effectiveShowWritingLines,
+        writingSpaceMode,
         showStudentStrip,
         paperTheme,
         manualPageOverrides:
@@ -1676,10 +1711,15 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
     setAnswerKeyStyle(paper.answerKeyStyle || "detailed");
     if (paper.showStudentStrip !== undefined) setShowStudentStrip(paper.showStudentStrip);
     if (paper.paperTheme) setPaperTheme(paper.paperTheme as PaperPrintTheme);
-    setShowWritingLines(paper.classLevel <= 0);
+    setWritingSpaceMode(
+      resolveSubjectiveWritingSpaceMode(
+        paper.showWritingLines !== undefined ? paper.showWritingLines : paper.classLevel <= 0,
+        paper.writingSpaceMode
+      )
+    );
     setFontSizePx(
       paper.fontSizePx
-        ? Math.max(5.5, Math.min(13.5, paper.fontSizePx))
+        ? Math.max(5.5, Math.min(MAX_PAPER_FONT_PX, paper.fontSizePx))
         : paper.classLevel <= 0
         ? 10.0
         : 9.5
@@ -1743,6 +1783,10 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
 
   const handlePrintSavedPaper = (paper: SavedSchoolQuestionPaper) => {
     try {
+      const resolvedSavedSpace = resolveSubjectiveWritingSpaceMode(
+        paper.showWritingLines !== undefined ? paper.showWritingLines : paper.classLevel <= 0,
+        paper.writingSpaceMode
+      );
       const bundle = buildCustomPaperHtmlBundle({
         school,
         classLevel: paper.classLevel,
@@ -1769,7 +1813,8 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         twoColSubjective: Boolean(paper.twoColSubjective),
         answerKeyStyle: paper.answerKeyStyle,
         manualPageOverrides: paper.manualPageOverrides,
-        showWritingLines: paper.classLevel <= 0,
+        showWritingLines: resolvedSavedSpace !== "none",
+        writingSpaceMode: resolvedSavedSpace,
         mode: "questions_only",
       });
       setPrintPreviewData({
@@ -2168,7 +2213,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
             >
               {CLASSES.map((c) => (
                 <option key={c} value={c}>
-                  {formatEntranceClassLabel(c)} {c <= 0 ? "(Ans Space)" : "(Questions Only)"}
+                  {formatEntranceClassLabel(c)} {c <= 0 ? "(Picture Paper)" : "(Questions Only)"}
                 </option>
               ))}
             </select>
@@ -2579,6 +2624,36 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         </div>
       </div>
 
+      {selectedClass <= 0 && !useTextBankForPrePrimary ? (
+        <PrePrimaryScreeningPanel
+          school={school}
+          initialClass={entranceClassNumberToPrePrimaryKey(selectedClass)}
+          embeddedMode
+          hideCombinedMode
+          examTitleOverride={paperTitle}
+          schoolNameOverride={schoolNameOverride}
+          schoolAddressOverride={schoolAddressOverride}
+          onClassChange={(cls: PrePrimaryClassKey) => {
+            setSelectedClass(cls === "LKG" ? -1 : cls === "UKG" ? 0 : -2);
+          }}
+          onSwitchToTextBank={() => setUseTextBankForPrePrimary(true)}
+        />
+      ) : (
+        <>
+          {selectedClass <= 0 && (
+            <div className="rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-sky-950 dark:text-sky-100">
+                Custom Text Bank mode active है (Nursery / LKG / UKG).
+              </span>
+              <button
+                type="button"
+                onClick={() => setUseTextBankForPrePrimary(false)}
+                className="px-3 py-1 rounded-lg bg-[#070D19] text-white font-bold cursor-pointer"
+              >
+                Switch Back to Illustrated Picture Paper
+              </button>
+            </div>
+          )}
       {/* Main Split Workspace: Left Picker Pool + Right Live Real Paper Preview */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* LEFT COLUMN (6/12): Question Picker */}
@@ -3007,7 +3082,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         <div className="xl:col-span-6 space-y-3 xl:sticky xl:top-4">
           {/* Typography, Text Size & Export Toolbar */}
           <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-            {/* Live Text Size Controller (5.5px Compact → 13.5px Large + Quick Presets) */}
+            {/* Live Text Size Controller (5.5px Compact → 30px Extra-Large + Quick Presets) */}
             <div className="space-y-2">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <div className="flex items-center gap-2">
@@ -3034,7 +3109,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                   <input
                     type="range"
                     min={5.5}
-                    max={13.5}
+                    max={MAX_PAPER_FONT_PX}
                     step={0.5}
                     value={fontSizePx}
                     onChange={(e) => setFontSizePx(Number(e.target.value))}
@@ -3043,7 +3118,9 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      setFontSizePx((v) => Math.min(13.5, Math.round((v + 0.5) * 10) / 10))
+                      setFontSizePx((v) =>
+                        Math.min(MAX_PAPER_FONT_PX, Math.round((v + 0.5) * 10) / 10)
+                      )
                     }
                     className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                     aria-label="Increase text size"
@@ -3064,13 +3141,14 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <div className="flex flex-wrap items-center gap-1">
                   {[
-                    { px: 6.0, label: "6px (Mini)" },
-                    { px: 7.0, label: "7px (Compact)" },
                     { px: 8.0, label: "8px" },
-                    { px: 9.0, label: "9px" },
                     { px: 10.0, label: "10px" },
-                    { px: 11.0, label: "11px" },
                     { px: 12.0, label: "12px" },
+                    { px: 14.0, label: "14px" },
+                    { px: 18.0, label: "18px" },
+                    { px: 22.0, label: "22px" },
+                    { px: 26.0, label: "26px" },
+                    { px: 30.0, label: "30px" },
                   ].map((preset) => {
                     const active = Math.abs(fontSizePx - preset.px) < 0.05;
                     return (
@@ -3088,6 +3166,53 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const optimal = findMaximizeTwoPageFontSize({
+                        school,
+                        classLevel: selectedClass,
+                        paperTitle,
+                        examName: paperTitle,
+                        sessionLabel,
+                        subjectLabel,
+                        schoolNameOverride,
+                        schoolTaglineOverride,
+                        schoolAddressOverride,
+                        schoolContactOverride,
+                        logoPosition,
+                        fullMarksOverride: parsedFullMarksOverride,
+                        examDate,
+                        paperCode,
+                        paperTheme,
+                        durationMinutes,
+                        objectiveQuestions: selectedObjective,
+                        subjectiveQuestions: selectedSubjective,
+                        twoColObjective,
+                        forceSingleColObjective: explicitSingleColObj,
+                        twoColSubjective,
+                        showWritingLines: effectiveShowWritingLines,
+                        writingSpaceMode,
+                        generalInstructions: parsedInstructions,
+                        cbseRulesMode,
+                        customBoardRulesHi,
+                        customBoardRulesEn,
+                        showStudentStrip,
+                        printOrientation,
+                        manualPageOverrides,
+                      });
+                      setFontSizePx(optimal.fontSizePx);
+                      toast.success(
+                        `Auto Fill 2 Pages: ${optimal.fontSizePx.toFixed(1)}px (${optimal.questionPageCount} Page${optimal.questionPageCount > 1 ? "s" : ""}) सेट किया गया!`
+                      );
+                    }}
+                    disabled={totalSelectedCount === 0}
+                    className="px-2.5 py-0.5 rounded-md text-[10px] font-black cursor-pointer transition-colors inline-flex items-center gap-1 border bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200 border-indigo-300 dark:border-indigo-700 hover:bg-indigo-100 disabled:opacity-40"
+                    title="दो पेज को सबसे बड़े साफ साइज से भरें (30px तक)"
+                  >
+                    <Wand2 className="w-3 h-3 shrink-0" />
+                    <span>Auto Fill 2 Pages</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -3112,7 +3237,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                   </button>
                 </div>
                 <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                  छोटा साइज = ज़्यादा प्रश्न एक पेज पर
+                  हर हेडर, प्रश्न व उत्तर-स्थान एक साथ बड़ा/छोटा होगा (5.5px–30px)
                 </span>
               </div>
             </div>
@@ -3150,23 +3275,28 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                 >
                   Subj: {twoColSubjective ? "2 Cols" : "1 Col"}
                 </button>
-                {isPrimaryQuestionCumAnswer ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowWritingLines((p) => !p)}
-                    className={`h-full px-2.5 font-bold cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition-colors ${
-                      showWritingLines
-                        ? "bg-amber-400 text-slate-950"
-                        : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                    }`}
-                  >
-                    Ans Lines: {showWritingLines ? "ON" : "OFF"}
-                  </button>
-                ) : (
-                  <span className="h-full px-2.5 font-bold whitespace-nowrap inline-flex items-center justify-center text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900">
-                    Questions Only
-                  </span>
-                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setWritingSpaceMode((prev) =>
+                      prev === "none" ? "lines" : prev === "lines" ? "box" : "none"
+                    )
+                  }
+                  title="Subjective प्रश्नों के नीचे उत्तर लिखने की जगह: OFF → Ruled Lines → Blank Box (सभी कक्षाओं के लिए)"
+                  className={`h-full px-2.5 font-bold cursor-pointer whitespace-nowrap inline-flex items-center justify-center transition-colors ${
+                    writingSpaceMode === "lines"
+                      ? "bg-amber-400 text-slate-950"
+                      : writingSpaceMode === "box"
+                      ? "bg-sky-600 text-white"
+                      : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  {writingSpaceMode === "lines"
+                    ? "Ans Space: Lines"
+                    : writingSpaceMode === "box"
+                    ? "Ans Space: Box"
+                    : "Ans Space: OFF"}
+                </button>
               </div>
 
               {selectedClass >= 4 && (
@@ -3422,6 +3552,9 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                   const effectivePreviewFontPx = isCompactHalf
                     ? Math.max(5.0, Math.round(sheetFontPx * 0.72 * 10) / 10)
                     : sheetFontPx;
+                  const hScale = computeHeaderScaleForFontPx(effectivePreviewFontPx);
+                  const schoolTitleScale = Math.min(hScale, 1.65);
+                  const logoScale = Math.min(hScale, 1.45);
                   const renderPreviewLogoOrCrest = (sizePx: number) => {
                     if (previewMasthead.logoUrl && !previewLogoFailed) {
                       return (
@@ -3497,7 +3630,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                               ? sanitizePaperText(item.q.passage)
                               : "";
                             const lineCount = isSubjective
-                              ? getSubjectiveWritingLineCount(item.q, item.marks, effectiveShowWritingLines)
+                              ? getSubjectiveWritingLineCount(item.q, item.marks, writingSpaceMode)
                               : 0;
                             const cleanOpts = item.q.options.map((o) => sanitizePaperText(o));
                             const maxOptLen = Math.max(...cleanOpts.map((o) => o.length), 0);
@@ -3517,7 +3650,10 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                                     : "hover:bg-sky-50/40"
                                 }`}
                               >
-                                <span className="font-bold text-slate-950 shrink-0 tabular-nums min-w-[20px]">
+                                <span
+                                  className="font-bold text-slate-950 shrink-0 tabular-nums"
+                                  style={{ minWidth: `${Math.max(20, Math.round(effectivePreviewFontPx * 1.9))}px` }}
+                                >
                                   {item.displayNo}.
                                 </span>
                                 <div className="flex-1 min-w-0">
@@ -3567,22 +3703,41 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                                       ))}
                                     </div>
                                   )}
-                                  {lineCount > 0 && (
-                                    <div className="mt-1.5 space-y-2.5">
-                                      {Array.from({ length: lineCount }).map((_, li) => (
-                                        <div
-                                          key={li}
-                                          className="border-b border-dotted border-slate-500 h-3.5 relative"
-                                        >
-                                          {li === 0 && (
-                                            <span className="text-[0.82em] font-bold italic text-slate-700 pr-1 bg-white">
-                                              Ans.
-                                            </span>
-                                          )}
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
+                                  {lineCount > 0 &&
+                                    (writingSpaceMode === "box" ? (
+                                      <div
+                                        className="mt-1.5 border border-slate-500 rounded-xs px-2 py-1 bg-white"
+                                        style={{
+                                          minHeight: `${Math.round(
+                                            lineCount * Math.max(18, effectivePreviewFontPx * 1.85)
+                                          )}px`,
+                                        }}
+                                      >
+                                        <span className="text-[0.82em] font-bold italic text-slate-700">
+                                          Ans.
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <div className="mt-1.5 space-y-1.5">
+                                        {Array.from({ length: lineCount }).map((_, li) => (
+                                          <div
+                                            key={li}
+                                            className="border-b border-dotted border-slate-500 relative flex items-end"
+                                            style={{
+                                              height: `${Math.round(
+                                                Math.max(16, effectivePreviewFontPx * 1.75)
+                                              )}px`,
+                                            }}
+                                          >
+                                            {li === 0 && (
+                                              <span className="text-[0.82em] font-bold italic text-slate-700 pr-1 bg-white leading-none pb-0.5">
+                                                Ans.
+                                              </span>
+                                            )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    ))}
                                 </div>
                                 <div className="shrink-0 flex flex-col items-end gap-0.5 pl-1">
                                   <span className="font-bold text-slate-900 tabular-nums text-[0.9em]">
@@ -3691,27 +3846,42 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                             >
                               {logoPosition === "center" ? (
                                 <>
-                                  {renderPreviewLogoOrCrest(56)}
+                                  {renderPreviewLogoOrCrest(Math.round(56 * logoScale))}
                                   <div className="text-center w-full min-w-0">
-                                    <div className="font-black uppercase tracking-wider text-[20px] leading-tight">
+                                    <div
+                                      className="font-black uppercase tracking-wider leading-tight"
+                                      style={{ fontSize: `${(20 * schoolTitleScale).toFixed(1)}px` }}
+                                    >
                                       {previewMasthead.schoolName}
                                     </div>
                                     {previewMasthead.tagline && (
-                                      <div className="text-[10.5px] font-bold italic opacity-90 mt-0.5">
+                                      <div
+                                        className="font-bold italic opacity-90 mt-0.5"
+                                        style={{ fontSize: `${(10.5 * hScale).toFixed(1)}px` }}
+                                      >
                                         {previewMasthead.tagline}
                                       </div>
                                     )}
                                     {previewMasthead.address && (
-                                      <div className="text-[9.8px] opacity-90 mt-0.5">
+                                      <div
+                                        className="opacity-90 mt-0.5"
+                                        style={{ fontSize: `${(9.8 * hScale).toFixed(1)}px` }}
+                                      >
                                         {previewMasthead.address}
                                       </div>
                                     )}
                                     {previewMasthead.contactLine && (
-                                      <div className="text-[9.2px] font-bold opacity-95 mt-0.5">
+                                      <div
+                                        className="font-bold opacity-95 mt-0.5"
+                                        style={{ fontSize: `${(9.2 * hScale).toFixed(1)}px` }}
+                                      >
                                         {previewMasthead.contactLine}
                                       </div>
                                     )}
-                                    <div className="mt-1.5 inline-flex items-center gap-2 border-[1.5px] border-current px-3 py-0.5 text-[11px] font-extrabold uppercase tracking-wide">
+                                    <div
+                                      className="mt-1.5 inline-flex items-center gap-2 border-[1.5px] border-current px-3 py-0.5 font-extrabold uppercase tracking-wide"
+                                      style={{ fontSize: `${(11 * hScale).toFixed(1)}px` }}
+                                    >
                                       <span>
                                         {paperTitle || "Examination"}
                                         {sessionLabel ? ` • SESSION ${sessionLabel}` : ""}
@@ -3724,35 +3894,58 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                                 </>
                               ) : (
                                 <>
-                                  {renderPreviewLogoOrCrest(68)}
+                                  {renderPreviewLogoOrCrest(Math.round(68 * logoScale))}
                                   <div className="text-center flex-1 min-w-0">
-                                    <div className="font-black uppercase tracking-wider text-[20px] leading-tight">
+                                    <div
+                                      className="font-black uppercase tracking-wider leading-tight"
+                                      style={{ fontSize: `${(20 * schoolTitleScale).toFixed(1)}px` }}
+                                    >
                                       {previewMasthead.schoolName}
                                     </div>
                                     {previewMasthead.tagline && (
-                                      <div className="text-[10.5px] font-bold italic opacity-90 mt-0.5">
+                                      <div
+                                        className="font-bold italic opacity-90 mt-0.5"
+                                        style={{ fontSize: `${(10.5 * hScale).toFixed(1)}px` }}
+                                      >
                                         {previewMasthead.tagline}
                                       </div>
                                     )}
                                     {previewMasthead.address && (
-                                      <div className="text-[9.8px] opacity-90 mt-0.5">
+                                      <div
+                                        className="opacity-90 mt-0.5"
+                                        style={{ fontSize: `${(9.8 * hScale).toFixed(1)}px` }}
+                                      >
                                         {previewMasthead.address}
                                       </div>
                                     )}
                                     {previewMasthead.contactLine && (
-                                      <div className="text-[9.2px] font-bold opacity-95 mt-0.5">
+                                      <div
+                                        className="font-bold opacity-95 mt-0.5"
+                                        style={{ fontSize: `${(9.2 * hScale).toFixed(1)}px` }}
+                                      >
                                         {previewMasthead.contactLine}
                                       </div>
                                     )}
-                                    <div className="mt-1.5 inline-block border-[1.5px] border-current px-3 py-0.5 text-[11px] font-extrabold uppercase tracking-wide">
+                                    <div
+                                      className="mt-1.5 inline-block border-[1.5px] border-current px-3 py-0.5 font-extrabold uppercase tracking-wide"
+                                      style={{ fontSize: `${(11 * hScale).toFixed(1)}px` }}
+                                    >
                                       {paperTitle || "Examination"}
                                       {sessionLabel ? ` • SESSION ${sessionLabel}` : ""}
                                     </div>
                                   </div>
                                   {paperCode ? (
                                     <div className="border-[1.4px] border-current px-2 py-1 text-center shrink-0 min-w-[68px]">
-                                      <div className="text-[7.5px] uppercase font-bold">Code</div>
-                                      <div className="text-[11px] font-black font-mono">
+                                      <div
+                                        className="uppercase font-bold"
+                                        style={{ fontSize: `${(7.5 * hScale).toFixed(1)}px` }}
+                                      >
+                                        Code
+                                      </div>
+                                      <div
+                                        className="font-black font-mono"
+                                        style={{ fontSize: `${(11 * hScale).toFixed(1)}px` }}
+                                      >
                                         {paperCode}
                                       </div>
                                     </div>
@@ -3764,7 +3957,10 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                             </div>
 
                             {/* Metadata Strip */}
-                            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-t border-b border-slate-700 py-1.5 text-[11px] tabular-nums">
+                            <div
+                              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 border-t border-b border-slate-700 py-1.5 tabular-nums"
+                              style={{ fontSize: `${(11 * hScale).toFixed(1)}px` }}
+                            >
                               <span>
                                 <strong>Class:</strong> {formatEntranceClassLabel(selectedClass)}
                               </span>
@@ -3786,7 +3982,10 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
 
                             {/* Student Strip */}
                             {showStudentStrip && (
-                              <div className="grid grid-cols-12 gap-2.5 pt-1 text-[10.5px]">
+                              <div
+                                className="grid grid-cols-12 gap-2.5 pt-1"
+                                style={{ fontSize: `${(10.5 * hScale).toFixed(1)}px` }}
+                              >
                                 <div className="col-span-5 border-b-[1.3px] border-dotted border-slate-600 pb-2">
                                   <strong>Name:</strong>
                                 </div>
@@ -3806,7 +4005,10 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
 
                             {/* CBSE Board Front-Page Verification Rules */}
                             {previewCbseRules.layout !== "none" && (
-                              <div className="border border-slate-600 bg-slate-50/70 px-2.5 py-1 text-[8.5px] leading-snug text-slate-900">
+                              <div
+                                className="border border-slate-600 bg-slate-50/70 px-2.5 py-1 leading-snug text-slate-900"
+                                style={{ fontSize: `${(8.5 * hScale).toFixed(1)}px` }}
+                              >
                                 {previewCbseRules.layout === "bilingual" ? (
                                   <div className="grid grid-cols-2 gap-2 divide-x divide-slate-300">
                                     <ul className="list-disc pl-3 space-y-0.5 pr-1">
@@ -3835,7 +4037,10 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
 
                             {/* General Instructions */}
                             {parsedInstructions.length > 0 && (
-                              <div className="text-[9.2px] text-slate-700 leading-snug pt-0.5">
+                              <div
+                                className="text-slate-700 leading-snug pt-0.5"
+                                style={{ fontSize: `${(9.2 * hScale).toFixed(1)}px` }}
+                              >
                                 <strong>General Instructions:</strong>{" "}
                                 {parsedInstructions
                                   .map((line, i) => `(${i + 1}) ${sanitizePaperText(line)}`)
@@ -3844,7 +4049,10 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                             )}
                           </div>
                         ) : (
-                          <div className="border-b border-slate-900 pb-1 flex items-center justify-between text-[9.5px] font-bold">
+                          <div
+                            className="border-b border-slate-900 pb-1 flex items-center justify-between font-bold"
+                            style={{ fontSize: `${(9.5 * hScale).toFixed(1)}px` }}
+                          >
                             <span className="uppercase">{previewSchoolName}</span>
                             <span>
                               {paperTitle} ({sessionLabel}) · {formatEntranceClassLabel(selectedClass)} ·{" "}
@@ -3860,11 +4068,14 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                         {sheet.objectiveItems.length > 0 && (
                           <div className="space-y-1.5">
                             <div
-                              className={`flex items-center justify-between border-y py-0.5 px-1.5 text-[10px] font-black uppercase tracking-wide ${
+                              className={`flex items-center justify-between border-y py-0.5 px-1.5 font-black uppercase tracking-wide ${
                                 paperTheme === "heritage_navy"
                                   ? "bg-[#0f172a] text-white border-[#0f172a]"
                                   : "bg-slate-100 text-slate-950 border-slate-900"
                               }`}
+                              style={{
+                                fontSize: `${Math.max(10 * hScale, effectivePreviewFontPx * 0.96).toFixed(1)}px`,
+                              }}
                             >
                               <span>
                                 SECTION – A : OBJECTIVE TYPE QUESTIONS
@@ -3882,11 +4093,14 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                         {sheet.subjectiveItems.length > 0 && (
                           <div className="space-y-1.5">
                             <div
-                              className={`flex items-center justify-between border-y py-0.5 px-1.5 text-[10px] font-black uppercase tracking-wide ${
+                              className={`flex items-center justify-between border-y py-0.5 px-1.5 font-black uppercase tracking-wide ${
                                 paperTheme === "heritage_navy"
                                   ? "bg-[#0f172a] text-white border-[#0f172a]"
                                   : "bg-slate-100 text-slate-950 border-slate-900"
                               }`}
+                              style={{
+                                fontSize: `${Math.max(10 * hScale, effectivePreviewFontPx * 0.96).toFixed(1)}px`,
+                              }}
                             >
                               <span>
                                 SECTION – B : SUBJECTIVE TYPE (SHORT & LONG ANSWER)
@@ -3903,7 +4117,10 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                         )}
 
                         {/* Sheet Footer */}
-                        <div className="flex items-center justify-between border-t border-slate-400 pt-1 text-[9px] text-slate-600 tabular-nums">
+                        <div
+                          className="flex items-center justify-between border-t border-slate-400 pt-1 text-slate-600 tabular-nums"
+                          style={{ fontSize: `${(9 * hScale).toFixed(1)}px` }}
+                        >
                           <span>
                             <strong>{previewSchoolName}</strong> · {formatEntranceClassLabel(selectedClass)} (
                             {paperTitle})
@@ -4456,6 +4673,9 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
             </div>
           </div>
         </div>
+      )}
+
+        </>
       )}
 
         </>

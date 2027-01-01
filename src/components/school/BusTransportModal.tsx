@@ -119,6 +119,7 @@ export const BusTransportModal: React.FC<Props> = ({
   const [activeViewTab, setActiveViewTab] = useState<
     "students" | "routes" | "drivers" | "live_radar" | "driver_console"
   >(initialTab || "students");
+  const [startMapRouteBuilder, setStartMapRouteBuilder] = useState(false);
 
   useEffect(() => {
     if (initialTab) {
@@ -744,6 +745,8 @@ export const BusTransportModal: React.FC<Props> = ({
               onClose={onClose}
               isEmbedded={true}
               initialFullscreen={initialFullscreenMap}
+              initialStartMapRouteBuilder={startMapRouteBuilder}
+              onMapRouteBuilderConsumed={() => setStartMapRouteBuilder(false)}
             />
           </div>
         )}
@@ -773,13 +776,25 @@ export const BusTransportModal: React.FC<Props> = ({
                   Yahan banaye gaye routes aur monthly fee Admission Form aur Student Bus Roster me automatically dikhenge
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={openNewRouteForm}
-                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer shadow"
-              >
-                <Plus size={14} /> Add New Route &amp; Stops
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStartMapRouteBuilder(true);
+                    setActiveViewTab("live_radar");
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 cursor-pointer shadow"
+                >
+                  <MapPin size={14} /> Map se Route Add Karein
+                </button>
+                <button
+                  type="button"
+                  onClick={openNewRouteForm}
+                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer shadow"
+                >
+                  <Plus size={14} /> Add New Route &amp; Stops
+                </button>
+              </div>
             </div>
 
             {showRouteForm && (
@@ -947,8 +962,26 @@ export const BusTransportModal: React.FC<Props> = ({
                               prev.map((x, i) => (i === idx ? { ...x, stopName: e.target.value } : x))
                             )
                           }
-                          placeholder="Stop Name (e.g. Central Chowk)"
-                          className="col-span-5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                          placeholder="Village / Stop Name (e.g. Affour)"
+                          className="col-span-4 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          value={st.monthlyFeeOverride ? String(st.monthlyFeeOverride) : ""}
+                          onChange={(e) => {
+                            const val = Math.max(0, Number(e.target.value || 0));
+                            setRStops((prev) =>
+                              prev.map((x, i) =>
+                                i === idx
+                                  ? { ...x, monthlyFeeOverride: val > 0 ? val : undefined }
+                                  : x
+                              )
+                            );
+                          }}
+                          placeholder={`₹${rMonthlyFee || 0}/mo`}
+                          title="Village / Stop Monthly Van Rate (khali chhodne par route fee lagegi)"
+                          className="col-span-2 px-2 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 font-bold tabular-nums"
                         />
                         <input
                           type="time"
@@ -976,12 +1009,15 @@ export const BusTransportModal: React.FC<Props> = ({
                           type="button"
                           onClick={() => setRStops((prev) => prev.filter((_, i) => i !== idx))}
                           disabled={rStops.length <= 1}
-                          className="col-span-2 px-2 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 dark:bg-rose-950/60 text-rose-600 disabled:opacity-30 font-bold cursor-pointer flex items-center justify-center"
+                          className="col-span-1 px-1.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 dark:bg-rose-950/60 text-rose-600 disabled:opacity-30 font-bold cursor-pointer flex items-center justify-center"
                         >
                           <Trash2 size={13} />
                         </button>
                       </div>
                     ))}
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      💡 Village ke bagal me ₹ Rate (monthly Van fee) bharenge to WhatsApp AI usi village ke hisab se exact Van rate batayega; khali chhodne par Route Fee (₹{rMonthlyFee || 0}/mo) lagegi.
+                    </p>
                   </div>
                 </div>
 
@@ -1051,6 +1087,11 @@ export const BusTransportModal: React.FC<Props> = ({
                       <div key={s.id || idx} className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
                         <span className="font-semibold text-slate-800 dark:text-slate-200">
                           {idx + 1}. {s.stopName}
+                          {Number(s.monthlyFeeOverride || 0) > 0 && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold tabular-nums">
+                              ₹{Number(s.monthlyFeeOverride)}/mo
+                            </span>
+                          )}
                         </span>
                         <span className="font-mono text-[10px] tabular-nums">
                           Pick {s.pickupTime || "—"} · Drop {s.dropTime || "—"}

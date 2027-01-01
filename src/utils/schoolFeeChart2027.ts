@@ -646,9 +646,44 @@ export const buildClassFeeStructureFromPoster = (
 };
 
 /**
+ * Detects accidental lakh-scale DPS preset fee values (e.g. ₹65,000 Admission,
+ * ₹60,000 Caution Money, ₹23,320 Annual Charges, ₹19,140 Tuition) so they never
+ * leak into Life Maker's website or WhatsApp Bot fee chart.
+ */
+export const hasCorruptedDpsPresetFees = (fs?: ClassFeeStructure | null): boolean => {
+  if (!fs) return false;
+  const legacyCorrupted =
+    Number(fs.admissionFee || 0) >= 25000 ||
+    Number(fs.cautionMoney || 0) >= 20000 ||
+    Number(fs.annualCharges || 0) >= 15000 ||
+    Number(fs.tuitionFee || 0) >= 10000;
+  if (legacyCorrupted) return true;
+
+  if (Array.isArray(fs.feeGroups)) {
+    for (const grp of fs.feeGroups) {
+      if (!grp || grp.enabled === false) continue;
+      for (const it of grp.items || []) {
+        if (!it || it.enabled === false) continue;
+        const amt = Number(it.amount || 0);
+        if (
+          (it.legacyKey === "admissionFee" && amt >= 25000) ||
+          (it.legacyKey === "cautionMoney" && amt >= 20000) ||
+          (it.legacyKey === "annualCharges" && amt >= 15000) ||
+          (it.legacyKey === "tuitionFee" && amt >= 10000) ||
+          amt >= 40000
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+};
+
+/**
  * Ensures any Life Maker Public School class whose feeStructure hasn't been stamped
- * with LIFE_MAKER_CHART_VERSION resolves directly from the official 2027-28 poster chart
- * (guaranteeing Nursery fees, Registration Fee, Exam 50% OFF, Diary/Kit, Development, and Tuition).
+ * with LIFE_MAKER_CHART_VERSION (or accidentally received DPS lakh-scale preset values)
+ * resolves directly from the official 2027-28 poster chart.
  */
 export const resolveEffectiveClassForAdmission = <T extends SchoolClass>(
   cls: T,
@@ -662,7 +697,10 @@ export const resolveEffectiveClassForAdmission = <T extends SchoolClass>(
   const posterRow = getPosterFeeRowForClass(cls.name);
   if (!posterRow) return cls;
 
-  if (cls.feeStructure?.chartVersion === LIFE_MAKER_CHART_VERSION) {
+  if (
+    cls.feeStructure?.chartVersion === LIFE_MAKER_CHART_VERSION &&
+    !hasCorruptedDpsPresetFees(cls.feeStructure)
+  ) {
     return cls;
   }
 
@@ -671,9 +709,13 @@ export const resolveEffectiveClassForAdmission = <T extends SchoolClass>(
 
   return {
     ...cls,
-    defaultFee: Number(cls.defaultFee || 0) > 0 && cls.feeStructure?.chartVersion === LIFE_MAKER_CHART_VERSION
-      ? cls.defaultFee
-      : posterRow.tuitionFee,
+    defaultFee:
+      Number(cls.defaultFee || 0) > 0 &&
+      Number(cls.defaultFee || 0) < 10000 &&
+      cls.feeStructure?.chartVersion === LIFE_MAKER_CHART_VERSION &&
+      !hasCorruptedDpsPresetFees(cls.feeStructure)
+        ? cls.defaultFee
+        : posterRow.tuitionFee,
     feeStructure: posterFee,
   };
 };

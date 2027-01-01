@@ -9,10 +9,12 @@ import type {
   SchoolHoliday,
   SchoolHomework,
   SchoolNotice,
+  SchoolSession,
   SchoolStudent,
   SchoolTeacher,
   TimetablePeriod,
 } from "../school-types";
+import { sortSchoolClasses } from "../school-types";
 import {
   getAllSchoolAdmitSchedules,
   getAllSchoolAttendance,
@@ -28,9 +30,12 @@ import {
   getSchool,
   getSchoolFeeHistory,
   getSchoolHolidays,
+  getSessions,
   getStudentAcknowledgedLeaves,
   getTeachers,
+  isDemoRecord,
   isDemoSchoolId,
+  shouldUseDemoForSchool,
   todayStr,
 } from "../school-firebase";
 import {
@@ -40,9 +45,19 @@ import {
 } from "./paymentBreakdown";
 import { computeStudentFeeHistorySummary } from "../components/school/feeReceiptUtils";
 import { loadTransportData } from "./schoolTransportStore";
-import { getPosterFeeRowForClass, isLifeMakerSchool, LIFE_MAKER_2027_28_FEE_CHART } from "./schoolFeeChart2027";
+import {
+  buildDefaultClassesFrom2027Chart,
+  getPosterFeeRowForClass,
+  hasCorruptedDpsPresetFees,
+  isLifeMakerSchool,
+  LIFE_MAKER_2027_28_FEE_CHART,
+  normalizeClassNameForChart,
+  resolveEffectiveClassForAdmission,
+} from "./schoolFeeChart2027";
 import { extractSimpleFeeValues } from "./feeJsonUtils";
 import { normalizeFeeGroups } from "./feeStructureUtils";
+import { computeClassAdmissionOfferBreakdown } from "./admissionOfferUtils";
+import { formatCleanSessionName, resolveWebsiteAdmissionSessionLabel } from "./safeBrowserActions";
 import { isMonthlyBillingActiveForMonth, resolveSchoolBillingSchedule } from "./feeBillingGate";
 import { formatSlabsHeadline, getSchoolFeeDiscountSlabs } from "./feeDiscountSlabs";
 import { formatSiblingConcessionLabel, hasPaidSiblingConcession, SIBLING_CONCESSION_CUTOFF_DAY } from "./familyFeeEngine";
@@ -258,6 +273,7 @@ export async function syncSchoolDataToWhatsAppBot(
     admitConfigs,
     admitSchedules,
     classList,
+    sessionsList,
     transportData,
     holidayRecords,
     teacherRecords,
@@ -278,6 +294,7 @@ export async function syncSchoolDataToWhatsAppBot(
     getAdmitCardConfigs(schoolId).catch(() => [] as SchoolAdmitCardConfig[]),
     getAllSchoolAdmitSchedules(schoolId).catch(() => [] as PublishedAdmitSchedule[]),
     getClasses(schoolId).catch(() => [] as SchoolClass[]),
+    getSessions(schoolId).catch(() => [] as SchoolSession[]),
     loadTransportData(schoolId).catch(() => ({ drivers: [], routes: [] })),
     getSchoolHolidays(schoolId).catch(() => [] as SchoolHoliday[]),
     getTeachers(schoolId).catch(() => [] as SchoolTeacher[]),
@@ -1008,16 +1025,126 @@ export async function syncSchoolDataToWhatsAppBot(
       date: n.date || "",
     }));
 
-  // 8. Class-wise Fee Chart (extract exact live App feeGroups & Simple values so Bot never displays ₹0 when App has fees configured)
+  // 8. Class-wise Fee Chart (aligned 1:1 with Website /fees: active-session filter, deduplication, DPS lakh-scale sanitization, and Class Nursery–X completeness)
+  const allowDemoClasses = shouldUseDemoForSchool(schoolId);
+  const rawValidClasses = (Array.isArray(classList) ? classList : []).filter(
+    (c) => c && c.name && (allowDemoClasses || !isDemoRecord(c))
+  );
+  const isLifeMaker =
+    isLifeMakerSchool(effectiveSchool) ||
+    schoolId === "MySyHGP5AguNdisdPKRu" ||
+    String(effectiveSchool?.name || "").toLowerCase().includes("life maker");
+  const defaultPosterClasses = isLifeMaker ? buildDefaultClassesFrom2027Chart(schoolId) : [];
+  const rawPool = rawValidClasses.length > 0 ? rawValidClasses : defaultPosterClasses;
+
+  const validSessions = (Array.isArray(sessionsList) ? sessionsList : []).filter(
+    (s) => allowDemoClasses || (!isDemoRecord(s) && !String(s?.id || "").toLowerCase().startsWith("demo_"))
+  );
+  const sessionPool = validSessions.length > 0 ? validSessions : sessionsList || [];
+  const explicitActiveSession = sessionPool.find((s) => s?.active);
+  const activeSessionObj = (() => {
+    if (explicitActiveSession) {
+      const hasClasses = rawPool.some((c) => c.sessionId === explicitActiveSession.id);
+      if (hasClasses || !rawPool.some((c) => Boolean(c.sessionId))) return explicitActiveSession;
+    }
+    const sortedSess = [...sessionPool].sort((a, b) =>
+      String(b?.name || b?.startDate || "").localeCompare(String(a?.name || a?.startDate || ""))
+    );
+    return (
+      sortedSess.find((s) => rawPool.some((c) => c.sessionId === s.id)) ||
+      explicitActiveSession ||
+      sortedSess[0] ||
+      null
+    );
+  })();
+
+  const cleanTargetSessionName = resolveWebsiteAdmissionSessionLabel({
+    school: effectiveSchool,
+    activeSession: activeSessionObj,
+    sessions: sessionPool,
+  });
+  const matchingTargetSession = sessionPool.find(
+    (s) =>
+      formatCleanSessionName(s?.name) === cleanTargetSessionName &&
+      rawPool.some((c) => c.sessionId === s.id)
+  );
+  const activeSid = matchingTargetSession?.id || activeSessionObj?.id;
+  const sessionMatched = activeSid ? rawPool.filter((c) => c.sessionId === activeSid) : [];
+  const candidatePool: SchoolClass[] = sessionMatched.length > 0 ? [...sessionMatched] : [...rawPool];
+
+  if (isLifeMaker) {
+    const existingKeys = new Set(
+      candidatePool.map((c) => normalizeClassNameForChart(c.name) || c.name.trim().toLowerCase())
+    );
+    for (const fallbackCls of rawPool) {
+      const k = normalizeClassNameForChart(fallbackCls.name) || fallbackCls.name.trim().toLowerCase();
+      if (k && !existingKeys.has(k)) {
+        candidatePool.push(fallbackCls);
+        existingKeys.add(k);
+      }
+    }
+    for (const posterCls of defaultPosterClasses) {
+      const k = normalizeClassNameForChart(posterCls.name);
+      if (k && !existingKeys.has(k)) {
+        candidatePool.push(posterCls);
+        existingKeys.add(k);
+      }
+    }
+  }
+
+  const dedupedFeeClasses = new Map<string, { cls: SchoolClass; score: number }>();
+  for (const rawCls of candidatePool) {
+    const rawCorrupted = isLifeMaker && hasCorruptedDpsPresetFees(rawCls.feeStructure);
+    const cls = resolveEffectiveClassForAdmission(rawCls, effectiveSchool);
+    const posterRow = isLifeMaker ? getPosterFeeRowForClass(cls.name) : null;
+    const chartKey = normalizeClassNameForChart(cls.name);
+    const normName =
+      chartKey ||
+      String(cls.name || "")
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, " ");
+    const normStream = String(cls.stream || "")
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, " ");
+    const dedupKey = `${normName}|${normStream}`;
+    if (!normName) continue;
+
+    const normalizedDisplayName = posterRow?.displayName
+      ? posterRow.displayName
+      : chartKey === "NURSERY" && /^nur\.?$/i.test((cls.name || "").trim())
+      ? "Nursery"
+      : cls.name;
+    const normalizedCls = normalizedDisplayName !== cls.name ? { ...cls, name: normalizedDisplayName } : cls;
+
+    const score =
+      (rawCorrupted ? -20 : 10) +
+      (activeSid && normalizedCls.sessionId === activeSid ? 8 : 0) +
+      (posterRow && normalizedCls.name.trim().toLowerCase() === posterRow.displayName.toLowerCase() ? 3 : 0) +
+      (Number(normalizedCls.feeStructure?.tuitionFee ?? normalizedCls.defaultFee ?? 0) > 0 ? 2 : 0) +
+      (normalizedCls.feeStructure ? 1 : 0);
+
+    const prev = dedupedFeeClasses.get(dedupKey);
+    if (!prev || score > prev.score) {
+      dedupedFeeClasses.set(dedupKey, { cls: normalizedCls, score });
+    }
+  }
+
+  const sortedFeeClasses = sortSchoolClasses(
+    Array.from(dedupedFeeClasses.values()).map((entry) => entry.cls)
+  ).slice(0, 30);
+
+  const admissionOfferCfg = effectiveSchool.websiteConfig?.admissionOffer;
+
   const feeChart =
-    classList && classList.length > 0
-      ? classList.slice(0, 20).map((c) => {
+    sortedFeeClasses.length > 0
+      ? sortedFeeClasses.map((c) => {
           const fs = c.feeStructure;
-          const fallbackRow = isLifeMakerSchool(effectiveSchool)
-            ? getPosterFeeRowForClass(c.name)
-            : undefined;
+          const fallbackRow = isLifeMaker ? getPosterFeeRowForClass(c.name) : undefined;
           const simple = extractSimpleFeeValues(fs);
           const groups = normalizeFeeGroups(fs, Number(fs?.tuitionFee ?? c.defaultFee ?? fallbackRow?.tuitionFee ?? 0));
+          const pkg = computeClassAdmissionOfferBreakdown(c, admissionOfferCfg, { excludeTuition: false });
 
           const hasConfiguredHeads =
             simple.tuitionFee > 0 ||
@@ -1046,8 +1173,7 @@ export async function syncSchoolDataToWhatsAppBot(
             Number(fs?.diaryCharge || 0) +
               Number(fs?.idCardCharge || 0) +
               Number(fs?.tieBeltCharge || 0) +
-              Number(fs?.progressFolderCharge || 0) +
-              Number(fs?.cautionMoney || 0) ||
+              Number(fs?.progressFolderCharge || 0) ||
             (!hasConfiguredHeads ? Number(fallbackRow?.diaryKitTotal || 0) : 0);
           const dev =
             simple.developmentCharge ||
@@ -1089,19 +1215,16 @@ export async function syncSchoolDataToWhatsAppBot(
             }
           }
 
-          const includeMonthlyInAdm = simple.includeMonthlyInAdmission !== false;
+          // Match Website /fees & Admission Portal ("1st Month Advance Tuition Mandatory" included in Grand Total)
+          const includeMonthlyInAdm = true;
+          const baseSumWithTuition = tuition + exam + reg + adm + kit + dev + annualCharges + extraCharges;
           const totalWithTuition =
-            (includeMonthlyInAdm ? tuition : 0) +
-            exam +
-            reg +
-            adm +
-            kit +
-            dev +
-            annualCharges +
-            extraCharges;
+            pkg.offerDiscountTotal > 0 && pkg.discountedTotal > 0
+              ? pkg.discountedTotal
+              : baseSumWithTuition;
 
           return {
-            className: c.name,
+            className: fallbackRow?.displayName || c.name,
             tuitionFee: tuition,
             examFee: exam,
             registrationFee: reg,
@@ -1111,6 +1234,12 @@ export async function syncSchoolDataToWhatsAppBot(
             annualCharges,
             extraCharges,
             includeMonthlyInAdmission: includeMonthlyInAdm,
+            ...(pkg.offerDiscountTotal > 0
+              ? {
+                  offerDiscountPct: pkg.discountPercent,
+                  offerDiscountAmount: pkg.offerDiscountTotal,
+                }
+              : {}),
             ...(customItems.length > 0 ? { customItems: customItems.slice(0, 10) } : {}),
             totalWithTuition,
           };
@@ -1129,10 +1258,10 @@ export async function syncSchoolDataToWhatsAppBot(
           totalWithTuition: row.totalWithTuition,
         }));
 
-  // 9. Active Bus Routes & Stops
+  // 9. Active Bus Routes & Stops (including per-village Van fee override)
   const busRoutes = (transportData.routes || [])
     .filter((r) => r && r.active !== false)
-    .slice(0, 12)
+    .slice(0, 15)
     .map((r) => ({
       routeName: r.routeName,
       busNumber: r.busNumber,
@@ -1140,8 +1269,18 @@ export async function syncSchoolDataToWhatsAppBot(
       driverPhone: r.driverPhone,
       monthlyFee: Number(r.monthlyFee || 0),
       stops: (r.stops || [])
-        .map((st) => `${st.stopName}${st.pickupTime ? ` (${st.pickupTime})` : ""}`)
-        .slice(0, 10),
+        .map(
+          (st) =>
+            `${st.stopName}${st.monthlyFeeOverride ? ` [₹${Number(st.monthlyFeeOverride)}/mo]` : ""}${st.pickupTime ? ` (${st.pickupTime})` : ""}`
+        )
+        .slice(0, 30),
+      stopDetails: (r.stops || []).slice(0, 30).map((st) => ({
+        stopName: String(st.stopName || "").trim(),
+        pickupTime: st.pickupTime || "",
+        dropTime: st.dropTime || "",
+        monthlyFee: Number(st.monthlyFeeOverride || r.monthlyFee || 0),
+        ...(st.distanceKm !== undefined ? { distanceKm: Number(st.distanceKm) } : {}),
+      })),
     }));
 
   // 10. Exam Timetables (Published Admit Card Schedules with Structured Timetable)

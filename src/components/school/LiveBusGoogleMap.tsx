@@ -80,6 +80,8 @@ export interface LiveBusGoogleMapProps {
   readOnly?: boolean;
   pinPickLabel?: string | null;
   onPickLocation?: (lat: number, lng: number) => void;
+  onMapClick?: (lat: number, lng: number) => void;
+  mapClickActiveHint?: string | null;
   showOpenInMapsButton?: boolean;
   connectBusToHome?: boolean;
   fitAllOnLoad?: boolean;
@@ -271,6 +273,8 @@ interface LeafletMapProps {
   readOnly?: boolean;
   pinPickLabel?: string | null;
   onPickLocation?: (lat: number, lng: number) => void;
+  onMapClick?: (lat: number, lng: number) => void;
+  mapClickActiveHint?: string | null;
   showOpenInMapsButton?: boolean;
   connectBusToHome?: boolean;
   fitAllOnLoad?: boolean;
@@ -297,6 +301,8 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
   readOnly = false,
   pinPickLabel,
   onPickLocation,
+  onMapClick,
+  mapClickActiveHint = null,
   showOpenInMapsButton = true,
   connectBusToHome = false,
   fitAllOnLoad = false,
@@ -317,6 +323,8 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
   const busMarkersRef = useRef<Map<string, L.Marker>>(new Map());
   const initialFitDoneRef = useRef<boolean>(false);
   const onPickRef = useRef(onPickLocation);
+  const onMapClickRef = useRef(onMapClick);
+  const readOnlyRef = useRef(readOnly);
   const onSelectBusRef = useRef(onSelectBus);
   const pinPickActiveRef = useRef(Boolean(pinPickLabel));
 
@@ -329,6 +337,8 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
   const lastSnapAtRef = useRef<Record<string, number>>({});
 
   onPickRef.current = onPickLocation;
+  onMapClickRef.current = onMapClick;
+  readOnlyRef.current = readOnly;
   onSelectBusRef.current = onSelectBus;
   pinPickActiveRef.current = Boolean(pinPickLabel);
 
@@ -412,6 +422,11 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
     map.on("click", (e: L.LeafletMouseEvent) => {
       if (pinPickActiveRef.current && onPickRef.current) {
         onPickRef.current(
+          Number(e.latlng.lat.toFixed(6)),
+          Number(e.latlng.lng.toFixed(6))
+        );
+      } else if (!readOnlyRef.current && onMapClickRef.current) {
+        onMapClickRef.current(
           Number(e.latlng.lat.toFixed(6)),
           Number(e.latlng.lng.toFixed(6))
         );
@@ -1017,15 +1032,17 @@ const LeafletFleetMap: React.FC<LeafletMapProps> = ({
       {/* Leaflet Canvas */}
       <div
         ref={containerRef}
-        className={`w-full h-full z-0 ${pinPickLabel ? "cursor-crosshair" : ""}`}
+        className={`w-full h-full z-0 ${pinPickLabel || mapClickActiveHint ? "cursor-crosshair" : ""}`}
       />
 
       {/* Pin-Picker Mode Banner (Admin) */}
-      {pinPickLabel && (
+      {(pinPickLabel || mapClickActiveHint) && (
         <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-[450] px-4 py-2 rounded-2xl bg-amber-500 text-slate-950 font-black text-xs shadow-2xl border-2 border-white flex items-center gap-2 whitespace-nowrap max-w-[92%] truncate">
           <LocateFixed size={15} className="shrink-0 animate-pulse" />
           <span className="truncate">
-            मैप पर टैप करें: "{pinPickLabel}" की लोकेशन सेट करने के लिए
+            {pinPickLabel
+              ? `मैप पर टैप करें: "${pinPickLabel}" की लोकेशन सेट करने के लिए`
+              : mapClickActiveHint}
           </span>
         </div>
       )}
@@ -1634,6 +1651,8 @@ interface GoogleViewportProps {
   readOnly?: boolean;
   pinPickLabel?: string | null;
   onPickLocation?: (lat: number, lng: number) => void;
+  onMapClick?: (lat: number, lng: number) => void;
+  mapClickActiveHint?: string | null;
   showOpenInMapsButton?: boolean;
   connectBusToHome?: boolean;
   stoppedLabelByBusId?: Record<string, string>;
@@ -1655,6 +1674,8 @@ const GoogleMapViewportInner: React.FC<GoogleViewportProps> = ({
   readOnly,
   pinPickLabel,
   onPickLocation,
+  onMapClick,
+  mapClickActiveHint,
   showOpenInMapsButton,
   connectBusToHome,
   stoppedLabelByBusId = EMPTY_STOPPED_LABELS,
@@ -1729,12 +1750,17 @@ const GoogleMapViewportInner: React.FC<GoogleViewportProps> = ({
         style={{
           width: "100%",
           height: "100%",
-          cursor: pinPickLabel ? "crosshair" : undefined,
+          cursor: pinPickLabel || mapClickActiveHint ? "crosshair" : undefined,
         }}
         onDragstart={() => setFollowSelected(false)}
         onClick={(ev) => {
           if (pinPickLabel && onPickLocation && ev.detail?.latLng) {
             onPickLocation(
+              Number(ev.detail.latLng.lat.toFixed(6)),
+              Number(ev.detail.latLng.lng.toFixed(6))
+            );
+          } else if (!pinPickLabel && !readOnly && onMapClick && ev.detail?.latLng) {
+            onMapClick(
               Number(ev.detail.latLng.lat.toFixed(6)),
               Number(ev.detail.latLng.lng.toFixed(6))
             );
@@ -1761,11 +1787,13 @@ const GoogleMapViewportInner: React.FC<GoogleViewportProps> = ({
         />
       </GoogleMap>
 
-      {pinPickLabel && (
+      {(pinPickLabel || mapClickActiveHint) && (
         <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-2xl bg-amber-500 text-slate-950 font-black text-xs shadow-2xl border-2 border-white flex items-center gap-2 whitespace-nowrap max-w-[92%] truncate">
           <LocateFixed size={15} className="shrink-0 animate-pulse" />
           <span className="truncate">
-            मैप पर टैप करें: "{pinPickLabel}" की लोकेशन सेट करने के लिए
+            {pinPickLabel
+              ? `मैप पर टैप करें: "${pinPickLabel}" की लोकेशन सेट करने के लिए`
+              : mapClickActiveHint}
           </span>
         </div>
       )}
@@ -1859,6 +1887,8 @@ export const LiveBusGoogleMap: React.FC<LiveBusGoogleMapProps> = ({
   readOnly = false,
   pinPickLabel = null,
   onPickLocation,
+  onMapClick,
+  mapClickActiveHint = null,
   showOpenInMapsButton = true,
   connectBusToHome = false,
   fitAllOnLoad = false,
@@ -2059,6 +2089,8 @@ export const LiveBusGoogleMap: React.FC<LiveBusGoogleMapProps> = ({
           readOnly={readOnly}
           pinPickLabel={pinPickLabel}
           onPickLocation={onPickLocation}
+          onMapClick={onMapClick}
+          mapClickActiveHint={mapClickActiveHint}
           showOpenInMapsButton={showOpenInMapsButton}
           connectBusToHome={connectBusToHome}
           stoppedLabelByBusId={stoppedLabelByBusId}
@@ -2085,6 +2117,8 @@ export const LiveBusGoogleMap: React.FC<LiveBusGoogleMapProps> = ({
       readOnly={readOnly}
       pinPickLabel={pinPickLabel}
       onPickLocation={onPickLocation}
+      onMapClick={onMapClick}
+      mapClickActiveHint={mapClickActiveHint}
       showOpenInMapsButton={showOpenInMapsButton}
       connectBusToHome={connectBusToHome}
       fitAllOnLoad={fitAllOnLoad}

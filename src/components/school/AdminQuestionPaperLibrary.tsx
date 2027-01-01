@@ -47,6 +47,7 @@ import {
   buildCustomPaperHtmlBundle,
   downloadCustomEntrancePaperPdf,
   resolveExamPaperMasthead,
+  resolveSubjectiveWritingSpaceMode,
   type CustomPaperBuildInput,
   type PaperPrintTheme,
 } from "../../utils/entrancePaperPdf";
@@ -251,35 +252,42 @@ export const AdminQuestionPaperLibrary: React.FC<Props> = ({
   const buildInputFromSavedPaper = (
     paper: SavedSchoolQuestionPaper,
     mode: "full" | "questions_only"
-  ): CustomPaperBuildInput => ({
-    school: school as School,
-    classLevel: paper.classLevel,
-    paperTitle: paper.paperTitle,
-    examName: paper.paperTitle,
-    sessionLabel: paper.sessionLabel,
-    subjectLabel: paper.subjectLabel,
-    fullMarksOverride: paper.fullMarks > 0 ? paper.fullMarks : undefined,
-    examDate: paper.examDate,
-    paperCode: paper.paperCode || paper.paperIdCode,
-    generalInstructions: paper.generalInstructions,
-    cbseRulesMode: paper.cbseRulesMode || "auto",
-    customBoardRulesHi: paper.customBoardRulesHi,
-    customBoardRulesEn: paper.customBoardRulesEn,
-    printOrientation: paper.printOrientation || "portrait",
-    showStudentStrip: paper.showStudentStrip ?? true,
-    paperTheme: (paper.paperTheme as PaperPrintTheme) || "classic_bw",
-    durationMinutes: paper.durationMinutes || 60,
-    objectiveQuestions: paper.objectiveQuestions || [],
-    subjectiveQuestions: paper.subjectiveQuestions || [],
-    fontSizePx: paper.fontSizePx || (paper.classLevel <= 0 ? 10.0 : 9.5),
-    twoColObjective: Boolean(paper.twoColObjective),
-    forceSingleColObjective: paper.forceSingleColObjective,
-    twoColSubjective: Boolean(paper.twoColSubjective),
-    answerKeyStyle: paper.answerKeyStyle,
-    showWritingLines: paper.classLevel <= 0,
-    manualPageOverrides: paper.manualPageOverrides,
-    mode,
-  });
+  ): CustomPaperBuildInput => {
+    const resolvedSpace = resolveSubjectiveWritingSpaceMode(
+      paper.showWritingLines !== undefined ? paper.showWritingLines : paper.classLevel <= 0,
+      paper.writingSpaceMode
+    );
+    return {
+      school: school as School,
+      classLevel: paper.classLevel,
+      paperTitle: paper.paperTitle,
+      examName: paper.paperTitle,
+      sessionLabel: paper.sessionLabel,
+      subjectLabel: paper.subjectLabel,
+      fullMarksOverride: paper.fullMarks > 0 ? paper.fullMarks : undefined,
+      examDate: paper.examDate,
+      paperCode: paper.paperCode || paper.paperIdCode,
+      generalInstructions: paper.generalInstructions,
+      cbseRulesMode: paper.cbseRulesMode || "auto",
+      customBoardRulesHi: paper.customBoardRulesHi,
+      customBoardRulesEn: paper.customBoardRulesEn,
+      printOrientation: paper.printOrientation || "portrait",
+      showStudentStrip: paper.showStudentStrip ?? true,
+      paperTheme: (paper.paperTheme as PaperPrintTheme) || "classic_bw",
+      durationMinutes: paper.durationMinutes || 60,
+      objectiveQuestions: paper.objectiveQuestions || [],
+      subjectiveQuestions: paper.subjectiveQuestions || [],
+      fontSizePx: paper.fontSizePx || (paper.classLevel <= 0 ? 10.0 : 9.5),
+      twoColObjective: Boolean(paper.twoColObjective),
+      forceSingleColObjective: paper.forceSingleColObjective,
+      twoColSubjective: Boolean(paper.twoColSubjective),
+      answerKeyStyle: paper.answerKeyStyle,
+      showWritingLines: resolvedSpace !== "none",
+      writingSpaceMode: resolvedSpace,
+      manualPageOverrides: paper.manualPageOverrides,
+      mode,
+    };
+  };
 
   const handlePrintPaper = (paper: SavedSchoolQuestionPaper, mode: "full" | "questions_only") => {
     try {

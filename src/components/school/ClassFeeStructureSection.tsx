@@ -93,14 +93,20 @@ interface Props {
   onTeachersUpdated?: () => void;
 }
 
-// DPS Official Receipt preset matching standard CBSE/State school fee structure
+// Standard affordable school fee template preset (replaces legacy lakh-scale DPS preset)
 export const DPS_OFFICIAL_FEE_PRESET: ClassFeeStructure = {
-  admissionFee: 65000,
-  registrationFee: 2500,
-  tuitionFee: 19140,
-  cautionMoney: 60000,
-  annualCharges: 23320,
-  busFee: 10360,
+  admissionFee: 0,
+  registrationFee: 300,
+  tuitionFee: 500,
+  examinationFee: 600,
+  diaryCharge: 100,
+  idCardCharge: 100,
+  tieBeltCharge: 150,
+  progressFolderCharge: 150,
+  developmentCharge: 500,
+  cautionMoney: 0,
+  annualCharges: 0,
+  busFee: 350,
   customHeads: [],
 };
 
@@ -944,53 +950,82 @@ export const ClassFeeStructureSection: React.FC<Props> = ({
   };
 
   const handleApplyPresetToClass = (classId: string) => {
+    const cls = classesList.find((c) => c.id === classId);
+    const posterBase = cls
+      ? buildClassFeeStructureFromPoster({ ...cls, feeStructure: feeForms[classId] })
+      : null;
+    const basePreset = posterBase || DPS_OFFICIAL_FEE_PRESET;
     const presetGroups = normalizeFeeGroups(
       {
-        ...DPS_OFFICIAL_FEE_PRESET,
-        registrationFee: Number(feeForms[classId]?.registrationFee || 0),
+        ...basePreset,
+        registrationFee: Number(feeForms[classId]?.registrationFee ?? basePreset.registrationFee ?? 0),
         enabledHeads: {
-          admissionFee: true,
-          registrationFee: Boolean(feeForms[classId]?.enabledHeads?.registrationFee),
+          admissionFee: Number(basePreset.admissionFee || 0) > 0,
+          registrationFee:
+            feeForms[classId]?.enabledHeads?.registrationFee ?? Number(basePreset.registrationFee || 0) > 0,
+          examinationFee: Number(basePreset.examinationFee || 0) > 0,
+          diaryCharge: Number(basePreset.diaryCharge || 0) > 0,
+          idCardCharge: Number(basePreset.idCardCharge || 0) > 0,
+          tieBeltCharge: Number(basePreset.tieBeltCharge || 0) > 0,
+          progressFolderCharge: Number(basePreset.progressFolderCharge || 0) > 0,
+          developmentCharge: Number(basePreset.developmentCharge || 0) > 0,
           tuitionFee: true,
-          cautionMoney: true,
-          annualCharges: true,
+          cautionMoney: false,
+          annualCharges: false,
           busFee: true,
         },
       },
-      DPS_OFFICIAL_FEE_PRESET.tuitionFee
+      basePreset.tuitionFee
     );
     setFeeForms((prev) => ({
       ...prev,
-      [classId]: syncStructureFromFeeGroups(presetGroups, prev[classId]),
+      [classId]: syncStructureFromFeeGroups(presetGroups, {
+        ...prev[classId],
+        ...(posterBase || {}),
+        chartVersion: LIFE_MAKER_CHART_VERSION,
+      }),
     }));
-    showNotification("Standard Fee Groups Preset loaded. Click 'Save Class Fee' to persist.");
+    showNotification("Standard School Fee Preset loaded. Click 'Save Class Fee' to persist.");
   };
 
   const handleApplyPresetToAllClasses = () => {
     const updated: Record<string, ClassFeeStructure> = {};
     classesList.forEach((c) => {
+      const posterBase = buildClassFeeStructureFromPoster({ ...c, feeStructure: feeForms[c.id] });
+      const basePreset = posterBase || DPS_OFFICIAL_FEE_PRESET;
       const presetGroups = normalizeFeeGroups(
         {
-          ...DPS_OFFICIAL_FEE_PRESET,
-          registrationFee: Number(feeForms[c.id]?.registrationFee || 0),
+          ...basePreset,
+          registrationFee: Number(feeForms[c.id]?.registrationFee ?? basePreset.registrationFee ?? 0),
           enabledHeads: {
-            admissionFee: true,
-            registrationFee: Boolean(feeForms[c.id]?.enabledHeads?.registrationFee),
+            admissionFee: Number(basePreset.admissionFee || 0) > 0,
+            registrationFee:
+              feeForms[c.id]?.enabledHeads?.registrationFee ?? Number(basePreset.registrationFee || 0) > 0,
+            examinationFee: Number(basePreset.examinationFee || 0) > 0,
+            diaryCharge: Number(basePreset.diaryCharge || 0) > 0,
+            idCardCharge: Number(basePreset.idCardCharge || 0) > 0,
+            tieBeltCharge: Number(basePreset.tieBeltCharge || 0) > 0,
+            progressFolderCharge: Number(basePreset.progressFolderCharge || 0) > 0,
+            developmentCharge: Number(basePreset.developmentCharge || 0) > 0,
             tuitionFee: true,
-            cautionMoney: true,
-            annualCharges: true,
+            cautionMoney: false,
+            annualCharges: false,
             busFee: true,
           },
         },
-        DPS_OFFICIAL_FEE_PRESET.tuitionFee
+        basePreset.tuitionFee
       );
-      updated[c.id] = syncStructureFromFeeGroups(presetGroups, feeForms[c.id]);
+      updated[c.id] = syncStructureFromFeeGroups(presetGroups, {
+        ...feeForms[c.id],
+        ...(posterBase || {}),
+        chartVersion: LIFE_MAKER_CHART_VERSION,
+      });
     });
     setFeeForms(updated);
     if (feeEditorMode === "json") {
       setJsonText(exportClassesToJson(classesList, updated, jsonFormatType, jsonTargetClassId));
     }
-    showNotification("Preset loaded for all classes. Click 'Save All Classes' to save.");
+    showNotification("Standard Fee Preset loaded for all classes. Click 'Save All Classes' to save.");
   };
 
   const handleApply2027PosterChartToAllClasses = () => {

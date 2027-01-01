@@ -863,9 +863,9 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
       const includeAnnualCharges = suppressPreBillingCharge ? false : Boolean(existing?.includeAnnualCharges ?? false);
       const includeBusFee = suppressPreBillingCharge ? false : Boolean(existing?.includeBusFee ?? student.usesBus ?? false);
 
-      const admFee = includeAdmissionFee ? Number(struct?.admissionFee ?? 65000) : 0;
-      const cauFee = includeCautionMoney ? Number(struct?.cautionMoney ?? 60000) : 0;
-      const annFee = includeAnnualCharges ? Number(struct?.annualCharges ?? 23320) : 0;
+      const admFee = includeAdmissionFee ? Number(struct?.admissionFee ?? 0) : 0;
+      const cauFee = includeCautionMoney ? Number(struct?.cautionMoney ?? 0) : 0;
+      const annFee = includeAnnualCharges ? Number(struct?.annualCharges ?? 0) : 0;
       const busRate = suppressPreBillingCharge
         ? 0
         : Number(student.busFee !== undefined ? student.busFee : (existing?.busFeeAmount !== undefined ? existing.busFeeAmount : (struct?.busFee !== undefined ? struct.busFee : 1000)));
@@ -1610,9 +1610,9 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
     const monthlyAmount = customMonthlyAmount.trim() !== ""
       ? Math.max(0, Number(customMonthlyAmount) || 0)
       : Number(struct?.tuitionFee || 2000);
-    const admAmount = customIncludeAdmissionFee ? Number(struct?.admissionFee ?? 65000) : 0;
-    const cauAmount = customIncludeCautionMoney ? Number(struct?.cautionMoney ?? 60000) : 0;
-    const annAmount = customIncludeAnnualCharges ? Number(struct?.annualCharges ?? 23320) : 0;
+    const admAmount = customIncludeAdmissionFee ? Number(struct?.admissionFee ?? 0) : 0;
+    const cauAmount = customIncludeCautionMoney ? Number(struct?.cautionMoney ?? 0) : 0;
+    const annAmount = customIncludeAnnualCharges ? Number(struct?.annualCharges ?? 0) : 0;
     const busRate = Number(customBusFeeAmount) || 0;
     const busAmount = customIncludeBusFee ? busRate : 0;
     const arrearsAmount = Number(fee.arrearsAmount || 0);
@@ -2739,7 +2739,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
 
     // 2. Admission Fee — ONLY IF ENABLED (Default is OFF)
     if (fee.includeAdmissionFee) {
-      const adm = Number(struct?.admissionFee ?? 65000);
+      const adm = Number(struct?.admissionFee ?? 0);
       itemsList.push({
         id: "admission",
         slNo: sl++,
@@ -2752,7 +2752,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
 
     // 3. Caution Money — ONLY IF ENABLED (Default is OFF)
     if (fee.includeCautionMoney) {
-      const cau = Number(struct?.cautionMoney ?? 60000);
+      const cau = Number(struct?.cautionMoney ?? 0);
       itemsList.push({
         id: "caution",
         slNo: sl++,
@@ -2765,7 +2765,7 @@ export const FeeManager: React.FC<Props> = ({ schoolId, classId, className, scho
 
     // 4. Annual Charges — ONLY IF ENABLED (Default is OFF)
     if (fee.includeAnnualCharges) {
-      const ann = Number(struct?.annualCharges ?? 23320);
+      const ann = Number(struct?.annualCharges ?? 0);
       itemsList.push({
         id: "annual",
         slNo: sl++,
@@ -3279,9 +3279,9 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
   const modalMonthly = customMonthlyAmount.trim() !== ""
     ? Math.max(0, Number(customMonthlyAmount) || 0)
     : Number(modalStruct?.tuitionFee || 2000);
-  const modalAdm = customIncludeAdmissionFee ? Number(modalStruct?.admissionFee ?? 65000) : 0;
-  const modalCau = customIncludeCautionMoney ? Number(modalStruct?.cautionMoney ?? 60000) : 0;
-  const modalAnn = customIncludeAnnualCharges ? Number(modalStruct?.annualCharges ?? 23320) : 0;
+  const modalAdm = customIncludeAdmissionFee ? Number(modalStruct?.admissionFee ?? 0) : 0;
+  const modalCau = customIncludeCautionMoney ? Number(modalStruct?.cautionMoney ?? 0) : 0;
+  const modalAnn = customIncludeAnnualCharges ? Number(modalStruct?.annualCharges ?? 0) : 0;
   const studentBusFee = Number(customBusFeeAmount) || 0;
   const modalBus = customIncludeBusFee ? studentBusFee : 0;
   const modalArrears = Number(collectingFee?.arrearsAmount || 0);
@@ -5608,7 +5608,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                     />
                     <div>
                       <span className="font-bold text-xs text-slate-800 dark:text-slate-200 block">
-                        Admission Fee (+₹{Number(modalStruct?.admissionFee ?? 65000).toLocaleString("en-IN")})
+                        Admission Fee (+₹{Number(modalStruct?.admissionFee ?? 0).toLocaleString("en-IN")})
                       </span>
                       <span className="text-[10px] text-slate-400">
                         {customIncludeAdmissionFee ? "✓ Shamil Hai (Naye Admission Par)" : "Default: Band (Disabled)"}
@@ -5616,7 +5616,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                     </div>
                   </div>
                   <span className={`text-xs font-black px-2 py-0.5 rounded ${customIncludeAdmissionFee ? "bg-purple-200 text-purple-900 dark:bg-purple-900 dark:text-purple-200" : "bg-slate-100 text-slate-500"}`}>
-                    {customIncludeAdmissionFee ? `+₹${Number(modalStruct?.admissionFee ?? 65000).toLocaleString("en-IN")}` : "₹0"}
+                    {customIncludeAdmissionFee ? `+₹${Number(modalStruct?.admissionFee ?? 0).toLocaleString("en-IN")}` : "₹0"}
                   </span>
                 </label>
 
@@ -5631,7 +5631,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                     />
                     <div>
                       <span className="font-bold text-xs text-slate-800 dark:text-slate-200 block">
-                        Caution Money (+₹{Number(modalStruct?.cautionMoney ?? 60000).toLocaleString("en-IN")})
+                        Caution Money (+₹{Number(modalStruct?.cautionMoney ?? 0).toLocaleString("en-IN")})
                       </span>
                       <span className="text-[10px] text-slate-400">
                         {customIncludeCautionMoney ? "✓ Shamil Hai (Security Deposit)" : "Default: Band (Disabled)"}
@@ -5639,7 +5639,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                     </div>
                   </div>
                   <span className={`text-xs font-black px-2 py-0.5 rounded ${customIncludeCautionMoney ? "bg-amber-200 text-amber-900 dark:bg-amber-900 dark:text-amber-200" : "bg-slate-100 text-slate-500"}`}>
-                    {customIncludeCautionMoney ? `+₹${Number(modalStruct?.cautionMoney ?? 60000).toLocaleString("en-IN")}` : "₹0"}
+                    {customIncludeCautionMoney ? `+₹${Number(modalStruct?.cautionMoney ?? 0).toLocaleString("en-IN")}` : "₹0"}
                   </span>
                 </label>
 
@@ -5654,7 +5654,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                     />
                     <div>
                       <span className="font-bold text-xs text-slate-800 dark:text-slate-200 block">
-                        Annual Charges (+₹{Number(modalStruct?.annualCharges ?? 23320).toLocaleString("en-IN")})
+                        Annual Charges (+₹{Number(modalStruct?.annualCharges ?? 0).toLocaleString("en-IN")})
                       </span>
                       <span className="text-[10px] text-slate-400">
                         {customIncludeAnnualCharges ? "✓ Shamil Hai" : "Default: Band (Disabled)"}
@@ -5662,7 +5662,7 @@ td{padding:8px 10px;border-bottom:1px solid #e2e8f0}</style></head>
                     </div>
                   </div>
                   <span className={`text-xs font-black px-2 py-0.5 rounded ${customIncludeAnnualCharges ? "bg-indigo-200 text-indigo-900 dark:bg-indigo-900 dark:text-indigo-200" : "bg-slate-100 text-slate-500"}`}>
-                    {customIncludeAnnualCharges ? `+₹${Number(modalStruct?.annualCharges ?? 23320).toLocaleString("en-IN")}` : "₹0"}
+                    {customIncludeAnnualCharges ? `+₹${Number(modalStruct?.annualCharges ?? 0).toLocaleString("en-IN")}` : "₹0"}
                   </span>
                 </label>
 

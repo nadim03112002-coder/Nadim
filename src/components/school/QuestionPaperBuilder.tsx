@@ -30,6 +30,8 @@ import { School, SchoolSession } from "../../school-types";
 import { resolveExamPaperMasthead } from "../../utils/entrancePaperPdf";
 import { printElementInIframe } from "./AdmissionFormPrintModal";
 import { exportElementToPdf } from "../../utils/universalPdfExport";
+import { PrePrimaryScreeningPanel } from "./PrePrimaryScreeningPanel";
+import type { PrePrimaryClassKey } from "../../data/entrance/prePrimaryClassPapers";
 
 export interface ExamQuestion {
   id: string;
@@ -580,6 +582,9 @@ export const QuestionPaperBuilder: React.FC<Props> = ({ school, activeSession })
               onChange={(e) => handleClassChange(e.target.value)}
               className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold"
             >
+              <option value="Nursery">Nursery (Picture Paper)</option>
+              <option value="LKG">LKG (Picture Paper)</option>
+              <option value="UKG">UKG (Picture Paper)</option>
               <option value="Class 1">Class 1 (पहली)</option>
               <option value="Class 2">Class 2 (दूसरी)</option>
               <option value="Class 3">Class 3 (तीसरी)</option>
@@ -807,6 +812,33 @@ export const QuestionPaperBuilder: React.FC<Props> = ({ school, activeSession })
         </div>
       </div>
 
+      {selectedClass === "Nursery" || selectedClass === "LKG" || selectedClass === "UKG" ? (
+        <PrePrimaryScreeningPanel
+          school={
+            school || {
+              id: schoolId,
+              name: schoolName,
+              address: schoolAddress,
+            } as any
+          }
+          initialClass={
+            selectedClass === "LKG"
+              ? "LKG"
+              : selectedClass === "UKG"
+              ? "UKG"
+              : "NURSERY"
+          }
+          embeddedMode
+          hideCombinedMode
+          examTitleOverride={customExamTitle}
+          schoolNameOverride={schoolName}
+          schoolAddressOverride={schoolAddress}
+          onClassChange={(cls: PrePrimaryClassKey) =>
+            handleClassChange(cls === "NURSERY" ? "Nursery" : cls)
+          }
+        />
+      ) : (
+        <>
       {/* ── QUESTION ACTIONS & ADD BUTTONS ── */}
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
         <div className="flex flex-wrap items-center gap-2">
@@ -1521,6 +1553,8 @@ export const QuestionPaperBuilder: React.FC<Props> = ({ school, activeSession })
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

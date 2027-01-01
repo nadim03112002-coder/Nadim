@@ -48,9 +48,41 @@ const isSubcollectionCacheFresh = (localKey: string, ttlMs = SUBCOLLECTION_TTL_M
   }
 };
 
-const markSubcollectionCacheFresh = (localKey: string) => {
+export const markSubcollectionCacheFresh = (localKey: string) => {
   try {
     localStorage.setItem(`${localKey}__sync_ts`, String(Date.now()));
+  } catch {}
+};
+
+const getDeletedTombstonesKey = (schoolId: string, subcollection: string) =>
+  `nst_deleted_ids_${schoolId}_${subcollection}`;
+
+const readDeletedTombstones = (schoolId: string, subcollection: string): Set<string> => {
+  try {
+    const raw = localStorage.getItem(getDeletedTombstonesKey(schoolId, subcollection));
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+};
+
+const addDeletedTombstone = (schoolId: string, subcollection: string, docId: string) => {
+  try {
+    const set = readDeletedTombstones(schoolId, subcollection);
+    set.add(String(docId));
+    const trimmed = Array.from(set).slice(-300);
+    localStorage.setItem(getDeletedTombstonesKey(schoolId, subcollection), JSON.stringify(trimmed));
+  } catch {}
+};
+
+const clearDeletedTombstone = (schoolId: string, subcollection: string, docId: string) => {
+  try {
+    const set = readDeletedTombstones(schoolId, subcollection);
+    if (set.delete(String(docId))) {
+      localStorage.setItem(getDeletedTombstonesKey(schoolId, subcollection), JSON.stringify(Array.from(set)));
+    }
   } catch {}
 };
 
@@ -83,13 +115,18 @@ export async function loadSchoolSubcollection<T extends { id: string }>(
     return localItems;
   }
 
+  const tombstones = readDeletedTombstones(schoolId, subcollection);
+  const filterTombstoned = (arr: T[]): T[] =>
+    tombstones.size > 0 ? arr.filter((item) => !tombstones.has(String(item?.id))) : arr;
+
   // 1. Primary: Supabase Unlimited Read/Write Store (with authenticated server proxy fallback for RLS collections)
   try {
     if (await isSupabaseSchemaReady()) {
-      const sbItems = await withCloudTimeout(
+      const sbRaw = await withCloudTimeout(
         sbQueryCollection<T>(`schools/${schoolId}/${subcollection}`, { schoolId }),
         4000
       );
+      const sbItems = Array.isArray(sbRaw) ? filterTombstoned(sbRaw) : null;
       if (Array.isArray(sbItems) && sbItems.length > 0) {
         markSubcollectionCacheFresh(localKey);
         try {
@@ -107,26 +144,28 @@ export async function loadSchoolSubcollection<T extends { id: string }>(
         schoolId,
       }).catch(() => null);
       if (srvRes?.ok && Array.isArray(srvRes.rows) && srvRes.rows.length > 0) {
-        const srvItems = srvRes.rows.map((r) => r.data as T);
-        markSubcollectionCacheFresh(localKey);
-        try {
-          localStorage.setItem(localKey, JSON.stringify(srvItems));
-        } catch (err) {
-          console.warn(`[schoolCloudSync] Failed caching ${localKey}:`, err);
+        const srvItems = filterTombstoned(srvRes.rows.map((r) => r.data as T));
+        if (srvItems.length > 0) {
+          markSubcollectionCacheFresh(localKey);
+          try {
+            localStorage.setItem(localKey, JSON.stringify(srvItems));
+          } catch (err) {
+            console.warn(`[schoolCloudSync] Failed caching ${localKey}:`, err);
+          }
+          return srvItems;
         }
-        return srvItems;
       }
 
       if (Array.isArray(sbItems) || srvRes?.ok) {
         markSubcollectionCacheFresh(localKey);
-        // One-time auto-seed from Firebase or local cache if Supabase subcollection is empty
+        // One-time auto-seed from Firebase or local cache only if not tombstoned
         if (db) {
           try {
             const snap = await withCloudTimeout(
               getDocs(collection(db, "schools", schoolId, subcollection)),
               3500
             );
-            const fbItems = snap.docs.map((d) => d.data() as T);
+            const fbItems = filterTombstoned(snap.docs.map((d) => d.data() as T));
             if (fbItems.length > 0) {
               try {
                 localStorage.setItem(localKey, JSON.stringify(fbItems));
@@ -136,10 +175,11 @@ export async function loadSchoolSubcollection<T extends { id: string }>(
             }
           } catch {}
         }
-        if (localItems.length > 0) {
-          await syncSchoolSubcollection(schoolId, subcollection, localItems).catch(() => {});
+        const safeLocal = filterTombstoned(localItems);
+        if (safeLocal.length > 0) {
+          await syncSchoolSubcollection(schoolId, subcollection, safeLocal).catch(() => {});
         }
-        return localItems;
+        return safeLocal;
       }
     }
   } catch (err) {
@@ -147,7 +187,7 @@ export async function loadSchoolSubcollection<T extends { id: string }>(
   }
 
   if (!db) {
-    return localItems;
+    return filterTombstoned(localItems);
   }
 
   // 2. Fallback: Firebase Firestore (only before Supabase schema is initialized)
@@ -156,7 +196,7 @@ export async function loadSchoolSubcollection<T extends { id: string }>(
       getDocs(collection(db, "schools", schoolId, subcollection)),
       4000
     );
-    const cloudItems = snap.docs.map((d) => d.data() as T);
+    const cloudItems = filterTombstoned(snap.docs.map((d) => d.data() as T));
     markSubcollectionCacheFresh(localKey);
     if (cloudItems.length > 0) {
       try {
@@ -166,13 +206,14 @@ export async function loadSchoolSubcollection<T extends { id: string }>(
       }
       return cloudItems;
     }
-    if (localItems.length > 0) {
-      await syncSchoolSubcollection(schoolId, subcollection, localItems).catch(() => {});
+    const safeLocal = filterTombstoned(localItems);
+    if (safeLocal.length > 0) {
+      await syncSchoolSubcollection(schoolId, subcollection, safeLocal).catch(() => {});
     }
-    return localItems;
+    return safeLocal;
   } catch (err) {
     console.warn(`[schoolCloudSync] Cloud read failed for ${subcollection}:`, err);
-    return localItems;
+    return filterTombstoned(localItems);
   }
 }
 
@@ -256,6 +297,7 @@ export async function saveSchoolSubdoc<T extends { id: string }>(
 ): Promise<void> {
   if (!schoolId || isDemoSchoolId(schoolId)) return;
   try {
+    clearDeletedTombstone(schoolId, subcollection, String(item.id));
     const payload = sanitizeCloudPayload({
       ...item,
       schoolId,
@@ -295,28 +337,52 @@ export async function deleteSchoolSubdoc(
   docId: string
 ): Promise<void> {
   if (!schoolId || isDemoSchoolId(schoolId)) return;
+  const cleanDocId = String(docId);
+  addDeletedTombstone(schoolId, subcollection, cleanDocId);
   try {
-    const docPath = `schools/${schoolId}/${subcollection}/${String(docId)}`;
+    const idsStorageKey = `nst_synced_ids_${schoolId}_${subcollection}`;
+    const prevRaw = localStorage.getItem(idsStorageKey);
+    if (prevRaw) {
+      const prevIds: string[] = JSON.parse(prevRaw);
+      if (Array.isArray(prevIds)) {
+        localStorage.setItem(
+          idsStorageKey,
+          JSON.stringify(prevIds.filter((id) => String(id) !== cleanDocId))
+        );
+      }
+    }
+  } catch {}
+
+  try {
+    const docPath = `schools/${schoolId}/${subcollection}/${cleanDocId}`;
+    const tasks: Promise<any>[] = [];
+
     if (await isSupabaseSchemaReady()) {
-      const ok = await withCloudTimeout(
-        sbDeleteDocument(docPath),
-        4000
+      tasks.push(
+        withCloudTimeout(sbDeleteDocument(docPath), 4000).catch(() => false)
       );
-      if (ok) return;
     }
 
-    const srvOk = await serverSchoolKvSync({
-      op: "delete",
-      path: docPath,
-      schoolId,
-    }).catch(() => false);
-    if (srvOk) return;
-
-    if (!db) return;
-    await withCloudTimeout(
-      deleteDoc(doc(db, "schools", schoolId, subcollection, String(docId))),
-      4000
+    // Always invoke authenticated server proxy delete too (anon delete can silently affect 0 rows under RLS)
+    tasks.push(
+      serverSchoolKvSync({
+        op: "delete",
+        path: docPath,
+        schoolId,
+      }).catch(() => false)
     );
+
+    // Always delete from Firebase Firestore as well so Firestore never re-seeds deleted docs
+    if (db) {
+      tasks.push(
+        withCloudTimeout(
+          deleteDoc(doc(db, "schools", schoolId, subcollection, cleanDocId)),
+          4000
+        ).catch(() => false)
+      );
+    }
+
+    await Promise.allSettled(tasks);
   } catch (err) {
     console.warn(`[schoolCloudSync] Delete doc failed for ${subcollection}/${docId}:`, err);
   }

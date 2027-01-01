@@ -5107,6 +5107,7 @@ export const Auth: React.FC<Props> = ({ onLogin, logActivity, appSettings, schoo
               schoolName: school?.name || schoolBrandTitle,
               schoolPhone: school?.phone || school?.websiteConfig?.contactPhone,
               admissionsOpen: school?.websiteConfig?.admissionsOpen !== false,
+              feeSummary: 'Admission ke samay 1-Time Registration/Annual charges ke saath 1 Month ki Advance Monthly Tuition Fee bhi saath me lagegi (aur bus suvidha lene par 1st Month Advance Van Fee).',
             }}
             onAction={(actionType) => {
               if (actionType === 'OPEN_ADMISSION' && onOpenAdmission) {

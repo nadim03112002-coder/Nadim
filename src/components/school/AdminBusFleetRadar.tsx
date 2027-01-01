@@ -19,9 +19,11 @@ import {
   deleteVehicleRecord,
   saveDriverRecord,
   saveRouteRecord,
+  deleteRouteRecord,
   loadTransportData,
   buildMergedFleetList,
   getLocalRoutes,
+  getDeletedFleetIds,
   updateRouteStopCoordinate,
   saveStudentStopLocationPin,
   getBusLiveShareUrl,
@@ -53,6 +55,8 @@ interface Props {
   isEmbedded?: boolean;
   initialFullscreen?: boolean;
   studentsProp?: SchoolStudent[];
+  initialStartMapRouteBuilder?: boolean;
+  onMapRouteBuilderConsumed?: () => void;
 }
 
 const ROUTE_LINE_PALETTE = [
@@ -162,9 +166,12 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
   isEmbedded = false,
   initialFullscreen = false,
   studentsProp,
+  initialStartMapRouteBuilder = false,
+  onMapRouteBuilderConsumed,
 }) => {
   const isDemo = shouldUseDemoForSchool(school?.id);
   const canManageFleet = Boolean(onOpenDriverConsole);
+  const deletedBusIdsRef = React.useRef<Set<string>>(new Set());
   const [buses, setBuses] = useState<BusLiveLocation[]>(() => (isDemo ? DEFAULT_BUS_FLEET : []));
   const [routesList, setRoutesList] = useState<SchoolBusRoute[]>(() => getLocalRoutes(school?.id || ""));
   const [rtdbStopCoordsByBus, setRtdbStopCoordsByBus] = useState<Record<string, any[]>>({});
@@ -172,7 +179,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
   const [filterMode, setFilterMode] = useState<"all" | "active">("all");
   const [visualizerMode, setVisualizerMode] = useState<"map" | "radar">("map");
   const [isFullscreenMap, setIsFullscreenMap] = useState<boolean>(
-    Boolean(initialFullscreen && !currentStudent?.id)
+    Boolean((initialFullscreen || initialStartMapRouteBuilder) && !currentStudent?.id)
   );
   const [areaByBusId, setAreaByBusId] = useState<Record<string, string>>({});
   const [showHomePinsOnMap, setShowHomePinsOnMap] = useState<boolean>(true);
@@ -209,11 +216,42 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
   const [showStopsDrawerInFullscreen, setShowStopsDrawerInFullscreen] = useState<boolean>(false);
   const [stopDirectorySearch, setStopDirectorySearch] = useState<string>("");
 
+  // Map Route Builder & Tap-Anywhere Route/Stop Creator states
+  const [mapRouteBuilderActive, setMapRouteBuilderActive] = useState<boolean>(
+    Boolean(initialStartMapRouteBuilder && !currentStudent?.id)
+  );
+  const [builderRouteName, setBuilderRouteName] = useState<string>("");
+  const [builderBusNumber, setBuilderBusNumber] = useState<string>("");
+  const [builderMonthlyFee, setBuilderMonthlyFee] = useState<number>(900);
+  const [builderDriverName, setBuilderDriverName] = useState<string>("");
+  const [builderDriverPhone, setBuilderDriverPhone] = useState<string>("");
+  const [builderStops, setBuilderStops] = useState<
+    Array<{ id: string; stopName: string; lat: number; lng: number; monthlyFeeOverride?: number }>
+  >([]);
+  const [savingMapRoute, setSavingMapRoute] = useState<boolean>(false);
+
+  const [tappedMapCoord, setTappedMapCoord] = useState<{ lat: number; lng: number } | null>(null);
+  const [tapActionTab, setTapActionTab] = useState<"builder_stop" | "existing_stop" | "student_pin">("builder_stop");
+  const [tapStopName, setTapStopName] = useState<string>("");
+  const [tapStopFee, setTapStopFee] = useState<string>("");
+  const [tapTargetRouteId, setTapTargetRouteId] = useState<string>("");
+  const [savingTapAction, setSavingTapAction] = useState<boolean>(false);
+
   useEffect(() => {
     if (initialFullscreen && !currentStudent?.id) {
       setIsFullscreenMap(true);
     }
   }, [initialFullscreen, currentStudent?.id]);
+
+  useEffect(() => {
+    if (initialStartMapRouteBuilder && !currentStudent?.id) {
+      setVisualizerMode("map");
+      setIsFullscreenMap(true);
+      setMapRouteBuilderActive(true);
+      setShowStopsDrawerInFullscreen(false);
+      onMapRouteBuilderConsumed?.();
+    }
+  }, [initialStartMapRouteBuilder, currentStudent?.id]);
 
   // Admin Student-Stop Location Picker Modal state
   const [schoolStudents, setSchoolStudents] = useState<SchoolStudent[]>(() =>
@@ -310,6 +348,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
       .filter(Boolean);
     const resolvedStops = stopsArr.length > 0 ? stopsArr : ["Start Point", "Main Chowk", "School Main Gate"];
     const busId = editingBusId || `bus_${Date.now()}`;
+    deletedBusIdsRef.current.delete(busId);
     const newRecord: any = {
       id: busId,
       schoolId: sid,
@@ -418,13 +457,25 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
 
   const handleDeleteBus = async (busId: string) => {
     const sid = school?.id || "default";
+    deletedBusIdsRef.current.add(busId);
     await deleteVehicleRecord(sid, busId);
     setBuses((prev) => {
       const remaining = prev.filter((b) => b.busId !== busId);
       if (selectedBusId === busId) setSelectedBusId(remaining[0]?.busId || "");
       return remaining;
     });
-    toast.success("Bus vehicle record delete ho gaya.");
+    setRoutesList(getLocalRoutes(sid));
+    toast.success("Bus aur uska linked route permanently delete ho gaya.");
+  };
+
+  const handleDeleteRouteFromRadar = async (routeId: string, linkedBusId?: string) => {
+    const sid = school?.id || "default";
+    if (linkedBusId) deletedBusIdsRef.current.add(linkedBusId);
+    const nextRoutes = await deleteRouteRecord(sid, routeId);
+    setRoutesList(nextRoutes);
+    setBuses(buildMergedFleetList(sid));
+    setSelectedRouteFilter("ALL");
+    toast.success("Bus Route permanently delete ho gaya!");
   };
 
   // Subscribe to live bus updates
@@ -433,7 +484,10 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
 
     // 1. Unified fleet loader (never clobbers newly added/edited buses in demo OR real schools)
     const loadLocalBuses = () => {
-      const merged = buildMergedFleetList(sid);
+      const delSet = getDeletedFleetIds(sid);
+      const merged = buildMergedFleetList(sid).filter(
+        (b) => !deletedBusIdsRef.current.has(b.busId) && !delSet.has(b.busId)
+      );
       setBuses(merged);
       setRoutesList(getLocalRoutes(sid));
       setLastRefreshed(new Date());
@@ -449,6 +503,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
     const handleBusUpdate = (e: any) => {
       const live = e?.detail as BusLiveLocation;
       if (live && live.busId) {
+        if (deletedBusIdsRef.current.has(live.busId) || getDeletedFleetIds(sid).has(live.busId)) return;
         setBuses((prev) => {
           const exists = prev.some((b) => b.busId === live.busId);
           if (!exists) return [...prev, live];
@@ -467,10 +522,13 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
 
     const mergeIncomingLocations = (busArr: BusLiveLocation[]) => {
       if (busArr.length === 0) return;
+      const delSet = getDeletedFleetIds(sid);
       setBuses((prev) => {
         const map = new Map(prev.map((p) => [p.busId, p]));
         busArr.forEach((b) => {
-          if (b?.busId) map.set(b.busId, { ...map.get(b.busId), ...b });
+          if (b?.busId && !deletedBusIdsRef.current.has(b.busId) && !delSet.has(b.busId)) {
+            map.set(b.busId, { ...map.get(b.busId), ...b });
+          }
         });
         return Array.from(map.values());
       });
@@ -478,7 +536,11 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
     };
 
     const mergeIncomingFleet = (rawFleet: Record<string, any>) => {
-      const fleetArr = Object.values(rawFleet || {}) as any[];
+      const delSet = getDeletedFleetIds(sid);
+      const fleetArr = (Object.values(rawFleet || {}) as any[]).filter((v: any) => {
+        const vid = String(v?.busId || v?.id || "").trim();
+        return vid && !deletedBusIdsRef.current.has(vid) && !delSet.has(vid);
+      });
       const stopMap: Record<string, any[]> = {};
       fleetArr.forEach((v: any) => {
         const bid = v?.busId || v?.id;
@@ -1073,10 +1135,26 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
   }, [routeCatalog, selectedRouteFilter]);
 
   const mapRouteOverlays = React.useMemo<MapRouteOverlay[]>(() => {
-    return visibleRouteCatalog
+    const base = visibleRouteCatalog
       .map((r) => r.mapOverlay)
       .filter((o): o is MapRouteOverlay => Boolean(o && o.stops.length > 0));
-  }, [visibleRouteCatalog]);
+    if (mapRouteBuilderActive && builderStops.length > 0) {
+      base.push({
+        busId: "__draft_map_route__",
+        busNumber: builderBusNumber.trim() || "New Route",
+        routeName: builderRouteName.trim() || `New Route (${builderStops.length} Stops)`,
+        color: "#f59e0b",
+        stops: builderStops.map((s, idx) => ({
+          id: s.id,
+          stopName: `${idx + 1}. ${s.stopName}`,
+          lat: s.lat,
+          lng: s.lng,
+          completed: false,
+        })),
+      });
+    }
+    return base;
+  }, [visibleRouteCatalog, mapRouteBuilderActive, builderStops, builderBusNumber, builderRouteName]);
 
   const visibleBuses = React.useMemo(() => {
     if (selectedRouteFilter === "ALL") return displayList;
@@ -1255,6 +1333,180 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
     setPinningStopName(null);
   };
 
+  const openMapRouteBuilder = () => {
+    setPinningStopName(null);
+    setPinningStudentTarget(null);
+    setTappedMapCoord(null);
+    setShowStopsDrawerInFullscreen(false);
+    setVisualizerMode("map");
+    setMapRouteBuilderActive(true);
+    if (!builderRouteName.trim()) {
+      setBuilderRouteName(`Route ${routesList.length + 1}`);
+    }
+    if (!builderBusNumber.trim()) {
+      setBuilderBusNumber(`Bus #0${routesList.length + 1}`);
+    }
+    if (!schoolPin && visibleBuses.length === 0 && mapRouteOverlays.length === 0) {
+      void fetchApproxIpLocation().then((loc) => {
+        if (loc) {
+          setMapFocusPoint({ lat: loc.latitude, lng: loc.longitude, zoom: 13, seq: Date.now() });
+        }
+      });
+    }
+    toast.info("Ab map par kahin bhi tap karein — har tap ek Bus Stop / Village ban jayega!");
+  };
+
+  const handleAnyMapClick = (lat: number, lng: number) => {
+    if (!canManageFleet) return;
+    setTappedMapCoord({ lat, lng });
+    setTapStopName("");
+    setTapStopFee("");
+    if (mapRouteBuilderActive) {
+      setTapActionTab("builder_stop");
+    } else if (routesList.length > 0) {
+      setTapActionTab("existing_stop");
+      setTapTargetRouteId(selectedBusRouteObj?.id || routesList[0]?.id || "");
+    } else {
+      setTapActionTab("builder_stop");
+    }
+  };
+
+  const handleSaveMapRouteBuilder = async () => {
+    const sid = school?.id || "default";
+    const cleanRoute = builderRouteName.trim() || `Route ${routesList.length + 1}`;
+    const cleanBus = builderBusNumber.trim() || `Bus #0${routesList.length + 1}`;
+    if (builderStops.length === 0) {
+      toast.error("Kam se kam 1 stop map par tap karke add karein.");
+      return;
+    }
+    setSavingMapRoute(true);
+    try {
+      const busId = `bus_${Date.now()}`;
+      const routeId = `route_${Date.now()}`;
+      deletedBusIdsRef.current.delete(busId);
+      const stopsPayload = builderStops.map((s, idx) => ({
+        id: s.id,
+        stopName: s.stopName.trim() || `Stop ${idx + 1}`,
+        pickupTime: `07:${String(Math.min(55, 10 + idx * 8)).padStart(2, "0")}`,
+        dropTime: `14:${String(Math.max(10, 45 - idx * 6)).padStart(2, "0")}`,
+        distanceKm: idx * 2,
+        lat: s.lat,
+        lng: s.lng,
+        ...(s.monthlyFeeOverride && s.monthlyFeeOverride > 0
+          ? { monthlyFeeOverride: s.monthlyFeeOverride }
+          : {}),
+      }));
+
+      const routeObj: SchoolBusRoute = {
+        id: routeId,
+        schoolId: sid,
+        routeName: cleanRoute,
+        routeCode: `R-0${routesList.length + 1}`,
+        busId,
+        busNumber: cleanBus,
+        driverName: builderDriverName.trim() || "Bus Driver",
+        driverPhone: builderDriverPhone.trim(),
+        monthlyFee: Number(builderMonthlyFee) || 900,
+        stops: stopsPayload,
+        active: true,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const nextRoutes = await saveRouteRecord(sid, routeObj);
+      setRoutesList(nextRoutes);
+      setBuses(buildMergedFleetList(sid));
+      setSelectedBusId(busId);
+      setMapRouteBuilderActive(false);
+      setBuilderStops([]);
+      setBuilderRouteName("");
+      setBuilderBusNumber("");
+      setBuilderDriverName("");
+      setBuilderDriverPhone("");
+      toast.success(`🛣️ "${cleanRoute}" (${stopsPayload.length} stops) Map se save & sync ho gaya!`);
+    } finally {
+      setSavingMapRoute(false);
+    }
+  };
+
+  const handleConfirmTapAction = async () => {
+    if (!tappedMapCoord || !school?.id) return;
+    const { lat, lng } = tappedMapCoord;
+
+    if (tapActionTab === "builder_stop") {
+      const idx = builderStops.length + 1;
+      const stopName = tapStopName.trim() || `Stop ${idx}`;
+      const feeNum = Math.max(0, Number(tapStopFee || 0));
+      setMapRouteBuilderActive(true);
+      if (!builderRouteName.trim()) {
+        setBuilderRouteName(`Route ${routesList.length + 1}`);
+      }
+      if (!builderBusNumber.trim()) {
+        setBuilderBusNumber(`Bus #0${routesList.length + 1}`);
+      }
+      setBuilderStops((prev) => [
+        ...prev,
+        {
+          id: `stp_${Date.now()}_${idx}`,
+          stopName,
+          lat,
+          lng,
+          ...(feeNum > 0 ? { monthlyFeeOverride: feeNum } : {}),
+        },
+      ]);
+      setTappedMapCoord(null);
+      setTapStopName("");
+      setTapStopFee("");
+      toast.success(`📍 "${stopName}" route builder me add ho gaya! Aur stops tap karein ya Save Route dabayein.`);
+      return;
+    }
+
+    if (tapActionTab === "existing_stop") {
+      const targetRoute = routesList.find((r) => r.id === tapTargetRouteId) || routesList[0];
+      if (!targetRoute) {
+        toast.error("Koi existing route nahi mila — Naya Route tab chunein.");
+        return;
+      }
+      const stopName = tapStopName.trim();
+      if (!stopName) {
+        toast.error("Village / Stop ka naam likhein.");
+        return;
+      }
+      setSavingTapAction(true);
+      try {
+        const feeNum = Math.max(0, Number(tapStopFee || 0));
+        const updated = await updateRouteStopCoordinate(
+          school.id,
+          targetRoute.busId || targetRoute.id,
+          stopName,
+          lat,
+          lng,
+          {
+            appendIfMissing: true,
+            overwriteExisting: true,
+            monthlyFeeOverride: feeNum > 0 ? feeNum : undefined,
+          }
+        );
+        if (updated) {
+          setRoutesList(getLocalRoutes(school.id));
+          toast.success(`📍 "${stopName}" (${targetRoute.routeName}) me save ho gaya!`);
+          setTappedMapCoord(null);
+        } else {
+          toast.error("Stop save nahi ho saka.");
+        }
+      } finally {
+        setSavingTapAction(false);
+      }
+      return;
+    }
+
+    if (tapActionTab === "student_pin") {
+      setTappedMapCoord(null);
+      openStudentPinEditor(null);
+      setStudentPinLinkInput(`${lat}, ${lng}`);
+      toast.info("Student chunein aur Save dabayein — tapped map location fill ho gayi hai!");
+    }
+  };
+
   return (
     <div className={isEmbedded ? "space-y-3.5" : "bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-5 shadow-xl space-y-4"}>
       {/* 95% FULLSCREEN ADMIN LIVE FLEET MAP OVERLAY */}
@@ -1298,7 +1550,27 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap">
+              {canManageFleet && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (mapRouteBuilderActive) {
+                      setMapRouteBuilderActive(false);
+                    } else {
+                      openMapRouteBuilder();
+                    }
+                  }}
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1 cursor-pointer border transition shadow-xs ${
+                    mapRouteBuilderActive
+                      ? "bg-amber-500 text-slate-950 border-white"
+                      : "bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-400/50"
+                  }`}
+                >
+                  <Plus size={13} />
+                  <span>{mapRouteBuilderActive ? `Route Builder (${builderStops.length})` : "Map se Route Add Karein"}</span>
+                </button>
+              )}
               {(pinningStudentTarget || pinningStopName) && (
                 <button
                   type="button"
@@ -1397,7 +1669,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
 
           {/* Main 95% Map Canvas */}
           <div className="flex-1 min-h-0 relative bg-slate-950">
-            {visibleBuses.length === 0 && mapRouteOverlays.length === 0 && mapHomePinOverlays.length === 0 && !schoolPin && !(pinningStudentTarget || pinningStopName) ? (
+            {visibleBuses.length === 0 && mapRouteOverlays.length === 0 && mapHomePinOverlays.length === 0 && !schoolPin && !(pinningStudentTarget || pinningStopName) && !mapRouteBuilderActive ? (
               <div className="h-full flex flex-col items-center justify-center p-6 text-center space-y-3">
                 <div className="w-12 h-12 rounded-2xl bg-slate-900 border border-slate-800 text-amber-400 flex items-center justify-center">
                   <Bus size={24} />
@@ -1419,6 +1691,13 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                   )}
                   {canManageFleet && (
                     <>
+                      <button
+                        type="button"
+                        onClick={openMapRouteBuilder}
+                        className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <MapIcon size={14} /> Map se Route Banayein
+                      </button>
                       <button
                         type="button"
                         onClick={() => openStudentPinEditor(null)}
@@ -1459,10 +1738,121 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                     : pinningStopName
                 }
                 onPickLocation={handlePinStopOnMap}
+                onMapClick={canManageFleet ? handleAnyMapClick : undefined}
+                mapClickActiveHint={
+                  mapRouteBuilderActive
+                    ? `Route Builder Active: Map par kahin bhi tap karein Stop #${builderStops.length + 1} add karne ke liye`
+                    : null
+                }
                 showOpenInMapsButton={true}
                 fitAllOnLoad={true}
                 onAreaNamesResolved={setAreaByBusId}
               />
+            )}
+
+            {/* Floating Map Route Builder Control Bar (Fullscreen) */}
+            {canManageFleet && mapRouteBuilderActive && (
+              <div className="absolute bottom-3 left-3 right-3 sm:left-4 sm:right-auto sm:w-[440px] z-[95] rounded-2xl bg-slate-900/95 backdrop-blur-md border-2 border-amber-400/70 shadow-2xl p-3 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-amber-300 font-black">
+                    <MapIcon size={14} />
+                    <span>Map se Naya Route Banayein ({builderStops.length} Stops)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMapRouteBuilderActive(false);
+                      setBuilderStops([]);
+                    }}
+                    className="p-1 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                    title="Close Route Builder"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  <input
+                    type="text"
+                    value={builderRouteName}
+                    onChange={(e) => setBuilderRouteName(e.target.value)}
+                    placeholder="Route Name *"
+                    className="col-span-2 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white font-bold"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    value={builderMonthlyFee}
+                    onChange={(e) => setBuilderMonthlyFee(Number(e.target.value) || 0)}
+                    placeholder="₹ Fee"
+                    title="Default Route Van Fee ₹/mo"
+                    className="px-2 py-1.5 rounded-lg bg-slate-950 border border-emerald-500/40 text-emerald-300 font-black tabular-nums"
+                  />
+                  <input
+                    type="text"
+                    value={builderBusNumber}
+                    onChange={(e) => setBuilderBusNumber(e.target.value)}
+                    placeholder="Bus / Van No *"
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                  />
+                  <input
+                    type="text"
+                    value={builderDriverName}
+                    onChange={(e) => setBuilderDriverName(e.target.value)}
+                    placeholder="Driver Name"
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                  />
+                  <input
+                    type="tel"
+                    value={builderDriverPhone}
+                    onChange={(e) => setBuilderDriverPhone(e.target.value)}
+                    placeholder="Driver Phone"
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white font-mono"
+                  />
+                </div>
+
+                {builderStops.length > 0 ? (
+                  <div className="max-h-28 overflow-y-auto space-y-1 pr-1">
+                    {builderStops.map((st, idx) => (
+                      <div key={st.id} className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-slate-950/90 border border-slate-800">
+                        <span className="text-[11px] font-bold text-white truncate">
+                          {idx + 1}. {st.stopName}
+                          {st.monthlyFeeOverride ? (
+                            <span className="ml-1.5 text-emerald-300 font-mono">₹{st.monthlyFeeOverride}/mo</span>
+                          ) : null}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setBuilderStops((prev) => prev.filter((x) => x.id !== st.id))}
+                          className="text-rose-400 hover:text-rose-300 cursor-pointer p-0.5"
+                          title="Remove stop"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                    👆 Map par kahin bhi click/tap karein — pehla Village/Stop wahan add ho jayega!
+                  </p>
+                )}
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-[10px] text-slate-400">
+                    Har click = Naya Stop GPS pin
+                  </span>
+                  <button
+                    type="button"
+                    disabled={savingMapRoute || builderStops.length === 0}
+                    onClick={handleSaveMapRouteBuilder}
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-black flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <CheckCircle2 size={13} />
+                    <span>{savingMapRoute ? "Saving..." : `Route Save Karein (${builderStops.length})`}</span>
+                  </button>
+                </div>
+              </div>
             )}
 
             {/* Fullscreen Slide-Over Routes & Student Stops Directory Drawer */}
@@ -1515,9 +1905,21 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                             />
                             <span className="truncate">{rt.fullTitle}</span>
                           </span>
-                          <span className="text-[10px] font-mono text-emerald-300 shrink-0">
-                            {filteredPins.length} stops
-                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[10px] font-mono text-emerald-300">
+                              {filteredPins.length} stops
+                            </span>
+                            {canManageFleet && rt.routeObj?.id && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteRouteFromRadar(rt.routeObj!.id, rt.routeObj?.busId || rt.bus?.busId)}
+                                className="p-1 rounded bg-rose-950/70 hover:bg-rose-900 text-rose-300 cursor-pointer"
+                                title="Delete Route"
+                              >
+                                <Trash2 size={11} />
+                              </button>
+                            )}
+                          </div>
                         </div>
                         {filteredPins.length === 0 ? (
                           <p className="text-[10px] text-slate-500">Is route par abhi GPS pin nahi hai.</p>
@@ -1810,7 +2212,7 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
       )}
 
       {/* Grid: Left List + Right Interactive Vector Radar */}
-      {!currentSelectedBus && routeCatalog.length === 0 && mergedStudentPins.length === 0 && unpinnedNonBusStudents.length === 0 && !schoolPin && !(pinningStudentTarget || pinningStopName) ? (
+      {!currentSelectedBus && routeCatalog.length === 0 && mergedStudentPins.length === 0 && unpinnedNonBusStudents.length === 0 && !schoolPin && !(pinningStudentTarget || pinningStopName) && !mapRouteBuilderActive ? (
         <div className="bg-slate-950/70 border border-slate-800 rounded-2xl p-6 text-center space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-slate-900 border border-slate-800 text-amber-400 flex items-center justify-center mx-auto">
             <Bus size={24} />
@@ -1818,11 +2220,21 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
           <div className="space-y-1">
             <h3 className="text-sm font-black text-white">अभी कोई लाइव बस, रूट या स्टूडेंट स्टॉप दर्ज नहीं है</h3>
             <p className="text-xs text-slate-400 max-w-md mx-auto">
-              पहले अपने स्कूल की बस और ड्राइवर का नाम जोड़ें या Student Stop GPS Pin सेव करें।
+              सीधे मैप पर टैप करके नया रूट बनायें, या अपनी पहली स्कूल बस और ड्राइवर का नाम जोड़ें।
             </p>
           </div>
           {canManageFleet && (
             <div className="flex items-center justify-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsFullscreenMap(true);
+                  openMapRouteBuilder();
+                }}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-2 cursor-pointer shadow"
+              >
+                <MapIcon size={15} /> Map se Route Banayein
+              </button>
               <button
                 type="button"
                 onClick={() => openStudentPinEditor(null)}
@@ -1900,17 +2312,19 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
               </p>
               <div className="space-y-1.5">
                 {routeCatalog.map((rt) => (
-                  <button
+                  <div
                     key={rt.key}
-                    type="button"
-                    onClick={() => setSelectedRouteFilter((prev) => (prev === rt.key ? "ALL" : rt.key))}
-                    className={`w-full p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center justify-between gap-2 ${
+                    className={`w-full p-2.5 rounded-xl border text-left transition flex items-center justify-between gap-2 ${
                       selectedRouteFilter === rt.key
                         ? "bg-slate-800 border-amber-400 text-white"
                         : "bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700"
                     }`}
                   >
-                    <div className="min-w-0 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRouteFilter((prev) => (prev === rt.key ? "ALL" : rt.key))}
+                      className="min-w-0 flex-1 flex items-center gap-2 text-left cursor-pointer"
+                    >
                       <span
                         className="w-2.5 h-2.5 rounded-full shrink-0"
                         style={{ backgroundColor: rt.color }}
@@ -1922,8 +2336,18 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                           {rt.unpinnedStudents.length > 0 ? ` • ${rt.unpinnedStudents.length} No GPS` : ""}
                         </p>
                       </div>
-                    </div>
-                  </button>
+                    </button>
+                    {canManageFleet && rt.routeObj?.id && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteRouteFromRadar(rt.routeObj!.id, rt.routeObj?.busId || rt.bus?.busId)}
+                        className="p-1.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-500/30 cursor-pointer shrink-0"
+                        title="Delete Route"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
             </div>
@@ -2095,8 +2519,19 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
 
               <button
                 type="button"
+                onClick={() => {
+                  setIsFullscreenMap(true);
+                  openMapRouteBuilder();
+                }}
+                className="ml-auto px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black border border-amber-300 flex items-center gap-1 cursor-pointer"
+              >
+                <MapIcon size={12} /> Map se Route Add Karein
+              </button>
+
+              <button
+                type="button"
                 onClick={() => openStudentPinEditor(null)}
-                className="ml-auto px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold border border-indigo-400/40 flex items-center gap-1 cursor-pointer"
+                className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold border border-indigo-400/40 flex items-center gap-1 cursor-pointer"
               >
                 <Plus size={12} /> Student Home / Stop Add Karein
               </button>
@@ -2140,10 +2575,99 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                     : pinningStopName
                 }
                 onPickLocation={handlePinStopOnMap}
+                onMapClick={canManageFleet ? handleAnyMapClick : undefined}
+                mapClickActiveHint={
+                  mapRouteBuilderActive
+                    ? `Route Builder Active: Map par kahin bhi tap karein Stop #${builderStops.length + 1} add karne ke liye`
+                    : canManageFleet
+                      ? "💡 Map par kahin bhi tap karke naya Route ya Stop add karein"
+                      : null
+                }
                 showOpenInMapsButton={true}
                 fitAllOnLoad={true}
                 onAreaNamesResolved={setAreaByBusId}
               />
+
+              {canManageFleet && mapRouteBuilderActive && !isFullscreenMap && (
+                <div className="mt-2.5 rounded-2xl bg-slate-900 border border-amber-400/60 p-3 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-black text-amber-300 flex items-center gap-1.5">
+                      <MapIcon size={14} /> Inline Map Route Builder ({builderStops.length} Stops)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setIsFullscreenMap(true)}
+                        className="px-2 py-1 rounded-lg bg-sky-600 text-white text-[10px] font-bold cursor-pointer"
+                      >
+                        Full Map
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMapRouteBuilderActive(false);
+                          setBuilderStops([]);
+                        }}
+                        className="p-1 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    <input
+                      type="text"
+                      value={builderRouteName}
+                      onChange={(e) => setBuilderRouteName(e.target.value)}
+                      placeholder="Route Name *"
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white font-bold"
+                    />
+                    <input
+                      type="text"
+                      value={builderBusNumber}
+                      onChange={(e) => setBuilderBusNumber(e.target.value)}
+                      placeholder="Bus / Van No *"
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={builderMonthlyFee}
+                      onChange={(e) => setBuilderMonthlyFee(Number(e.target.value) || 0)}
+                      placeholder="₹ Fee"
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-emerald-500/40 text-emerald-300 font-black tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingMapRoute || builderStops.length === 0}
+                      onClick={handleSaveMapRouteBuilder}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-black cursor-pointer"
+                    >
+                      {savingMapRoute ? "Saving..." : `Save (${builderStops.length})`}
+                    </button>
+                  </div>
+                  {builderStops.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {builderStops.map((st, idx) => (
+                        <span
+                          key={st.id}
+                          className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-bold text-white flex items-center gap-1"
+                        >
+                          {idx + 1}. {st.stopName}
+                          {st.monthlyFeeOverride ? ` (₹${st.monthlyFeeOverride})` : ""}
+                          <button
+                            type="button"
+                            onClick={() => setBuilderStops((prev) => prev.filter((x) => x.id !== st.id))}
+                            className="text-rose-400 hover:text-rose-300 cursor-pointer ml-1"
+                          >
+                            <X size={11} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <div className="my-4 relative w-full h-64 sm:h-72 rounded-2xl bg-gradient-to-b from-slate-900 to-slate-950 border border-emerald-500/30 flex items-center justify-center overflow-hidden">
@@ -3144,6 +3668,192 @@ const AdminBusFleetRadarInner: React.FC<Props> = ({
                   </button>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tap-Anywhere on Map -> Add Route / Stop Modal */}
+      {tappedMapCoord && (
+        <div className="fixed inset-0 z-[125] bg-black/75 backdrop-blur-xs flex items-center justify-center p-3">
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-amber-400/50 shadow-2xl p-4 space-y-3 text-xs">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+              <div className="min-w-0">
+                <h3 className="text-sm font-black text-white flex items-center gap-1.5">
+                  <MapPin size={15} className="text-amber-400 shrink-0" />
+                  <span>Map Point Selected</span>
+                </h3>
+                <p className="text-[11px] font-mono text-emerald-300">
+                  📍 {tappedMapCoord.lat}, {tappedMapCoord.lng}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTappedMapCoord(null)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800 font-bold">
+              <button
+                type="button"
+                onClick={() => setTapActionTab("builder_stop")}
+                className={`py-1.5 px-2 rounded-lg text-[11px] cursor-pointer transition ${
+                  tapActionTab === "builder_stop"
+                    ? "bg-amber-500 text-slate-950 font-black"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                🛣️ {mapRouteBuilderActive ? `Stop #${builderStops.length + 1}` : "Naya Route"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTapActionTab("existing_stop")}
+                className={`py-1.5 px-2 rounded-lg text-[11px] cursor-pointer transition ${
+                  tapActionTab === "existing_stop"
+                    ? "bg-indigo-600 text-white font-black"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                📍 Route me Stop
+              </button>
+              <button
+                type="button"
+                onClick={() => setTapActionTab("student_pin")}
+                className={`py-1.5 px-2 rounded-lg text-[11px] cursor-pointer transition ${
+                  tapActionTab === "student_pin"
+                    ? "bg-emerald-600 text-white font-black"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                🏠 Student Pin
+              </button>
+            </div>
+
+            {tapActionTab === "builder_stop" && (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-slate-300">
+                  {mapRouteBuilderActive
+                    ? `Is point ko apne naye route ke Stop #${builderStops.length + 1} ke roop me add karein:`
+                    : "Yahan se Naya Bus Route shuru karein (phir aage map par click karke aur stops jodte jayein):"}
+                </p>
+                {!mapRouteBuilderActive && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={builderRouteName}
+                      onChange={(e) => setBuilderRouteName(e.target.value)}
+                      placeholder={`Route Name (e.g. Route ${routesList.length + 1})`}
+                      className="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold"
+                    />
+                    <input
+                      type="text"
+                      value={builderBusNumber}
+                      onChange={(e) => setBuilderBusNumber(e.target.value)}
+                      placeholder={`Bus No (e.g. Bus #0${routesList.length + 1})`}
+                      className="px-2.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"
+                    />
+                  </div>
+                )}
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={tapStopName}
+                    onChange={(e) => setTapStopName(e.target.value)}
+                    placeholder="Village / Stop Name (e.g. Affour)"
+                    className="col-span-2 px-3 py-2 rounded-xl bg-slate-950 border border-amber-400/50 text-white font-bold"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    value={tapStopFee}
+                    onChange={(e) => setTapStopFee(e.target.value)}
+                    placeholder="₹/mo Rate"
+                    className="px-2.5 py-2 rounded-xl bg-slate-950 border border-emerald-500/40 text-emerald-300 font-bold tabular-nums"
+                  />
+                </div>
+              </div>
+            )}
+
+            {tapActionTab === "existing_stop" && (
+              <div className="space-y-2.5">
+                {routesList.length === 0 ? (
+                  <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl p-2.5">
+                    Abhi koi saved route nahi hai — upar <strong>🛣️ Naya Route</strong> tab chunein aur yahin se pehla route banayein!
+                  </p>
+                ) : (
+                  <>
+                    <div>
+                      <label className="block text-slate-300 font-bold mb-1">Route Chunein</label>
+                      <select
+                        value={tapTargetRouteId}
+                        onChange={(e) => setTapTargetRouteId(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold"
+                      >
+                        {routesList.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.routeName} ({r.busNumber})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        autoFocus
+                        value={tapStopName}
+                        onChange={(e) => setTapStopName(e.target.value)}
+                        placeholder="Village / Stop Name *"
+                        className="col-span-2 px-3 py-2 rounded-xl bg-slate-950 border border-indigo-400/50 text-white font-bold"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        value={tapStopFee}
+                        onChange={(e) => setTapStopFee(e.target.value)}
+                        placeholder="₹/mo Rate"
+                        className="px-2.5 py-2 rounded-xl bg-slate-950 border border-emerald-500/40 text-emerald-300 font-bold tabular-nums"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {tapActionTab === "student_pin" && (
+              <p className="text-[11px] text-slate-300 bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+                Student selector khulega jisme ye GPS location ({tappedMapCoord.lat}, {tappedMapCoord.lng}) pehle se bhari hogi.
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setTappedMapCoord(null)}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingTapAction || (tapActionTab === "existing_stop" && routesList.length === 0)}
+                onClick={handleConfirmTapAction}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-black cursor-pointer flex items-center gap-1.5"
+              >
+                <CheckCircle2 size={14} />
+                <span>
+                  {savingTapAction
+                    ? "Saving..."
+                    : tapActionTab === "builder_stop"
+                      ? `+ Add Stop #${builderStops.length + 1}`
+                      : tapActionTab === "existing_stop"
+                        ? "Stop Route Me Save Karein"
+                        : "Select Student"}
+                </span>
+              </button>
             </div>
           </div>
         </div>
