@@ -5527,9 +5527,9 @@ const PRE_PRIMARY_CLASS_CSS = `
   color: #0f172a;
 }
 .ppc-frame {
-  border: 2.2px solid #0f172a;
-  border-radius: 14px;
-  padding: 10px 13px;
+  border: 2px solid #0f172a;
+  border-radius: 12px;
+  padding: 8px 12px;
   background: #ffffff;
 }
 .ppc-sheet-spacious {
@@ -5543,46 +5543,46 @@ const PRE_PRIMARY_CLASS_CSS = `
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 9px 13px;
+  padding: 8px 12px;
 }
 .ppc-page-stack {
   flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  gap: 7px;
+  gap: 5px;
 }
 .ppc-masthead {
   text-align: center;
-  padding-bottom: 2px;
+  padding-bottom: 1px;
   flex-shrink: 0;
 }
 .ppc-school-title {
-  font-size: clamp(14px, calc(var(--ppcfs, 10px) * 1.55), 21px);
+  font-size: clamp(14px, calc(var(--ppcfs, 10px) * 1.5), 20px);
   font-weight: 900;
-  letter-spacing: 0.45px;
+  letter-spacing: 0.4px;
   text-transform: uppercase;
   color: #0f172a;
-  line-height: 1.12;
+  line-height: 1.1;
 }
 .ppc-school-sub {
-  font-size: clamp(8.5px, calc(var(--ppcfs, 10px) * 0.88), 11.5px);
+  font-size: clamp(8.5px, calc(var(--ppcfs, 10px) * 0.86), 11px);
   font-weight: 700;
   color: #334155;
   margin-top: 1px;
 }
 .ppc-exam-title {
-  font-size: clamp(9.5px, calc(var(--ppcfs, 10px) * 1.04), 13.5px);
+  font-size: clamp(9.5px, calc(var(--ppcfs, 10px) * 1.02), 13px);
   font-weight: 800;
   color: #0f172a;
   margin-top: 2px;
 }
 .ppc-info-strip {
-  margin-top: 4px;
-  border: 1.5px solid #0f172a;
-  border-radius: 8px;
+  margin-top: 3px;
+  border: 1.4px solid #0f172a;
+  border-radius: 7px;
   background: #eaf1f8;
-  padding: 4px 9px;
+  padding: 3.5px 9px;
   font-size: calc(var(--ppcfs, 10px) - 0.5px);
 }
 .ppc-bw .ppc-info-strip {
@@ -5596,8 +5596,8 @@ const PRE_PRIMARY_CLASS_CSS = `
   font-weight: 800;
 }
 .ppc-info-row + .ppc-info-row {
-  margin-top: 3px;
-  padding-top: 3px;
+  margin-top: 2.5px;
+  padding-top: 2.5px;
   border-top: 1px dashed #94a3b8;
   font-weight: 700;
 }
@@ -5609,23 +5609,23 @@ const PRE_PRIMARY_CLASS_CSS = `
   vertical-align: bottom;
 }
 .ppc-sec-card {
-  margin-top: 6px;
-  border: 1.5px solid #0f172a;
-  border-radius: 10px;
-  background: #ffffff;
+  margin-top: 3px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   break-inside: avoid;
 }
 .ppc-sheet-spacious .ppc-sec-card {
-  margin-top: 0;
+  margin-top: 1px;
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
 }
 .ppc-sec-head {
   background: #dce7f3;
-  border-bottom: 1.5px solid #0f172a;
-  border-radius: 8.5px 8.5px 0 0;
-  padding: 3.5px 10px;
+  border-bottom: 1.6px solid #0f172a;
+  border-radius: 5px;
+  padding: 3px 9px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -5636,27 +5636,27 @@ const PRE_PRIMARY_CLASS_CSS = `
   background: #f1f5f9;
 }
 .ppc-sec-title {
-  font-size: calc(var(--ppcfs, 10px) + 1.5px);
+  font-size: calc(var(--ppcfs, 10px) + 1.3px);
   font-weight: 900;
   color: #0f172a;
 }
 .ppc-sec-body {
-  padding: 6px 10px;
+  padding: 4px 2px 1px;
 }
 .ppc-sheet-spacious .ppc-sec-body {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 6px 10px;
+  gap: 4px;
+  padding: 4px 2px 1px;
 }
 .ppc-block + .ppc-block {
-  margin-top: 4px;
-  padding-top: 5px;
+  margin-top: 2px;
+  padding-top: 4px;
   border-top: 1px dashed #cbd5e1;
 }
 .ppc-sheet-spacious .ppc-block + .ppc-block {
-  margin-top: 2px;
-  padding-top: 5px;
+  margin-top: 1px;
+  padding-top: 4px;
 }
 .ppc-block-head {
   display: flex;
@@ -5665,7 +5665,7 @@ const PRE_PRIMARY_CLASS_CSS = `
   gap: 8px;
   font-weight: 800;
   font-size: var(--ppcfs, 10px);
-  margin-bottom: 3.5px;
+  margin-bottom: 2.5px;
   color: #0f172a;
 }
 .ppc-block-marks {
@@ -5677,22 +5677,22 @@ const PRE_PRIMARY_CLASS_CSS = `
 .ppc-seq-wrap {
   display: flex;
   flex-wrap: wrap;
-  gap: 3px 6px;
+  gap: 2.5px 5.5px;
   align-items: center;
   font-weight: 900;
-  font-size: calc(var(--ppcfs, 10px) + 1.2px);
+  font-size: calc(var(--ppcfs, 10px) + 1px);
+  padding: 1px 2px;
 }
 .ppc-seq-tok {
-  min-width: 17px;
+  min-width: 16px;
   text-align: center;
 }
 .ppc-seq-blank {
   display: inline-block;
-  min-width: 2.4em;
-  height: 1.45em;
-  border-bottom: 1.7px solid #0f172a;
-  background: #f8fafc;
-  border-radius: 3px 3px 0 0;
+  min-width: 2.3em;
+  height: 1.35em;
+  border-bottom: 1.6px solid #0f172a;
+  background: transparent;
 }
 .ppc-match-tbl {
   width: 100%;
@@ -5703,72 +5703,72 @@ const PRE_PRIMARY_CLASS_CSS = `
   font-size: calc(var(--ppcfs, 10px) - 1px);
   font-weight: 800;
   text-align: left;
-  padding: 2px 6px 3px;
+  padding: 1.5px 6px 2.5px;
   color: #334155;
   border-bottom: 1px solid #cbd5e1;
 }
 .ppc-match-tbl td {
-  padding: 2.5px 6px;
+  padding: 2px 6px;
   font-weight: 800;
   vertical-align: middle;
 }
 .ppc-dot {
   display: inline-block;
-  width: 6.5px;
-  height: 6.5px;
+  width: 6px;
+  height: 6px;
   border-radius: 999px;
   background: #0f172a;
 }
 .ppc-pic-grid {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 5px;
+  gap: 3px;
 }
 .ppc-pic-grid-2 {
   grid-template-columns: 1fr 1fr;
-  gap: 5px 10px;
+  gap: 3px 12px;
 }
 .ppc-pic-grid-3 {
   grid-template-columns: repeat(3, 1fr);
-  gap: 5px 8px;
+  gap: 3px 10px;
 }
 .ppc-pic-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
-  padding: 0.3em 0.65em;
-  border: 1px solid #cbd5e1;
-  border-radius: 7px;
-  background: #f8fafc;
+  padding: 0.14em 0.2em;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 .ppc-sheet-spacious .ppc-pic-row {
-  padding: 0.32em 0.7em;
+  padding: 0.14em 0.2em;
 }
 .ppc-pic-box {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 2px;
-  border: 1.2px solid #cbd5e1;
-  border-radius: 6px;
-  background: #ffffff;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   flex-shrink: 0;
 }
 .ppc-ans-line {
   flex: 1;
-  min-width: 36px;
-  height: 1.45em;
-  border-bottom: 1.4px solid #0f172a;
+  min-width: 34px;
+  height: 1.35em;
+  border-bottom: 1.35px solid #0f172a;
 }
 .ppc-ans-box {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 3.8em;
-  height: 2.35em;
-  border: 1.8px solid #0f172a;
-  border-radius: 6px;
+  width: 3.4em;
+  height: 2.0em;
+  border: 1.6px solid #0f172a;
+  border-radius: 5px;
   background: #ffffff;
   font-weight: 900;
 }
@@ -5777,57 +5777,63 @@ const PRE_PRIMARY_CLASS_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0.35em 0.75em;
-  border: 1.2px solid #cbd5e1;
-  border-radius: 8px;
-  background: #f8fafc;
-  margin-bottom: 4px;
+  padding: 0.18em 0.2em;
+  border: 0;
+  border-bottom: 1px dashed #e2e8f0;
+  border-radius: 0;
+  background: transparent;
+  margin-bottom: 1px;
+}
+.ppc-count-row:last-child {
+  border-bottom: 0;
+  margin-bottom: 0;
 }
 .ppc-count-objs {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 .ppc-vowel-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
   align-items: center;
+  padding: 1px 2px;
 }
 .ppc-vowel-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.25em;
-  height: 2.25em;
+  width: 2.15em;
+  height: 2.15em;
   border: 1.5px dashed #64748b;
   border-radius: 999px;
   font-weight: 900;
-  font-size: calc(var(--ppcfs, 10px) + 1.2px);
+  font-size: calc(var(--ppcfs, 10px) + 1px);
 }
 .ppc-chip {
   display: inline-block;
-  padding: 1.5px 6px;
-  border: 1.3px solid #0f172a;
-  border-radius: 5px;
+  padding: 1px 5.5px;
+  border: 1.25px solid #0f172a;
+  border-radius: 4px;
   background: #ffffff;
   font-weight: 900;
 }
 .ppc-assess-box {
-  margin-top: 6px;
-  border: 1.8px solid #0f172a;
-  border-radius: 10px;
+  margin-top: 4px;
+  border: 1.6px solid #0f172a;
+  border-radius: 8px;
   overflow: hidden;
   break-inside: avoid;
   flex-shrink: 0;
 }
 .ppc-assess-head {
   background: #dce7f3;
-  padding: 4px 10px;
+  padding: 3.5px 9px;
   font-weight: 900;
-  font-size: calc(var(--ppcfs, 10px) + 0.5px);
-  border-bottom: 1.5px solid #0f172a;
+  font-size: calc(var(--ppcfs, 10px) + 0.3px);
+  border-bottom: 1.4px solid #0f172a;
 }
 .ppc-bw .ppc-assess-head {
   background: #f1f5f9;
@@ -5840,7 +5846,7 @@ const PRE_PRIMARY_CLASS_CSS = `
 .ppc-assess-tbl th,
 .ppc-assess-tbl td {
   border: 1px solid #94a3b8;
-  padding: 4px 8px;
+  padding: 3px 8px;
 }
 .ppc-assess-tbl th {
   background: #f8fafc;
@@ -5851,7 +5857,7 @@ const PRE_PRIMARY_CLASS_CSS = `
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
-  padding: 14px 12px 6px;
+  padding: 12px 12px 5px;
   font-weight: 800;
   font-size: var(--ppcfs, 10px);
 }
@@ -5909,45 +5915,47 @@ function estimatePrePrimaryBlockHeightPx(
 ): number {
   const fs = Math.max(7.5, Math.min(13, Number(fontSizePx || 10.5)));
   const artSize = computePrePrimaryArtSize(fs, spacious);
-  const headH = Math.round(fs * 1.55 + 6);
-  const rowH = Math.max(artSize + 10, Math.round(fs * 2.0 + 8));
+  const headH = Math.round(fs * 1.4 + 4);
+  const rowH = Math.max(artSize + 4, Math.round(fs * 1.65 + 4));
 
   switch (block.kind) {
     case "missing_seq": {
-      const approxRows = Math.max(1, Math.ceil(block.tokens.length / (fs >= 11.5 ? 8 : 10)));
-      return headH + approxRows * Math.round(fs * 2.0 + 5) + 6;
+      const approxRows = Math.max(1, Math.ceil(block.tokens.length / (fs >= 11.5 ? 9 : 11)));
+      return headH + approxRows * Math.round(fs * 1.8 + 4) + 3;
     }
     case "match_pairs":
-      return headH + 20 + block.rows.length * Math.max(artSize + 7, Math.round(fs * 1.85 + 6)) + 5;
+      return headH + 17 + block.rows.length * Math.max(artSize + 3, Math.round(fs * 1.65 + 4)) + 3;
     case "opposite_match":
-      return headH + 20 + block.rows.length * Math.round(fs * 1.8 + 6) + 5;
+      return headH + 17 + block.rows.length * Math.round(fs * 1.6 + 4) + 3;
     case "picture_prompts": {
       const cols = block.rows.length >= 4 || block.columns === 2 ? 2 : 1;
-      return headH + Math.ceil(block.rows.length / cols) * (rowH + 5) + 4;
+      return headH + Math.ceil(block.rows.length / cols) * (rowH + 3) + 2;
     }
     case "small_caps_map":
-      return headH + Math.ceil(block.items.length / 3) * Math.round(fs * 2.2 + 10) + 4;
+      return headH + Math.ceil(block.items.length / 3) * Math.round(fs * 1.8 + 6) + 2;
     case "circle_vowels": {
-      const perRow = fs >= 11.5 ? 9 : 12;
-      return headH + Math.ceil(block.letters.length / perRow) * Math.round(fs * 2.3 + 9) + 4;
+      const perRow = fs >= 11.5 ? 10 : 12;
+      return headH + Math.ceil(block.letters.length / perRow) * Math.round(fs * 2.15 + 6) + 2;
     }
     case "join_words": {
       const cols = block.items.length >= 4 ? 2 : 1;
-      return headH + Math.ceil(block.items.length / cols) * (rowH + 5) + 4;
+      return headH + Math.ceil(block.items.length / cols) * (rowH + 3) + 2;
     }
     case "rhyming_pair": {
       const cols = block.items.length >= 3 ? 2 : 1;
-      return headH + Math.ceil(block.items.length / cols) * (rowH + 5) + 4;
+      return headH + Math.ceil(block.items.length / cols) * (rowH + 3) + 2;
     }
     case "count_objects":
     case "visual_add_sub":
-      return headH + block.items.length * Math.max(artSize + 13, Math.round(fs * 2.35 + 11)) + 4;
+      return headH + block.items.length * Math.max(artSize + 6, Math.round(fs * 1.9 + 6)) + 2;
     case "before_after_between":
-    case "compare_sign":
-      return headH + Math.ceil(block.items.length / 2) * Math.max(28, Math.round(fs * 2.35 + 10)) + 4;
+    case "compare_sign": {
+      const cols = block.items.length >= 5 ? 3 : 2;
+      return headH + Math.ceil(block.items.length / cols) * Math.max(24, Math.round(fs * 1.95 + 6)) + 2;
+    }
     case "matra_words": {
       const cols = block.items.length >= 4 ? 2 : 1;
-      return headH + Math.ceil(block.items.length / cols) * (rowH + 5) + 4;
+      return headH + Math.ceil(block.items.length / cols) * (rowH + 3) + 2;
     }
     case "write_lines": {
       const cols =
@@ -5956,7 +5964,7 @@ function estimatePrePrimaryBlockHeightPx(
           : block.items.length >= 5 && fs <= 9.5
           ? 3
           : 1;
-      return headH + Math.ceil(block.items.length / cols) * (rowH + 5) + 4;
+      return headH + Math.ceil(block.items.length / cols) * (rowH + 3) + 2;
     }
   }
 }
@@ -6018,24 +6026,25 @@ export function paginatePrePrimaryClassPaper(params: {
   }
 
   const spacious = true;
-  const PAGE_BODY_BUDGET = 910; // Safe content budget inside 982px-frame + footer on A4 (1122px)
+  const PAGE_BODY_BUDGET = 932; // Safe content budget inside 982px-frame + footer on A4 (1122px)
   const mastheadH =
-    114 +
+    108 +
     Math.round(Math.max(0, fs - 10) * 5) +
-    (hasAddress ? 13 : 0) +
-    (hasContact ? 12 : 0);
-  const contBarH = 34;
-  const assessBoxH = Math.round(94 + paper.sections.length * (16 + fs * 0.7) + fs * 1.3);
+    (hasAddress ? 12 : 0) +
+    (hasContact ? 11 : 0);
+  const contBarH = 30;
+  const assessBoxH = Math.round(80 + paper.sections.length * (13 + fs * 0.6) + fs * 1.0);
 
-  const secHeadOverhead = Math.round(fs * 2.0 + 28);
-  const getBlockH = (b: PrePrimaryPaperBlock) => estimatePrePrimaryBlockHeightPx(b, fs, spacious) + 6;
+  const secHeadOverhead = Math.round(fs * 1.7 + 16);
+  const getBlockH = (b: PrePrimaryPaperBlock) => estimatePrePrimaryBlockHeightPx(b, fs, spacious) + 4;
   const getSectionH = (s: PrePrimaryPaperSection) =>
     secHeadOverhead + s.blocks.reduce((sum, b) => sum + getBlockH(b), 0);
 
-  // For UKG, keep Teacher's Assessment Box right on Page 1 so Page 1 has zero wasted gap and never spills onto a lone Page 4
-  const preferAssessOnPage1 = paper.classKey === "UKG";
+  // Put Teacher's Assessment Box cleanly on Page 1 for 2-page & auto modes (as well as UKG) so Page 1 (Section A + Marks) and Page 2 (Sections B+C) stay balanced
+  const preferAssessOnPage1 =
+    paper.classKey === "UKG" || layoutMode === "2page" || layoutMode === "auto";
   const page1Budget = preferAssessOnPage1
-    ? Math.max(520, PAGE_BODY_BUDGET - assessBoxH - 8)
+    ? Math.max(520, PAGE_BODY_BUDGET - assessBoxH - 6)
     : PAGE_BODY_BUDGET;
   const getPageBudget = (pageIdx: number) => (pageIdx === 0 ? page1Budget : PAGE_BODY_BUDGET);
 
@@ -6142,19 +6151,21 @@ export function paginatePrePrimaryClassPaper(params: {
     }));
   }
 
-  // Smart Auto / 2-to-3 Page Auto-Flow: packs comfortably without clipping; for UKG reserves Page 1 footer area for Teacher's Assessment Box
+  // Smart Auto / 2-Page Flow: box-free layout puts Section A + Marks Box on Page 1 and Sections B + C on Page 2 cleanly
+  const forceMaxTwoPages = layoutMode === "2page";
   const pages: Array<{
     chunks: PrePrimaryPaginatedSectionChunk[];
     usedH: number;
     includeAssessBox: boolean;
   }> = [{ chunks: [], usedH: mastheadH, includeAssessBox: preferAssessOnPage1 }];
 
+  const canAddPage = () => !forceMaxTwoPages || pages.length < 2;
   const startNewPage = () => {
     pages.push({ chunks: [], usedH: contBarH, includeAssessBox: false });
   };
 
   for (const sec of paper.sections) {
-    const wholeH = getSectionH(sec) + 6;
+    const wholeH = getSectionH(sec) + 4;
     let current = pages[pages.length - 1];
     let currentBudget = getPageBudget(pages.length - 1);
 
@@ -6170,8 +6181,12 @@ export function paginatePrePrimaryClassPaper(params: {
       continue;
     }
 
-    // Doesn't fit on current page: if current page already has content AND whole section fits on fresh page, move whole section to next page
-    if (current.chunks.length > 0 && contBarH + wholeH <= PAGE_BODY_BUDGET) {
+    // Doesn't fit on current page: if current page has content & we can open a new page where whole section fits, move whole section there
+    if (
+      canAddPage() &&
+      current.chunks.length > 0 &&
+      contBarH + wholeH <= PAGE_BODY_BUDGET
+    ) {
       startNewPage();
       current = pages[pages.length - 1];
       current.chunks.push({
@@ -6184,12 +6199,25 @@ export function paginatePrePrimaryClassPaper(params: {
       continue;
     }
 
-    // Otherwise split cleanly across block boundaries (or keep Section A blocks 1-3 on Page 1 with Teacher's Assessment Box and move remainder to Page 2)
+    // If strict 2-page mode & already on page 2, append section cleanly on page 2 without spawning page 3
+    if (!canAddPage()) {
+      current.chunks.push({
+        section: sec,
+        displayTitle: `${sec.title} (${sec.marks} Marks)`,
+        blocks: sec.blocks,
+        startBlockIndex: 0,
+      });
+      current.usedH += wholeH;
+      continue;
+    }
+
+    // Otherwise split cleanly across block boundaries
     let curBlocks: PrePrimaryPaperBlock[] = [];
     let partIdx = 0;
     let startIdx = 0;
 
     if (
+      canAddPage() &&
       current.chunks.length > 0 &&
       current.usedH + secHeadOverhead + getBlockH(sec.blocks[0]) > currentBudget
     ) {
@@ -6203,7 +6231,7 @@ export function paginatePrePrimaryClassPaper(params: {
     sec.blocks.forEach((blk, bi) => {
       const bh = getBlockH(blk);
       currentBudget = getPageBudget(pages.length - 1);
-      if (curBlocks.length > 0 && current.usedH + bh > currentBudget) {
+      if (canAddPage() && curBlocks.length > 0 && current.usedH + bh > currentBudget) {
         current.chunks.push({
           section: sec,
           displayTitle:
@@ -6230,7 +6258,7 @@ export function paginatePrePrimaryClassPaper(params: {
         blocks: curBlocks,
         startBlockIndex: startIdx,
       });
-      current.usedH += 6;
+      current.usedH += 4;
     }
   }
 
@@ -6242,8 +6270,10 @@ export function paginatePrePrimaryClassPaper(params: {
       last.includeAssessBox = true;
     } else if (pages[0] && pages[0].usedH + assessBoxH + 6 <= PAGE_BODY_BUDGET) {
       pages[0].includeAssessBox = true;
-    } else {
+    } else if (canAddPage()) {
       pages.push({ chunks: [], usedH: contBarH + assessBoxH, includeAssessBox: true });
+    } else if (pages[0]) {
+      pages[0].includeAssessBox = true;
     }
   }
 
@@ -6511,22 +6541,24 @@ function renderPrePrimaryBlockHtml(
           `;
         })
         .join("");
-      return `<div class="ppc-block">${header}<div class="ppc-pic-grid ppc-pic-grid-2">${rows}</div></div>`;
+      const colsClass = block.items.length >= 5 ? "ppc-pic-grid ppc-pic-grid-3" : "ppc-pic-grid ppc-pic-grid-2";
+      return `<div class="ppc-block">${header}<div class="${colsClass}">${rows}</div></div>`;
     }
 
     case "compare_sign": {
       const rows = block.items
         .map(
           (it) => `
-          <div class="ppc-pic-row" style="justify-content:center;gap:12px;">
+          <div class="ppc-pic-row" style="justify-content:center;gap:10px;">
             <strong style="font-size:1.1em;">${it.left}</strong>
-            <span class="ppc-ans-box" style="width:3.2em;height:2.1em;"></span>
+            <span class="ppc-ans-box" style="width:3.0em;height:2.0em;"></span>
             <strong style="font-size:1.1em;">${it.right}</strong>
           </div>
         `
         )
         .join("");
-      return `<div class="ppc-block">${header}<div class="ppc-pic-grid ppc-pic-grid-2">${rows}</div></div>`;
+      const colsClass = block.items.length >= 5 ? "ppc-pic-grid ppc-pic-grid-3" : "ppc-pic-grid ppc-pic-grid-2";
+      return `<div class="ppc-block">${header}<div class="${colsClass}">${rows}</div></div>`;
     }
 
     case "matra_words": {

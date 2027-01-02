@@ -356,7 +356,7 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
     return (
       <div
         key={idx}
-        className={`${idx > 0 ? "pt-2.5 mt-2.5 border-t border-dashed border-slate-300" : ""} space-y-2`}
+        className={`${idx > 0 ? "pt-2 mt-2 border-t border-dashed border-slate-300" : ""} space-y-1.5`}
       >
         <div className="flex items-baseline justify-between gap-2 font-extrabold text-slate-950 text-[1.06em]">
           <span>{block.title}</span>
@@ -366,16 +366,16 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
         </div>
 
         {block.kind === "missing_seq" && (
-          <div className="flex flex-wrap items-center gap-1.5 font-black text-[1.1em]">
+          <div className="flex flex-wrap items-center gap-1.5 font-black text-[1.08em] px-0.5">
             {block.tokens.map((t, ti) => (
               <React.Fragment key={ti}>
                 {ti > 0 && <span className="text-slate-400 font-bold">,</span>}
                 {t.blank ? (
-                  <span className="inline-flex items-center justify-center min-w-[2.4em] h-[1.8em] border-b-2 border-slate-900 bg-slate-50 rounded-t text-emerald-700 text-[0.95em] px-1">
+                  <span className="inline-flex items-center justify-center min-w-[2.3em] h-[1.6em] border-b-2 border-slate-900 text-emerald-700 text-[0.95em] px-1">
                     {showAnswers ? t.answer : ""}
                   </span>
                 ) : (
-                  <span className="min-w-[1.6em] text-center text-slate-900">{t.value}</span>
+                  <span className="min-w-[1.5em] text-center text-slate-900">{t.value}</span>
                 )}
               </React.Fragment>
             ))}
@@ -396,10 +396,10 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
               <tbody>
                 {block.rows.map((r, ri) => (
                   <tr key={ri} className="border-b border-slate-100">
-                    <td className="py-1.5 px-2 font-extrabold">
+                    <td className="py-1 px-2 font-extrabold">
                       <span className="inline-flex items-center gap-1.5">
                         {r.leftArt && (
-                          <span className="p-0.5 rounded border border-slate-300 bg-white inline-flex">
+                          <span className="inline-flex shrink-0">
                             <ArtSvgPreview
                               art={r.leftArt}
                               size={smallArtSize}
@@ -417,10 +417,10 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
                     <td className="text-center">
                       <span className="inline-block w-2 h-2 rounded-full bg-slate-900" />
                     </td>
-                    <td className="py-1.5 px-2 font-extrabold">
+                    <td className="py-1 px-2 font-extrabold">
                       <span className="inline-flex items-center gap-1.5">
                         {r.rightArt && (
-                          <span className="p-0.5 rounded border border-slate-300 bg-white inline-flex">
+                          <span className="inline-flex shrink-0">
                             <ArtSvgPreview
                               art={r.rightArt}
                               size={smallArtSize}
@@ -446,7 +446,7 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
 
         {block.kind === "picture_prompts" && (
           <div
-            className={`grid gap-1.5 ${
+            className={`grid gap-x-4 gap-y-1 ${
               block.rows.length >= 4 || block.columns === 2
                 ? "grid-cols-1 sm:grid-cols-2"
                 : "grid-cols-1"
@@ -455,13 +455,13 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
             {block.rows.map((r, ri) => (
               <div
                 key={ri}
-                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 min-w-0"
+                className="flex items-center gap-2 px-1 py-0.5 min-w-0"
               >
-                <span className="p-1 rounded-md border border-slate-300 bg-white inline-flex shrink-0">
+                <span className="inline-flex shrink-0">
                   <ArtSvgPreview art={r.art} size={artSize} color={r.color} bw={bwPrint} />
                 </span>
                 <span className="font-extrabold text-[1em] whitespace-nowrap">{r.prompt}</span>
-                <div className="flex-1 min-w-[2.5em] border-b-2 border-slate-800 min-h-[1.7em] flex items-end px-1 font-bold text-[1em] text-emerald-700">
+                <div className="flex-1 min-w-[2.5em] border-b-2 border-slate-800 min-h-[1.5em] flex items-end px-1 font-bold text-[1em] text-emerald-700">
                   {showAnswers ? r.answer : ""}
                 </div>
               </div>
@@ -470,15 +470,15 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
         )}
 
         {block.kind === "small_caps_map" && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1">
             {block.items.map((it, ii) => (
               <div
                 key={ii}
-                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[1.12em] font-black"
+                className="flex items-center gap-2 px-1 py-0.5 text-[1.1em] font-black"
               >
                 <span>{it.capital}</span>
                 <span>→</span>
-                <div className="flex-1 border-b-2 border-slate-800 min-h-[1.6em] flex items-end justify-center text-emerald-700">
+                <div className="flex-1 border-b-2 border-slate-800 min-h-[1.5em] flex items-end justify-center text-emerald-700">
                   {showAnswers ? it.answer : ""}
                 </div>
               </div>
@@ -487,11 +487,11 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
         )}
 
         {block.kind === "circle_vowels" && (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 px-0.5">
             {block.letters.map((l, li) => (
               <span
                 key={li}
-                className={`w-[2.25em] h-[2.25em] rounded-full border-2 inline-flex items-center justify-center font-black text-[1.1em] ${
+                className={`w-[2.15em] h-[2.15em] rounded-full border-2 inline-flex items-center justify-center font-black text-[1.08em] ${
                   showAnswers && l.isVowel
                     ? "border-emerald-600 bg-emerald-100 text-emerald-900"
                     : "border-dashed border-slate-500 bg-white text-slate-900"
@@ -505,17 +505,17 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
 
         {block.kind === "join_words" && (
           <div
-            className={`grid gap-1.5 ${
+            className={`grid gap-x-4 gap-y-1 ${
               block.items.length >= 4 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"
             }`}
           >
             {block.items.map((it, ii) => (
               <div
                 key={ii}
-                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 min-w-0"
+                className="flex items-center gap-2 px-1 py-0.5 min-w-0"
               >
                 {it.art && (
-                  <span className="p-1 rounded-md border border-slate-300 bg-white inline-flex shrink-0">
+                  <span className="inline-flex shrink-0">
                     <ArtSvgPreview art={it.art} size={medArtSize} color={it.color} bw={bwPrint} />
                   </span>
                 )}
@@ -530,7 +530,7 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
                   ))}
                   <span className="font-black">=</span>
                 </div>
-                <div className="flex-1 min-w-[2.5em] border-b-2 border-slate-800 min-h-[1.7em] flex items-end px-1 font-black text-[1em] text-emerald-700">
+                <div className="flex-1 min-w-[2.5em] border-b-2 border-slate-800 min-h-[1.5em] flex items-end px-1 font-black text-[1em] text-emerald-700">
                   {showAnswers ? it.answer : ""}
                 </div>
               </div>
@@ -540,20 +540,20 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
 
         {block.kind === "rhyming_pair" && (
           <div
-            className={`grid gap-1.5 ${
+            className={`grid gap-x-4 gap-y-1 ${
               block.items.length >= 3 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"
             }`}
           >
             {block.items.map((it, ii) => (
               <div
                 key={ii}
-                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[1em] min-w-0"
+                className="flex items-center gap-2 px-1 py-0.5 text-[1em] min-w-0"
               >
-                <span className="p-1 rounded-md border border-slate-300 bg-white inline-flex shrink-0">
+                <span className="inline-flex shrink-0">
                   <ArtSvgPreview art={it.art} size={medArtSize} color={it.color} bw={bwPrint} />
                 </span>
                 <strong className="whitespace-nowrap">{it.baseWord} →</strong>
-                <div className="flex-1 min-w-[2.5em] border-b-2 border-slate-800 min-h-[1.7em] flex items-end px-1 font-bold text-emerald-700">
+                <div className="flex-1 min-w-[2.5em] border-b-2 border-slate-800 min-h-[1.5em] flex items-end px-1 font-bold text-emerald-700">
                   {showAnswers ? it.answerExamples : ""}
                 </div>
               </div>
@@ -575,14 +575,14 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
               <tbody>
                 {block.rows.map((r, ri) => (
                   <tr key={ri} className="border-b border-slate-100 font-bold">
-                    <td className="py-1 px-2">{r.word}</td>
+                    <td className="py-0.5 px-2">{r.word}</td>
                     <td className="text-center">
                       <span className="inline-block w-2 h-2 rounded-full bg-slate-900" />
                     </td>
                     <td className="text-center">
                       <span className="inline-block w-2 h-2 rounded-full bg-slate-900" />
                     </td>
-                    <td className="py-1 px-2">{r.rightWord}</td>
+                    <td className="py-0.5 px-2">{r.rightWord}</td>
                   </tr>
                 ))}
               </tbody>
@@ -596,11 +596,11 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
         )}
 
         {block.kind === "count_objects" && (
-          <div className="space-y-1.5">
+          <div className="divide-y divide-dashed divide-slate-200">
             {block.items.map((it, ii) => (
               <div
                 key={ii}
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50"
+                className="flex items-center justify-between gap-2 px-1 py-1"
               >
                 <div className="flex flex-wrap items-center gap-1.5">
                   {Array.from({ length: it.count }).map((_, ci) => (
@@ -614,8 +614,8 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
                   ))}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-black text-[1.15em]">=</span>
-                  <div className="w-[3.2em] h-[2.2em] rounded-md border-2 border-slate-900 bg-white flex items-center justify-center font-black text-[1.05em] text-emerald-700">
+                  <span className="font-black text-[1.12em]">=</span>
+                  <div className="w-[3.2em] h-[2em] rounded-md border-2 border-slate-900 bg-white flex items-center justify-center font-black text-[1.05em] text-emerald-700">
                     {showAnswers ? it.count : ""}
                   </div>
                 </div>
@@ -625,11 +625,11 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
         )}
 
         {block.kind === "visual_add_sub" && (
-          <div className="space-y-1.5">
+          <div className="divide-y divide-dashed divide-slate-200">
             {block.items.map((it, ii) => (
               <div
                 key={ii}
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50"
+                className="flex items-center justify-between gap-2 px-1 py-1"
               >
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="px-2 py-0.5 rounded border border-slate-800 bg-white font-black text-[0.95em]">
@@ -640,7 +640,7 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
                     Array.from({ length: it.left }).map((_, k) => (
                       <ArtSvgPreview key={k} art={it.art!} size={smallArtSize} color={it.color} bw={bwPrint} />
                     ))}
-                  <span className="font-black text-[1.15em]">{it.op}</span>
+                  <span className="font-black text-[1.12em]">{it.op}</span>
                   <span className="px-2 py-0.5 rounded border border-slate-800 bg-white font-black text-[0.95em]">
                     {it.right}
                   </span>
@@ -651,8 +651,8 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
                     ))}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-black text-[1.15em]">=</span>
-                  <div className="w-[3.2em] h-[2.2em] rounded-md border-2 border-slate-900 bg-white flex items-center justify-center font-black text-[1.05em] text-emerald-700">
+                  <span className="font-black text-[1.12em]">=</span>
+                  <div className="w-[3.2em] h-[2em] rounded-md border-2 border-slate-900 bg-white flex items-center justify-center font-black text-[1.05em] text-emerald-700">
                     {showAnswers ? it.answer : ""}
                   </div>
                 </div>
@@ -662,14 +662,18 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
         )}
 
         {block.kind === "before_after_between" && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+          <div
+            className={`grid gap-x-4 gap-y-1 ${
+              block.items.length >= 5 ? "grid-cols-2 sm:grid-cols-3" : "grid-cols-1 sm:grid-cols-2"
+            }`}
+          >
             {block.items.map((it, ii) => (
               <div
                 key={ii}
-                className="flex items-center justify-center gap-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[1em] font-black"
+                className="flex items-center justify-center gap-2 px-1 py-0.5 text-[1em] font-black"
               >
                 {it.blankPos === "left" ? (
-                  <span className="w-[3.4em] h-[2.1em] rounded border-2 border-slate-900 bg-white inline-flex items-center justify-center text-emerald-700">
+                  <span className="w-[3.3em] h-[1.95em] rounded border-2 border-slate-900 bg-white inline-flex items-center justify-center text-emerald-700">
                     {showAnswers ? it.answer : ""}
                   </span>
                 ) : (
@@ -678,7 +682,7 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
                   )
                 )}
                 {it.blankPos === "middle" ? (
-                  <span className="w-[3.4em] h-[2.1em] rounded border-2 border-slate-900 bg-white inline-flex items-center justify-center text-emerald-700">
+                  <span className="w-[3.3em] h-[1.95em] rounded border-2 border-slate-900 bg-white inline-flex items-center justify-center text-emerald-700">
                     {showAnswers ? it.answer : ""}
                   </span>
                 ) : (
@@ -689,7 +693,7 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
                   )
                 )}
                 {it.blankPos === "right" ? (
-                  <span className="w-[3.4em] h-[2.1em] rounded border-2 border-slate-900 bg-white inline-flex items-center justify-center text-emerald-700">
+                  <span className="w-[3.3em] h-[1.95em] rounded border-2 border-slate-900 bg-white inline-flex items-center justify-center text-emerald-700">
                     {showAnswers ? it.answer : ""}
                   </span>
                 ) : (
@@ -703,14 +707,14 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
         )}
 
         {block.kind === "compare_sign" && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1">
             {block.items.map((it, ii) => (
               <div
                 key={ii}
-                className="flex items-center justify-center gap-2 px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[1em] font-black"
+                className="flex items-center justify-center gap-2 px-1 py-0.5 text-[1em] font-black"
               >
                 <span>{it.left}</span>
-                <span className="w-[3em] h-[2.1em] rounded border-2 border-slate-900 bg-white inline-flex items-center justify-center text-emerald-700">
+                <span className="w-[2.9em] h-[1.95em] rounded border-2 border-slate-900 bg-white inline-flex items-center justify-center text-emerald-700">
                   {showAnswers ? it.answer : ""}
                 </span>
                 <span>{it.right}</span>
@@ -721,22 +725,22 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
 
         {block.kind === "matra_words" && (
           <div
-            className={`grid gap-1.5 ${
+            className={`grid gap-x-4 gap-y-1 ${
               block.items.length >= 4 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"
             }`}
           >
             {block.items.map((it, ii) => (
               <div
                 key={ii}
-                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[1em] min-w-0"
+                className="flex items-center gap-2 px-1 py-0.5 text-[1em] min-w-0"
               >
                 {it.art && (
-                  <span className="p-1 rounded-md border border-slate-300 bg-white inline-flex shrink-0">
+                  <span className="inline-flex shrink-0">
                     <ArtSvgPreview art={it.art} size={medArtSize} color={it.color} bw={bwPrint} />
                   </span>
                 )}
                 <strong className="whitespace-nowrap">{it.matraLabel} →</strong>
-                <div className="flex-1 min-w-[2.5em] border-b-2 border-slate-800 min-h-[1.7em] flex items-end px-1 font-bold text-emerald-700">
+                <div className="flex-1 min-w-[2.5em] border-b-2 border-slate-800 min-h-[1.5em] flex items-end px-1 font-bold text-emerald-700">
                   {showAnswers ? it.sampleAnswer : ""}
                 </div>
               </div>
@@ -746,7 +750,7 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
 
         {block.kind === "write_lines" && (
           <div
-            className={`grid gap-1.5 ${
+            className={`grid gap-x-4 gap-y-1 ${
               block.columns === 2 || block.items.length >= 3
                 ? "grid-cols-1 sm:grid-cols-2"
                 : block.items.length >= 5 && classFontPx <= 9.5
@@ -757,15 +761,15 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
             {block.items.map((it, ii) => (
               <div
                 key={ii}
-                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[1em] min-w-0"
+                className="flex items-center gap-2 px-1 py-0.5 text-[1em] min-w-0"
               >
                 {it.art && (
-                  <span className="p-1 rounded-md border border-slate-300 bg-white inline-flex shrink-0">
+                  <span className="inline-flex shrink-0">
                     <ArtSvgPreview art={it.art} size={artSize} color={it.color} bw={bwPrint} />
                   </span>
                 )}
                 <strong className="whitespace-nowrap">{it.prompt}</strong>
-                <div className="flex-1 min-w-[2.5em] border-b-2 border-slate-800 min-h-[1.7em] flex items-end px-1 font-bold text-emerald-700">
+                <div className="flex-1 min-w-[2.5em] border-b-2 border-slate-800 min-h-[1.5em] flex items-end px-1 font-bold text-emerald-700">
                   {showAnswers ? it.answer : ""}
                 </div>
               </div>
@@ -779,10 +783,10 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
   const renderSectionChunkPreview = (chunk: PrePrimaryPaginatedSectionChunk, chunkIdx: number) => (
     <div
       key={`${chunk.section.key}_${chunk.startBlockIndex}_${chunkIdx}`}
-      className="rounded-xl border-2 border-slate-900 overflow-hidden bg-white"
+      className="bg-white space-y-1.5"
     >
       <div
-        className={`px-3 py-1.5 border-b-2 border-slate-900 flex items-center justify-between gap-2 ${
+        className={`px-2.5 py-1 rounded border-b-2 border-slate-900 flex items-center justify-between gap-2 ${
           bwPrint ? "bg-slate-100" : "bg-[#dce7f3]"
         }`}
       >
@@ -791,7 +795,7 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
         </div>
         <SectionCornerArtPreview sectionKey={chunk.section.key} bw={bwPrint} />
       </div>
-      <div className="p-3">
+      <div className="px-0.5 py-1">
         {chunk.blocks.map((b, bi) => renderBlockPreview(b, chunk.startBlockIndex + bi))}
       </div>
     </div>
@@ -1191,7 +1195,7 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
             {/* Page Layout + Font Size */}
             <div className="lg:col-span-3 flex flex-col gap-1.5">
               <div className="flex items-center justify-between text-xs font-bold text-slate-600 dark:text-slate-300">
-                <span>Pages &amp; Box Size</span>
+                <span>Pages &amp; Text Size</span>
                 <span className="font-mono text-sky-700 dark:text-sky-400">
                   {classPagePlans.length}P A4 · {classFontPx.toFixed(1)}px
                 </span>
@@ -1200,19 +1204,31 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setClassLayoutMode("auto")}
-                  title="Fits in 2 pages if spacious, flows smoothly to 3 pages without clipping any question"
+                  title="Clean 2-page box-free layout; wraps safely if font is enlarged heavily"
                   className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap ${
-                    classLayoutMode === "auto" || classLayoutMode === "2page"
+                    classLayoutMode === "auto"
                       ? "bg-sky-600 text-white border-sky-600"
                       : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800"
                   }`}
                 >
-                  Auto (2–3P)
+                  Auto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClassLayoutMode("2page")}
+                  title="Keep all questions neatly on 2 A4 pages (Front & Back)"
+                  className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap ${
+                    classLayoutMode === "2page"
+                      ? "bg-sky-600 text-white border-sky-600"
+                      : "bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800"
+                  }`}
+                >
+                  2P
                 </button>
                 <button
                   type="button"
                   onClick={() => setClassLayoutMode("3page")}
-                  title="Spacious 3-page layout so every box and question breathes easily"
+                  title="Spacious 3-page layout (1 section per page)"
                   className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap ${
                     classLayoutMode === "3page"
                       ? "bg-sky-600 text-white border-sky-600"
