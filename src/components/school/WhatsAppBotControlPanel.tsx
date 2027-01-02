@@ -234,6 +234,8 @@ export interface WhatsAppBotConfigRecord {
   schoolOpeningDate?: string;
   classesStartDate?: string;
   schoolOpeningNote?: string;
+  openingDateActiveForBot?: boolean;
+  classesStartDateActiveForBot?: boolean;
   monthlyFeeBillingMode?: "POST_STUDY_NEXT_MONTH" | "SAME_OPENING_MONTH" | "CUSTOM_MONTH";
   monthlyFeeStartMonth?: string;
   monthlyFeeSlipStartDate?: string;
@@ -372,7 +374,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       pollMenuEnabled: false,
       voiceNoteEnabled: true,
       leadCaptureEnabled: true,
-      enableStaffAssistant: true,
+      enableStaffAssistant: false,
       enableAiActions: true,
       autoFollowup24hEnabled: true,
       aiSignatureEnabled: true,
@@ -414,6 +416,8 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
       schoolOpeningDate: String(school?.schoolOpeningDate || "").trim(),
       classesStartDate: String(school?.classesStartDate || "").trim(),
       schoolOpeningNote: String(school?.schoolOpeningNote || "").trim(),
+      openingDateActiveForBot: school?.openingDateActiveForBot === true,
+      classesStartDateActiveForBot: school?.classesStartDateActiveForBot === true,
       monthlyFeeBillingMode: school?.monthlyFeeBillingMode || "POST_STUDY_NEXT_MONTH",
       monthlyFeeStartMonth: String(school?.monthlyFeeStartMonth || "").trim(),
       monthlyFeeSlipStartDate: String(school?.monthlyFeeSlipStartDate || "").trim(),
@@ -624,7 +628,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             pollMenuEnabled: main.pollMenuEnabled === true,
             voiceNoteEnabled: main.voiceNoteEnabled !== false,
             leadCaptureEnabled: main.leadCaptureEnabled !== false,
-            enableStaffAssistant: main.enableStaffAssistant !== false,
+            enableStaffAssistant: main.enableStaffAssistant === true,
             enableAiActions: main.enableAiActions !== false,
             autoFollowup24hEnabled: main.autoFollowup24hEnabled !== false,
             aiSignatureEnabled: main.aiSignatureEnabled !== false,
@@ -652,6 +656,8 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             schoolOpeningDate: String(main.schoolOpeningDate || school?.schoolOpeningDate || "").trim(),
             classesStartDate: String(main.classesStartDate || school?.classesStartDate || "").trim(),
             schoolOpeningNote: String(main.schoolOpeningNote || school?.schoolOpeningNote || "").trim(),
+            openingDateActiveForBot: main.openingDateActiveForBot === true,
+            classesStartDateActiveForBot: main.classesStartDateActiveForBot === true,
             monthlyFeeBillingMode:
               main.monthlyFeeBillingMode === "SAME_OPENING_MONTH" || main.monthlyFeeBillingMode === "CUSTOM_MONTH"
                 ? main.monthlyFeeBillingMode
@@ -949,6 +955,8 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         schoolOpeningDate: resolvedSchedule.schoolOpeningDate,
         classesStartDate: resolvedSchedule.classesStartDate,
         schoolOpeningNote: resolvedSchedule.schoolOpeningNote,
+        openingDateActiveForBot: resolvedSchedule.openingDateActiveForBot === true,
+        classesStartDateActiveForBot: resolvedSchedule.classesStartDateActiveForBot === true,
         monthlyFeeBillingMode: resolvedSchedule.monthlyFeeBillingMode,
         monthlyFeeStartMonth: resolvedSchedule.monthlyFeeStartMonth,
         monthlyFeeSlipStartDate: resolvedSchedule.monthlyFeeSlipStartDate,
@@ -968,6 +976,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         simMissedCallIncludeUnknown: baseCfg.simMissedCallIncludeUnknown !== false,
         simMissedCallSlotId: Math.min(5, Math.max(1, Number(baseCfg.simMissedCallSlotId || 1))),
         pollMenuEnabled: baseCfg.pollMenuEnabled === true,
+        enableStaffAssistant: baseCfg.enableStaffAssistant === true,
         replyLanguageMode: baseCfg.replyLanguageMode || "BILINGUAL_PAIRED",
         adminSlotId: Math.min(5, Math.max(1, Math.round(Number(baseCfg.adminSlotId || 4)))),
         adminPersonalAssistantEnabled: baseCfg.adminPersonalAssistantEnabled !== false,
@@ -1007,6 +1016,8 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
               schoolOpeningDate: resolvedSchedule.schoolOpeningDate,
               classesStartDate: resolvedSchedule.classesStartDate,
               schoolOpeningNote: resolvedSchedule.schoolOpeningNote,
+              openingDateActiveForBot: resolvedSchedule.openingDateActiveForBot === true,
+              classesStartDateActiveForBot: resolvedSchedule.classesStartDateActiveForBot === true,
               monthlyFeeBillingMode: resolvedSchedule.monthlyFeeBillingMode,
               monthlyFeeStartMonth: resolvedSchedule.monthlyFeeStartMonth,
               monthlyFeeSlipStartDate: resolvedSchedule.monthlyFeeSlipStartDate,
@@ -1816,7 +1827,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
               {liveServerStatus && (
                 <span
                   className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
-                    String(liveServerStatus.version || "").localeCompare("3.5.0", undefined, { numeric: true }) >= 0
+                    String(liveServerStatus.version || "").localeCompare("3.5.2", undefined, { numeric: true }) >= 0
                       ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
                       : "bg-amber-500/20 text-amber-300 border-amber-500/40"
                   }`}
@@ -1858,23 +1869,23 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
             className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 shadow-lg shadow-emerald-600/20"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Bot Code ZIP डाउनलोड करें (v3.5.0)</span>
+            <span>Bot Code ZIP डाउनलोड करें (v3.5.2)</span>
           </a>
         </div>
       </div>
 
       {liveServerStatus &&
-        String(liveServerStatus.version || "0").localeCompare("3.5.0", undefined, { numeric: true }) < 0 && (
+        String(liveServerStatus.version || "0").localeCompare("3.5.2", undefined, { numeric: true }) < 0 && (
           <div className="p-3.5 rounded-xl bg-amber-950/60 border border-amber-500/50 text-xs text-amber-100 leading-relaxed flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <strong className="text-amber-300">
-                🔄 New Update Ready (v3.5.0 — Live Server v{liveServerStatus.version || "Old"}):
+                🔄 New Update Ready (v3.5.2 — Live Server v{liveServerStatus.version || "Old"}):
               </strong>{" "}
               Naye{" "}
-              <strong className="text-white">v3.5.0</strong> me default{" "}
-              <strong className="text-emerald-300">Classic 1–5 Text Menu</strong> aur clean{" "}
-              <strong className="text-white">Pehle Poora English → Phir Poora Hindi</strong> message format add ho gaya hai. Right side se{" "}
-              <strong className="text-emerald-300">Bot Code ZIP (v3.5.0)</strong> download karke GitHub/Render par upload &amp;{" "}
+              <strong className="text-white">v3.5.2</strong> me jab tak aap{" "}
+              <strong className="text-emerald-300">Opening Date aur Padhai Start Date</strong> ko{" "}
+              <strong className="text-white">Active</strong> nahi karenge, tab tak WhatsApp message / AI reply me opening ya padhai date nahi jayegi (saath me Staff aapasi chat shant aur Classic 1–5 English→Hindi menu).{" "}
+              <strong className="text-emerald-300">Bot Code ZIP (v3.5.2)</strong> download karke GitHub/Render par upload &amp;{" "}
               <strong>Redeploy</strong> karein.
             </div>
             <a
@@ -1889,7 +1900,7 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
         )}
 
       <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-500/35 text-[11px] text-amber-200 leading-relaxed">
-        <strong>💡 WhatsApp Business Tip (v3.5.0):</strong> अगर आप <strong>WhatsApp Business</strong> नंबर लिंक कर रहे हैं, तो अपने फोन के WhatsApp Business → Business Tools में जाकर <em>Away Message (&quot;We&apos;re unavailable right now&quot;)</em> और <em>Greeting Message</em> बंद रखें ताकि Visitor को दोहरे मैसेज न जाएँ। नया <strong>Bot v3.5.0</strong> Classic 1–5 Menu (एक मैसेज में), पहले पूरा English फिर पूरा शुद्ध हिंदी फॉर्मेट, Safe 24h Auto Follow-Up और Step-by-Step Verification को अपने-आप संभालता है।
+        <strong>💡 WhatsApp Business Tip (v3.5.2):</strong> अगर आप <strong>WhatsApp Business</strong> नंबर लिंक कर रहे हैं, तो अपने फोन के WhatsApp Business → Business Tools में जाकर <em>Away Message (&quot;We&apos;re unavailable right now&quot;)</em> और <em>Greeting Message</em> बंद रखें ताकि Visitor को दोहरे मैसेज न जाएँ। नया <strong>Bot v3.5.2</strong> Opening व Padhai Date तभी भेजेगा जब आप उन्हें Active करेंगे, स्टाफ की आपसी चैट पर शांत रहता है और Classic 1–5 Menu व English→Hindi फॉर्मेट संभालता है।
       </div>
 
       {/* Master Toggle & Bot URL Connection */}
@@ -2252,12 +2263,14 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
 
               <label className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 cursor-pointer">
                 <div>
-                  <p className="font-bold text-slate-200">Principal / Staff Assistant Mode</p>
-                  <p className="text-[10px] text-slate-400">&quot;Class 8 attendance&quot; / &quot;Today fee&quot; रिपोर्ट</p>
+                  <p className="font-bold text-slate-200">Principal / Staff Assistant Mode (Optional)</p>
+                  <p className="text-[10px] text-slate-400">
+                    OFF (Default) = स्टाफ की आपसी चैट पर बॉट बिल्कुल शांत रहेगा; ON = केवल #staff पूछने पर रिपोर्ट
+                  </p>
                 </div>
                 <input
                   type="checkbox"
-                  checked={config.enableStaffAssistant !== false}
+                  checked={config.enableStaffAssistant === true}
                   onChange={(e) => setConfig({ ...config, enableStaffAssistant: e.target.checked })}
                   className="w-4 h-4 accent-emerald-500 shrink-0"
                 />
@@ -2908,20 +2921,33 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                   School Opening Date &amp; Monthly Fee Slip Safe 3-Number Rotation
                 </h5>
                 <p className="text-[10px] text-slate-300">
-                  AI व बोट अभिभावकों को स्कूल खुलने की सही तारीख बताएगा; और Opening Date के बाद ही रात 12:05 AM App अलर्ट व दिन में सुरक्षित WhatsApp स्लिप जाएंगी।
+                  Opening Date और Padhai Start Date WhatsApp मैसेज में तभी जाएंगी जब आप नीचे उनका <strong>Active</strong> बटन ON करके Save करेंगे। जब तक दोनों OFF रहेंगे, बोट/AI किसी को तारीख नहीं बताएगा।
                 </p>
               </div>
             </div>
-            <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-[10px] font-black flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Ban-Safe SIM Protection</span>
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`px-2.5 py-1 rounded-full text-[10px] font-black border ${
+                  config.openingDateActiveForBot || config.classesStartDateActiveForBot
+                    ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-200"
+                    : "bg-rose-500/15 border-rose-500/40 text-rose-200"
+                }`}
+              >
+                {config.openingDateActiveForBot || config.classesStartDateActiveForBot
+                  ? "🟢 WhatsApp Announcement Active"
+                  : "🔴 Dates Locked (WhatsApp me nahi jayegi)"}
+              </span>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-[10px] font-black flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Ban-Safe SIM Protection</span>
+              </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div>
-              <label className="block font-bold text-amber-200 mb-1">
-                School Opening Date (उद्घाटन / Opening — e.g. 26 Jan)
+            <div className="space-y-1.5">
+              <label className="block font-bold text-amber-200">
+                School Opening Date (उद्घाटन / Opening)
               </label>
               <input
                 type="date"
@@ -2929,11 +2955,22 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                 onChange={(e) => setConfig({ ...config, schoolOpeningDate: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-semibold"
               />
+              <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/90 border border-slate-800 cursor-pointer text-[11px]">
+                <span className={config.openingDateActiveForBot ? "font-bold text-emerald-300" : "font-bold text-rose-300"}>
+                  {config.openingDateActiveForBot ? "✓ Active (WhatsApp me jayegi)" : "OFF (Final nahi — mat bhejein)"}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={config.openingDateActiveForBot === true}
+                  onChange={(e) => setConfig({ ...config, openingDateActiveForBot: e.target.checked })}
+                  className="w-4 h-4 accent-emerald-500 shrink-0"
+                />
+              </label>
             </div>
 
-            <div>
-              <label className="block font-bold text-emerald-200 mb-1">
-                Padhai / Classes Start Date (पढ़ाई शुरू — e.g. 1 Feb)
+            <div className="space-y-1.5">
+              <label className="block font-bold text-emerald-200">
+                Padhai / Classes Start Date (पढ़ाई शुरू)
               </label>
               <input
                 type="date"
@@ -2941,17 +2978,28 @@ export const WhatsAppBotControlPanel: React.FC<Props> = ({
                 onChange={(e) => setConfig({ ...config, classesStartDate: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-emerald-700/70 text-white font-semibold"
               />
+              <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/90 border border-slate-800 cursor-pointer text-[11px]">
+                <span className={config.classesStartDateActiveForBot ? "font-bold text-emerald-300" : "font-bold text-rose-300"}>
+                  {config.classesStartDateActiveForBot ? "✓ Active (WhatsApp me jayegi)" : "OFF (Final nahi — mat bhejein)"}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={config.classesStartDateActiveForBot === true}
+                  onChange={(e) => setConfig({ ...config, classesStartDateActiveForBot: e.target.checked })}
+                  className="w-4 h-4 accent-emerald-500 shrink-0"
+                />
+              </label>
             </div>
 
             <div>
               <label className="block font-bold text-slate-300 mb-1">
-                Opening Timing / Special Note (AI इसे भी बताएगा)
+                Opening Timing / Special Note (Active होने पर ही जाएगा)
               </label>
               <input
                 type="text"
                 value={config.schoolOpeningNote || ""}
                 onChange={(e) => setConfig({ ...config, schoolOpeningNote: e.target.value })}
-                placeholder="जैसे: 26 Jan Opening, 1 Feb से नियमित पढ़ाई (8:00 AM)"
+                placeholder="जैसे: 8:00 AM सुबह विद्यालय समय"
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white"
               />
             </div>

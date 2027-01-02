@@ -262,6 +262,8 @@ export const ClassFeeStructureSection: React.FC<Props> = ({
   // School Opening Date, Padhai Start Date & Monthly Fee Billing Start Schedule (Per-School configurable)
   const [billingOpeningDate, setBillingOpeningDate] = useState<string>("");
   const [billingClassesStartDate, setBillingClassesStartDate] = useState<string>("");
+  const [billingOpeningDateActive, setBillingOpeningDateActive] = useState<boolean>(false);
+  const [billingClassesStartDateActive, setBillingClassesStartDateActive] = useState<boolean>(false);
   const [billingMode, setBillingMode] = useState<MonthlyFeeBillingMode>("POST_STUDY_NEXT_MONTH");
   const [billingCustomStartMonth, setBillingCustomStartMonth] = useState<string>("");
   const [billingCustomSlipDate, setBillingCustomSlipDate] = useState<string>("");
@@ -281,6 +283,8 @@ export const ClassFeeStructureSection: React.FC<Props> = ({
         const resolved = resolveSchoolBillingSchedule({ school: sc, botConfig: botCfg });
         setBillingOpeningDate(resolved.schoolOpeningDate);
         setBillingClassesStartDate(resolved.classesStartDate);
+        setBillingOpeningDateActive(resolved.openingDateActiveForBot === true);
+        setBillingClassesStartDateActive(resolved.classesStartDateActiveForBot === true);
         setBillingMode(resolved.monthlyFeeBillingMode);
         setBillingCustomStartMonth(resolved.monthlyFeeStartMonth);
         setBillingCustomSlipDate(resolved.monthlyFeeSlipStartDate);
@@ -299,13 +303,24 @@ export const ClassFeeStructureSection: React.FC<Props> = ({
         botConfig: {
           schoolOpeningDate: billingOpeningDate,
           classesStartDate: billingClassesStartDate,
+          openingDateActiveForBot: billingOpeningDateActive,
+          classesStartDateActiveForBot: billingClassesStartDateActive,
           monthlyFeeBillingMode: billingMode,
           monthlyFeeStartMonth: billingCustomStartMonth,
           monthlyFeeSlipStartDate: billingCustomSlipDate,
           holdFeeSlipsUntilOpening: holdSlipsUntilOpen,
         },
       }),
-    [billingOpeningDate, billingClassesStartDate, billingMode, billingCustomStartMonth, billingCustomSlipDate, holdSlipsUntilOpen]
+    [
+      billingOpeningDate,
+      billingClassesStartDate,
+      billingOpeningDateActive,
+      billingClassesStartDateActive,
+      billingMode,
+      billingCustomStartMonth,
+      billingCustomSlipDate,
+      holdSlipsUntilOpen,
+    ]
   );
 
   const handleSaveBillingSchedule = async () => {
@@ -315,6 +330,8 @@ export const ClassFeeStructureSection: React.FC<Props> = ({
       await updateSchool(schoolId, {
         schoolOpeningDate: resolved.schoolOpeningDate,
         classesStartDate: resolved.classesStartDate,
+        openingDateActiveForBot: resolved.openingDateActiveForBot === true,
+        classesStartDateActiveForBot: resolved.classesStartDateActiveForBot === true,
         monthlyFeeBillingMode: resolved.monthlyFeeBillingMode,
         monthlyFeeStartMonth: resolved.monthlyFeeStartMonth,
         monthlyFeeSlipStartDate: resolved.monthlyFeeSlipStartDate,
@@ -333,6 +350,8 @@ export const ClassFeeStructureSection: React.FC<Props> = ({
         schoolId,
         schoolOpeningDate: resolved.schoolOpeningDate,
         classesStartDate: resolved.classesStartDate,
+        openingDateActiveForBot: resolved.openingDateActiveForBot === true,
+        classesStartDateActiveForBot: resolved.classesStartDateActiveForBot === true,
         monthlyFeeBillingMode: resolved.monthlyFeeBillingMode,
         monthlyFeeStartMonth: resolved.monthlyFeeStartMonth,
         monthlyFeeSlipStartDate: resolved.monthlyFeeSlipStartDate,
@@ -1899,9 +1918,9 @@ export const ClassFeeStructureSection: React.FC<Props> = ({
                 </button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
-                <div>
-                  <label className="block text-[11px] font-bold text-amber-900 dark:text-amber-200 mb-1">
-                    School Opening Date (e.g. 26 Jan)
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                    School Opening Date
                   </label>
                   <input
                     type="date"
@@ -1909,10 +1928,19 @@ export const ClassFeeStructureSection: React.FC<Props> = ({
                     onChange={(e) => setBillingOpeningDate(e.target.value)}
                     className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-semibold text-slate-800 dark:text-white"
                   />
+                  <label className="flex items-center gap-1.5 text-[10px] font-bold cursor-pointer text-amber-900 dark:text-amber-200">
+                    <input
+                      type="checkbox"
+                      checked={billingOpeningDateActive}
+                      onChange={(e) => setBillingOpeningDateActive(e.target.checked)}
+                      className="rounded border-amber-400 text-emerald-600"
+                    />
+                    <span>{billingOpeningDateActive ? "🟢 WhatsApp me Active" : "🔴 OFF (Message me mat bhejein)"}</span>
+                  </label>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-emerald-900 dark:text-emerald-300 mb-1">
-                    Padhai Start Date (e.g. 1 Feb)
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold text-emerald-900 dark:text-emerald-300">
+                    Padhai Start Date
                   </label>
                   <input
                     type="date"
@@ -1920,6 +1948,15 @@ export const ClassFeeStructureSection: React.FC<Props> = ({
                     onChange={(e) => setBillingClassesStartDate(e.target.value)}
                     className="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-700 text-xs font-semibold text-slate-800 dark:text-white"
                   />
+                  <label className="flex items-center gap-1.5 text-[10px] font-bold cursor-pointer text-emerald-900 dark:text-emerald-200">
+                    <input
+                      type="checkbox"
+                      checked={billingClassesStartDateActive}
+                      onChange={(e) => setBillingClassesStartDateActive(e.target.checked)}
+                      className="rounded border-emerald-400 text-emerald-600"
+                    />
+                    <span>{billingClassesStartDateActive ? "🟢 WhatsApp me Active" : "🔴 OFF (Message me mat bhejein)"}</span>
+                  </label>
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-amber-900 dark:text-amber-200 mb-1">

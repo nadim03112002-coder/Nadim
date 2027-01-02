@@ -1463,6 +1463,8 @@ export async function syncSchoolDataToWhatsAppBot(
       schoolOpeningDate: openingDate,
       classesStartDate: billingSchedule.classesStartDate,
       schoolOpeningNote: openingNote,
+      openingDateActiveForBot: billingSchedule.openingDateActiveForBot === true,
+      classesStartDateActiveForBot: billingSchedule.classesStartDateActiveForBot === true,
       monthlyFeeBillingMode: billingSchedule.monthlyFeeBillingMode,
       monthlyFeeStartMonth: billingSchedule.monthlyFeeStartMonth,
       monthlyFeeSlipStartDate: billingSchedule.monthlyFeeSlipStartDate,

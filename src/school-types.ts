@@ -782,6 +782,8 @@ export interface School {
   schoolOpeningDate?: string;
   classesStartDate?: string;
   schoolOpeningNote?: string;
+  openingDateActiveForBot?: boolean;
+  classesStartDateActiveForBot?: boolean;
   monthlyFeeBillingMode?: "POST_STUDY_NEXT_MONTH" | "SAME_OPENING_MONTH" | "CUSTOM_MONTH";
   monthlyFeeStartMonth?: string;
   monthlyFeeSlipStartDate?: string;

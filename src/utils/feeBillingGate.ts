@@ -10,6 +10,8 @@ export interface ResolvedSchoolBillingSchedule {
   classesStartDate: string;
   effectiveStudyStartDate: string;
   schoolOpeningNote: string;
+  openingDateActiveForBot: boolean;
+  classesStartDateActiveForBot: boolean;
   monthlyFeeBillingMode: MonthlyFeeBillingMode;
   monthlyFeeStartMonth: string;
   monthlyFeeSlipStartDate: string;
@@ -75,6 +77,8 @@ export function resolveSchoolBillingSchedule(params: {
     schoolOpeningDate?: string;
     classesStartDate?: string;
     schoolOpeningNote?: string;
+    openingDateActiveForBot?: boolean;
+    classesStartDateActiveForBot?: boolean;
     monthlyFeeBillingMode?: MonthlyFeeBillingMode;
     monthlyFeeStartMonth?: string;
     monthlyFeeSlipStartDate?: string;
@@ -160,6 +164,16 @@ export function resolveSchoolBillingSchedule(params: {
       ? botConfig.holdFeeSlipsUntilOpening !== false
       : school?.holdFeeSlipsUntilOpening !== false;
 
+  const openingDateActiveForBot =
+    botConfig?.openingDateActiveForBot !== undefined
+      ? botConfig.openingDateActiveForBot === true
+      : school?.openingDateActiveForBot === true;
+
+  const classesStartDateActiveForBot =
+    botConfig?.classesStartDateActiveForBot !== undefined
+      ? botConfig.classesStartDateActiveForBot === true
+      : school?.classesStartDateActiveForBot === true;
+
   const isConfigured = Boolean(
     schoolOpeningDate || classesStartDate || monthlyFeeSlipStartDate || monthlyFeeStartMonth
   );
@@ -181,6 +195,8 @@ export function resolveSchoolBillingSchedule(params: {
     classesStartDate,
     effectiveStudyStartDate,
     schoolOpeningNote,
+    openingDateActiveForBot,
+    classesStartDateActiveForBot,
     monthlyFeeBillingMode,
     monthlyFeeStartMonth,
     monthlyFeeSlipStartDate,
