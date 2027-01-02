@@ -28,6 +28,12 @@ import {
 import { toast } from "sonner";
 import { School, SchoolSession } from "../../school-types";
 import { resolveExamPaperMasthead } from "../../utils/entrancePaperPdf";
+import {
+  getDefaultSchoolSessionLabel,
+  getLocalSchoolSessionsSorted,
+  getSchoolSessionNames,
+  loadSchoolSessionsSorted,
+} from "../../utils/entranceTestEngine";
 import { printElementInIframe } from "./AdmissionFormPrintModal";
 import { exportElementToPdf } from "../../utils/universalPdfExport";
 import { PrePrimaryScreeningPanel } from "./PrePrimaryScreeningPanel";
@@ -104,14 +110,67 @@ export const QuestionPaperBuilder: React.FC<Props> = ({ school, activeSession })
   const schoolId = school?.id || "SCH-DPS";
   const initialMasthead = useMemo(() => resolveExamPaperMasthead(school), [school]);
 
+  const [schoolSessions, setSchoolSessions] = useState<SchoolSession[]>(() =>
+    getLocalSchoolSessionsSorted(school?.id)
+  );
+  const [selectedSessionLabel, setSelectedSessionLabel] = useState<string>(
+    () =>
+      activeSession?.name ||
+      getDefaultSchoolSessionLabel(getLocalSchoolSessionsSorted(school?.id))
+  );
+  const [sessionTouched, setSessionTouched] = useState(false);
+
   // Core Exam Metadata
   const [selectedClass, setSelectedClass] = useState("Class 10");
   const [selectedSubject, setSelectedSubject] = useState("Science");
   const [subjectCode, setSubjectCode] = useState("086");
-  const [customExamTitle, setCustomExamTitle] = useState("Half Yearly Examination (अर्धवार्षिक परीक्षा 2026-27)");
+  const [customExamTitle, setCustomExamTitle] = useState(() => {
+    const initialSess =
+      activeSession?.name ||
+      getDefaultSchoolSessionLabel(getLocalSchoolSessionsSorted(school?.id));
+    return `Half Yearly Examination (अर्धवार्षिक परीक्षा ${initialSess})`;
+  });
   const [examDate, setExamDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [timeAllowed, setTimeAllowed] = useState("3 Hours (3 घंटे)");
   const [maxMarks, setMaxMarks] = useState(80);
+
+  useEffect(() => {
+    if (!school?.id) return;
+    let alive = true;
+    loadSchoolSessionsSorted(school.id).then((list) => {
+      if (!alive) return;
+      setSchoolSessions(list);
+      if (!sessionTouched && !activeSession?.name) {
+        const nextDef = getDefaultSchoolSessionLabel(list);
+        setSelectedSessionLabel(nextDef);
+        setCustomExamTitle((prev) =>
+          /20\d{2}-\d{2}/.test(prev) ? prev.replace(/20\d{2}-\d{2}/g, nextDef) : prev
+        );
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [school?.id]);
+
+  useEffect(() => {
+    if (!sessionTouched && activeSession?.name) {
+      setSelectedSessionLabel(activeSession.name);
+      setCustomExamTitle((prev) =>
+        /20\d{2}-\d{2}/.test(prev)
+          ? prev.replace(/20\d{2}-\d{2}/g, activeSession.name)
+          : prev
+      );
+    }
+  }, [activeSession?.name, sessionTouched]);
+
+  const handleSessionChange = (nextSession: string) => {
+    setSessionTouched(true);
+    setSelectedSessionLabel(nextSession);
+    setCustomExamTitle((prev) =>
+      /20\d{2}-\d{2}/.test(prev) ? prev.replace(/20\d{2}-\d{2}/g, nextSession) : prev
+    );
+  };
 
   // School Header Customization (5-element masthead — strictly no Trust name)
   const [schoolName, setSchoolName] = useState(initialMasthead.schoolName);
@@ -570,7 +629,7 @@ export const QuestionPaperBuilder: React.FC<Props> = ({ school, activeSession })
 
       {/* ── EXAM CONFIGURATION & FULL MARKS (FM) CONTROLLER ── */}
       <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-4 print:hidden">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 text-xs">
           {/* Class Selector */}
           <div>
             <label className="block text-slate-400 font-bold mb-1.5 flex items-center gap-1.5">
@@ -628,6 +687,29 @@ export const QuestionPaperBuilder: React.FC<Props> = ({ school, activeSession })
             </select>
           </div>
 
+          {/* School Session Selector */}
+          <div>
+            <label className="block text-slate-400 font-bold mb-1.5 flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+              <span>सत्र (Session)</span>
+            </label>
+            <select
+              value={selectedSessionLabel}
+              onChange={(e) => handleSessionChange(e.target.value)}
+              className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold"
+            >
+              {getSchoolSessionNames(schoolSessions, selectedSessionLabel).map((sName) => {
+                const matched = schoolSessions.find((s) => s.name === sName);
+                return (
+                  <option key={sName} value={sName}>
+                    {sName}
+                    {matched?.active ? " (Active)" : ""}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
           {/* Exam Name Selector & Custom Input */}
           <div className="sm:col-span-2">
             <label className="block text-slate-400 font-bold mb-1.5 flex items-center justify-between">
@@ -640,14 +722,19 @@ export const QuestionPaperBuilder: React.FC<Props> = ({ school, activeSession })
             <div className="flex gap-2">
               <select
                 onChange={(e) => {
-                  if (e.target.value) setCustomExamTitle(e.target.value);
+                  if (e.target.value) {
+                    const nextVal = /20\d{2}-\d{2}/.test(e.target.value)
+                      ? e.target.value.replace(/20\d{2}-\d{2}/g, selectedSessionLabel)
+                      : e.target.value;
+                    setCustomExamTitle(nextVal);
+                  }
                 }}
                 className="w-2/5 px-2.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-slate-300 font-bold text-[11px]"
               >
                 <option value="">-- Presets --</option>
                 {STANDARD_EXAM_PRESETS.map((p) => (
                   <option key={p} value={p}>
-                    {p}
+                    {/20\d{2}-\d{2}/.test(p) ? p.replace(/20\d{2}-\d{2}/g, selectedSessionLabel) : p}
                   </option>
                 ))}
               </select>
@@ -655,7 +742,7 @@ export const QuestionPaperBuilder: React.FC<Props> = ({ school, activeSession })
                 type="text"
                 value={customExamTitle}
                 onChange={(e) => setCustomExamTitle(e.target.value)}
-                placeholder="उदा. Annual Board Examination 2026-27"
+                placeholder={`उदा. Annual Board Examination ${selectedSessionLabel}`}
                 className="w-3/5 px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold"
               />
             </div>
@@ -833,6 +920,9 @@ export const QuestionPaperBuilder: React.FC<Props> = ({ school, activeSession })
           examTitleOverride={customExamTitle}
           schoolNameOverride={schoolName}
           schoolAddressOverride={schoolAddress}
+          sessionLabel={selectedSessionLabel}
+          onSessionChange={handleSessionChange}
+          schoolSessions={schoolSessions}
           onClassChange={(cls: PrePrimaryClassKey) =>
             handleClassChange(cls === "NURSERY" ? "Nursery" : cls)
           }
@@ -1396,10 +1486,15 @@ export const QuestionPaperBuilder: React.FC<Props> = ({ school, activeSession })
                   </div>
 
                   {/* Exam Title & Session Badge */}
-                  <div className="pt-1.5 pb-0.5">
+                  <div className="pt-1.5 pb-0.5 flex flex-wrap items-center justify-center gap-2">
                     <span className="inline-block px-3 py-0.5 rounded-full bg-slate-100 border border-slate-400 font-black text-xs uppercase tracking-wide text-slate-900">
                       {customExamTitle}
                     </span>
+                    {selectedSessionLabel && (
+                      <span className="inline-block px-2.5 py-0.5 rounded-full bg-slate-900 text-white font-black text-[10px] uppercase tracking-wider">
+                        Session: {selectedSessionLabel}
+                      </span>
+                    )}
                   </div>
 
                   {/* Subject, Class, Time & Max Marks Grid */}

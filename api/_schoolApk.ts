@@ -10,11 +10,15 @@ import {
   resolveTelegramFilePath,
   isSafeTelegramFilePath,
 } from "./_telegramProxy.js";
-import { readMediaVaultSlice } from "./_supabaseServer.js";
+import { getKvDocFromSupabase, readMediaVaultSlice } from "./_supabaseServer.js";
 
 const RTDB_BASE_URL =
   process.env.FIREBASE_DATABASE_URL ||
   "https://nst2512-6a2e4-default-rtdb.asia-southeast1.firebasedatabase.app";
+const FIREBASE_PROJECT_ID =
+  process.env.FIREBASE_PROJECT_ID ||
+  process.env.VITE_FIREBASE_PROJECT_ID ||
+  "nst2512-6a2e4";
 
 // Legacy PWABuilder TWA APK (`app.vercel.sms2027.twa`, Notifications-only) — NEVER serve as a native Android APK
 export const LEGACY_TWA_APK_URL =
@@ -33,6 +37,7 @@ export type ApkSourceType =
   | "gdrive"
   | "direct_apk"
   | "store_link"
+  | "external_link"
   | "none";
 
 export interface SchoolApkInfo {
@@ -48,6 +53,8 @@ export interface SchoolApkInfo {
   isStoreLink: boolean;
   hasCustomSchoolApk: boolean;
   isLegacyTwaConfigured: boolean;
+  sourceFromWhatsAppBot: boolean;
+  botAppUrl?: string;
   downloadPath: string;
   downloadUrl: string;
   externalUrl?: string;
@@ -87,7 +94,10 @@ function classifyApkSource(rawUrl: string): ApkSourceType {
   if (u.includes("drive.google.com/") || u.includes("docs.google.com/")) {
     return "gdrive";
   }
-  return "direct_apk";
+  if (/\.apk(?:[?#]|$)/i.test(u) || /github\.com\/[^/]+\/[^/]+\/releases\/download\//i.test(u)) {
+    return "direct_apk";
+  }
+  return "external_link";
 }
 
 function buildGoogleDriveDirectUrl(rawUrl: string): string | null {
@@ -171,23 +181,61 @@ async function fetchLiveSchoolApkOverride(schoolId: string): Promise<Partial<Pub
   }
 }
 
-async function fetchGlobalNativeApkUrl(): Promise<string> {
-  const envUrl = String(process.env.DEFAULT_NATIVE_APK_URL || "").trim();
-  if (envUrl && !isLegacyTwaApkUrl(envUrl)) return envUrl;
+async function fetchWhatsAppBotAppDownloadUrl(schoolId: string): Promise<string> {
+  if (!schoolId) return "";
+  const cleanCandidate = (raw: unknown): string => {
+    const val = String(raw || "").trim();
+    if (!val || isLegacyTwaApkUrl(val)) return "";
+    if (!/^https?:\/\//i.test(val) && !val.startsWith("/")) return "";
+    return val;
+  };
+
+  // 1. Primary: Supabase kv_documents -> schools/{schoolId}/whatsapp_bot_config/main
+  try {
+    const sbCfg = await getKvDocFromSupabase<{
+      appDownloadUrl?: string;
+      appDownloadUrlUpdatedAt?: string;
+    }>(`schools/${schoolId}/whatsapp_bot_config/main`, 2500);
+    const sbUrl = cleanCandidate(sbCfg?.appDownloadUrl);
+    if (sbUrl) return sbUrl;
+    if (sbCfg && sbCfg.appDownloadUrlUpdatedAt && !String(sbCfg.appDownloadUrl || "").trim()) {
+      return "";
+    }
+  } catch {}
+
+  // 2. RTDB live mirror -> schools_profiles/{schoolId}/botAppDownloadUrl
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2000);
-    const res = await fetch(`${RTDB_BASE_URL}/global_app_config/native_apk.json`, {
-      signal: controller.signal,
-    });
+    const timer = setTimeout(() => controller.abort(), 2200);
+    const res = await fetch(
+      `${RTDB_BASE_URL}/schools_profiles/${encodeURIComponent(schoolId)}/botAppDownloadUrl.json`,
+      { signal: controller.signal }
+    );
     clearTimeout(timer);
-    if (!res.ok) return "";
-    const data = await res.json();
-    const u = typeof data === "string" ? data.trim() : String(data?.url || "").trim();
-    return u && !isLegacyTwaApkUrl(u) ? u : "";
-  } catch {
-    return "";
-  }
+    if (res.ok) {
+      const val = await res.json();
+      const rtdbUrl = cleanCandidate(typeof val === "string" ? val : val?.url);
+      if (rtdbUrl) return rtdbUrl;
+    }
+  } catch {}
+
+  // 3. Firestore REST fallback -> schools/{schoolId}/whatsapp_bot_config/main
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    const res = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/schools/${encodeURIComponent(schoolId)}/whatsapp_bot_config/main`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (res.ok) {
+      const docJson = await res.json();
+      const fsUrl = cleanCandidate(docJson?.fields?.appDownloadUrl?.stringValue);
+      if (fsUrl) return fsUrl;
+    }
+  } catch {}
+
+  return "";
 }
 
 export async function resolveSchoolApkInfo(opts: {
@@ -202,26 +250,18 @@ export async function resolveSchoolApkInfo(opts: {
   });
 
   const school = branding.school;
-  const [rtdbOverride, globalNativeApkUrl] = await Promise.all([
+  const [rtdbOverride, botAppDownloadUrl] = await Promise.all([
     fetchLiveSchoolApkOverride(school.id),
-    fetchGlobalNativeApkUrl(),
+    fetchWhatsAppBotAppDownloadUrl(school.id),
   ]);
 
   const mergedSchoolName = String(rtdbOverride?.name || school.name || "School").trim();
   const mergedSchoolCode = String(rtdbOverride?.code || school.code || "").trim();
-  const customWebsiteApk = String(
-    rtdbOverride?.websiteConfig?.customApkUrl || school.websiteConfig?.customApkUrl || ""
-  ).trim();
-  const schoolErpApk = String(rtdbOverride?.erpAppUrl || school.erpAppUrl || "").trim();
 
-  const isLegacyTwaConfigured =
-    isLegacyTwaApkUrl(customWebsiteApk) || isLegacyTwaApkUrl(schoolErpApk);
-
-  const validCustomWebsiteApk = customWebsiteApk && !isLegacyTwaApkUrl(customWebsiteApk) ? customWebsiteApk : "";
-  const validSchoolErpApk = schoolErpApk && !isLegacyTwaApkUrl(schoolErpApk) ? schoolErpApk : "";
-
-  const chosenUrl = validCustomWebsiteApk || validSchoolErpApk || globalNativeApkUrl || "";
-  const hasCustomSchoolApk = Boolean(validCustomWebsiteApk || validSchoolErpApk);
+  // Strictly source Website App Link from WhatsApp Bot (never legacy websiteConfig.customApkUrl / erpAppUrl / global APK)
+  const chosenUrl = botAppDownloadUrl || "";
+  const isLegacyTwaConfigured = false;
+  const hasCustomSchoolApk = Boolean(chosenUrl);
 
   const customFileName = String(
     rtdbOverride?.websiteConfig?.customApkFileName || school.websiteConfig?.customApkFileName || ""
@@ -241,6 +281,7 @@ export async function resolveSchoolApkInfo(opts: {
   ).trim();
 
   const sourceType = classifyApkSource(chosenUrl);
+  const isDirectExternalWebLink = sourceType === "store_link" || sourceType === "external_link";
   const schoolKey = (opts.schoolQuery || "").trim() || mergedSchoolCode || school.id;
   const downloadPath = `/api/school-apk?school=${encodeURIComponent(schoolKey)}&download=1`;
   const downloadUrl = origin ? `${origin}${downloadPath}` : downloadPath;
@@ -257,12 +298,14 @@ export async function resolveSchoolApkInfo(opts: {
       versionName,
       updateNotes,
       sourceType,
-      isStoreLink: sourceType === "store_link",
+      isStoreLink: isDirectExternalWebLink,
       hasCustomSchoolApk,
       isLegacyTwaConfigured,
+      sourceFromWhatsAppBot: Boolean(chosenUrl),
+      ...(chosenUrl ? { botAppUrl: chosenUrl } : {}),
       downloadPath,
       downloadUrl,
-      ...(sourceType === "store_link" && chosenUrl ? { externalUrl: chosenUrl } : {}),
+      ...(chosenUrl && /^https?:\/\//i.test(chosenUrl) ? { externalUrl: chosenUrl } : {}),
     },
   };
 }
@@ -293,8 +336,8 @@ export async function handleSchoolApkDownload(opts: {
     });
   }
 
-  // Play Store / external App Store links cannot be downloaded as an .apk archive
-  if (info.sourceType === "store_link") {
+  // Play Store / external web links cannot be downloaded as an .apk archive
+  if (info.sourceType === "store_link" || info.sourceType === "external_link") {
     return res.redirect(302, sourceUrl);
   }
 

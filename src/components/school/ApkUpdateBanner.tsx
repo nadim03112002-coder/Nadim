@@ -2,8 +2,12 @@ import React, { useEffect, useState } from "react";
 import { Download, Sparkles, X } from "lucide-react";
 import type { School } from "../../school-types";
 import { getNativeAppVersionInfo, type NativeAppVersionInfo } from "../../utils/schoolCallerId";
-
-import { buildSchoolApkFileName, getSchoolDirectApkDownloadPath, hasCustomNativeApkConfigured } from "../../utils/schoolApkUtils";
+import { loadSchoolSubcollection } from "../../utils/schoolCloudSync";
+import {
+  buildSchoolApkFileName,
+  getSchoolDirectApkDownloadPath,
+  isLegacyTwaApkUrl,
+} from "../../utils/schoolApkUtils";
 
 interface ApkUpdateBannerProps {
   school?: School | null;
@@ -13,6 +17,7 @@ export const ApkUpdateBanner: React.FC<ApkUpdateBannerProps> = ({ school }) => {
   const [nativeVersion, setNativeVersion] = useState<NativeAppVersionInfo>(() =>
     getNativeAppVersionInfo()
   );
+  const [botAppUrl, setBotAppUrl] = useState<string>("");
   const [dismissedCode, setDismissedCode] = useState<number>(() => {
     try {
       return Number(localStorage.getItem("nst_dismissed_apk_version_code") || 0);
@@ -25,11 +30,47 @@ export const ApkUpdateBanner: React.FC<ApkUpdateBannerProps> = ({ school }) => {
     setNativeVersion(getNativeAppVersionInfo());
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    if (!school?.id) {
+      setBotAppUrl("");
+      return;
+    }
+    loadSchoolSubcollection<any>(
+      school.id,
+      "whatsapp_bot_config",
+      `school_whatsapp_bot_cfg_${school.id}`,
+      true
+    )
+      .then((docs) => {
+        if (!active) return;
+        const mainDoc = docs.find((d: any) => d?.id === "main") || docs[0];
+        const raw = String(mainDoc?.appDownloadUrl || "").trim();
+        if (!raw || isLegacyTwaApkUrl(raw) || (!/^https?:\/\//i.test(raw) && !raw.startsWith("/"))) {
+          setBotAppUrl("");
+        } else {
+          setBotAppUrl(raw);
+        }
+      })
+      .catch(() => {
+        if (active) setBotAppUrl("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [school?.id]);
+
   const latestCode = Number(school?.latestApkVersionCode || 0);
-  const rawDownloadUrl = String(school?.websiteConfig?.customApkUrl || school?.erpAppUrl || "").trim();
-  const isPlayStoreUrl = /play\.google\.com/i.test(rawDownloadUrl);
+  const rawDownloadUrl = botAppUrl;
+  const isDirectBinaryApk =
+    /\.apk(?:[?#]|$)/i.test(rawDownloadUrl) ||
+    /github\.com\/[^/]+\/[^/]+\/releases\/download\//i.test(rawDownloadUrl) ||
+    rawDownloadUrl.toLowerCase().includes("mediafire.com/") ||
+    rawDownloadUrl.toLowerCase().includes("drive.google.com/") ||
+    rawDownloadUrl.toLowerCase().includes("/api/telegram/file");
+  const isExternalLink = Boolean(rawDownloadUrl) && !isDirectBinaryApk;
   const sanitizedFileName = buildSchoolApkFileName(school?.name, school?.websiteConfig?.customApkFileName);
-  const downloadUrl = isPlayStoreUrl
+  const downloadUrl = isExternalLink
     ? rawDownloadUrl
     : getSchoolDirectApkDownloadPath(school);
 
@@ -38,11 +79,13 @@ export const ApkUpdateBanner: React.FC<ApkUpdateBannerProps> = ({ school }) => {
     !nativeVersion.versionCode ||
     !latestCode ||
     latestCode <= nativeVersion.versionCode ||
-    !hasCustomNativeApkConfigured(school) ||
+    !rawDownloadUrl ||
     dismissedCode === latestCode
   ) {
     return null;
   }
+
+  const isPlayStoreUrl = isExternalLink;
 
   const versionLabel = String(school?.latestApkVersionName || "").trim() || `v${latestCode}`;
   const notes = String(school?.apkUpdateNotes || "").trim();

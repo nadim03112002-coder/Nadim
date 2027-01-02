@@ -669,6 +669,7 @@ export interface StandardEntrancePaperExportParams {
   paper: EntranceTestPaperSet;
   mode: "full" | "questions_only";
   studentName?: string;
+  sessionLabel?: string;
   scoreSummary?: {
     score: number;
     total: number;
@@ -683,7 +684,7 @@ function buildEntrancePaperPagesHtml(params: StandardEntrancePaperExportParams):
   pagesHtml: string[];
   docTitle: string;
 } {
-  const { school, paper, mode, studentName, scoreSummary } = params;
+  const { school, paper, mode, studentName, sessionLabel, scoreSummary } = params;
   const masthead = resolveExamPaperMasthead(school);
   const schoolName = masthead.schoolName;
   const stdLogoHtml = masthead.logoUrl
@@ -740,7 +741,7 @@ function buildEntrancePaperPagesHtml(params: StandardEntrancePaperExportParams):
             </tr>
           </table>
           <div class="meta-bar">
-            <span>ENTRANCE &amp; SCHOLARSHIP EXAM · ${escapeHtml(paper.classLabel.toUpperCase())}</span>
+            <span>ENTRANCE &amp; SCHOLARSHIP EXAM · ${escapeHtml(paper.classLabel.toUpperCase())}${sessionLabel ? ` · SESSION ${escapeHtml(sessionLabel)}` : ""}</span>
             <span>Code: ${escapeHtml(paper.setId)} · Page 1/${totalPart1Pages}</span>
             <span>Time: ${paper.durationMinutes} Min · Qs: ${paper.totalQuestions} · Marks: ${paper.maxMarks}</span>
           </div>
@@ -5276,6 +5277,7 @@ export interface PrePrimaryScreeningBuildParams {
   mode: "full" | "questions_only";
   bwPrint?: boolean;
   fontSizePx?: number;
+  sessionLabel?: string;
   lkgThresholdPct?: number;
   ukgThresholdPct?: number;
 }
@@ -5289,6 +5291,7 @@ export function buildPrePrimaryScreeningHtmlBundle(
     mode,
     bwPrint = false,
     fontSizePx = 10.5,
+    sessionLabel,
     lkgThresholdPct = 40,
     ukgThresholdPct = 70,
   } = params;
@@ -5333,7 +5336,7 @@ export function buildPrePrimaryScreeningHtmlBundle(
           </tr>
         </table>
         <div class="meta-bar">
-          <span>PRE-PRIMARY LEVEL SCREENING TEST (NURSERY / LKG / UKG)</span>
+          <span>PRE-PRIMARY LEVEL SCREENING TEST (NURSERY / LKG / UKG)${sessionLabel ? ` · SESSION ${escapeHtml(sessionLabel)}` : ""}</span>
           <span>Code: ${escapeHtml(paper.setId)} · Time: ${paper.durationMinutes} Min</span>
           <span>Max Marks: ${paper.totalMarks}</span>
         </div>
@@ -5530,29 +5533,24 @@ const PRE_PRIMARY_CLASS_CSS = `
   background: #ffffff;
 }
 .ppc-sheet-spacious {
-  height: 996px !important;
-  min-height: 996px !important;
-  max-height: 1002px !important;
-  padding: 4px 10px !important;
-  overflow: hidden !important;
+  min-height: 996px;
+  height: auto !important;
+  padding: 5px 10px !important;
 }
 .ppc-sheet-spacious .ppc-frame {
-  height: 984px;
-  min-height: 984px;
-  max-height: 988px;
+  min-height: 982px;
+  height: auto;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   padding: 9px 13px;
-  overflow: hidden;
 }
 .ppc-page-stack {
-  flex: 1;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 7px;
-  min-height: 0;
 }
 .ppc-masthead {
   text-align: center;
@@ -5560,7 +5558,7 @@ const PRE_PRIMARY_CLASS_CSS = `
   flex-shrink: 0;
 }
 .ppc-school-title {
-  font-size: 16.5px;
+  font-size: clamp(14px, calc(var(--ppcfs, 10px) * 1.55), 21px);
   font-weight: 900;
   letter-spacing: 0.45px;
   text-transform: uppercase;
@@ -5568,13 +5566,13 @@ const PRE_PRIMARY_CLASS_CSS = `
   line-height: 1.12;
 }
 .ppc-school-sub {
-  font-size: 9px;
+  font-size: clamp(8.5px, calc(var(--ppcfs, 10px) * 0.88), 11.5px);
   font-weight: 700;
   color: #334155;
   margin-top: 1px;
 }
 .ppc-exam-title {
-  font-size: 10.5px;
+  font-size: clamp(9.5px, calc(var(--ppcfs, 10px) * 1.04), 13.5px);
   font-weight: 800;
   color: #0f172a;
   margin-top: 2px;
@@ -5606,7 +5604,7 @@ const PRE_PRIMARY_CLASS_CSS = `
 .ppc-fill-line {
   display: inline-block;
   border-bottom: 1.3px solid #0f172a;
-  min-width: 145px;
+  min-width: 140px;
   height: 11px;
   vertical-align: bottom;
 }
@@ -5614,20 +5612,19 @@ const PRE_PRIMARY_CLASS_CSS = `
   margin-top: 6px;
   border: 1.5px solid #0f172a;
   border-radius: 10px;
-  overflow: hidden;
   background: #ffffff;
   break-inside: avoid;
 }
 .ppc-sheet-spacious .ppc-sec-card {
   margin-top: 0;
-  flex: 1;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  min-height: 0;
 }
 .ppc-sec-head {
   background: #dce7f3;
   border-bottom: 1.5px solid #0f172a;
+  border-radius: 8.5px 8.5px 0 0;
   padding: 3.5px 10px;
   display: flex;
   align-items: center;
@@ -5647,20 +5644,19 @@ const PRE_PRIMARY_CLASS_CSS = `
   padding: 6px 10px;
 }
 .ppc-sheet-spacious .ppc-sec-body {
-  flex: 1;
   display: flex;
   flex-direction: column;
-  justify-content: space-evenly;
-  padding: 3.5px 10px;
+  gap: 5px;
+  padding: 6px 10px;
 }
 .ppc-block + .ppc-block {
   margin-top: 4px;
-  padding-top: 4px;
+  padding-top: 5px;
   border-top: 1px dashed #cbd5e1;
 }
 .ppc-sheet-spacious .ppc-block + .ppc-block {
-  margin-top: 2.5px;
-  padding-top: 3.5px;
+  margin-top: 2px;
+  padding-top: 5px;
 }
 .ppc-block-head {
   display: flex;
@@ -5669,7 +5665,7 @@ const PRE_PRIMARY_CLASS_CSS = `
   gap: 8px;
   font-weight: 800;
   font-size: var(--ppcfs, 10px);
-  margin-bottom: 2.5px;
+  margin-bottom: 3.5px;
   color: #0f172a;
 }
 .ppc-block-marks {
@@ -5692,8 +5688,8 @@ const PRE_PRIMARY_CLASS_CSS = `
 }
 .ppc-seq-blank {
   display: inline-block;
-  min-width: 24px;
-  height: 15px;
+  min-width: 2.4em;
+  height: 1.45em;
   border-bottom: 1.7px solid #0f172a;
   background: #f8fafc;
   border-radius: 3px 3px 0 0;
@@ -5707,12 +5703,12 @@ const PRE_PRIMARY_CLASS_CSS = `
   font-size: calc(var(--ppcfs, 10px) - 1px);
   font-weight: 800;
   text-align: left;
-  padding: 1px 6px 2px;
+  padding: 2px 6px 3px;
   color: #334155;
   border-bottom: 1px solid #cbd5e1;
 }
 .ppc-match-tbl td {
-  padding: 1.5px 6px;
+  padding: 2.5px 6px;
   font-weight: 800;
   vertical-align: middle;
 }
@@ -5726,27 +5722,28 @@ const PRE_PRIMARY_CLASS_CSS = `
 .ppc-pic-grid {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 4px;
+  gap: 5px;
 }
 .ppc-pic-grid-2 {
   grid-template-columns: 1fr 1fr;
-  gap: 4px 10px;
+  gap: 5px 10px;
 }
 .ppc-pic-grid-3 {
   grid-template-columns: repeat(3, 1fr);
-  gap: 4px 8px;
+  gap: 5px 8px;
 }
 .ppc-pic-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 2.5px 6px;
+  min-width: 0;
+  padding: 0.3em 0.65em;
   border: 1px solid #cbd5e1;
   border-radius: 7px;
   background: #f8fafc;
 }
 .ppc-sheet-spacious .ppc-pic-row {
-  padding: 2.5px 7px;
+  padding: 0.32em 0.7em;
 }
 .ppc-pic-box {
   display: inline-flex;
@@ -5760,16 +5757,16 @@ const PRE_PRIMARY_CLASS_CSS = `
 }
 .ppc-ans-line {
   flex: 1;
-  min-width: 44px;
-  height: 15px;
+  min-width: 36px;
+  height: 1.45em;
   border-bottom: 1.4px solid #0f172a;
 }
 .ppc-ans-box {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 26px;
+  width: 3.8em;
+  height: 2.35em;
   border: 1.8px solid #0f172a;
   border-radius: 6px;
   background: #ffffff;
@@ -5780,7 +5777,7 @@ const PRE_PRIMARY_CLASS_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 8px;
+  padding: 0.35em 0.75em;
   border: 1.2px solid #cbd5e1;
   border-radius: 8px;
   background: #f8fafc;
@@ -5802,8 +5799,8 @@ const PRE_PRIMARY_CLASS_CSS = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 2.25em;
+  height: 2.25em;
   border: 1.5px dashed #64748b;
   border-radius: 999px;
   font-weight: 900;
@@ -5885,12 +5882,340 @@ const PRE_PRIMARY_CLASS_CSS = `
 }
 `;
 
+export type PrePrimaryLayoutMode = "auto" | "2page" | "3page" | "1page";
+
+export interface PrePrimaryPaginatedSectionChunk {
+  section: PrePrimaryPaperSection;
+  displayTitle: string;
+  blocks: PrePrimaryPaperBlock[];
+  startBlockIndex: number;
+}
+
+export interface PrePrimaryClassPagePlan {
+  pageNumber: number;
+  chunks: PrePrimaryPaginatedSectionChunk[];
+  includeAssessBox: boolean;
+}
+
+export function computePrePrimaryArtSize(fontSizePx: number, spacious: boolean): number {
+  const fs = Math.max(7.5, Math.min(13, Number(fontSizePx || 10.5)));
+  return Math.round(spacious ? Math.max(19, Math.min(32, fs * 2.25)) : Math.max(16, Math.min(24, fs * 1.95)));
+}
+
+function estimatePrePrimaryBlockHeightPx(
+  block: PrePrimaryPaperBlock,
+  fontSizePx: number,
+  spacious: boolean
+): number {
+  const fs = Math.max(7.5, Math.min(13, Number(fontSizePx || 10.5)));
+  const artSize = computePrePrimaryArtSize(fs, spacious);
+  const headH = Math.round(fs * 1.65 + 7);
+  const rowH = Math.max(artSize + 12, Math.round(fs * 2.25 + 9));
+
+  switch (block.kind) {
+    case "missing_seq": {
+      const approxRows = Math.max(1, Math.ceil(block.tokens.length / (fs >= 11.5 ? 8 : 10)));
+      return headH + approxRows * Math.round(fs * 2.1 + 5) + 8;
+    }
+    case "match_pairs":
+      return headH + 22 + block.rows.length * Math.max(artSize + 8, Math.round(fs * 2.0 + 7)) + 6;
+    case "opposite_match":
+      return headH + 22 + block.rows.length * Math.round(fs * 1.95 + 7) + 6;
+    case "picture_prompts": {
+      const cols = block.rows.length >= 4 || block.columns === 2 ? 2 : 1;
+      return headH + Math.ceil(block.rows.length / cols) * (rowH + 5) + 4;
+    }
+    case "small_caps_map":
+      return headH + Math.ceil(block.items.length / 3) * Math.round(fs * 2.3 + 12) + 4;
+    case "circle_vowels": {
+      const perRow = fs >= 11.5 ? 9 : 12;
+      return headH + Math.ceil(block.letters.length / perRow) * Math.round(fs * 2.4 + 10) + 4;
+    }
+    case "join_words": {
+      const cols = block.items.length >= 4 ? 2 : 1;
+      return headH + Math.ceil(block.items.length / cols) * (rowH + 5) + 4;
+    }
+    case "rhyming_pair": {
+      const cols = block.items.length >= 3 ? 2 : 1;
+      return headH + Math.ceil(block.items.length / cols) * (rowH + 5) + 4;
+    }
+    case "count_objects":
+    case "visual_add_sub":
+      return headH + block.items.length * Math.max(artSize + 15, Math.round(fs * 2.6 + 13)) + 4;
+    case "before_after_between":
+    case "compare_sign":
+      return headH + Math.ceil(block.items.length / 2) * Math.max(30, Math.round(fs * 2.6 + 11)) + 4;
+    case "matra_words": {
+      const cols = block.items.length >= 4 ? 2 : 1;
+      return headH + Math.ceil(block.items.length / cols) * (rowH + 5) + 4;
+    }
+    case "write_lines": {
+      const cols =
+        block.columns === 2 || block.items.length >= 3
+          ? 2
+          : block.items.length >= 5 && fs <= 9.5
+          ? 3
+          : 1;
+      return headH + Math.ceil(block.items.length / cols) * (rowH + 5) + 4;
+    }
+  }
+}
+
+export function resolvePrePrimaryEffectiveTitle(
+  paper: PrePrimaryClassPaper,
+  examTitleOverride?: string,
+  sessionLabel?: string
+): string {
+  const cleanSess = String(sessionLabel || "").trim();
+  const baseTitle = (examTitleOverride || "").trim() || paper.examTitle;
+  if (!cleanSess) return baseTitle;
+  if (/202[0-9][–-]2[0-9]/.test(baseTitle)) {
+    return baseTitle.replace(/202[0-9][–-]2[0-9]/g, cleanSess);
+  }
+  return baseTitle.toLowerCase().includes("session")
+    ? baseTitle
+    : `${baseTitle} — Session ${cleanSess}`;
+}
+
+export function paginatePrePrimaryClassPaper(params: {
+  paper: PrePrimaryClassPaper;
+  layoutMode: PrePrimaryLayoutMode;
+  fontSizePx: number;
+  hasAddress?: boolean;
+  hasContact?: boolean;
+}): PrePrimaryClassPagePlan[] {
+  const { paper, layoutMode, fontSizePx, hasAddress = true, hasContact = true } = params;
+  const fs = Math.max(7.5, Math.min(13, Number(fontSizePx || 10.5)));
+
+  if (layoutMode === "1page") {
+    return [
+      {
+        pageNumber: 1,
+        chunks: paper.sections.map((s) => ({
+          section: s,
+          displayTitle: `${s.title} (${s.marks} Marks)`,
+          blocks: s.blocks,
+          startBlockIndex: 0,
+        })),
+        includeAssessBox: true,
+      },
+    ];
+  }
+
+  const spacious = true;
+  const PAGE_BODY_BUDGET = 895; // Safe content budget inside 982px-frame + footer on A4 (1122px)
+  const mastheadH =
+    118 +
+    Math.round(Math.max(0, fs - 10) * 5.5) +
+    (hasAddress ? 14 : 0) +
+    (hasContact ? 13 : 0);
+  const contBarH = 34;
+  const assessBoxH = 148 + paper.sections.length * Math.round(18 + fs * 0.65);
+
+  const secHeadOverhead = Math.round(fs * 2.1 + 30);
+  const getBlockH = (b: PrePrimaryPaperBlock) => estimatePrePrimaryBlockHeightPx(b, fs, spacious) + 8;
+  const getSectionH = (s: PrePrimaryPaperSection) =>
+    secHeadOverhead + s.blocks.reduce((sum, b) => sum + getBlockH(b), 0);
+
+  // Explicit spacious 3-page layout (1 section per page if each section fits on 1 page; else splits blocks safely)
+  if (layoutMode === "3page") {
+    const pages: PrePrimaryClassPagePlan[] = [];
+    paper.sections.forEach((sec, idx) => {
+      const startUsed = idx === 0 ? mastheadH : contBarH;
+      const fullH = getSectionH(sec);
+      if (startUsed + fullH <= PAGE_BODY_BUDGET) {
+        pages.push({
+          pageNumber: pages.length + 1,
+          chunks: [
+            {
+              section: sec,
+              displayTitle: `${sec.title} (${sec.marks} Marks)`,
+              blocks: sec.blocks,
+              startBlockIndex: 0,
+            },
+          ],
+          includeAssessBox: false,
+        });
+      } else {
+        // Split oversized section cleanly across block boundaries
+        let curBlocks: PrePrimaryPaperBlock[] = [];
+        let curH = startUsed + secHeadOverhead;
+        let partIdx = 0;
+        let startIdx = 0;
+        sec.blocks.forEach((blk, bi) => {
+          const bh = getBlockH(blk);
+          if (curBlocks.length > 0 && curH + bh > PAGE_BODY_BUDGET) {
+            pages.push({
+              pageNumber: pages.length + 1,
+              chunks: [
+                {
+                  section: sec,
+                  displayTitle:
+                    partIdx === 0
+                      ? `${sec.title} (${sec.marks} Marks)`
+                      : `${sec.title} (Contd.)`,
+                  blocks: curBlocks,
+                  startBlockIndex: startIdx,
+                },
+              ],
+              includeAssessBox: false,
+            });
+            curBlocks = [];
+            startIdx = bi;
+            partIdx += 1;
+            curH = contBarH + secHeadOverhead;
+          }
+          curBlocks.push(blk);
+          curH += bh;
+        });
+        if (curBlocks.length > 0) {
+          pages.push({
+            pageNumber: pages.length + 1,
+            chunks: [
+              {
+                section: sec,
+                displayTitle:
+                  partIdx === 0
+                    ? `${sec.title} (${sec.marks} Marks)`
+                    : `${sec.title} (Contd.)`,
+                blocks: curBlocks,
+                startBlockIndex: startIdx,
+              },
+            ],
+            includeAssessBox: false,
+          });
+        }
+      }
+    });
+    const lastPage = pages[pages.length - 1];
+    if (lastPage) {
+      const lastUsed =
+        (lastPage.pageNumber === 1 ? mastheadH : contBarH) +
+        lastPage.chunks.reduce(
+          (sum, c) =>
+            sum + secHeadOverhead + c.blocks.reduce((bs, b) => bs + getBlockH(b), 0) + 8,
+          0
+        );
+      if (lastUsed + assessBoxH <= PAGE_BODY_BUDGET) {
+        lastPage.includeAssessBox = true;
+      } else {
+        pages.push({
+          pageNumber: pages.length + 1,
+          chunks: [],
+          includeAssessBox: true,
+        });
+      }
+    }
+    return pages;
+  }
+
+  // Smart Auto / 2-to-3 Page Auto-Flow: packs 2 pages when comfortable, expands cleanly to 3 pages (zero clipping) when needed
+  const pages: Array<{
+    chunks: PrePrimaryPaginatedSectionChunk[];
+    usedH: number;
+    includeAssessBox: boolean;
+  }> = [{ chunks: [], usedH: mastheadH, includeAssessBox: false }];
+
+  const startNewPage = () => {
+    pages.push({ chunks: [], usedH: contBarH, includeAssessBox: false });
+  };
+
+  for (const sec of paper.sections) {
+    const wholeH = getSectionH(sec) + 8;
+    let current = pages[pages.length - 1];
+
+    // Fits whole on current page?
+    if (current.usedH + wholeH <= PAGE_BODY_BUDGET) {
+      current.chunks.push({
+        section: sec,
+        displayTitle: `${sec.title} (${sec.marks} Marks)`,
+        blocks: sec.blocks,
+        startBlockIndex: 0,
+      });
+      current.usedH += wholeH;
+      continue;
+    }
+
+    // Doesn't fit on current page: if current page already has content AND whole section fits on fresh page, move whole section to next page
+    if (current.chunks.length > 0 && contBarH + wholeH <= PAGE_BODY_BUDGET) {
+      startNewPage();
+      current = pages[pages.length - 1];
+      current.chunks.push({
+        section: sec,
+        displayTitle: `${sec.title} (${sec.marks} Marks)`,
+        blocks: sec.blocks,
+        startBlockIndex: 0,
+      });
+      current.usedH += wholeH;
+      continue;
+    }
+
+    // Otherwise split cleanly across block boundaries (e.g., if font is huge or section exceeds remaining space)
+    let curBlocks: PrePrimaryPaperBlock[] = [];
+    let partIdx = 0;
+    let startIdx = 0;
+
+    if (current.chunks.length > 0 && current.usedH + secHeadOverhead + getBlockH(sec.blocks[0]) > PAGE_BODY_BUDGET) {
+      startNewPage();
+      current = pages[pages.length - 1];
+    }
+
+    current.usedH += secHeadOverhead;
+
+    sec.blocks.forEach((blk, bi) => {
+      const bh = getBlockH(blk);
+      if (curBlocks.length > 0 && current.usedH + bh > PAGE_BODY_BUDGET) {
+        current.chunks.push({
+          section: sec,
+          displayTitle:
+            partIdx === 0 ? `${sec.title} (${sec.marks} Marks)` : `${sec.title} (Contd.)`,
+          blocks: curBlocks,
+          startBlockIndex: startIdx,
+        });
+        curBlocks = [];
+        startIdx = bi;
+        partIdx += 1;
+        startNewPage();
+        current = pages[pages.length - 1];
+        current.usedH += secHeadOverhead;
+      }
+      curBlocks.push(blk);
+      current.usedH += bh;
+    });
+
+    if (curBlocks.length > 0) {
+      current.chunks.push({
+        section: sec,
+        displayTitle:
+          partIdx === 0 ? `${sec.title} (${sec.marks} Marks)` : `${sec.title} (Contd.)`,
+        blocks: curBlocks,
+        startBlockIndex: startIdx,
+      });
+      current.usedH += 8;
+    }
+  }
+
+  const last = pages[pages.length - 1];
+  if (last.usedH + assessBoxH + 6 <= PAGE_BODY_BUDGET) {
+    last.includeAssessBox = true;
+  } else {
+    pages.push({ chunks: [], usedH: contBarH + assessBoxH, includeAssessBox: true });
+  }
+
+  return pages.map((p, i) => ({
+    pageNumber: i + 1,
+    chunks: p.chunks,
+    includeAssessBox: p.includeAssessBox,
+  }));
+}
+
 function renderPrePrimaryBlockHtml(
   block: PrePrimaryPaperBlock,
   bwPrint: boolean,
-  spacious: boolean
+  spacious: boolean,
+  fontSizePx = 10.5
 ): string {
-  const artSize = spacious ? 24 : 20;
+  const artSize = computePrePrimaryArtSize(fontSizePx, spacious);
   const header = `
     <div class="ppc-block-head">
       <span>${escapeHtml(block.title)}</span>
@@ -5917,7 +6242,7 @@ function renderPrePrimaryBlockHtml(
           <tr>
             <td style="width:40%;">
               <span style="display:inline-flex;align-items:center;gap:6px;">
-                ${r.leftArt ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(r.leftArt, { size: artSize - 4, color: r.leftColor, bw: bwPrint })}</span>` : ""}
+                ${r.leftArt ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(r.leftArt, { size: Math.max(16, artSize - 4), color: r.leftColor, bw: bwPrint })}</span>` : ""}
                 <span>${escapeHtml(r.leftText)}</span>
               </span>
             </td>
@@ -5925,7 +6250,7 @@ function renderPrePrimaryBlockHtml(
             <td style="width:10%;text-align:center;"><span class="ppc-dot"></span></td>
             <td style="width:40%;">
               <span style="display:inline-flex;align-items:center;gap:6px;">
-                ${r.rightArt ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(r.rightArt, { size: artSize - 4, color: r.rightColor, bw: bwPrint })}</span>` : ""}
+                ${r.rightArt ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(r.rightArt, { size: Math.max(16, artSize - 4), color: r.rightColor, bw: bwPrint })}</span>` : ""}
                 <span>${escapeHtml(r.rightText)}</span>
               </span>
             </td>
@@ -5953,9 +6278,7 @@ function renderPrePrimaryBlockHtml(
 
     case "picture_prompts": {
       const colsClass =
-        block.rows.length >= 4
-          ? "ppc-pic-grid ppc-pic-grid-2"
-          : block.columns === 2
+        block.rows.length >= 4 || block.columns === 2
           ? "ppc-pic-grid ppc-pic-grid-2"
           : "ppc-pic-grid";
       const rows = block.rows
@@ -6000,7 +6323,7 @@ function renderPrePrimaryBlockHtml(
         .map(
           (it) => `
           <div class="ppc-pic-row">
-            ${it.art ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(it.art, { size: artSize - 2, color: it.color, bw: bwPrint })}</span>` : ""}
+            ${it.art ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(it.art, { size: Math.max(16, artSize - 2), color: it.color, bw: bwPrint })}</span>` : ""}
             <div style="display:flex;align-items:center;gap:3px;flex-wrap:nowrap;">
               ${it.parts.map((p) => `<span class="ppc-chip">${escapeHtml(p)}</span>`).join(`<strong>+</strong>`)}
               <strong>=</strong>
@@ -6019,7 +6342,7 @@ function renderPrePrimaryBlockHtml(
         .map(
           (it) => `
           <div class="ppc-pic-row">
-            <span class="ppc-pic-box">${renderPrePrimaryArtSvg(it.art, { size: artSize - 2, color: it.color, bw: bwPrint })}</span>
+            <span class="ppc-pic-box">${renderPrePrimaryArtSvg(it.art, { size: Math.max(16, artSize - 2), color: it.color, bw: bwPrint })}</span>
             <strong style="white-space:nowrap;">${escapeHtml(it.baseWord)} →</strong>
             <div class="ppc-ans-line"></div>
             <span>,</span>
@@ -6059,7 +6382,13 @@ function renderPrePrimaryBlockHtml(
       const items = block.items
         .map((it) => {
           const svgs = Array.from({ length: it.count })
-            .map(() => renderPrePrimaryArtSvg(it.art, { size: spacious ? 28 : 22, color: it.color, bw: bwPrint }))
+            .map(() =>
+              renderPrePrimaryArtSvg(it.art, {
+                size: Math.min(34, artSize + 3),
+                color: it.color,
+                bw: bwPrint,
+              })
+            )
             .join("");
           return `
             <div class="ppc-count-row">
@@ -6081,13 +6410,25 @@ function renderPrePrimaryBlockHtml(
           const leftIcons =
             it.art && it.left <= 6
               ? Array.from({ length: it.left })
-                  .map(() => renderPrePrimaryArtSvg(it.art!, { size: 20, color: it.color, bw: bwPrint }))
+                  .map(() =>
+                    renderPrePrimaryArtSvg(it.art!, {
+                      size: Math.max(15, artSize - 4),
+                      color: it.color,
+                      bw: bwPrint,
+                    })
+                  )
                   .join("")
               : "";
           const rightIcons =
             it.art && it.right <= 6
               ? Array.from({ length: it.right })
-                  .map(() => renderPrePrimaryArtSvg(it.art!, { size: 20, color: it.color, bw: bwPrint }))
+                  .map(() =>
+                    renderPrePrimaryArtSvg(it.art!, {
+                      size: Math.max(15, artSize - 4),
+                      color: it.color,
+                      bw: bwPrint,
+                    })
+                  )
                   .join("")
               : "";
           return `
@@ -6113,7 +6454,7 @@ function renderPrePrimaryBlockHtml(
     case "before_after_between": {
       const rows = block.items
         .map((it) => {
-          const blankBox = `<span class="ppc-ans-box" style="height:24px;width:42px;"></span>`;
+          const blankBox = `<span class="ppc-ans-box" style="height:2.1em;width:3.8em;"></span>`;
           const cell = (val?: string, isBlank?: boolean) =>
             isBlank ? blankBox : `<span class="ppc-chip">${escapeHtml(val || "")}</span>`;
           return `
@@ -6134,7 +6475,7 @@ function renderPrePrimaryBlockHtml(
           (it) => `
           <div class="ppc-pic-row" style="justify-content:center;gap:12px;">
             <strong style="font-size:1.1em;">${it.left}</strong>
-            <span class="ppc-ans-box" style="width:36px;height:24px;"></span>
+            <span class="ppc-ans-box" style="width:3.2em;height:2.1em;"></span>
             <strong style="font-size:1.1em;">${it.right}</strong>
           </div>
         `
@@ -6149,7 +6490,7 @@ function renderPrePrimaryBlockHtml(
         .map(
           (it) => `
           <div class="ppc-pic-row">
-            ${it.art ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(it.art, { size: artSize - 2, color: it.color, bw: bwPrint })}</span>` : ""}
+            ${it.art ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(it.art, { size: Math.max(16, artSize - 2), color: it.color, bw: bwPrint })}</span>` : ""}
             <strong style="white-space:nowrap;">${escapeHtml(it.matraLabel)} →</strong>
             <div class="ppc-ans-line"></div>
           </div>
@@ -6161,16 +6502,16 @@ function renderPrePrimaryBlockHtml(
 
     case "write_lines": {
       const colsClass =
-        block.items.length >= 5
-          ? "ppc-pic-grid ppc-pic-grid-3"
-          : block.columns === 2 || block.items.length >= 3
+        block.columns === 2 || block.items.length >= 3
           ? "ppc-pic-grid ppc-pic-grid-2"
+          : block.items.length >= 5 && fontSizePx <= 9.5
+          ? "ppc-pic-grid ppc-pic-grid-3"
           : "ppc-pic-grid";
       const rows = block.items
         .map(
           (it) => `
           <div class="ppc-pic-row">
-            ${it.art ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(it.art, { size: artSize - 2, color: it.color, bw: bwPrint })}</span>` : ""}
+            ${it.art ? `<span class="ppc-pic-box">${renderPrePrimaryArtSvg(it.art, { size: artSize, color: it.color, bw: bwPrint })}</span>` : ""}
             <strong style="white-space:nowrap;">${escapeHtml(it.prompt)}</strong>
             <div class="ppc-ans-line"></div>
           </div>
@@ -6182,17 +6523,20 @@ function renderPrePrimaryBlockHtml(
   }
 }
 
-function renderPrePrimarySectionHtml(
-  sec: PrePrimaryPaperSection,
+function renderPrePrimarySectionChunkHtml(
+  chunk: PrePrimaryPaginatedSectionChunk,
   bwPrint: boolean,
-  spacious: boolean
+  spacious: boolean,
+  fontSizePx: number
 ): string {
-  const cornerArt = renderPrePrimarySectionCornerArtSvg(sec.key, { bw: bwPrint });
-  const blocksHtml = sec.blocks.map((b) => renderPrePrimaryBlockHtml(b, bwPrint, spacious)).join("");
+  const cornerArt = renderPrePrimarySectionCornerArtSvg(chunk.section.key, { bw: bwPrint });
+  const blocksHtml = chunk.blocks
+    .map((b) => renderPrePrimaryBlockHtml(b, bwPrint, spacious, fontSizePx))
+    .join("");
   return `
     <div class="ppc-sec-card">
       <div class="ppc-sec-head">
-        <div class="ppc-sec-title">${escapeHtml(sec.title)} (${sec.marks} Marks)</div>
+        <div class="ppc-sec-title">${escapeHtml(chunk.displayTitle)}</div>
         <div>${cornerArt}</div>
       </div>
       <div class="ppc-sec-body">${blocksHtml}</div>
@@ -6204,9 +6548,10 @@ export interface PrePrimaryClassPaperBuildParams {
   school?: Partial<School> | null;
   paper: PrePrimaryClassPaper;
   mode: "full" | "questions_only";
-  layoutMode?: "2page" | "1page";
+  layoutMode?: PrePrimaryLayoutMode;
   bwPrint?: boolean;
   fontSizePx?: number;
+  sessionLabel?: string;
   examTitleOverride?: string;
   schoolNameOverride?: string;
   schoolAddressOverride?: string;
@@ -6219,9 +6564,10 @@ export function buildPrePrimaryClassPaperHtmlBundle(
     school,
     paper,
     mode,
-    layoutMode = "2page",
+    layoutMode = "auto",
     bwPrint = false,
-    fontSizePx = layoutMode === "2page" ? 10.5 : 8.5,
+    fontSizePx = layoutMode === "1page" ? 8.5 : 10.5,
+    sessionLabel,
     examTitleOverride,
     schoolNameOverride,
     schoolAddressOverride,
@@ -6232,7 +6578,8 @@ export function buildPrePrimaryClassPaperHtmlBundle(
     schoolAddressOverride,
   });
   const schoolName = masthead.schoolName;
-  const examTitle = (examTitleOverride || "").trim() || paper.examTitle;
+  const displaySession = (sessionLabel || "").trim() || paper.session;
+  const examTitle = resolvePrePrimaryEffectiveTitle(paper, examTitleOverride, displaySession);
   const logoHtml = masthead.logoUrl
     ? `<img src="${escapeHtml(masthead.logoUrl)}" alt="" class="std-logo" style="${
         bwPrint ? "filter:grayscale(100%) contrast(1.25);" : ""
@@ -6255,7 +6602,7 @@ export function buildPrePrimaryClassPaperHtmlBundle(
       </table>
       <div class="ppc-info-strip">
         <div class="ppc-info-row">
-          <span>Class: ${escapeHtml(paper.classLabel)}</span>
+          <span>Class: ${escapeHtml(paper.classLabel)}${displaySession ? ` · Session ${escapeHtml(displaySession)}` : ""}</span>
           <span>Time: ${escapeHtml(paper.timeAllowed)}</span>
           <span>Full Marks: ${paper.fullMarks}</span>
         </div>
@@ -6308,57 +6655,46 @@ export function buildPrePrimaryClassPaperHtmlBundle(
   const bwCls = bwPrint ? "ppc-bw" : "";
   const pagesHtml: string[] = [];
 
-  if (layoutMode === "1page") {
-    const allSecsHtml = paper.sections
-      .map((s) => renderPrePrimarySectionHtml(s, bwPrint, false))
+  const pagePlans = paginatePrePrimaryClassPaper({
+    paper,
+    layoutMode,
+    fontSizePx,
+    hasAddress: Boolean(masthead.address),
+    hasContact: Boolean(masthead.contactLine),
+  });
+  const totalQPages = pagePlans.length;
+  const spacious = layoutMode !== "1page";
+
+  for (const plan of pagePlans) {
+    const isFirst = plan.pageNumber === 1;
+    const isLast = plan.pageNumber === totalQPages;
+    const topBarHtml = isFirst
+      ? mastheadHtml
+      : `
+        <div class="cont-bar">
+          <span class="cont-school">${escapeHtml(schoolName)}</span>
+          <span>Class: ${escapeHtml(paper.classLabel)} · ${escapeHtml(examTitle)}</span>
+          <span>Page ${plan.pageNumber} of ${totalQPages}</span>
+        </div>
+      `;
+    const chunksHtml = plan.chunks
+      .map((ch) => renderPrePrimarySectionChunkHtml(ch, bwPrint, spacious, fontSizePx))
       .join("");
+    const sheetClass = spacious
+      ? `exam-sheet ppc-sheet ppc-sheet-spacious ${bwCls}`
+      : `exam-sheet ppc-sheet ${bwCls}`;
+
     pagesHtml.push(`
-      <div class="exam-sheet ppc-sheet ${bwCls}" style="--ppcfs:${fontSizePx}px;">
-        <div class="ppc-frame">
-          <div>
-            ${mastheadHtml}
-            ${allSecsHtml}
-            ${assessBoxHtml}
-          </div>
-          <div class="footer-note">
-            <span><strong>${escapeHtml(schoolName)}</strong> · ${escapeHtml(paper.classLabel)} Assessment Paper</span>
-            <span>Page 1 of 1 · ${paper.fullMarks} Marks</span>
-          </div>
-        </div>
-      </div>
-    `);
-  } else {
-    const p1Secs = paper.sections.slice(0, 2);
-    const p2Secs = paper.sections.slice(2);
-    pagesHtml.push(`
-      <div class="exam-sheet ppc-sheet ppc-sheet-spacious ${bwCls}" style="--ppcfs:${fontSizePx}px;">
+      <div class="${sheetClass}" style="--ppcfs:${fontSizePx}px;">
         <div class="ppc-frame">
           <div class="ppc-page-stack">
-            ${mastheadHtml}
-            ${p1Secs.map((s) => renderPrePrimarySectionHtml(s, bwPrint, true)).join("")}
+            ${topBarHtml}
+            ${chunksHtml}
+            ${plan.includeAssessBox ? assessBoxHtml : ""}
           </div>
           <div class="footer-note">
-            <span><strong>${escapeHtml(schoolName)}</strong> · Class: ${escapeHtml(paper.classLabel)} (Section A &amp; B)</span>
-            <span>Page 1 of 2 · Turn Over (P.T.O.)</span>
-          </div>
-        </div>
-      </div>
-    `);
-    pagesHtml.push(`
-      <div class="exam-sheet ppc-sheet ppc-sheet-spacious ${bwCls}" style="--ppcfs:${fontSizePx}px;">
-        <div class="ppc-frame">
-          <div class="ppc-page-stack">
-            <div class="cont-bar">
-              <span class="cont-school">${escapeHtml(schoolName)}</span>
-              <span>Class: ${escapeHtml(paper.classLabel)} · ${escapeHtml(examTitle)}</span>
-              <span>Page 2 of 2</span>
-            </div>
-            ${p2Secs.map((s) => renderPrePrimarySectionHtml(s, bwPrint, true)).join("")}
-            ${assessBoxHtml}
-          </div>
-          <div class="footer-note">
-            <span><strong>${escapeHtml(schoolName)}</strong> · Class: ${escapeHtml(paper.classLabel)} Complete</span>
-            <span>Page 2 of 2 · Full Marks: ${paper.fullMarks}</span>
+            <span><strong>${escapeHtml(schoolName)}</strong> · Class: ${escapeHtml(paper.classLabel)} · Session ${escapeHtml(displaySession)}</span>
+            <span>Page ${plan.pageNumber} of ${totalQPages}${isLast ? ` · Full Marks: ${paper.fullMarks}` : " · Turn Over (P.T.O.)"}</span>
           </div>
         </div>
       </div>
@@ -6433,7 +6769,7 @@ export function buildPrePrimaryClassPaperHtmlBundle(
                 <div style="font-size:11px;font-weight:800;margin-top:2px;">EXAMINER ANSWER KEY &amp; MARKING GUIDE · CLASS ${escapeHtml(paper.classLabel.toUpperCase())}</div>
               </div>
               <div style="text-align:right;font-size:9.5px;color:#e2e8f0;font-weight:700;">
-                Full Marks: ${paper.fullMarks}<br/>Session ${escapeHtml(paper.session)}
+                Full Marks: ${paper.fullMarks}<br/>Session ${escapeHtml(displaySession)}
               </div>
             </div>
             <table class="ppc-key-table">
@@ -6449,7 +6785,7 @@ export function buildPrePrimaryClassPaperHtmlBundle(
           </div>
           <div class="footer-note">
             <span><strong>${escapeHtml(schoolName)}</strong> · Official Examiner Key</span>
-            <span>Class ${escapeHtml(paper.classLabel)} · ${paper.fullMarks} Marks</span>
+            <span>Class ${escapeHtml(paper.classLabel)} · Session ${escapeHtml(displaySession)} · ${paper.fullMarks} Marks</span>
           </div>
         </div>
       </div>

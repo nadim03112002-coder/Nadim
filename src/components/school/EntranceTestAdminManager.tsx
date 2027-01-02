@@ -44,6 +44,7 @@ import {
   type EntranceTestSubject,
   type ExamCategoryType,
   type School,
+  type SchoolSession,
 } from "../../school-types";
 import { generateId, updateSchool } from "../../school-firebase";
 import {
@@ -60,7 +61,11 @@ import {
   generateMixedOfflinePaperSet,
   getClassTestBlueprint,
   getCustomEntranceQuestions,
+  getDefaultSchoolSessionLabel,
   getEntranceTestAttempts,
+  getLocalSchoolSessionsSorted,
+  getSchoolSessionNames,
+  loadSchoolSessionsSorted,
   normalizeEntranceDiscountConfig,
   saveCustomEntranceQuestion,
 } from "../../utils/entranceTestEngine";
@@ -234,7 +239,14 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
   const [leadTierFilter, setLeadTierFilter] = useState<"all" | EntranceEvaluationTier>("all");
   const [onlyFiveCompleted, setOnlyFiveCompleted] = useState(false);
 
-  // Offline Mixed Sets (Obj+Subj) & Online 100-Set Browser
+  // Offline Mixed Sets (Obj+Subj) & Online 100-Set Browser + School Sessions
+  const [schoolSessions, setSchoolSessions] = useState<SchoolSession[]>(() =>
+    getLocalSchoolSessionsSorted(schoolId)
+  );
+  const [paperSessionLabel, setPaperSessionLabel] = useState<string>(() =>
+    getDefaultSchoolSessionLabel(getLocalSchoolSessionsSorted(schoolId))
+  );
+  const [paperSessionTouched, setPaperSessionTouched] = useState<boolean>(false);
   const [paperMode, setPaperMode] = useState<"mixed_offline" | "online_mcq">("mixed_offline");
   const [paperClass, setPaperClass] = useState<EntranceClassNumber>(1);
   const [offlineTextOverrideForPrePrimary, setOfflineTextOverrideForPrePrimary] =
@@ -270,6 +282,10 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
   const [qClass, setQClass] = useState<EntranceClassNumber>(1);
   const [qSubject, setQSubject] = useState<EntranceTestSubject>("English");
   const [qExamCategory, setQExamCategory] = useState<ExamCategoryType>("ENTRANCE");
+  const [qSessionLabel, setQSessionLabel] = useState<string>(() =>
+    getDefaultSchoolSessionLabel(getLocalSchoolSessionsSorted(schoolId))
+  );
+  const [qSessionTouched, setQSessionTouched] = useState<boolean>(false);
   const [qKind, setQKind] = useState<"OBJECTIVE" | "SUBJECTIVE">("OBJECTIVE");
   const [qFormat, setQFormat] = useState<EntranceTestQuestionFormat>("MCQ");
   const [qMarks, setQMarks] = useState<number>(2);
@@ -292,11 +308,21 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
     if (!schoolId) return;
     let alive = true;
     setLoading(true);
-    Promise.all([getEntranceTestAttempts(schoolId), getCustomEntranceQuestions(schoolId)])
-      .then(([att, cq]) => {
+    Promise.all([
+      getEntranceTestAttempts(schoolId),
+      getCustomEntranceQuestions(schoolId),
+      loadSchoolSessionsSorted(schoolId),
+    ])
+      .then(([att, cq, sessList]) => {
         if (!alive) return;
         setAttempts(att);
         setCustomQuestions(cq);
+        setSchoolSessions(sessList);
+        if (sessList.length > 0) {
+          const defSess = getDefaultSchoolSessionLabel(sessList);
+          if (!paperSessionTouched) setPaperSessionLabel(defSess);
+          if (!qSessionTouched) setQSessionLabel(defSess);
+        }
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -305,6 +331,16 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
       alive = false;
     };
   }, [schoolId]);
+
+  const paperSessionOptions = useMemo(
+    () => getSchoolSessionNames(schoolSessions, paperSessionLabel),
+    [schoolSessions, paperSessionLabel]
+  );
+
+  const qSessionOptions = useMemo(
+    () => getSchoolSessionNames(schoolSessions, qSessionLabel),
+    [schoolSessions, qSessionLabel]
+  );
 
   const totalCuratedBankCount = useMemo(() => getTotalCuratedBankCount(), []);
   const totalSubjectiveBankCount = useMemo(() => getTotalSubjectiveBankCount(), []);
@@ -363,8 +399,9 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
         classLevel: paperClass,
         setNumber: paperSetNumber,
         customQuestions,
+        sessionLabel: paperSessionLabel,
       }),
-    [schoolId, paperClass, paperSetNumber, customQuestions]
+    [schoolId, paperClass, paperSetNumber, customQuestions, paperSessionLabel]
   );
 
   const mixedOfflinePaper = useMemo(
@@ -374,8 +411,9 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
         classLevel: paperClass,
         setNumber: paperSetNumber,
         customQuestions,
+        sessionLabel: paperSessionLabel,
       }),
-    [schoolId, paperClass, paperSetNumber, customQuestions]
+    [schoolId, paperClass, paperSetNumber, customQuestions, paperSessionLabel]
   );
 
   useEffect(() => {
@@ -447,7 +485,7 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
             classLevel: paperClass,
             paperTitle: `Offline Entrance Assessment (${mixedOfflinePaper.setId})`,
             examName: `Admission Entrance Assessment · ${mixedOfflinePaper.setId}`,
-            sessionLabel: "2026-27",
+            sessionLabel: paperSessionLabel,
             durationMinutes: mixedOfflinePaper.durationMinutes,
             objectiveQuestions: mixedOfflinePaper.objectiveQuestions,
             subjectiveQuestions: mixedOfflinePaper.subjectiveQuestions,
@@ -462,6 +500,7 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
         : buildStandardPaperHtmlBundle({
             school,
             paper: previewPaper,
+            sessionLabel: paperSessionLabel,
             mode,
           });
 
@@ -472,8 +511,8 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
 
       setPrintPreviewData({
         title: isMixed
-          ? `${mixedOfflinePaper.classLabel} (${mixedOfflinePaper.setId}) · Mixed Offline`
-          : `${previewPaper.classLabel} (${previewPaper.setId})`,
+          ? `${mixedOfflinePaper.classLabel} (${mixedOfflinePaper.setId} · ${paperSessionLabel}) · Mixed Offline`
+          : `${previewPaper.classLabel} (${previewPaper.setId} · ${paperSessionLabel})`,
         pagesHtml: bundle.pagesHtml,
         fullCss: bundle.fullCss,
         docTitle: bundle.docTitle,
@@ -510,6 +549,9 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
       questionIds: Array.from(new Set(combined.map((q) => q.id))),
       marksById: marksMap,
       extraQuestions: combined,
+      importedMeta: {
+        sessionLabel: paperSessionLabel,
+      },
       fontSizePx: mixedFontSizePx,
       writingSpaceMode: mixedWritingSpaceMode,
     });
@@ -550,6 +592,7 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
         subject: qSubject,
         questionKind: qKind,
         examCategory: qExamCategory,
+        sessionLabel: qSessionLabel,
         format: effectiveFormat,
         passage: qPassage.trim() ? qPassage.trim() : undefined,
         question: qPrompt.trim(),
@@ -604,6 +647,8 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
     setQClass(cq.classLevel);
     setQSubject(cq.subject);
     setQExamCategory(cq.examCategory || "ENTRANCE");
+    setQSessionTouched(true);
+    setQSessionLabel(cq.sessionLabel || getDefaultSchoolSessionLabel(schoolSessions));
     setQKind(isSubj ? "SUBJECTIVE" : "OBJECTIVE");
     setQFormat(cq.format || (isSubj ? "SHORT_ANSWER" : "MCQ"));
     setQMarks(Number(cq.marks || (isSubj ? 2 : 1)));
@@ -954,6 +999,8 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
           schoolId={schoolId}
           defaultClass={qClass}
           defaultExamCategory={qExamCategory}
+          defaultSessionLabel={qSessionLabel}
+          sessions={schoolSessions}
           allowAddToPaper={true}
           defaultSessionOnly={true}
           onQuestionsSaved={(saved, _, wasSaved, importedMeta) => {
@@ -971,6 +1018,7 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
               const resolvedTitle =
                 importedMeta?.examTitle || catMeta?.title || "School Examination";
               const resolvedDuration = importedMeta?.durationMinutes || (firstCls <= 3 ? 60 : 90);
+              const resolvedSession = importedMeta?.sessionLabel || qSessionLabel;
 
               setBuilderPreset({
                 key: Date.now(),
@@ -980,7 +1028,10 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                 questionIds: sameClassQs.map((q) => q.id),
                 marksById: marksMap,
                 extraQuestions: sameClassQs.map((q) => ({ ...q, isTempSessionOnly: true })),
-                importedMeta,
+                importedMeta: {
+                  ...(importedMeta || {}),
+                  sessionLabel: resolvedSession,
+                },
               });
               setActiveTab("builder");
 
@@ -993,7 +1044,7 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                     classLevel: firstCls,
                     paperTitle: resolvedTitle,
                     examName: resolvedTitle,
-                    sessionLabel: importedMeta.sessionLabel || "2026-27",
+                    sessionLabel: resolvedSession,
                     subjectLabel: importedMeta.subjectLabel,
                     fullMarksOverride: importedMeta.maximumMarks,
                     generalInstructions: importedMeta.generalInstructions,
@@ -1664,7 +1715,17 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
       )}
 
       {/* TAB: PRE-PRIMARY SCREENING (NURSERY / LKG / UKG · 20 VISUAL SETS) */}
-      {activeTab === "pre_primary" && <PrePrimaryScreeningPanel school={school} />}
+      {activeTab === "pre_primary" && (
+        <PrePrimaryScreeningPanel
+          school={school}
+          sessionLabel={paperSessionLabel}
+          onSessionChange={(sess) => {
+            setPaperSessionTouched(true);
+            setPaperSessionLabel(sess);
+          }}
+          schoolSessions={schoolSessions}
+        />
+      )}
 
       {/* TAB 3: OFFLINE MIXED SETS (OBJ + SUBJ) & ONLINE 100-SET PAPER BROWSER */}
       {activeTab === "papers" && (
@@ -1679,8 +1740,8 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                   {paperMode === "mixed_offline"
-                    ? `1–2 Pages Student Paper (${mixedOfflinePaper.objectiveMarks}M Obj + ${mixedOfflinePaper.subjectiveMarks}M Subj = ${mixedOfflinePaper.maxMarks} Marks) + Page ${mixedOfflineLayout.answerKeyPageNumber} Combined Key`
-                    : "Online Student Portal Exam Sets (100% MCQ — 1 Mark each)"}
+                    ? `1–2 Pages Student Paper (${mixedOfflinePaper.objectiveMarks}M Obj + ${mixedOfflinePaper.subjectiveMarks}M Subj = ${mixedOfflinePaper.maxMarks} Marks) + Page ${mixedOfflineLayout.answerKeyPageNumber} Combined Key · Session ${paperSessionLabel}`
+                    : `Online Student Portal Exam Sets (100% MCQ — 1 Mark each) · Session ${paperSessionLabel}`}
                 </p>
               </div>
 
@@ -1711,25 +1772,45 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-              <div className="sm:col-span-4">
+              <div className="sm:col-span-3">
                 <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
                   Select Class (Nursery – Class 10)
                 </label>
                 <select
                   value={paperClass}
                   onChange={(e) => setPaperClass(Number(e.target.value) as EntranceClassNumber)}
-                  className="w-full px-3 py-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-bold"
+                  className="w-full px-2.5 py-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-bold"
                 >
                   {CLASSES.map((c) => {
                     const bp = getClassTestBlueprint(c);
                     return (
                       <option key={c} value={c}>
                         {paperMode === "mixed_offline"
-                          ? `${formatEntranceClassLabel(c)} (${c <= 0 ? "16 Qs · 28M · Ans Space" : c <= 3 ? "16 Qs · 28M · Questions Only" : c <= 5 ? "22 Qs · 38M · Questions Only" : "25 Qs · 60M · Questions Only"})`
-                          : `${formatEntranceClassLabel(c)} (${bp.durationMinutes} Min · ${bp.totalQuestions} Qs)`}
+                          ? `${formatEntranceClassLabel(c)} (${c <= 0 ? "16 Qs · 28M" : c <= 3 ? "16 Qs · 28M" : c <= 5 ? "22 Qs · 38M" : "25 Qs · 60M"})`
+                          : `${formatEntranceClassLabel(c)} (${bp.durationMinutes}M · ${bp.totalQuestions} Qs)`}
                       </option>
                     );
                   })}
+                </select>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
+                  Session (सत्र)
+                </label>
+                <select
+                  value={paperSessionLabel}
+                  onChange={(e) => {
+                    setPaperSessionTouched(true);
+                    setPaperSessionLabel(e.target.value);
+                  }}
+                  className="w-full px-2.5 py-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-bold"
+                >
+                  {paperSessionOptions.map((sess) => (
+                    <option key={sess} value={sess}>
+                      {sess}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -1743,7 +1824,7 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                     onClick={() =>
                       setPaperSetNumber((n) => (n <= 1 ? TOTAL_PAPER_SETS : n - 1))
                     }
-                    className="h-10 w-10 shrink-0 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                    className="h-10 w-9 shrink-0 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
                     title="Previous Set"
                   >
                     <ChevronLeft className="w-4 h-4" />
@@ -1758,14 +1839,14 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                         Math.max(1, Math.min(TOTAL_PAPER_SETS, Number(e.target.value || 1)))
                       )
                     }
-                    className="w-full h-10 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-black font-mono text-center tabular-nums"
+                    className="w-full h-10 px-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-black font-mono text-center tabular-nums"
                   />
                   <button
                     type="button"
                     onClick={() =>
                       setPaperSetNumber((n) => (n >= TOTAL_PAPER_SETS ? 1 : n + 1))
                     }
-                    className="h-10 w-10 shrink-0 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                    className="h-10 w-9 shrink-0 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
                     title="Next Set"
                   >
                     <ChevronRight className="w-4 h-4" />
@@ -1778,12 +1859,12 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="sm:col-span-5 grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <div className="sm:col-span-4 grid grid-cols-1 sm:grid-cols-12 gap-2">
                 <button
                   type="button"
                   disabled={downloadingPdfMode !== null}
                   onClick={() => handlePrintPaperA4("full")}
-                  className="sm:col-span-7 h-10 px-3 rounded-xl bg-[#070D19] hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  className="sm:col-span-7 h-10 px-2.5 rounded-xl bg-[#070D19] hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
                 >
                   {downloadingPdfMode === "full" ? (
                     <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -1792,22 +1873,22 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                   )}
                   <span>
                     {paperMode === "mixed_offline"
-                      ? `Print ${mixedOfflineLayout.questionPageCount}P + Key (A4)`
-                      : "Print Paper + Key (A4)"}
+                      ? `Print ${mixedOfflineLayout.questionPageCount}P + Key`
+                      : "Print + Key (A4)"}
                   </span>
                 </button>
                 <button
                   type="button"
                   disabled={downloadingPdfMode !== null}
                   onClick={() => handlePrintPaperA4("questions_only")}
-                  className="sm:col-span-5 h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  className="sm:col-span-5 h-10 px-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
                 >
                   {downloadingPdfMode === "questions_only" ? (
                     <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                   ) : (
                     <FileText className="w-4 h-4 shrink-0" />
                   )}
-                  <span>Print Q-Paper (A4)</span>
+                  <span>Q-Paper</span>
                 </button>
               </div>
             </div>
@@ -1988,6 +2069,12 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
               initialClass={entranceClassNumberToPrePrimaryKey(paperClass)}
               embeddedMode
               hideCombinedMode
+              sessionLabel={paperSessionLabel}
+              onSessionChange={(sess) => {
+                setPaperSessionTouched(true);
+                setPaperSessionLabel(sess);
+              }}
+              schoolSessions={schoolSessions}
               onClassChange={(cls: PrePrimaryClassKey) => {
                 setPaperClass(cls === "LKG" ? -1 : cls === "UKG" ? 0 : -2);
               }}
@@ -2455,7 +2542,7 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
               <div>
                 <label className="block text-[11px] font-semibold mb-1">Exam Tag</label>
                 <select
@@ -2466,6 +2553,23 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                   {EXAM_CATEGORY_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">Session (सत्र)</label>
+                <select
+                  value={qSessionLabel}
+                  onChange={(e) => {
+                    setQSessionTouched(true);
+                    setQSessionLabel(e.target.value);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold"
+                >
+                  {qSessionOptions.map((sess) => (
+                    <option key={sess} value={sess}>
+                      {sess}
                     </option>
                   ))}
                 </select>
@@ -2728,6 +2832,7 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                         <span className="font-bold text-sky-700 dark:text-sky-300">
                           {formatEntranceClassLabel(cq.classLevel)} · {cq.subject} · {FORMAT_DISPLAY_LABEL[cq.format] || cq.format}
                           {cq.examCategory ? ` · ${cq.examCategory}` : ""}
+                          {cq.sessionLabel ? ` · ${cq.sessionLabel}` : ""}
                         </span>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">

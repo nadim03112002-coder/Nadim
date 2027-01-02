@@ -5,7 +5,7 @@ import {
   getCuratedQuestionsForClass,
   getSubjectiveQuestionsForClass,
 } from "../data/entranceTestQuestionBank";
-import { generateId, saveSchoolPublicInquiry } from "../school-firebase";
+import { generateId, getLocalSessions, getSessions, saveSchoolPublicInquiry } from "../school-firebase";
 import {
   formatEntranceClassLabel,
   type EntranceClassNumber,
@@ -19,7 +19,83 @@ import {
   type EntranceTestSubject,
   type ExamCategoryType,
   type SavedSchoolQuestionPaper,
+  type SchoolSession,
 } from "../school-types";
+
+export function sortSchoolSessions(sessions: SchoolSession[]): SchoolSession[] {
+  const seen = new Map<string, SchoolSession>();
+  for (const s of sessions || []) {
+    const cleanName = String(s?.name || "").trim();
+    if (!cleanName) continue;
+    const prev = seen.get(cleanName);
+    if (!prev || (!prev.active && s.active)) {
+      seen.set(cleanName, { ...s, name: cleanName });
+    }
+  }
+  return Array.from(seen.values()).sort((a, b) => {
+    if (Boolean(a.active) !== Boolean(b.active)) return a.active ? -1 : 1;
+    const cmp = (b.name || "").localeCompare(a.name || "");
+    if (cmp !== 0) return cmp;
+    return (b.createdAt || "").localeCompare(a.createdAt || "");
+  });
+}
+
+export function getDefaultSchoolSessionLabel(
+  sessions: SchoolSession[],
+  fallback = "2026-27"
+): string {
+  const sorted = sortSchoolSessions(sessions);
+  return sorted.find((s) => s.active)?.name || sorted[0]?.name || fallback;
+}
+
+export function getSchoolSessionNames(
+  sessions: SchoolSession[],
+  includeCurrent?: string
+): string[] {
+  const sorted = sortSchoolSessions(sessions);
+  const list: string[] = [];
+  const pushUnique = (val?: string) => {
+    const clean = String(val || "").trim();
+    if (clean && !list.includes(clean)) list.push(clean);
+  };
+  for (const s of sorted) pushUnique(s.name);
+  if (includeCurrent) pushUnique(includeCurrent);
+  if (list.length === 0) pushUnique("2026-27");
+  return list;
+}
+
+export async function loadSchoolSessionsSorted(schoolId: string): Promise<SchoolSession[]> {
+  if (!schoolId) return [];
+  try {
+    const list = await getSessions(schoolId);
+    return sortSchoolSessions(list);
+  } catch {
+    return sortSchoolSessions(getLocalSessions(schoolId));
+  }
+}
+
+export function getLocalSchoolSessionsSorted(schoolId: string): SchoolSession[] {
+  if (!schoolId) return [];
+  return sortSchoolSessions(getLocalSessions(schoolId));
+}
+
+export function prioritizeCustomQuestionsBySession(
+  questions: EntranceTestQuestion[],
+  sessionLabel?: string
+): EntranceTestQuestion[] {
+  const clean = String(sessionLabel || "").trim();
+  if (!clean) return questions;
+  const matched: EntranceTestQuestion[] = [];
+  const untagged: EntranceTestQuestion[] = [];
+  const others: EntranceTestQuestion[] = [];
+  for (const q of questions) {
+    const qSess = String(q.sessionLabel || "").trim();
+    if (!qSess) untagged.push(q);
+    else if (qSess === clean) matched.push(q);
+    else others.push(q);
+  }
+  return [...matched, ...untagged, ...others];
+}
 
 export const MAX_FREE_ATTEMPTS_PER_CLASS = 5;
 export const TOTAL_PAPER_SETS = 1000;
@@ -656,8 +732,9 @@ export function generateEntrancePaperSet(params: {
   classLevel: EntranceClassNumber;
   setNumber: number;
   customQuestions?: EntranceTestQuestion[];
+  sessionLabel?: string;
 }): EntranceTestPaperSet {
-  const { schoolId, classLevel, customQuestions = [] } = params;
+  const { schoolId, classLevel, customQuestions = [], sessionLabel } = params;
   const setNumber = Math.max(1, Math.min(TOTAL_PAPER_SETS, Math.round(params.setNumber || 1)));
   const setId = formatSetId(setNumber);
   const blueprint = getClassTestBlueprint(classLevel);
@@ -677,9 +754,12 @@ export function generateEntrancePaperSet(params: {
   const breakdown: Array<{ subject: EntranceTestSubject; count: number }> = [];
 
   for (const quota of blueprint.quotas) {
-    const subjCustom = seededShuffle(
-      customForClass.filter((q) => q.subject === quota.subject),
-      rng
+    const subjCustom = prioritizeCustomQuestionsBySession(
+      seededShuffle(
+        customForClass.filter((q) => q.subject === quota.subject),
+        rng
+      ),
+      sessionLabel
     );
     const subjParametric =
       quota.subject === "Mathematics" ? seededShuffle(parametricMath, rng) : [];
@@ -811,8 +891,9 @@ export function generateMixedOfflinePaperSet(params: {
   classLevel: EntranceClassNumber;
   setNumber: number;
   customQuestions?: EntranceTestQuestion[];
+  sessionLabel?: string;
 }): MixedOfflinePaperSet {
-  const { schoolId, classLevel, customQuestions = [] } = params;
+  const { schoolId, classLevel, customQuestions = [], sessionLabel } = params;
   const setNumber = Math.max(1, Math.min(TOTAL_PAPER_SETS, Math.round(params.setNumber || 1)));
   const setId = `Mix-Set-${String(setNumber).padStart(2, "0")}`;
   const mixBlueprint = getMixedBlueprint(classLevel);
@@ -837,9 +918,12 @@ export function generateMixedOfflinePaperSet(params: {
 
   for (const rule of mixBlueprint.rules) {
     // 1. Pick Objective Questions for Subject
-    const sCustomObj = seededShuffle(
-      customObj.filter((q) => q.subject === rule.subject),
-      rng
+    const sCustomObj = prioritizeCustomQuestionsBySession(
+      seededShuffle(
+        customObj.filter((q) => q.subject === rule.subject),
+        rng
+      ),
+      sessionLabel
     );
     const sParamMath = rule.subject === "Mathematics" ? seededShuffle(parametricMath, rng) : [];
     const sCurObj = seededShuffle(
@@ -863,9 +947,12 @@ export function generateMixedOfflinePaperSet(params: {
     }
 
     // 2. Pick Subjective Questions for Subject with balanced Short / Long marks
-    const sCustomSubj = seededShuffle(
-      customSubj.filter((q) => q.subject === rule.subject),
-      rng
+    const sCustomSubj = prioritizeCustomQuestionsBySession(
+      seededShuffle(
+        customSubj.filter((q) => q.subject === rule.subject),
+        rng
+      ),
+      sessionLabel
     );
     const sCurSubj = seededShuffle(
       subjCurated.filter((q) => q.subject === rule.subject),

@@ -165,10 +165,11 @@ import { resolveTelegramUrl } from "../../services/telegramStorageService";
 import { SchoolOfficialAppSection } from "./SchoolOfficialAppSection";
 import {
   buildSchoolApkFileName,
+  getSchoolApkQueryKey,
   getSchoolDirectApkDownloadPath,
   getSchoolNativeSafeApkHref,
-  hasCustomNativeApkConfigured,
   isAndroidNativeWebView,
+  isLegacyTwaApkUrl,
   triggerAndroidApkDownloadHandoff,
 } from "../../utils/schoolApkUtils";
 import { lazyWithRetry } from "../../utils/lazyWithRetry";
@@ -307,6 +308,77 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
   const [confirmWebsiteRemoveKey, setConfirmWebsiteRemoveKey] = useState<string | null>(null);
   const [confirmWebsiteLogout, setConfirmWebsiteLogout] = useState<boolean>(false);
   const [removingStudentKey, setRemovingStudentKey] = useState<string | null>(null);
+  const [botAppDownloadInfo, setBotAppDownloadInfo] = useState<{
+    available: boolean;
+    url: string;
+    isExternal: boolean;
+    fileName: string;
+  }>({
+    available: false,
+    url: "",
+    isExternal: false,
+    fileName: "",
+  });
+
+  useEffect(() => {
+    let active = true;
+    const key = getSchoolApkQueryKey(school);
+    const fallbackName = buildSchoolApkFileName(school?.name, school?.websiteConfig?.customApkFileName);
+    const isApkUrl = (raw: string) => {
+      const u = raw.trim().toLowerCase();
+      return (
+        u.includes("/api/telegram/file") ||
+        u.includes("mediafire.com/") ||
+        u.includes("drive.google.com/") ||
+        u.includes("docs.google.com/") ||
+        /\.apk(?:[?#]|$)/i.test(u) ||
+        /github\.com\/[^/]+\/[^/]+\/releases\/download\//i.test(u)
+      );
+    };
+
+    const apiReq = fetch(`/api/school-apk-info?school=${encodeURIComponent(key)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .catch(() => null);
+    const subReq = school?.id
+      ? loadSchoolSubcollection<any>(
+          school.id,
+          "whatsapp_bot_config",
+          `school_whatsapp_bot_cfg_${school.id}`,
+          true
+        ).catch(() => [])
+      : Promise.resolve([]);
+
+    Promise.all([apiReq, subReq]).then(([apiData, botDocs]) => {
+      if (!active) return;
+      if (apiData?.ok && apiData?.available && apiData?.downloadUrl) {
+        setBotAppDownloadInfo({
+          available: true,
+          url: String(apiData.downloadUrl),
+          isExternal: Boolean(apiData.isStoreLink),
+          fileName: String(apiData.fileName || fallbackName),
+        });
+        return;
+      }
+      const mainDoc = Array.isArray(botDocs)
+        ? botDocs.find((d: any) => d?.id === "main") || botDocs[0]
+        : null;
+      const localUrl = String(mainDoc?.appDownloadUrl || "").trim();
+      if (localUrl && !isLegacyTwaApkUrl(localUrl) && (/^https?:\/\//i.test(localUrl) || localUrl.startsWith("/"))) {
+        setBotAppDownloadInfo({
+          available: true,
+          url: localUrl,
+          isExternal: !isApkUrl(localUrl),
+          fileName: fallbackName,
+        });
+      } else {
+        setBotAppDownloadInfo({ available: false, url: "", isExternal: false, fileName: fallbackName });
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [school?.id, school?.code, school?.name, school?.websiteConfig?.customApkFileName]);
 
   const resolvedUserUid = useMemo(() => {
     if (currentUser?.uid) return String(currentUser.uid);
@@ -7322,19 +7394,30 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
             >
               Verify Documents
             </button>
-            {hasCustomNativeApkConfigured(school) && (
+            {botAppDownloadInfo.available && (
               <a
-                href={getSchoolNativeSafeApkHref(school)}
+                href={getSchoolNativeSafeApkHref(
+                  school,
+                  botAppDownloadInfo.url || getSchoolDirectApkDownloadPath(school),
+                  botAppDownloadInfo.isExternal
+                )}
                 download={
-                  isAndroidNativeWebView()
+                  botAppDownloadInfo.isExternal || isAndroidNativeWebView()
                     ? undefined
-                    : buildSchoolApkFileName(school.name, websiteCfg.customApkFileName)
+                    : botAppDownloadInfo.fileName || buildSchoolApkFileName(school.name, websiteCfg.customApkFileName)
                 }
                 onClick={(e) => {
-                  const apkName = buildSchoolApkFileName(school.name, websiteCfg.customApkFileName);
+                  const targetUrl = botAppDownloadInfo.url || getSchoolDirectApkDownloadPath(school);
+                  if (botAppDownloadInfo.isExternal) {
+                    e.preventDefault();
+                    safeOpenExternalUrl(targetUrl);
+                    return;
+                  }
+                  const apkName =
+                    botAppDownloadInfo.fileName || buildSchoolApkFileName(school.name, websiteCfg.customApkFileName);
                   if (isAndroidNativeWebView()) {
                     e.preventDefault();
-                    triggerAndroidApkDownloadHandoff(getSchoolDirectApkDownloadPath(school), school);
+                    triggerAndroidApkDownloadHandoff(targetUrl, school);
                     toast.success(
                       `Chrome me ${apkName} download start ho raha hai — Phone ke Downloads / Files folder me save hoga`
                     );
@@ -7345,7 +7428,7 @@ export const PublicSchoolWebsite: React.FC<Props> = ({
                 className="text-emerald-400 hover:text-emerald-300 font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Download App (.APK)</span>
+                <span>{botAppDownloadInfo.isExternal ? "Download App" : "Download App (.APK)"}</span>
               </a>
             )}
             {isAuthenticated && onSwitchToPortal ? (

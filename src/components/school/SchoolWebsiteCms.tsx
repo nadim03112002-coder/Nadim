@@ -122,6 +122,7 @@ import {
   probeVideoPlayability,
   syncNativeBootBrandingPayload,
 } from "../../utils/loadingVideoCache";
+import { loadSchoolSubcollection } from "../../utils/schoolCloudSync";
 
 interface Props {
   school: School;
@@ -387,6 +388,7 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
   const [customApkUrl, setCustomApkUrl] = useState<string>(
     existingCfg.customApkUrl || school.erpAppUrl || ""
   );
+  const [botSyncedAppUrl, setBotSyncedAppUrl] = useState<string>("");
   const [customApkFileName, setCustomApkFileName] = useState<string>(
     existingCfg.customApkFileName || buildSchoolApkFileName(school.name)
   );
@@ -751,6 +753,28 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
         }
       })
       .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [school.id]);
+
+  useEffect(() => {
+    let active = true;
+    loadSchoolSubcollection<any>(
+      school.id,
+      "whatsapp_bot_config",
+      `school_whatsapp_bot_cfg_${school.id}`,
+      true
+    )
+      .then((docs) => {
+        if (!active) return;
+        const mainDoc = docs.find((d: any) => d?.id === "main") || docs[0];
+        const raw = String(mainDoc?.appDownloadUrl || "").trim();
+        setBotSyncedAppUrl(raw && !isLegacyTwaApkUrl(raw) ? raw : "");
+      })
+      .catch(() => {
+        if (active) setBotSyncedAppUrl("");
+      });
     return () => {
       active = false;
     };
@@ -3962,9 +3986,29 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="sm:col-span-2">
+                  <div className="sm:col-span-2 space-y-2">
+                    <div className="p-3 rounded-xl bg-cyan-50 dark:bg-cyan-950/40 border border-cyan-300/70 dark:border-cyan-700/70 text-[11px] text-cyan-950 dark:text-cyan-100 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-black text-cyan-800 dark:text-cyan-200">
+                          📲 Website App Link ab WhatsApp Bot se Auto-Sync Hota Hai
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 font-bold text-[10px]">
+                          Live from WhatsApp Bot
+                        </span>
+                      </div>
+                      <p className="text-[11px] leading-relaxed">
+                        Website par App Download section ab yahan ke purane link se nahi balki <strong>WhatsApp Bot</strong> ke link se chalta hai. Jab bhi aap WhatsApp message me <code className="font-mono font-bold">#applink https://...</code> bhejenge ya WhatsApp Bot Control Panel me App Link update karenge, website apne aap update ho jayegi.
+                      </p>
+                      <div className="font-mono text-[11px] bg-white/80 dark:bg-slate-950/80 px-2.5 py-1.5 rounded-lg border border-cyan-200 dark:border-cyan-800/70 break-all">
+                        Active WhatsApp Bot Link:{" "}
+                        <strong className="text-emerald-700 dark:text-emerald-300">
+                          {botSyncedAppUrl || "Abhi set nahi hai (WhatsApp Bot me #applink bhejein)"}
+                        </strong>
+                      </div>
+                    </div>
+
                     <label className="font-bold text-slate-700 dark:text-slate-200 block mb-1">
-                      Hosted APK URL / Play Store / MediaFire Link
+                      Legacy CMS Build / Hosted APK URL (Reference Only)
                     </label>
                     <input
                       type="url"
@@ -3973,18 +4017,6 @@ export const SchoolWebsiteCms: React.FC<Props> = ({
                       placeholder="https://... (Built Native Android .apk URL)"
                       className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-emerald-200 dark:border-emerald-800 text-slate-900 dark:text-white font-semibold"
                     />
-                    {(!customApkUrl.trim() || isLegacyTwaApkUrl(customApkUrl)) && (
-                      <div className="mt-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700/70 text-[11px] text-amber-900 dark:text-amber-200 space-y-1">
-                        <p className="font-bold">
-                          {isLegacyTwaApkUrl(customApkUrl)
-                            ? "⚠️ Yeh purana DOC-20261109-WA0000.apk ek TWA/PWA link hai (sirf notifications). Website par serve nahi kiya jayega."
-                            : "📲 Real Native Android APK kaise bana kar yahan lagayein:"}
-                        </p>
-                        <p className="font-mono text-[10px]">
-                          GitHub → Actions → Build SCHOOL+ Android APK → school_name: "{schoolName || school.name}" · school_code: "{school.code || school.id}" · application_id: "{school.apkFcmConfigured === true && school.androidPackageId ? school.androidPackageId : 'app.lifemaker.school'}" → Build download karke upar "Upload School .APK" par upload karein.
-                        </p>
-                      </div>
-                    )}
                   </div>
                   <div>
                     <label className="font-bold text-slate-700 dark:text-slate-200 block mb-1">

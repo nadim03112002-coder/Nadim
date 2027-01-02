@@ -21,9 +21,14 @@ import {
   type EntranceTestSubject,
   type ExamCategoryType,
   type PaperPrintOrientation,
+  type SchoolSession,
 } from "../../school-types";
 import {
   getClassTestBlueprint,
+  getDefaultSchoolSessionLabel,
+  getLocalSchoolSessionsSorted,
+  getSchoolSessionNames,
+  loadSchoolSessionsSorted,
   saveBulkCustomEntranceQuestions,
 } from "../../utils/entranceTestEngine";
 
@@ -89,6 +94,8 @@ interface Props {
   schoolId: string;
   defaultClass?: EntranceClassNumber;
   defaultExamCategory?: ExamCategoryType;
+  defaultSessionLabel?: string;
+  sessions?: SchoolSession[];
   allowAddToPaper?: boolean;
   defaultSessionOnly?: boolean;
   variant?: "page" | "modal";
@@ -1132,6 +1139,8 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
   schoolId,
   defaultClass = 1,
   defaultExamCategory = "PA1",
+  defaultSessionLabel,
+  sessions: propSessions,
   allowAddToPaper = false,
   defaultSessionOnly = false,
   variant = "page",
@@ -1140,6 +1149,20 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
 }) => {
   const [examCategory, setExamCategory] = useState<ExamCategoryType>(defaultExamCategory);
   const [classLevel, setClassLevel] = useState<EntranceClassNumber>(defaultClass);
+  const [schoolSessions, setSchoolSessions] = useState<SchoolSession[]>(() =>
+    propSessions && propSessions.length > 0
+      ? propSessions
+      : getLocalSchoolSessionsSorted(schoolId)
+  );
+  const [sessionLabel, setSessionLabel] = useState<string>(() =>
+    (defaultSessionLabel || "").trim() ||
+    getDefaultSchoolSessionLabel(
+      propSessions && propSessions.length > 0
+        ? propSessions
+        : getLocalSchoolSessionsSorted(schoolId)
+    )
+  );
+  const [sessionTouched, setSessionTouched] = useState<boolean>(false);
   const [subject, setSubject] = useState<EntranceTestSubject>("English");
   const [entryMode, setEntryMode] = useState<"paste" | "grid">("paste");
   const [pasteForceKind, setPasteForceKind] = useState<"AUTO" | "OBJECTIVE" | "SUBJECTIVE">("AUTO");
@@ -1165,6 +1188,10 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
     if (!isOpen) return;
     setExamCategory(defaultExamCategory);
     setClassLevel(defaultClass);
+    setSessionTouched(false);
+    if ((defaultSessionLabel || "").trim()) {
+      setSessionLabel(defaultSessionLabel!.trim());
+    }
     setAlsoAddToPaper(allowAddToPaper || defaultSessionOnly);
     setSaveToBank(!defaultSessionOnly);
     setReplaceCurrentPaper(true);
@@ -1175,7 +1202,31 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
         pageRootRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
       });
     }
-  }, [isOpen, defaultClass, defaultExamCategory, allowAddToPaper, defaultSessionOnly, variant]);
+  }, [isOpen, defaultClass, defaultExamCategory, defaultSessionLabel, allowAddToPaper, defaultSessionOnly, variant]);
+
+  useEffect(() => {
+    if (propSessions && propSessions.length > 0) {
+      setSchoolSessions(propSessions);
+      return;
+    }
+    if (!schoolId) return;
+    let alive = true;
+    void loadSchoolSessionsSorted(schoolId).then((list) => {
+      if (!alive) return;
+      setSchoolSessions(list);
+      if (!sessionTouched && !(defaultSessionLabel || "").trim() && list.length > 0) {
+        setSessionLabel(getDefaultSchoolSessionLabel(list));
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [schoolId, propSessions, sessionTouched, defaultSessionLabel]);
+
+  const sessionOptions = useMemo(
+    () => getSchoolSessionNames(schoolSessions, sessionLabel),
+    [schoolSessions, sessionLabel]
+  );
 
   const subjectOptions = useMemo(() => {
     const bp = getClassTestBlueprint(classLevel).quotas.map((q) => q.subject);
@@ -1208,6 +1259,10 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
     setDetectedMeta(meta);
     if (meta.classLevel !== undefined) setClassLevel(meta.classLevel);
     if (meta.examCategory) setExamCategory(meta.examCategory);
+    if (meta.sessionLabel) {
+      setSessionTouched(true);
+      setSessionLabel(meta.sessionLabel);
+    }
     const matchedSubj = matchSubjectName(meta.subjectLabel);
     if (matchedSubj) setSubject(matchedSubj);
     if (meta.replacePaper) setReplaceCurrentPaper(true);
@@ -1342,6 +1397,8 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
       const examLabel =
         EXAM_CATEGORY_OPTIONS.find((x) => x.value === effectiveCategory)?.label || effectiveCategory;
       const clsLabel = formatEntranceClassLabel(effectiveClass);
+      const effectiveSession =
+        (effectiveMeta?.sessionLabel || sessionLabel || getDefaultSchoolSessionLabel(schoolSessions)).trim();
       const payload = workingDrafts.map((d) => {
         const isSubj = d.kind === "SUBJECTIVE";
         const cleanOpts: [string, string, string, string] = isSubj
@@ -1362,6 +1419,7 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
           subject: d.subjectOverride || effectiveSubject,
           questionKind: d.kind,
           examCategory: effectiveCategory,
+          sessionLabel: effectiveSession,
           format: isSubj
             ? d.marks >= 3
               ? ("LONG_ANSWER" as const)
@@ -1386,6 +1444,7 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
         ...(effectiveMeta || {}),
         classLevel: effectiveClass,
         examCategory: effectiveCategory,
+        sessionLabel: effectiveSession,
         cbseRulesMode,
         printOrientation,
         replacePaper: replaceCurrentPaper,
@@ -1477,9 +1536,9 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Target Exam / Class / Subject Selectors */}
+        {/* Target Exam / Class / Session / Subject Selectors */}
         <div className="px-3.5 sm:px-5 py-3 border-b border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end bg-white dark:bg-slate-900 min-w-0">
-          <div className="col-span-1 sm:col-span-3 min-w-0">
+          <div className="col-span-1 sm:col-span-2 min-w-0">
             <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
               Exam Tag
             </label>
@@ -1513,7 +1572,27 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
             </select>
           </div>
 
-          <div className="col-span-2 sm:col-span-3 min-w-0">
+          <div className="col-span-1 sm:col-span-2 min-w-0">
+            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+              Session (सत्र)
+            </label>
+            <select
+              value={sessionLabel}
+              onChange={(e) => {
+                setSessionTouched(true);
+                setSessionLabel(e.target.value);
+              }}
+              className="w-full min-w-0 h-10 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+            >
+              {sessionOptions.map((sess) => (
+                <option key={sess} value={sess}>
+                  {sess}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="col-span-1 sm:col-span-2 min-w-0">
             <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
               Subject
             </label>

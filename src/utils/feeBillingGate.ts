@@ -64,8 +64,8 @@ export function formatYearMonthLabel(ym?: string | null): string {
   const clean = String(ym || "").trim();
   if (!/^\d{4}-\d{2}$/.test(clean)) return "";
   try {
-    const dt = new Date(`${clean}-01T00:00:00`);
-    return dt.toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+    const dt = new Date(`${clean}-01T12:00:00+05:30`);
+    return dt.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", month: "long", year: "numeric" });
   } catch {
     return clean;
   }

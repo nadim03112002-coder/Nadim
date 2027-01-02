@@ -44,6 +44,7 @@ import {
   type PaperPrintOrientation,
   type SavedSchoolQuestionPaper,
   type School,
+  type SchoolSession,
 } from "../../school-types";
 import {
   getCuratedQuestionsForClass,
@@ -55,7 +56,12 @@ import {
   createSeededRng,
   deleteSavedSchoolQuestionPaper,
   getClassTestBlueprint,
+  getDefaultSchoolSessionLabel,
+  getLocalSchoolSessionsSorted,
   getSavedSchoolQuestionPapers,
+  getSchoolSessionNames,
+  loadSchoolSessionsSorted,
+  prioritizeCustomQuestionsBySession,
   saveSchoolQuestionPaper,
   seededShuffle,
   togglePublishSchoolQuestionPaper,
@@ -172,6 +178,7 @@ function buildGeneratedSetPlan(params: {
   targetSubject?: "ALL" | EntranceTestSubject;
   setNumber?: number;
   enableInternalChoice?: boolean;
+  sessionLabel?: string;
 }): {
   pickedIds: string[];
   orOverrides: Record<string, OrOverrideEntry>;
@@ -184,6 +191,7 @@ function buildGeneratedSetPlan(params: {
     targetSubject = "ALL",
     setNumber = 1,
     enableInternalChoice = false,
+    sessionLabel,
   } = params;
 
   const safeSet = Math.max(1, Math.min(TOTAL_PAPER_SETS, Math.round(setNumber || 1)));
@@ -191,14 +199,15 @@ function buildGeneratedSetPlan(params: {
     `${classLevel}::${preferredExamCategory || "ENTRANCE"}::${targetSubject}::SET_${safeSet}`
   );
 
-  // Partition into priority (matching examCategory / custom / temp) and general bank, shuffling each deterministically per setNumber
+  // Partition into priority (matching session & examCategory) and general bank, shuffling each deterministically per setNumber
   const prioritizeAndShuffle = (list: EntranceTestQuestion[]) => {
     const shuffled = seededShuffle(list, rng);
+    const sessionOrdered = prioritizeCustomQuestionsBySession(shuffled, sessionLabel);
     if (!preferredExamCategory || preferredExamCategory === "ENTRANCE") {
-      return shuffled;
+      return sessionOrdered;
     }
-    const matching = shuffled.filter((q) => q.examCategory === preferredExamCategory);
-    const others = shuffled.filter((q) => q.examCategory !== preferredExamCategory);
+    const matching = sessionOrdered.filter((q) => q.examCategory === preferredExamCategory);
+    const others = sessionOrdered.filter((q) => q.examCategory !== preferredExamCategory);
     return [...matching, ...others];
   };
 
@@ -339,10 +348,20 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
     externalPreset?.classLevel ?? 1
   );
   const [examCategory, setExamCategory] = useState<ExamCategoryType>("ENTRANCE");
+  const [schoolSessions, setSchoolSessions] = useState<SchoolSession[]>(() =>
+    getLocalSchoolSessionsSorted(school?.id)
+  );
+  const [sessionTouched, setSessionTouched] = useState<boolean>(false);
+  const [customSessionMode, setCustomSessionMode] = useState<boolean>(false);
   const [paperTitle, setPaperTitle] = useState<string>(
     externalPreset?.paperTitle || "Admission Entrance Examination"
   );
-  const [sessionLabel, setSessionLabel] = useState<string>("2026-27");
+  const [sessionLabel, setSessionLabel] = useState<string>(
+    () =>
+      externalPreset?.savedPaperToLoad?.sessionLabel ||
+      externalPreset?.importedMeta?.sessionLabel ||
+      getDefaultSchoolSessionLabel(getLocalSchoolSessionsSorted(school?.id))
+  );
   const [subjectLabel, setSubjectLabel] = useState<string>("");
   const [durationMinutes, setDurationMinutes] = useState<number>(
     externalPreset?.durationMinutes || 60
@@ -437,6 +456,17 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
     getSavedSchoolQuestionPapers(sid).then((list) => {
       if (alive) setSavedPapers(list);
     });
+    loadSchoolSessionsSorted(sid).then((sessions) => {
+      if (!alive) return;
+      setSchoolSessions(sessions);
+      if (
+        !sessionTouched &&
+        !externalPreset?.savedPaperToLoad?.sessionLabel &&
+        !externalPreset?.importedMeta?.sessionLabel
+      ) {
+        setSessionLabel(getDefaultSchoolSessionLabel(sessions));
+      }
+    });
     return () => {
       alive = false;
     };
@@ -480,13 +510,16 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
       questionKind: "SUBJECTIVE" as const,
       marks: q.marks || (q.format === "LONG_ANSWER" ? 3 : 2),
     }));
-    const classCustom = customQuestions
-      .filter((q) => Number(q.classLevel) === selectedClass)
-      .map((q) => ({
-        ...q,
-        questionKind: q.questionKind || ("OBJECTIVE" as const),
-        marks: q.marks || (q.questionKind === "SUBJECTIVE" ? 2 : 1),
-      }));
+    const classCustom = prioritizeCustomQuestionsBySession(
+      customQuestions
+        .filter((q) => Number(q.classLevel) === selectedClass)
+        .map((q) => ({
+          ...q,
+          questionKind: q.questionKind || ("OBJECTIVE" as const),
+          marks: q.marks || (q.questionKind === "SUBJECTIVE" ? 2 : 1),
+        })),
+      sessionLabel
+    );
     const classTemp = sessionOnlyQuestions
       .filter((q) => Number(q.classLevel) === selectedClass)
       .map((q) => ({
@@ -513,7 +546,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
       customCount: new Set([...classCustom, ...classTemp].map((q) => q.id)).size,
       sessionOnlyCount: classTemp.length,
     };
-  }, [selectedClass, customQuestions, sessionOnlyQuestions, externalPreset]);
+  }, [selectedClass, customQuestions, sessionOnlyQuestions, externalPreset, sessionLabel]);
 
   // Apply external preset when user clicks "Edit in Paper Builder", opens from Digital Library, or imports Print-Only from Custom tab
   useEffect(() => {
@@ -527,7 +560,12 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         setSelectedClass(paper.classLevel);
         setExamCategory(paper.examCategory || "PA1");
         setPaperTitle(paper.paperTitle);
-        setSessionLabel(paper.sessionLabel || "2026-27");
+        if (paper.sessionLabel) {
+          setSessionTouched(true);
+          setSessionLabel(paper.sessionLabel);
+        } else {
+          setSessionLabel(getDefaultSchoolSessionLabel(schoolSessions));
+        }
         setSubjectLabel(paper.subjectLabel || "");
         setFullMarksOverrideInput(paper.fullMarks ? String(paper.fullMarks) : "");
         setDurationMinutes(paper.durationMinutes || 60);
@@ -701,6 +739,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
       targetSubject: validTarget,
       setNumber,
       enableInternalChoice,
+      sessionLabel,
     });
     setSelectedIds(plan.pickedIds);
     setOrOverrides(plan.orOverrides);
@@ -942,6 +981,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
       targetSubject: subjScope,
       setNumber: clampedSet,
       enableInternalChoice: orEnabled,
+      sessionLabel,
     });
     setSelectedIds(plan.pickedIds);
     setOrOverrides(plan.orOverrides);
@@ -1628,7 +1668,7 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
         id: targetId,
         schoolCode: school?.code,
         schoolName: previewMasthead.schoolName,
-        sessionLabel: sessionLabel.trim() || "2026-27",
+        sessionLabel: sessionLabel.trim() || getDefaultSchoolSessionLabel(schoolSessions),
         examCategory,
         paperTitle: paperTitle.trim() || "School Examination",
         classLevel: selectedClass,
@@ -1686,7 +1726,12 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
     setSelectedClass(paper.classLevel);
     setExamCategory(paper.examCategory || "PA1");
     setPaperTitle(paper.paperTitle);
-    setSessionLabel(paper.sessionLabel || "2026-27");
+    if (paper.sessionLabel) {
+      setSessionTouched(true);
+      setSessionLabel(paper.sessionLabel);
+    } else {
+      setSessionLabel(getDefaultSchoolSessionLabel(schoolSessions));
+    }
     setSubjectLabel(paper.subjectLabel || "");
     setFullMarksOverrideInput(paper.fullMarks ? String(paper.fullMarks) : "");
     setDurationMinutes(paper.durationMinutes || 60);
@@ -1892,6 +1937,8 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
           schoolId={school?.id || ""}
           defaultClass={selectedClass}
           defaultExamCategory={examCategory}
+          defaultSessionLabel={sessionLabel}
+          sessions={schoolSessions}
           allowAddToPaper={true}
           defaultSessionOnly={true}
           onQuestionsSaved={handleBulkSaved}
@@ -2263,15 +2310,55 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
 
           <div className="col-span-1 sm:col-span-2">
             <label className="block text-[11px] font-bold text-slate-500 mb-1">
-              Session
+              Session (सत्र)
             </label>
-            <input
-              type="text"
-              value={sessionLabel}
-              onChange={(e) => setSessionLabel(e.target.value)}
-              placeholder="2026-27"
-              className="w-full h-9 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold font-mono"
-            />
+            {customSessionMode ? (
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={sessionLabel}
+                  onChange={(e) => {
+                    setSessionTouched(true);
+                    setSessionLabel(e.target.value);
+                  }}
+                  placeholder="2026-27"
+                  className="w-full h-9 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => setCustomSessionMode(false)}
+                  className="h-9 px-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[10px] font-bold cursor-pointer shrink-0"
+                  title="School Sessions List से चुनें"
+                >
+                  List
+                </button>
+              </div>
+            ) : (
+              <select
+                value={sessionLabel}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === "__CUSTOM__") {
+                    setCustomSessionMode(true);
+                    return;
+                  }
+                  setSessionTouched(true);
+                  setSessionLabel(val);
+                }}
+                className="w-full h-9 px-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold font-mono"
+              >
+                {getSchoolSessionNames(schoolSessions, sessionLabel).map((sName) => {
+                  const matched = schoolSessions.find((s) => s.name === sName);
+                  return (
+                    <option key={sName} value={sName}>
+                      {sName}
+                      {matched?.active ? " (Active)" : ""}
+                    </option>
+                  );
+                })}
+                <option value="__CUSTOM__">+ Custom Session...</option>
+              </select>
+            )}
           </div>
 
           <div className="col-span-1 sm:col-span-1">
@@ -2633,6 +2720,12 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
           examTitleOverride={paperTitle}
           schoolNameOverride={schoolNameOverride}
           schoolAddressOverride={schoolAddressOverride}
+          sessionLabel={sessionLabel}
+          onSessionChange={(s) => {
+            setSessionTouched(true);
+            setSessionLabel(s);
+          }}
+          schoolSessions={schoolSessions}
           onClassChange={(cls: PrePrimaryClassKey) => {
             setSelectedClass(cls === "LKG" ? -1 : cls === "UKG" ? 0 : -2);
           }}
@@ -2815,6 +2908,11 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
                           {q.examCategory && (
                             <span className="font-bold text-[10px] text-emerald-700 dark:text-emerald-400">
                               · {q.examCategory}
+                            </span>
+                          )}
+                          {q.sessionLabel && (
+                            <span className="font-bold text-[10px] text-indigo-700 dark:text-indigo-300">
+                              · {q.sessionLabel}
                             </span>
                           )}
                           {q.isTempSessionOnly && (

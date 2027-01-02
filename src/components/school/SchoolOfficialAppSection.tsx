@@ -9,6 +9,7 @@ import {
   FileArchive,
   FileText,
   FolderDown,
+  MessageSquare,
   Share2,
   ShieldCheck,
   Smartphone,
@@ -18,14 +19,15 @@ import { toast } from "sonner";
 import type { School } from "../../school-types";
 import { resolveTelegramUrl } from "../../services/telegramStorageService";
 import { safeOpenExternalUrl } from "../../utils/safeBrowserActions";
+import { loadSchoolSubcollection } from "../../utils/schoolCloudSync";
 import {
   buildSchoolApkFileName,
   getSchoolApkAbsoluteUrl,
   getSchoolApkQueryKey,
   getSchoolDirectApkDownloadPath,
   getSchoolNativeSafeApkHref,
-  hasCustomNativeApkConfigured,
   isAndroidNativeWebView,
+  isLegacyTwaApkUrl,
   normalizeGuidePdfUrls,
   triggerAndroidApkDownloadHandoff,
 } from "../../utils/schoolApkUtils";
@@ -44,8 +46,11 @@ interface SchoolApkInfoResponse {
   isStoreLink?: boolean;
   hasCustomSchoolApk?: boolean;
   isLegacyTwaConfigured?: boolean;
+  sourceFromWhatsAppBot?: boolean;
+  botAppUrl?: string;
   fileSizeBytes?: number | null;
   downloadUrl?: string;
+  externalUrl?: string;
 }
 
 interface Props {
@@ -62,6 +67,19 @@ function formatBytesMb(bytes?: number | null): string | null {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function isDownloadableApkBotUrl(rawUrl: string): boolean {
+  const u = rawUrl.trim().toLowerCase();
+  if (!u) return false;
+  return (
+    u.includes("/api/telegram/file") ||
+    u.includes("mediafire.com/") ||
+    u.includes("drive.google.com/") ||
+    u.includes("docs.google.com/") ||
+    /\.apk(?:[?#]|$)/i.test(u) ||
+    /github\.com\/[^/]+\/[^/]+\/releases\/download\//i.test(u)
+  );
+}
+
 export const SchoolOfficialAppSection: React.FC<Props> = ({
   school,
   logoUrl,
@@ -70,6 +88,7 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
   id = "official-school-app",
 }) => {
   const [apkInfo, setApkInfo] = useState<SchoolApkInfoResponse | null>(null);
+  const [clientBotAppUrl, setClientBotAppUrl] = useState<string>("");
   const [infoLoaded, setInfoLoaded] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
@@ -80,31 +99,61 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
   useEffect(() => {
     let active = true;
     setApkInfo(null);
+    setClientBotAppUrl("");
     setInfoLoaded(false);
     setDownloadStarted(false);
     setShowInstallGuide(false);
 
-    fetch(`/api/school-apk-info?school=${encodeURIComponent(schoolKey)}`)
+    const apiPromise = fetch(`/api/school-apk-info?school=${encodeURIComponent(schoolKey)}`)
       .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!active) return;
-        if (data && data.ok) {
-          setApkInfo(data);
-        }
-        setInfoLoaded(true);
-      })
-      .catch(() => {
-        if (active) setInfoLoaded(true);
-      });
+      .catch(() => null);
+
+    const botCfgPromise = school?.id
+      ? loadSchoolSubcollection<any>(
+          school.id,
+          "whatsapp_bot_config",
+          `school_whatsapp_bot_cfg_${school.id}`,
+          true
+        )
+          .then((docs) => {
+            const mainDoc = docs.find((d: any) => d?.id === "main") || docs[0];
+            const raw = String(mainDoc?.appDownloadUrl || "").trim();
+            if (!raw || isLegacyTwaApkUrl(raw)) return "";
+            if (!/^https?:\/\//i.test(raw) && !raw.startsWith("/")) return "";
+            return raw;
+          })
+          .catch(() => "")
+      : Promise.resolve("");
+
+    Promise.all([apiPromise, botCfgPromise]).then(([data, localBotUrl]) => {
+      if (!active) return;
+      if (data && data.ok) {
+        setApkInfo(data);
+      }
+      setClientBotAppUrl(localBotUrl || "");
+      setInfoLoaded(true);
+    });
 
     return () => {
       active = false;
     };
-  }, [schoolKey, school?.erpAppUrl, school?.websiteConfig?.customApkUrl, school?.latestApkVersionName]);
+  }, [schoolKey, school?.id]);
+
+  const resolvedBotUrl = useMemo(() => {
+    const serverBot = String(apkInfo?.botAppUrl || apkInfo?.externalUrl || "").trim();
+    if (serverBot && !isLegacyTwaApkUrl(serverBot)) return serverBot;
+    if (apkInfo && apkInfo.available && apkInfo.downloadUrl) {
+      return String(apkInfo.downloadUrl).trim();
+    }
+    if (clientBotAppUrl && !isLegacyTwaApkUrl(clientBotAppUrl)) {
+      return clientBotAppUrl;
+    }
+    return "";
+  }, [apkInfo, clientBotAppUrl]);
 
   const isNativeApkAvailable = infoLoaded
-    ? Boolean(apkInfo?.available)
-    : hasCustomNativeApkConfigured(school);
+    ? Boolean(apkInfo?.available || resolvedBotUrl)
+    : Boolean(resolvedBotUrl);
 
   const fileName = useMemo(
     () =>
@@ -113,19 +162,37 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
     [apkInfo?.fileName, school.name, school.websiteConfig?.customApkFileName]
   );
 
-  const isStoreLink = Boolean(apkInfo?.isStoreLink);
+  const isExternalOrStoreLink = useMemo(() => {
+    if (apkInfo?.available) return Boolean(apkInfo.isStoreLink);
+    if (resolvedBotUrl) return !isDownloadableApkBotUrl(resolvedBotUrl);
+    return false;
+  }, [apkInfo, resolvedBotUrl]);
+
   const downloadPath = useMemo(() => {
-    if (isStoreLink && apkInfo?.downloadUrl) return apkInfo.downloadUrl;
-    return apkInfo?.downloadUrl || getSchoolDirectApkDownloadPath(school);
-  }, [isStoreLink, apkInfo?.downloadUrl, school]);
+    if (apkInfo?.available && apkInfo.downloadUrl) {
+      return apkInfo.downloadUrl;
+    }
+    if (resolvedBotUrl) {
+      if (!isDownloadableApkBotUrl(resolvedBotUrl)) {
+        return resolvedBotUrl;
+      }
+      if (/^https?:\/\//i.test(resolvedBotUrl)) {
+        return resolvedBotUrl;
+      }
+    }
+    return getSchoolDirectApkDownloadPath(school);
+  }, [apkInfo, resolvedBotUrl, school]);
 
   const absoluteDownloadUrl = useMemo(() => {
+    if (resolvedBotUrl && /^https?:\/\//i.test(resolvedBotUrl) && isExternalOrStoreLink) {
+      return resolvedBotUrl;
+    }
     if (/^https?:\/\//i.test(downloadPath)) return downloadPath;
     if (typeof window !== "undefined" && window.location?.origin) {
       return `${window.location.origin}${downloadPath}`;
     }
     return getSchoolApkAbsoluteUrl(school);
-  }, [downloadPath, school]);
+  }, [resolvedBotUrl, isExternalOrStoreLink, downloadPath, school]);
 
   const versionName =
     apkInfo?.versionName || school.latestApkVersionName || "1.1.0";
@@ -137,8 +204,8 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
 
   const nativeWebView = isAndroidNativeWebView();
   const effectiveAnchorHref = useMemo(
-    () => getSchoolNativeSafeApkHref(school, downloadPath, isStoreLink),
-    [school, downloadPath, isStoreLink]
+    () => getSchoolNativeSafeApkHref(school, downloadPath, isExternalOrStoreLink),
+    [school, downloadPath, isExternalOrStoreLink]
   );
   const guidePdf = useMemo(
     () => normalizeGuidePdfUrls(school.websiteConfig?.nstaGuidePdfUrl),
@@ -148,10 +215,10 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
   const handleTriggerApkDownload = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (!isNativeApkAvailable) {
       e.preventDefault();
-      toast.error("Is school ka asli Native Android .apk abhi upload nahi hua hai.");
+      toast.error("WhatsApp Bot par abhi App Link update nahi hua hai.");
       return;
     }
-    if (isStoreLink) {
+    if (isExternalOrStoreLink) {
       e.preventDefault();
       safeOpenExternalUrl(downloadPath);
       return;
@@ -171,7 +238,7 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
     try {
       navigator.clipboard?.writeText(absoluteDownloadUrl);
       setCopiedLink(true);
-      toast.success(`${school.name} Native APK link copy ho gaya!`);
+      toast.success(`${school.name} App link copy ho gaya!`);
       setTimeout(() => setCopiedLink(false), 2000);
     } catch {
       toast.error("Link copy nahi ho paya.");
@@ -179,7 +246,7 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
   };
 
   const handleShareApkWhatsApp = () => {
-    const msg = `Download ${school.name} Official Native Android App (.APK)\nFile: ${fileName} (v${versionName})\nDirect Download Link: ${absoluteDownloadUrl}`;
+    const msg = `Download ${school.name} Official Android App\nLink: ${absoluteDownloadUrl}`;
     safeOpenExternalUrl(`https://wa.me/?text=${encodeURIComponent(msg)}`);
   };
 
@@ -189,7 +256,7 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
         <div className="h-1 w-full bg-gradient-to-r from-emerald-400 via-amber-400 to-indigo-400" />
 
         <div className="p-5 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
-          {/* Left Content: School Personal Native APK Identity & Download Action */}
+          {/* Left Content: WhatsApp Bot Synced App Link & Download Action */}
           <div className={isNativeApkAvailable ? "lg:col-span-8 space-y-4 min-w-0" : "lg:col-span-12 space-y-4 min-w-0"}>
             <div className="flex items-start gap-3.5">
               {hasValidLogo && logoUrl ? (
@@ -212,15 +279,21 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-[10px] font-black uppercase tracking-wider">
                     <Smartphone className="w-3 h-3" />
-                    <span>Native Android App (.APK Only — No PWA)</span>
+                    <span>Official School Android App</span>
                   </span>
                   {isNativeApkAvailable && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 text-[10px] font-bold">
+                      <MessageSquare className="w-3 h-3" />
+                      <span>Synced from WhatsApp Bot</span>
+                    </span>
+                  )}
+                  {isNativeApkAvailable && !isExternalOrStoreLink && (
                     <span className="px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/35 text-amber-300 text-[10px] font-bold font-mono tabular-nums">
                       v{versionName}
                       {fileSizeLabel ? ` · ${fileSizeLabel}` : ""}
                     </span>
                   )}
-                  {isNativeApkAvailable && apkInfo?.hasCustomSchoolApk && (
+                  {isNativeApkAvailable && apkInfo?.hasCustomSchoolApk && !isExternalOrStoreLink && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-400/35 text-indigo-200 text-[10px] font-bold">
                       <ShieldCheck className="w-3 h-3" />
                       <span>School Dedicated Build</span>
@@ -233,8 +306,8 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
                   style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
                 >
                   {isNativeApkAvailable
-                    ? `Download ${school.name} Official Android App (.APK)`
-                    : `${school.name} Native Android App (.APK)`}
+                    ? `Download ${school.name} Official Android App`
+                    : `${school.name} Official Android App`}
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
                   {updateNotes}
@@ -244,18 +317,24 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
 
             {isNativeApkAvailable ? (
               <>
-                {/* Exact Visible File Pill */}
+                {/* Exact Synced File / Bot Link Pill */}
                 <div className="rounded-xl bg-white/5 border border-white/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
                     <FileArchive className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span className="text-slate-300 shrink-0">Mobile APK File:</span>
+                    <span className="text-slate-300 shrink-0">
+                      {isExternalOrStoreLink ? "WhatsApp Bot App Link:" : "Mobile APK File:"}
+                    </span>
                     <code className="font-mono font-bold text-emerald-300 truncate">
-                      {fileName}
+                      {isExternalOrStoreLink ? resolvedBotUrl || downloadPath : fileName}
                     </code>
                   </div>
                   <span className="text-[11px] text-slate-400 flex items-center gap-1">
                     <FolderDown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span>Saved in Phone Downloads / My Files</span>
+                    <span>
+                      {isExternalOrStoreLink
+                        ? "Live from WhatsApp Bot"
+                        : "Saved in Phone Downloads / My Files"}
+                    </span>
                   </span>
                 </div>
 
@@ -263,14 +342,18 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
                 <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 pt-1">
                   <a
                     href={effectiveAnchorHref}
-                    download={isStoreLink || nativeWebView ? undefined : fileName}
+                    download={isExternalOrStoreLink || nativeWebView ? undefined : fileName}
                     onClick={handleTriggerApkDownload}
                     className="min-h-[46px] px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-slate-950 font-black text-xs sm:text-sm inline-flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition cursor-pointer"
                   >
-                    <Download className="w-4 h-4 shrink-0" />
+                    {isExternalOrStoreLink ? (
+                      <ExternalLink className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Download className="w-4 h-4 shrink-0" />
+                    )}
                     <span>
-                      {isStoreLink
-                        ? `Open ${school.name} App Store`
+                      {isExternalOrStoreLink
+                        ? `Open / Download ${school.name} App`
                         : `Download School Native APK (.apk)`}
                     </span>
                   </a>
@@ -295,13 +378,13 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
                       className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
                     >
                       <Share2 className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Share APK</span>
+                      <span>Share App</span>
                     </button>
                   </div>
                 </div>
 
                 {/* Download Confirmation + Clear Mobile Install Guide */}
-                {(showInstallGuide || downloadStarted) && !isStoreLink && (
+                {(showInstallGuide || downloadStarted) && !isExternalOrStoreLink && (
                   <div className="rounded-xl bg-emerald-500/10 border border-emerald-400/35 p-3.5 text-xs space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 font-bold text-emerald-300">
@@ -342,10 +425,14 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
               <div className="rounded-xl bg-amber-400/10 border border-amber-400/35 p-4 text-xs sm:text-sm space-y-1.5 text-amber-100">
                 <div className="flex items-center gap-2 font-bold text-amber-300">
                   <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>Native Android .APK Upload Pending by School Admin</span>
+                  <span>WhatsApp Bot App Link Update Pending</span>
                 </div>
                 <p className="text-slate-200 text-xs leading-relaxed">
-                  {school.name} ka personal <strong>Native Android APK</strong> ({fileName}) abhi School Admin panel se upload nahi kiya gaya hai. PWA/WebAPK yahan nahi diya jata — asli Native APK upload hone ke baad download button automatic live ho jayega.
+                  {school.name} ka App Download Link ab seedha <strong>WhatsApp Bot</strong> se auto-sync hota hai. WhatsApp message me{" "}
+                  <code className="px-1.5 py-0.5 rounded bg-black/40 text-cyan-300 font-mono">
+                    #applink https://...
+                  </code>{" "}
+                  ya WhatsApp Bot panel me app link update karte hi yahan automatic live ho jayega.
                 </p>
               </div>
             )}
@@ -396,13 +483,13 @@ export const SchoolOfficialAppSection: React.FC<Props> = ({
                 </div>
                 <div className="space-y-0.5">
                   <p className="text-[11px] font-black uppercase tracking-wider text-emerald-700">
-                    Scan to Download .APK
+                    {isExternalOrStoreLink ? "Scan to Get App" : "Scan to Download .APK"}
                   </p>
                   <p className="text-xs font-bold text-slate-900 line-clamp-1">
                     {school.name}
                   </p>
                   <p className="text-[10px] font-mono text-slate-500 break-all line-clamp-1">
-                    {fileName}
+                    {isExternalOrStoreLink ? resolvedBotUrl : fileName}
                   </p>
                 </div>
               </div>

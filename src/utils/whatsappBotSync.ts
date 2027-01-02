@@ -1342,6 +1342,20 @@ export async function syncSchoolDataToWhatsAppBot(
       subjects: Array.isArray(t.subjects) ? t.subjects.slice(0, 6) : [],
     }));
 
+  // 12b. Internal Staff & Bus Driver 10-digit phones (strictly for Bot Silent Shield — never exposed publicly)
+  const staffIgnorePhoneSet = new Set<string>();
+  for (const t of (teacherRecords || []) as SchoolTeacher[]) {
+    if (!t || t.active === false) continue;
+    const p10 = normalize10(t.phone);
+    if (p10) staffIgnorePhoneSet.add(p10);
+  }
+  for (const r of transportData.routes || []) {
+    if (!r || r.active === false) continue;
+    const dp10 = normalize10(r.driverPhone);
+    if (dp10) staffIgnorePhoneSet.add(dp10);
+  }
+  const staffIgnorePhones = Array.from(staffIgnorePhoneSet);
+
   // 13. Weekly Class Timetable Summary
   const timetables: Array<{ className: string; schedule: Record<string, string> }> = [];
   if (rawTimetables && typeof rawTimetables === "object") {
@@ -1429,6 +1443,7 @@ export async function syncSchoolDataToWhatsAppBot(
     examTimetables,
     holidays,
     teachers,
+    staffIgnorePhones,
     timetables,
     schoolUpiInfo,
     discountInfo,
@@ -1451,11 +1466,9 @@ export async function syncSchoolDataToWhatsAppBot(
       ...(effectiveSchool.accountantName ? { accountantName: String(effectiveSchool.accountantName).trim() } : {}),
       ...(effectiveSchool.examControllerName ? { examControllerName: String(effectiveSchool.examControllerName).trim() } : {}),
       ...(effectiveSchool.signatureRouting ? { signatureRouting: effectiveSchool.signatureRouting } : {}),
-      ...(String(effectiveSchool.websiteConfig?.customApkUrl || effectiveSchool.erpAppUrl || "").trim()
+      ...(String(loadedBotConfig?.appDownloadUrl || "").trim()
         ? {
-            appDownloadUrl: String(
-              effectiveSchool.websiteConfig?.customApkUrl || effectiveSchool.erpAppUrl || ""
-            ).trim(),
+            appDownloadUrl: String(loadedBotConfig.appDownloadUrl).trim(),
           }
         : {}),
       strictPublishGate: true,

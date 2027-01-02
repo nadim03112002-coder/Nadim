@@ -3402,6 +3402,7 @@ export interface EntranceTestQuestion {
   subject: EntranceTestSubject;
   questionKind?: EntranceQuestionKind; // defaults to "OBJECTIVE"
   examCategory?: ExamCategoryType; // Entrance, PA-1..4, Half Yearly, Final Year
+  sessionLabel?: string; // e.g., "2026-27", "2027-28"
   format: EntranceTestQuestionFormat;
   question: string;
   passage?: string;
