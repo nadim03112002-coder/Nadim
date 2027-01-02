@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  ADMISSION_ENTRANCE_CLASSES,
   ALL_ENTRANCE_CLASSES,
   formatEntranceClassLabel,
   hasEntranceExamAccess,
@@ -119,6 +120,7 @@ interface Props {
 }
 
 const CLASSES: EntranceClassNumber[] = ALL_ENTRANCE_CLASSES;
+const ENTRANCE_CLASSES: EntranceClassNumber[] = ADMISSION_ENTRANCE_CLASSES;
 const OPTION_LETTERS = ["A", "B", "C", "D"] as const;
 const FORMAT_OPTIONS: EntranceTestQuestionFormat[] = [
   "MCQ",
@@ -1147,7 +1149,7 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                   label: `Merit Fee Off (${discountConfig.enabled ? "ON" : "OFF"})`,
                 },
                 { id: "pre_primary", label: "Nur / LKG / UKG (Pic Papers)" },
-                { id: "papers", label: "Offline Mixed Sets (Nur–10)" },
+                { id: "papers", label: "Offline Mixed Sets (Nur–9)" },
                 { id: "builder", label: "Paper Builder (PA / Exam)" },
                 { id: "bank", label: `Question Bank (${totalCombinedBankCount.toLocaleString("en-IN")})` },
                 { id: "custom", label: `Custom & Bulk (${customQuestions.length})` },
@@ -1247,8 +1249,8 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                 }
                 className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-semibold"
               >
-                <option value="all">All Classes</option>
-                {CLASSES.map((c) => (
+                <option value="all">All Classes (Nur–9)</option>
+                {ENTRANCE_CLASSES.map((c) => (
                   <option key={c} value={c}>
                     {formatEntranceClassLabel(c)}
                   </option>
@@ -1735,8 +1737,8 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
               <div>
                 <h3 className="text-sm font-bold text-slate-950 dark:text-white">
                   {paperMode === "mixed_offline"
-                    ? "Offline Ready-Made Mixed Sets (Nursery – Class 10 · Objective + Subjective)"
-                    : `Online Entrance MCQ Bank Sets (Set-01 to Set-${TOTAL_PAPER_SETS})`}
+                    ? "Offline Ready-Made Mixed Sets (Nursery – Class 9 · Objective + Subjective)"
+                    : `Online Entrance MCQ Bank Sets (Nursery – Class 9 · Set-01 to Set-${TOTAL_PAPER_SETS})`}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                   {paperMode === "mixed_offline"
@@ -1774,14 +1776,14 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
               <div className="sm:col-span-3">
                 <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  Select Class (Nursery – Class 10)
+                  Select Class (Nursery – Class 9)
                 </label>
                 <select
-                  value={paperClass}
+                  value={paperClass === 10 ? 9 : paperClass}
                   onChange={(e) => setPaperClass(Number(e.target.value) as EntranceClassNumber)}
                   className="w-full px-2.5 py-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm font-bold"
                 >
-                  {CLASSES.map((c) => {
+                  {ENTRANCE_CLASSES.map((c) => {
                     const bp = getClassTestBlueprint(c);
                     return (
                       <option key={c} value={c}>
@@ -2547,7 +2549,13 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                 <label className="block text-[11px] font-semibold mb-1">Exam Tag</label>
                 <select
                   value={qExamCategory}
-                  onChange={(e) => setQExamCategory(e.target.value as ExamCategoryType)}
+                  onChange={(e) => {
+                    const nextCat = e.target.value as ExamCategoryType;
+                    setQExamCategory(nextCat);
+                    if (nextCat === "ENTRANCE" && qClass === 10) {
+                      setQClass(9);
+                    }
+                  }}
                   className="w-full px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold"
                 >
                   {EXAM_CATEGORY_OPTIONS.map((opt) => (
@@ -2575,13 +2583,15 @@ export const EntranceTestAdminManager: React.FC<Props> = ({
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] font-semibold mb-1">Class</label>
+                <label className="block text-[11px] font-semibold mb-1">
+                  Class ({qExamCategory === "ENTRANCE" ? "Nur–9" : "Nur–10"})
+                </label>
                 <select
-                  value={qClass}
+                  value={qExamCategory === "ENTRANCE" && qClass === 10 ? 9 : qClass}
                   onChange={(e) => setQClass(Number(e.target.value) as EntranceClassNumber)}
                   className="w-full px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold"
                 >
-                  {CLASSES.map((c) => (
+                  {(qExamCategory === "ENTRANCE" ? ENTRANCE_CLASSES : CLASSES).map((c) => (
                     <option key={c} value={c}>
                       {formatEntranceClassLabel(c)}
                     </option>

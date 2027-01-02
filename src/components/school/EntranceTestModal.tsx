@@ -72,7 +72,7 @@ interface Props {
 
 type Stage = "gate" | "running" | "result" | "limit_redirect";
 
-const CLASSES: EntranceClassNumber[] = [1, 2, 3, 4, 5, 6, 7, 8];
+const CLASSES: EntranceClassNumber[] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 const OPTION_LETTERS = ["A", "B", "C", "D"] as const;
 
 const formatClock = (totalSecs: number): string => {
@@ -110,7 +110,7 @@ export const EntranceTestModal: React.FC<Props> = ({
 
   const [stage, setStage] = useState<Stage>("gate");
   const [selectedClass, setSelectedClass] = useState<EntranceClassNumber>(() =>
-    (initialClassLevel >= 1 && initialClassLevel <= 8 ? initialClassLevel : 1) as EntranceClassNumber
+    (initialClassLevel >= 1 && initialClassLevel <= 9 ? initialClassLevel : 1) as EntranceClassNumber
   );
   const [studentName, setStudentName] = useState<string>(() => {
     try {
@@ -672,20 +672,20 @@ export const EntranceTestModal: React.FC<Props> = ({
         {/* STAGE 1: VERIFICATION & CLASS GATE */}
         {stage === "gate" && (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
-            {/* Step 1: Class 1 to 8 Selector */}
+            {/* Step 1: Class 1 to 9 Selector */}
             <div className="space-y-2.5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                 <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                  1. अपनी कक्षा चुनें (Select Exam Class 1 to 8)
+                  1. अपनी कक्षा चुनें (Select Exam Class 1 to 9)
                 </label>
                 <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
                   {classBlueprint.totalQuestions} MCQs · {classBlueprint.durationMinutes} Min
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                &lt;33% पर यही कक्षा, 33%+ पर अगली कक्षा (Next Class) का सुझाव मिलेगा — और <strong>90%+ स्कोर</strong> पर Best-Fit Next Class Discovery Offer अनलॉक होगा।
+                &lt;33% पर यही कक्षा, 33%+ पर अगली कक्षा (अधिकतम Class 9 एडमिशन) का सुझाव मिलेगा — और <strong>90%+ स्कोर</strong> पर Best-Fit Next Class Discovery Offer अनलॉक होगा।
               </p>
-              <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
+              <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-2">
                 {CLASSES.map((clsNo) => {
                   const active = selectedClass === clsNo;
                   const clsCount = getAttemptsForStudentClass(
@@ -1377,8 +1377,8 @@ export const EntranceTestModal: React.FC<Props> = ({
                             </>
                           ) : (
                             <>
-                              असाधारण प्रदर्शन ({activeAttemptResult.percentage}%)! Class 8 के टॉप 90%+ स्कॉलर होने के कारण आप{" "}
-                              <strong className="text-amber-300">Class 9 Priority Admission &amp; Merit Scholarship</strong>{" "}
+                              असाधारण प्रदर्शन ({activeAttemptResult.percentage}%)! {resultEval.examClassLabel} के टॉप 90%+ स्कॉलर होने के कारण आप{" "}
+                              <strong className="text-amber-300">{resultEval.recommendedClassLabel || "Class 9"} Priority Admission &amp; Merit Scholarship</strong>{" "}
                               के लिए चयनित हैं।
                             </>
                           )}
@@ -1402,7 +1402,7 @@ export const EntranceTestModal: React.FC<Props> = ({
                           className="px-4 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-colors"
                         >
                           <GraduationCap className="w-4 h-4 shrink-0" />
-                          <span>Claim Class 9 Merit Seat</span>
+                          <span>Claim {resultEval.recommendedClassLabel || "Class 9"} Merit Seat</span>
                           <ArrowRight className="w-4 h-4 shrink-0" />
                         </button>
                       )}

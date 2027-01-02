@@ -1767,10 +1767,10 @@ export function evaluateEntranceScore(
       ? Number(matchedDigit[1])
       : undefined;
 
-  const nextLevel = parsedLevel ? parsedLevel + 1 : undefined;
+  const nextLevel = parsedLevel ? (parsedLevel >= 9 ? 9 : parsedLevel + 1) : undefined;
   const nextLabel = nextLevel ? `Class ${nextLevel}` : "Next Class";
   const stepUpLevel =
-    parsedLevel && parsedLevel < 8 ? ((parsedLevel + 1) as EntranceClassNumber) : undefined;
+    parsedLevel && parsedLevel < 9 ? ((parsedLevel + 1) as EntranceClassNumber) : undefined;
   const stepUpLabel = stepUpLevel ? `Class ${stepUpLevel}` : undefined;
 
   if (pct >= 90) {

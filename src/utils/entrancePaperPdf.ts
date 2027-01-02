@@ -5899,7 +5899,7 @@ export interface PrePrimaryClassPagePlan {
 
 export function computePrePrimaryArtSize(fontSizePx: number, spacious: boolean): number {
   const fs = Math.max(7.5, Math.min(13, Number(fontSizePx || 10.5)));
-  return Math.round(spacious ? Math.max(19, Math.min(32, fs * 2.25)) : Math.max(16, Math.min(24, fs * 1.95)));
+  return Math.round(spacious ? Math.max(18, Math.min(31, fs * 2.2)) : Math.max(16, Math.min(24, fs * 1.95)));
 }
 
 function estimatePrePrimaryBlockHeightPx(
@@ -5909,27 +5909,27 @@ function estimatePrePrimaryBlockHeightPx(
 ): number {
   const fs = Math.max(7.5, Math.min(13, Number(fontSizePx || 10.5)));
   const artSize = computePrePrimaryArtSize(fs, spacious);
-  const headH = Math.round(fs * 1.65 + 7);
-  const rowH = Math.max(artSize + 12, Math.round(fs * 2.25 + 9));
+  const headH = Math.round(fs * 1.55 + 6);
+  const rowH = Math.max(artSize + 10, Math.round(fs * 2.0 + 8));
 
   switch (block.kind) {
     case "missing_seq": {
       const approxRows = Math.max(1, Math.ceil(block.tokens.length / (fs >= 11.5 ? 8 : 10)));
-      return headH + approxRows * Math.round(fs * 2.1 + 5) + 8;
+      return headH + approxRows * Math.round(fs * 2.0 + 5) + 6;
     }
     case "match_pairs":
-      return headH + 22 + block.rows.length * Math.max(artSize + 8, Math.round(fs * 2.0 + 7)) + 6;
+      return headH + 20 + block.rows.length * Math.max(artSize + 7, Math.round(fs * 1.85 + 6)) + 5;
     case "opposite_match":
-      return headH + 22 + block.rows.length * Math.round(fs * 1.95 + 7) + 6;
+      return headH + 20 + block.rows.length * Math.round(fs * 1.8 + 6) + 5;
     case "picture_prompts": {
       const cols = block.rows.length >= 4 || block.columns === 2 ? 2 : 1;
       return headH + Math.ceil(block.rows.length / cols) * (rowH + 5) + 4;
     }
     case "small_caps_map":
-      return headH + Math.ceil(block.items.length / 3) * Math.round(fs * 2.3 + 12) + 4;
+      return headH + Math.ceil(block.items.length / 3) * Math.round(fs * 2.2 + 10) + 4;
     case "circle_vowels": {
       const perRow = fs >= 11.5 ? 9 : 12;
-      return headH + Math.ceil(block.letters.length / perRow) * Math.round(fs * 2.4 + 10) + 4;
+      return headH + Math.ceil(block.letters.length / perRow) * Math.round(fs * 2.3 + 9) + 4;
     }
     case "join_words": {
       const cols = block.items.length >= 4 ? 2 : 1;
@@ -5941,10 +5941,10 @@ function estimatePrePrimaryBlockHeightPx(
     }
     case "count_objects":
     case "visual_add_sub":
-      return headH + block.items.length * Math.max(artSize + 15, Math.round(fs * 2.6 + 13)) + 4;
+      return headH + block.items.length * Math.max(artSize + 13, Math.round(fs * 2.35 + 11)) + 4;
     case "before_after_between":
     case "compare_sign":
-      return headH + Math.ceil(block.items.length / 2) * Math.max(30, Math.round(fs * 2.6 + 11)) + 4;
+      return headH + Math.ceil(block.items.length / 2) * Math.max(28, Math.round(fs * 2.35 + 10)) + 4;
     case "matra_words": {
       const cols = block.items.length >= 4 ? 2 : 1;
       return headH + Math.ceil(block.items.length / cols) * (rowH + 5) + 4;
@@ -5961,20 +5961,35 @@ function estimatePrePrimaryBlockHeightPx(
   }
 }
 
+export function cleanPrePrimarySessionLabel(sessionLabel?: string): string {
+  return String(sessionLabel || "")
+    .trim()
+    .replace(/^(?:(?:academic\s+)?session\s*[-–—:]*\s*)+/gi, "")
+    .trim();
+}
+
 export function resolvePrePrimaryEffectiveTitle(
   paper: PrePrimaryClassPaper,
   examTitleOverride?: string,
   sessionLabel?: string
 ): string {
-  const cleanSess = String(sessionLabel || "").trim();
-  const baseTitle = (examTitleOverride || "").trim() || paper.examTitle;
+  const cleanSess = cleanPrePrimarySessionLabel(sessionLabel);
+  let baseTitle = ((examTitleOverride || "").trim() || paper.examTitle)
+    .replace(/(?:(?:academic\s+)?session\s*)+/gi, "Session ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
   if (!cleanSess) return baseTitle;
   if (/202[0-9][–-]2[0-9]/.test(baseTitle)) {
-    return baseTitle.replace(/202[0-9][–-]2[0-9]/g, cleanSess);
+    baseTitle = baseTitle.replace(/202[0-9][–-]2[0-9]/g, cleanSess);
+  } else if (!baseTitle.toLowerCase().includes("session")) {
+    baseTitle = `${baseTitle} — Session ${cleanSess}`;
+  } else if (!baseTitle.includes(cleanSess)) {
+    baseTitle = `${baseTitle} ${cleanSess}`.trim();
   }
-  return baseTitle.toLowerCase().includes("session")
-    ? baseTitle
-    : `${baseTitle} — Session ${cleanSess}`;
+  return baseTitle
+    .replace(/\bSession\s+(?:Academic\s+)?Session\b/gi, "Session")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 export function paginatePrePrimaryClassPaper(params: {
@@ -6003,29 +6018,41 @@ export function paginatePrePrimaryClassPaper(params: {
   }
 
   const spacious = true;
-  const PAGE_BODY_BUDGET = 895; // Safe content budget inside 982px-frame + footer on A4 (1122px)
+  const PAGE_BODY_BUDGET = 910; // Safe content budget inside 982px-frame + footer on A4 (1122px)
   const mastheadH =
-    118 +
-    Math.round(Math.max(0, fs - 10) * 5.5) +
-    (hasAddress ? 14 : 0) +
-    (hasContact ? 13 : 0);
+    114 +
+    Math.round(Math.max(0, fs - 10) * 5) +
+    (hasAddress ? 13 : 0) +
+    (hasContact ? 12 : 0);
   const contBarH = 34;
-  const assessBoxH = 148 + paper.sections.length * Math.round(18 + fs * 0.65);
+  const assessBoxH = Math.round(94 + paper.sections.length * (16 + fs * 0.7) + fs * 1.3);
 
-  const secHeadOverhead = Math.round(fs * 2.1 + 30);
-  const getBlockH = (b: PrePrimaryPaperBlock) => estimatePrePrimaryBlockHeightPx(b, fs, spacious) + 8;
+  const secHeadOverhead = Math.round(fs * 2.0 + 28);
+  const getBlockH = (b: PrePrimaryPaperBlock) => estimatePrePrimaryBlockHeightPx(b, fs, spacious) + 6;
   const getSectionH = (s: PrePrimaryPaperSection) =>
     secHeadOverhead + s.blocks.reduce((sum, b) => sum + getBlockH(b), 0);
 
+  // For UKG, keep Teacher's Assessment Box right on Page 1 so Page 1 has zero wasted gap and never spills onto a lone Page 4
+  const preferAssessOnPage1 = paper.classKey === "UKG";
+  const page1Budget = preferAssessOnPage1
+    ? Math.max(520, PAGE_BODY_BUDGET - assessBoxH - 8)
+    : PAGE_BODY_BUDGET;
+  const getPageBudget = (pageIdx: number) => (pageIdx === 0 ? page1Budget : PAGE_BODY_BUDGET);
+
   // Explicit spacious 3-page layout (1 section per page if each section fits on 1 page; else splits blocks safely)
   if (layoutMode === "3page") {
-    const pages: PrePrimaryClassPagePlan[] = [];
+    const pages: Array<{
+      chunks: PrePrimaryPaginatedSectionChunk[];
+      usedH: number;
+      includeAssessBox: boolean;
+    }> = [];
     paper.sections.forEach((sec, idx) => {
+      const targetIdx = pages.length;
       const startUsed = idx === 0 ? mastheadH : contBarH;
+      const curBudget = getPageBudget(targetIdx);
       const fullH = getSectionH(sec);
-      if (startUsed + fullH <= PAGE_BODY_BUDGET) {
+      if (startUsed + fullH <= curBudget) {
         pages.push({
-          pageNumber: pages.length + 1,
           chunks: [
             {
               section: sec,
@@ -6034,7 +6061,8 @@ export function paginatePrePrimaryClassPaper(params: {
               startBlockIndex: 0,
             },
           ],
-          includeAssessBox: false,
+          usedH: startUsed + fullH,
+          includeAssessBox: targetIdx === 0 && preferAssessOnPage1,
         });
       } else {
         // Split oversized section cleanly across block boundaries
@@ -6044,9 +6072,10 @@ export function paginatePrePrimaryClassPaper(params: {
         let startIdx = 0;
         sec.blocks.forEach((blk, bi) => {
           const bh = getBlockH(blk);
-          if (curBlocks.length > 0 && curH + bh > PAGE_BODY_BUDGET) {
+          const activeBudget = getPageBudget(pages.length);
+          if (curBlocks.length > 0 && curH + bh > activeBudget) {
+            const pIdx = pages.length;
             pages.push({
-              pageNumber: pages.length + 1,
               chunks: [
                 {
                   section: sec,
@@ -6058,7 +6087,8 @@ export function paginatePrePrimaryClassPaper(params: {
                   startBlockIndex: startIdx,
                 },
               ],
-              includeAssessBox: false,
+              usedH: curH,
+              includeAssessBox: pIdx === 0 && preferAssessOnPage1,
             });
             curBlocks = [];
             startIdx = bi;
@@ -6069,8 +6099,8 @@ export function paginatePrePrimaryClassPaper(params: {
           curH += bh;
         });
         if (curBlocks.length > 0) {
+          const pIdx = pages.length;
           pages.push({
-            pageNumber: pages.length + 1,
             chunks: [
               {
                 section: sec,
@@ -6082,50 +6112,54 @@ export function paginatePrePrimaryClassPaper(params: {
                 startBlockIndex: startIdx,
               },
             ],
-            includeAssessBox: false,
+            usedH: curH,
+            includeAssessBox: pIdx === 0 && preferAssessOnPage1,
           });
         }
       }
     });
-    const lastPage = pages[pages.length - 1];
-    if (lastPage) {
-      const lastUsed =
-        (lastPage.pageNumber === 1 ? mastheadH : contBarH) +
-        lastPage.chunks.reduce(
-          (sum, c) =>
-            sum + secHeadOverhead + c.blocks.reduce((bs, b) => bs + getBlockH(b), 0) + 8,
-          0
-        );
-      if (lastUsed + assessBoxH <= PAGE_BODY_BUDGET) {
+
+    if (preferAssessOnPage1 && pages[0]) {
+      pages[0].includeAssessBox = true;
+    } else if (pages.length > 0) {
+      const lastPage = pages[pages.length - 1];
+      if (lastPage.usedH + assessBoxH + 6 <= PAGE_BODY_BUDGET) {
         lastPage.includeAssessBox = true;
+      } else if (pages[0].usedH + assessBoxH + 6 <= PAGE_BODY_BUDGET) {
+        pages[0].includeAssessBox = true;
       } else {
         pages.push({
-          pageNumber: pages.length + 1,
           chunks: [],
+          usedH: contBarH + assessBoxH,
           includeAssessBox: true,
         });
       }
     }
-    return pages;
+    return pages.map((p, i) => ({
+      pageNumber: i + 1,
+      chunks: p.chunks,
+      includeAssessBox: p.includeAssessBox,
+    }));
   }
 
-  // Smart Auto / 2-to-3 Page Auto-Flow: packs 2 pages when comfortable, expands cleanly to 3 pages (zero clipping) when needed
+  // Smart Auto / 2-to-3 Page Auto-Flow: packs comfortably without clipping; for UKG reserves Page 1 footer area for Teacher's Assessment Box
   const pages: Array<{
     chunks: PrePrimaryPaginatedSectionChunk[];
     usedH: number;
     includeAssessBox: boolean;
-  }> = [{ chunks: [], usedH: mastheadH, includeAssessBox: false }];
+  }> = [{ chunks: [], usedH: mastheadH, includeAssessBox: preferAssessOnPage1 }];
 
   const startNewPage = () => {
     pages.push({ chunks: [], usedH: contBarH, includeAssessBox: false });
   };
 
   for (const sec of paper.sections) {
-    const wholeH = getSectionH(sec) + 8;
+    const wholeH = getSectionH(sec) + 6;
     let current = pages[pages.length - 1];
+    let currentBudget = getPageBudget(pages.length - 1);
 
     // Fits whole on current page?
-    if (current.usedH + wholeH <= PAGE_BODY_BUDGET) {
+    if (current.usedH + wholeH <= currentBudget) {
       current.chunks.push({
         section: sec,
         displayTitle: `${sec.title} (${sec.marks} Marks)`,
@@ -6150,21 +6184,26 @@ export function paginatePrePrimaryClassPaper(params: {
       continue;
     }
 
-    // Otherwise split cleanly across block boundaries (e.g., if font is huge or section exceeds remaining space)
+    // Otherwise split cleanly across block boundaries (or keep Section A blocks 1-3 on Page 1 with Teacher's Assessment Box and move remainder to Page 2)
     let curBlocks: PrePrimaryPaperBlock[] = [];
     let partIdx = 0;
     let startIdx = 0;
 
-    if (current.chunks.length > 0 && current.usedH + secHeadOverhead + getBlockH(sec.blocks[0]) > PAGE_BODY_BUDGET) {
+    if (
+      current.chunks.length > 0 &&
+      current.usedH + secHeadOverhead + getBlockH(sec.blocks[0]) > currentBudget
+    ) {
       startNewPage();
       current = pages[pages.length - 1];
+      currentBudget = getPageBudget(pages.length - 1);
     }
 
     current.usedH += secHeadOverhead;
 
     sec.blocks.forEach((blk, bi) => {
       const bh = getBlockH(blk);
-      if (curBlocks.length > 0 && current.usedH + bh > PAGE_BODY_BUDGET) {
+      currentBudget = getPageBudget(pages.length - 1);
+      if (curBlocks.length > 0 && current.usedH + bh > currentBudget) {
         current.chunks.push({
           section: sec,
           displayTitle:
@@ -6191,15 +6230,21 @@ export function paginatePrePrimaryClassPaper(params: {
         blocks: curBlocks,
         startBlockIndex: startIdx,
       });
-      current.usedH += 8;
+      current.usedH += 6;
     }
   }
 
-  const last = pages[pages.length - 1];
-  if (last.usedH + assessBoxH + 6 <= PAGE_BODY_BUDGET) {
-    last.includeAssessBox = true;
+  if (preferAssessOnPage1 && pages[0]) {
+    pages[0].includeAssessBox = true;
   } else {
-    pages.push({ chunks: [], usedH: contBarH + assessBoxH, includeAssessBox: true });
+    const last = pages[pages.length - 1];
+    if (last.usedH + assessBoxH + 6 <= PAGE_BODY_BUDGET) {
+      last.includeAssessBox = true;
+    } else if (pages[0] && pages[0].usedH + assessBoxH + 6 <= PAGE_BODY_BUDGET) {
+      pages[0].includeAssessBox = true;
+    } else {
+      pages.push({ chunks: [], usedH: contBarH + assessBoxH, includeAssessBox: true });
+    }
   }
 
   return pages.map((p, i) => ({
@@ -6578,7 +6623,7 @@ export function buildPrePrimaryClassPaperHtmlBundle(
     schoolAddressOverride,
   });
   const schoolName = masthead.schoolName;
-  const displaySession = (sessionLabel || "").trim() || paper.session;
+  const displaySession = cleanPrePrimarySessionLabel(sessionLabel) || cleanPrePrimarySessionLabel(paper.session);
   const examTitle = resolvePrePrimaryEffectiveTitle(paper, examTitleOverride, displaySession);
   const logoHtml = masthead.logoUrl
     ? `<img src="${escapeHtml(masthead.logoUrl)}" alt="" class="std-logo" style="${

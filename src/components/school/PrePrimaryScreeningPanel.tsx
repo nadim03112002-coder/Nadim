@@ -33,6 +33,7 @@ import {
 import {
   buildPrePrimaryClassPaperHtmlBundle,
   buildPrePrimaryScreeningHtmlBundle,
+  cleanPrePrimarySessionLabel,
   computePrePrimaryArtSize,
   downloadPrePrimaryClassPaperPdf,
   downloadPrePrimaryScreeningPdf,
@@ -198,6 +199,11 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
     if (ctrl) return ctrl;
     return localSessionLabel || getDefaultSchoolSessionLabel(loadedSessions);
   }, [controlledSessionLabel, localSessionLabel, loadedSessions]);
+
+  const cleanDisplaySession = useMemo(
+    () => cleanPrePrimarySessionLabel(effectiveSession) || effectiveSession,
+    [effectiveSession]
+  );
 
   const sessionOptions = useMemo(
     () => getSchoolSessionNames(loadedSessions, effectiveSession),
@@ -1422,7 +1428,7 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
                       <div className="flex flex-wrap justify-between gap-2 font-black">
                         <span>
                           Class: {classPaper.classLabel}
-                          {effectiveSession ? ` · Session ${effectiveSession}` : ""}
+                          {cleanDisplaySession ? ` · Session ${cleanDisplaySession}` : ""}
                         </span>
                         <span>Time: {classPaper.timeAllowed}</span>
                         <span>Full Marks: {classPaper.fullMarks}</span>
@@ -1490,7 +1496,7 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
                         </tr>
                       </tbody>
                     </table>
-                    <div className="flex flex-wrap justify-between gap-4 px-4 pt-6 pb-2.5 text-[1em] font-extrabold">
+                    <div className="flex flex-wrap justify-between gap-4 px-4 pt-4 pb-2 text-[1em] font-extrabold">
                       <span>Teacher&apos;s Signature: _____________________</span>
                       <span>Principal&apos;s Signature: _____________________</span>
                     </div>
@@ -1499,7 +1505,7 @@ export const PrePrimaryScreeningPanel: React.FC<Props> = ({
 
                 <div className="flex items-center justify-between text-[0.92em] font-bold text-slate-500 pt-1">
                   <span>
-                    {masthead.schoolName} · Class {classPaper.classLabel} · Session {effectiveSession}
+                    {masthead.schoolName} · Class {classPaper.classLabel} · Session {cleanDisplaySession}
                   </span>
                   <span>
                     Page {plan.pageNumber} of {totalQPages}

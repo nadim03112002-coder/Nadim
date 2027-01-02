@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  ADMISSION_ENTRANCE_CLASSES,
   ALL_ENTRANCE_CLASSES,
   formatEntranceClassLabel,
   type CbseBoardRulesMode,
@@ -1544,7 +1545,13 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
             </label>
             <select
               value={examCategory}
-              onChange={(e) => setExamCategory(e.target.value as ExamCategoryType)}
+              onChange={(e) => {
+                const nextCat = e.target.value as ExamCategoryType;
+                setExamCategory(nextCat);
+                if (nextCat === "ENTRANCE" && classLevel === 10) {
+                  setClassLevel(9);
+                }
+              }}
               className="w-full min-w-0 h-10 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-900 dark:text-white"
             >
               {EXAM_CATEGORY_OPTIONS.map((opt) => (
@@ -1557,14 +1564,14 @@ export const BulkQuestionUploadModal: React.FC<Props> = ({
 
           <div className="col-span-1 sm:col-span-2 min-w-0">
             <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
-              Class (Nur–10)
+              Class ({examCategory === "ENTRANCE" ? "Nur–9" : "Nur–10"})
             </label>
             <select
-              value={classLevel}
+              value={examCategory === "ENTRANCE" && classLevel === 10 ? 9 : classLevel}
               onChange={(e) => setClassLevel(Number(e.target.value) as EntranceClassNumber)}
               className="w-full min-w-0 h-10 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-900 dark:text-white"
             >
-              {CLASSES.map((c) => (
+              {(examCategory === "ENTRANCE" ? ADMISSION_ENTRANCE_CLASSES : CLASSES).map((c) => (
                 <option key={c} value={c}>
                   {formatEntranceClassLabel(c)}
                 </option>

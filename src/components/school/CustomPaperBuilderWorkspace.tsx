@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import {
+  ADMISSION_ENTRANCE_CLASSES,
   ALL_ENTRANCE_CLASSES,
   formatEntranceClassLabel,
   type CbseBoardRulesMode,
@@ -1034,6 +1035,10 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
       setDurationMinutes(selectedClass <= 3 ? 45 : 60);
     } else if (nextCat === "HALF_YEARLY" || nextCat === "FINAL_YEAR") {
       setDurationMinutes(selectedClass <= 3 ? 90 : 120);
+    }
+    if (nextCat === "ENTRANCE" && selectedClass === 10) {
+      setSelectedClass(9);
+      return;
     }
     runGenerateSet(setNumber, {
       nextCategory: nextCat,
@@ -2251,14 +2256,14 @@ export const CustomPaperBuilderWorkspace: React.FC<Props> = ({
 
           <div className="col-span-1 sm:col-span-2">
             <label className="block text-[11px] font-bold text-slate-500 mb-1">
-              Class (Nur–10)
+              Class ({examCategory === "ENTRANCE" ? "Nur–9" : "Nur–10"})
             </label>
             <select
-              value={selectedClass}
+              value={examCategory === "ENTRANCE" && selectedClass === 10 ? 9 : selectedClass}
               onChange={(e) => setSelectedClass(Number(e.target.value) as EntranceClassNumber)}
               className="w-full h-9 px-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-bold"
             >
-              {CLASSES.map((c) => (
+              {(examCategory === "ENTRANCE" ? ADMISSION_ENTRANCE_CLASSES : CLASSES).map((c) => (
                 <option key={c} value={c}>
                   {formatEntranceClassLabel(c)} {c <= 0 ? "(Picture Paper)" : "(Questions Only)"}
                 </option>
